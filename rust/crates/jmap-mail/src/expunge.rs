@@ -92,6 +92,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::pending_filing;
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::remove_settled_row;
+use crate::transfer::waits_for_upload;
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -237,7 +238,11 @@ pub(crate) unsafe fn expunge_folder(
         if expunge && unsafe { user_deletion(summary, uid.as_ptr()) } != Some(true) {
             continue;
         }
+        // The server does not know a message that waits for its upload.
+        // SAFETY: a live summary and a NUL-terminated uid.
+        let queued = unsafe { waits_for_upload(summary, &uid) };
         let gone = match &move_into {
+            _ if queued && store.is_connected() => Err(StoreError::NoMessage(text.to_owned())),
             Some(trash) => store.trash_message(&Id::new(text), &mailbox, trash, owner.as_ref()),
             None => store.expunge_message(&Id::new(text), &mailbox, owner.as_ref()),
         };
@@ -249,13 +254,19 @@ pub(crate) unsafe fn expunge_folder(
                 let removed = unsafe {
                     // The state leaves the disk before the row, for a crash
                     // between the two.
-                    if gone.is_err() {
+                    if gone.is_err() && !queued {
                         forget_saved_state(summary);
                     }
                     remove_settled_row(summary, &uid)
                 };
                 if removed {
                     changes.remove(text);
+                    // SAFETY: `folder` is live by the contract above.
+                    let queue = unsafe { JmapFolder::borrow(folder) }
+                        .and_then(JmapFolder::pending_append_cache);
+                    if let Some(queue) = queue.filter(|_| queued) {
+                        queue.remove(text);
+                    }
                 }
             }
             // Offline: there is no connection to write the removal to. The row

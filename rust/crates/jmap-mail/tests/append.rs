@@ -70,16 +70,18 @@ use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use common::Account;
 use common::array::StringArray;
+use common::signals::{Context, alerts, watch_alerts};
+use common::{Account, calls_of};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_FOLDER_ERROR_INSUFFICIENT_PERMISSION, CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_FLAGGED,
-    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper, CamelFolder, CamelFolderClass,
-    CamelMessageInfo, CamelMimeMessage, camel_data_wrapper_construct_from_data_sync,
-    camel_folder_append_message_sync, camel_folder_error_quark, camel_folder_get_folder_summary,
-    camel_folder_get_message_sync, camel_folder_refresh_info_sync, camel_folder_summary_get,
-    camel_folder_synchronize_sync, camel_message_info_new, camel_message_info_set_date_received,
+    CAMEL_FOLDER_ERROR_INSUFFICIENT_PERMISSION, CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_DELETED,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper,
+    CamelFolder, CamelFolderClass, CamelMessageInfo, CamelMimeMessage,
+    camel_data_wrapper_construct_from_data_sync, camel_folder_append_message_sync,
+    camel_folder_error_quark, camel_folder_get_folder_summary, camel_folder_get_message_sync,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_message_info_get_flags, camel_message_info_new, camel_message_info_set_date_received,
     camel_message_info_set_flags, camel_message_info_set_user_flag, camel_mime_message_get_subject,
     camel_store_get_folder_sync,
 };
@@ -91,7 +93,7 @@ use jmap_mail::message_info::pending_append;
 use jmap_mail::summary::set_summary_state;
 use jmap_mail_sync::{MailSync, MessageSummary};
 use jmap_mock::MockServer;
-use jmap_proto::mail::MailboxRights;
+use jmap_proto::mail::{MailboxRights, role};
 use jmap_proto::{Id, State};
 
 /// The RFC 5322 bytes of the message to append: CRLF line endings, a header
@@ -334,6 +336,56 @@ impl Fixture {
             ok
         };
         (ok != GFALSE, error)
+    }
+
+    /// Synchronises through Camel's wrapper, and expects no error.
+    fn synchronize_ok(&self) {
+        let (ok, error) = self.synchronize();
+        Appended::new(gboolean::from(ok), ptr::null_mut(), error).expect_ok();
+    }
+
+    fn seed_mailbox(&self, name: &str) {
+        self.seed_mailbox_with_role(name, None);
+    }
+
+    fn seed_mailbox_with_role(&self, name: &str, role: Option<&str>) {
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&self.server.account_id()).unwrap();
+        account.seed_mailbox(name, role);
+    }
+
+    /// Whether the row of `uid` is marked deleted, so the message list hides it.
+    fn is_deleted(&self, uid: &str) -> bool {
+        self.with_row(uid, |row| {
+            // SAFETY: a live row, by the contract of `with_row`.
+            unsafe { camel_message_info_get_flags(row) & CAMEL_MESSAGE_DELETED != 0 }
+        })
+    }
+
+    /// Marks a row the way the Delete key does.
+    fn mark_deleted(&self, uid: &str) {
+        self.with_row(uid, |row| {
+            // SAFETY: a live row, by the contract of `with_row`.
+            unsafe {
+                camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DELETED)
+            }
+        });
+    }
+
+    /// Calls `use_row` with the live row of `uid`.
+    fn with_row<T>(&self, uid: &str, use_row: impl FnOnce(*mut CamelMessageInfo) -> T) -> T {
+        let uid = CString::new(uid).expect("a uid with no NUL");
+        // SAFETY: a live folder with a summary, and one reference to the row,
+        // released after its use.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(self.archive);
+            let info = camel_folder_summary_get(summary, uid.as_ptr());
+            assert!(!info.is_null(), "the folder has no such row");
+            let result = use_row(info);
+            g_object_unref(info.cast());
+            result
+        }
     }
 
     /// Connects the store again after `drop_connection`.
@@ -1324,62 +1376,164 @@ fn appending_a_message_over_the_accounts_upload_limit_fails_before_it_is_sent() 
     );
 }
 
-/// ROADMAP item 167(a): the server's permanent refusal of a queued append
-/// (the message is over `maxSizeUpload`) must not wedge this folder's
-/// synchronise forever. The message cannot shrink between retries, so
-/// retrying it on every reconnect can never succeed.
-#[test]
-fn a_queued_append_too_large_for_the_server_gives_up_instead_of_wedging_synchronise() {
-    let fixture = Fixture::started_with(MockServer::builder().size_upload(64));
-    assert!(MESSAGE.len() > 64, "the test message is not over the limit");
+/// A fixture with an upload limit, and [`MESSAGE`] with a body over that limit
+/// saved offline. The connection is back, but nothing is sent yet.
+fn with_a_queued_append_over_the_limit() -> (Fixture, String) {
+    let fixture = Fixture::started_with(MockServer::builder().size_upload(512));
+    let message = [MESSAGE, "A long line.\r\n".repeat(50).as_bytes()].concat();
+    watch_alerts(fixture.account.store);
     fixture.account.jmap().drop_connection();
-
-    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    let appended = fixture.append_straight(&Message::parsed(&message), ptr::null_mut());
     appended.expect_ok();
-    let local_uid = appended.reported().expect("a queued append reports a uid");
+    let uid = appended.reported().expect("a queued append reports a uid");
+    fixture.reconnect();
+    (fixture, uid)
+}
 
-    let client =
-        Client::connect(fixture.server.origin(), Credentials::none()).expect("connected again");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
+/// The upload of a message over `maxSizeUpload` can never succeed. The message
+/// is the only copy, so it stays, and the synchronise does not fail for it.
+#[test]
+fn a_queued_append_too_large_for_the_server_stays_and_the_user_is_told_once() {
+    let context = Context::push();
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
 
-    let (ok, error) = fixture.synchronize();
-    assert!(
-        ok,
-        "a permanently refused append must not fail the whole synchronise: {}",
-        if error.is_null() {
-            "no error".to_owned()
-        } else {
-            // SAFETY: a live GError from the call above.
-            unsafe {
-                CStr::from_ptr((*error).message)
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        }
+    fixture.synchronize_ok();
+    assert_eq!(
+        alerts(&context),
+        [
+            "The message “Lunch?” in the folder “Archive” is too large for the server, \
+             which accepts at most 512 bytes. The message is only on this computer."
+        ]
     );
-    // SAFETY: NULL or a GError this function owns.
-    unsafe {
-        if !error.is_null() {
-            glib_sys::g_error_free(error);
-        }
-    }
-
-    assert!(
-        fixture.pending_append(&local_uid).is_none(),
-        "a permanently refused append must give up, not retry forever"
+    assert_eq!(
+        fixture.pending_append(&uid),
+        Some(fixture.archive_id.clone())
     );
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"));
+    fixture.refresh();
+    assert_eq!(listed(fixture.archive), [uid.as_str()], "after a refresh");
 
-    // A second synchronise must stay clean: nothing is left to retry.
-    let (ok_again, error_again) = fixture.synchronize();
-    assert!(ok_again, "synchronise must stay clean after giving up");
-    // SAFETY: NULL or a GError this function owns.
-    unsafe {
-        if !error_again.is_null() {
-            glib_sys::g_error_free(error_again);
-        }
+    // A later synchronise costs no request and gives no second alert.
+    let queries = calls_of(&fixture.server, "Email/query");
+    fixture.synchronize_ok();
+    assert_eq!(calls_of(&fixture.server, "Email/query"), queries);
+    assert!(alerts(&context).is_empty(), "the alert came again");
+}
+
+#[test]
+fn a_queued_append_after_one_that_is_too_large_still_lands() {
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.account.jmap().drop_connection();
+    let small = Message::parsed(b"Subject: Small\r\n\r\nText\r\n");
+    fixture.append_straight(&small, ptr::null_mut()).expect_ok();
+    fixture.reconnect();
+
+    fixture.synchronize_ok();
+
+    assert_eq!(fixture.only().subject.as_deref(), Some("Small"));
+    assert!(fixture.pending_append(&uid).is_some());
+}
+
+#[test]
+fn a_queued_append_that_was_too_large_lands_after_the_server_raises_its_limit() {
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.synchronize_ok();
+
+    fixture.server.state().lock().unwrap().size_upload = Some(1_000_000);
+    fixture.reconnect();
+    fixture.synchronize_ok();
+
+    assert_eq!(fixture.only().subject.as_deref(), Some("Lunch?"));
+    assert!(fixture.pending_append(&uid).is_none());
+}
+
+/// A queued move hides the row. The message never gets to the server, so
+/// nothing else would show it again.
+#[test]
+fn a_queued_move_of_an_append_that_is_too_large_shows_the_message_again() {
+    let context = Context::push();
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.seed_mailbox("Projects");
+    fixture.reconnect();
+    let projects = open(&fixture.account, "Projects");
+    fixture.account.jmap().drop_connection();
+    fixture.file(projects, &uid, true).expect_ok();
+    assert!(fixture.is_deleted(&uid), "a queued move hides the row");
+    fixture.reconnect();
+
+    fixture.synchronize_ok();
+
+    assert!(!fixture.is_deleted(&uid), "the message is not visible");
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"));
+    assert_eq!(alerts(&context).len(), 1);
+
+    // The user already knows that the message is too large, but not that this
+    // second move is gone too.
+    fixture.account.jmap().drop_connection();
+    fixture.file(projects, &uid, true).expect_ok();
+    fixture.reconnect();
+    fixture.synchronize_ok();
+    assert!(
+        !fixture.is_deleted(&uid),
+        "the second move hides the message"
+    );
+    assert_eq!(alerts(&context).len(), 1);
+    // SAFETY: the reference `camel_store_get_folder_sync` handed over.
+    unsafe { g_object_unref(projects.cast()) };
+}
+
+#[test]
+fn a_move_of_an_append_that_is_too_large_fails_and_keeps_the_message() {
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.seed_mailbox("Projects");
+    fixture.reconnect();
+    let projects = open(&fixture.account, "Projects");
+
+    for attempt in ["first", "second"] {
+        let moved = fixture.file(projects, &uid, true);
+        assert!(!moved.ok, "the {attempt} move reported success");
+        assert!(moved.message().contains("512"), "{}", moved.message());
+        assert!(!fixture.is_deleted(&uid), "the {attempt} move hides it");
+        assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"));
     }
+    // SAFETY: the reference `camel_store_get_folder_sync` handed over.
+    unsafe { g_object_unref(projects.cast()) };
+}
+
+/// The way out for the user: the server does not know the message, so the
+/// removal is local, and it takes the bytes too.
+#[test]
+fn a_deleted_append_that_is_too_large_leaves_with_its_bytes() {
+    let context = Context::push();
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.seed_mailbox_with_role("Trash", Some(role::TRASH));
+    fixture.reconnect();
+    fixture.mark_deleted(&uid);
+
+    fixture.synchronize_ok();
+
+    assert!(listed(fixture.archive).is_empty(), "the row stays");
+    assert!(fixture.opened(&uid).is_err(), "the bytes stay");
+    assert!(
+        alerts(&context).is_empty(),
+        "an alert for a deleted message"
+    );
+}
+
+#[test]
+fn a_deleted_append_known_as_too_large_leaves_with_no_request() {
+    let (fixture, uid) = with_a_queued_append_over_the_limit();
+    fixture.seed_mailbox_with_role("Trash", Some(role::TRASH));
+    fixture.reconnect();
+    fixture.synchronize_ok();
+    let requests = || ["Email/get", "Email/set"].map(|name| calls_of(&fixture.server, name));
+    let before = requests();
+
+    fixture.mark_deleted(&uid);
+    fixture.synchronize_ok();
+
+    assert!(listed(fixture.archive).is_empty(), "the row stays");
+    assert_eq!(requests(), before, "the server was asked about a local uid");
 }
 
 /// A listing that runs before the reconnect flush has replayed a queued

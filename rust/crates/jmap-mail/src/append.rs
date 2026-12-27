@@ -42,12 +42,12 @@
 //! `queue_append` saves the summary at once. A `CamelOfflineStore` stops the
 //! automatic save of Camel while it is offline, so a crash would lose the draft.
 //!
-//! `replay_append` gives up on a pending append that [`Error::TooLarge`]
-//! refuses: the message cannot shrink between retries, so retrying it on
-//! every reconnect would fail this folder's whole synchronise forever, with
-//! no way for the user to give up on the draft. Any other refusal keeps the
-//! row queued, because it may be transient. Bytes that do not read keep the
-//! row queued too. A row whose bytes are gone leaves at the next refresh.
+//! A pending append that is too large for the server ([`Error::TooLarge`])
+//! stays in the folder, because it is the only copy of the message. It does not
+//! fail the synchronise, or no later synchronise of the folder could succeed.
+//! `announce_too_large` tells the user, who can copy or delete the message.
+//! Any other refusal keeps the row queued and fails the synchronise. Bytes that
+//! do not read keep the row queued. A row with no bytes leaves at the next refresh.
 //!
 //! [`Error::TooLarge`]: jmap_client::Error::TooLarge
 //! [`Client::upload_blob`]: jmap_client::Client::upload_blob
@@ -58,17 +58,23 @@ use std::ffi::{CStr, CString, c_int};
 use std::ptr;
 
 use eds_sys::{
-    CAMEL_FOLDER_ERROR_INVALID, CamelFolder, CamelFolderClass, CamelFolderSummary,
-    CamelMessageInfo, CamelMimeMessage, camel_folder_changed, camel_folder_error_quark,
-    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_add,
+    CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_DELETED, CAMEL_SESSION_ALERT_WARNING, CamelFolder,
+    CamelFolderClass, CamelFolderSummary, CamelMessageInfo, CamelMimeMessage, CamelService,
+    camel_folder_changed, camel_folder_error_quark, camel_folder_get_folder_summary,
+    camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_summary_add,
     camel_folder_summary_get, camel_folder_summary_save, camel_message_info_clone,
-    camel_message_info_get_date_received, camel_message_info_set_folder_flagged,
-    camel_message_info_set_uid,
+    camel_message_info_get_date_received, camel_message_info_get_flags,
+    camel_message_info_get_subject, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_message_info_set_uid, camel_service_ref_session, camel_session_user_alert,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, g_strdup, gboolean, gchar};
+use glib_sys::{
+    GError, GFALSE, GTRUE, g_clear_error, g_format_size, g_free, g_strdup, gboolean, gchar,
+};
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{fail_bool, set_raw_gerror};
+use jmap_backend_core::error::{fail_bool, message_cstring, set_raw_gerror};
+use jmap_backend_core::i18n::translate_with;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
@@ -80,8 +86,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
-    clear_pending_write, new_pending_append_row, pending_append, row_keywords, set_pending_append,
-    set_server_keywords, synthetic_uid,
+    clear_pending_write, drop_pending_filing, new_pending_append_row, pending_append, row_keywords,
+    set_pending_append, set_server_keywords, synthetic_uid,
 };
 use crate::pending_append_cache::Unreadable;
 use crate::summary::clear_summary_state;
@@ -315,18 +321,85 @@ unsafe fn queue_append(
     GTRUE
 }
 
+/// What [`replay_append`] did with one row.
+pub(crate) enum Replayed {
+    /// The row has no append to send, or the append still waits.
+    Nothing,
+    /// The message is on the server, under this uid.
+    Landed(CString),
+    /// The message is too large for the server. Its row and its bytes stay.
+    TooLarge {
+        refusal: StoreError,
+        /// Whether the user does not know it yet: this is the first refusal, or
+        /// the row lost a queued move or copy.
+        news: bool,
+    },
+}
+
+/// Tells the user that the message `uid` stays on this computer only, because
+/// `refusal` says that it is too large. A message that the user deleted needs no
+/// alert.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+pub(crate) unsafe fn announce_too_large(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    refusal: &StoreError,
+) {
+    let StoreError::Client(Error::TooLarge { limit, .. }) = refusal else {
+        return;
+    };
+    // SAFETY: the contract above. `info` and `session` are references that this
+    // function owns. The lock is recursive and keeps the subject for the copy.
+    unsafe {
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
+            return;
+        };
+        if camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0 {
+            return;
+        }
+        let service = camel_folder_get_parent_store(folder).cast::<CamelService>();
+        let Some(session) = Owned::from_raw(camel_service_ref_session(service)) else {
+            return;
+        };
+        camel_message_info_property_lock(info.as_ptr());
+        let subject = read_string(camel_message_info_get_subject(info.as_ptr()));
+        camel_message_info_property_unlock(info.as_ptr());
+        let size = g_format_size(*limit);
+        let message = message_cstring(&translate_with(
+            // TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
+            c"The message “%1$s” in the folder “%2$s” is too large for the server, which accepts at most %3$s. The message is only on this computer.",
+            &[
+                &subject.unwrap_or_default(),
+                &name_of(folder),
+                &read_string(size).unwrap_or_default(),
+            ],
+        ));
+        g_free(size.cast());
+        camel_session_user_alert(
+            session.as_ptr(),
+            service,
+            CAMEL_SESSION_ALERT_WARNING,
+            message.as_ptr(),
+        );
+    }
+}
+
 /// Completes an append that [`queue_append`] could not send while offline,
 /// for one row of the work list [`crate::synchronize::synchronize_sync`]
 /// walks.
 ///
-/// Returns the new uid if the append landed: the caller must replace the row
+/// Returns [`Replayed::Landed`] if the append landed: the caller must replace the row
 /// in the folder's summary, under that uid in place of the synthetic one
 /// this row used while offline, and report both in the next `changed`
 /// signal. The replacement row is already built and added to `summary` by
 /// this function; only the old row's removal is left to the caller, the same
 /// division [`crate::transfer::replay_filing`] uses for a landed move.
-/// Returns `None` if there is nothing to replay: no pending append, or still
-/// offline (the same "write it later" rule `replay_filing` uses).
+/// Returns [`Replayed::Nothing`] if there is nothing to replay: no pending
+/// append, or still offline (the same rule that `replay_filing` uses).
 ///
 /// # Safety
 ///
@@ -335,19 +408,19 @@ pub(crate) unsafe fn replay_append(
     folder: *mut CamelFolder,
     summary: *mut CamelFolderSummary,
     uid: &CStr,
-) -> Result<Option<CString>, StoreError> {
+) -> Result<Replayed, StoreError> {
     // SAFETY: the contract above. `Owned` releases the row's reference when it
     // drops at the end of this function.
     let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
     else {
-        return Ok(None);
+        return Ok(Replayed::Nothing);
     };
     // SAFETY: `info` is a live row while this function holds its reference.
     let Some(append) = (unsafe { pending_append(info.as_ptr()) }) else {
-        return Ok(None);
+        return Ok(Replayed::Nothing);
     };
     let Ok(text) = uid.to_str() else {
-        return Ok(None);
+        return Ok(Replayed::Nothing);
     };
     // SAFETY: the contract above.
     let jmap_folder = unsafe { JmapFolder::borrow(folder) };
@@ -356,6 +429,13 @@ pub(crate) unsafe fn replay_append(
         return Err(StoreError::Disconnected);
     };
     let owner = jmap_folder.and_then(JmapFolder::owner);
+    // SAFETY: `folder` is live by the contract above.
+    let store = unsafe { parent_store(folder) };
+    if let Some(refusal) = store.and_then(|store| store.still_too_large(text)) {
+        // SAFETY: `info` is the live row.
+        let news = unsafe { drop_pending_filing(info.as_ptr()) };
+        return Ok(Replayed::TooLarge { refusal, news });
+    }
     let source = match cache.load(text) {
         Ok(Some(source)) => source,
         Ok(None) => {
@@ -369,13 +449,13 @@ pub(crate) unsafe fn replay_append(
                 clear_pending_write(info.as_ptr());
                 clear_summary_state(summary);
             }
-            return Ok(None);
+            return Ok(Replayed::Nothing);
         }
         Err(Unreadable(reason)) => {
             // These bytes are the only copy of the message. The row keeps its
             // marks, so the next synchronise tries again.
             tracing::warn!(uid = text, reason, "a queued append did not read, it waits");
-            return Ok(None);
+            return Ok(Replayed::Nothing);
         }
     };
 
@@ -384,8 +464,6 @@ pub(crate) unsafe fn replay_append(
     // SAFETY: as above.
     let recv = unsafe { received_at(info.as_ptr()) };
 
-    // SAFETY: `folder` is live by the contract above.
-    let store = unsafe { parent_store(folder) };
     let result = match store {
         Some(store) => {
             // The caller settled the folder, and the id in the row can be from another server.
@@ -402,33 +480,24 @@ pub(crate) unsafe fn replay_append(
             // filing. `push_row` skips a pending-append row (see its guard).
             // SAFETY: `info` is still the live row.
             unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
-            return Ok(None);
+            return Ok(Replayed::Nothing);
         }
-        Err(StoreError::Client(Error::TooLarge { .. })) => {
-            // The server refuses this message on every attempt: its size
-            // does not change between reconnects. Retrying it would fail
-            // the same way forever, and `Err` here would fail this whole
-            // folder's synchronise on every future reconnect, with no way
-            // for the user to give up on the draft. Give up now instead,
-            // the same restraint the missing-bytes case above uses, but
-            // warn so the loss is not silent.
-            tracing::warn!(
-                uid = text,
-                "a queued append gave up: too large for the server"
-            );
-            cache.remove(text);
+        Err(refusal @ StoreError::Client(Error::TooLarge { size, .. })) => {
+            tracing::warn!(uid = text, %refusal, "a queued append stays on this computer");
+            let first = store.is_some_and(|store| store.note_too_large(text, size));
+            // A queued move hides the row, and the server gets no message to move.
             // SAFETY: `info` is still the live row.
-            unsafe {
-                set_pending_append(info.as_ptr(), None);
-                clear_pending_write(info.as_ptr());
-            }
-            return Ok(None);
+            let dropped = unsafe { drop_pending_filing(info.as_ptr()) };
+            return Ok(Replayed::TooLarge {
+                refusal,
+                news: first || dropped,
+            });
         }
         Err(other) => return Err(other),
     };
     let Ok(new_cstring) = CString::new(new_uid.as_str()) else {
         // Cannot happen for a server-chosen id; defensive only.
-        return Ok(None);
+        return Ok(Replayed::Nothing);
     };
 
     // The server already has the message now. Build its replacement row:
@@ -448,7 +517,7 @@ pub(crate) unsafe fn replay_append(
             set_pending_append(info.as_ptr(), None);
             clear_pending_write(info.as_ptr());
         }
-        return Ok(None);
+        return Ok(Replayed::Nothing);
     };
     // SAFETY: `copy` is a row this function owns until `camel_folder_
     // summary_add` below gives the summary its own reference.
@@ -463,7 +532,7 @@ pub(crate) unsafe fn replay_append(
         set_pending_append(info.as_ptr(), None);
     }
     cache.remove(text);
-    Ok(Some(new_cstring))
+    Ok(Replayed::Landed(new_cstring))
 }
 
 /// Sets the error for a message that the Camel writer cannot write, and returns

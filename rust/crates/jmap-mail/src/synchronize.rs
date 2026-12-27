@@ -128,7 +128,7 @@ use jmap_backend_core::trampoline::guard_bool;
 use jmap_mail_sync::KeywordChange;
 use jmap_proto::Id;
 
-use crate::append::replay_append;
+use crate::append::{Replayed, announce_too_large, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::expunge::Walk;
@@ -205,7 +205,7 @@ unsafe extern "C" fn synchronize_sync(
                 // pending filing over.
                 let mut landed = None;
                 match replay_append(folder, summary, &uid) {
-                    Ok(Some(new_uid)) => {
+                    Ok(Replayed::Landed(new_uid)) => {
                         // SAFETY: a live summary and a NUL-terminated uid.
                         if remove_settled_row(summary, &uid)
                             && let Ok(old_text) = uid.to_str()
@@ -217,7 +217,15 @@ unsafe extern "C" fn synchronize_sync(
                         }
                         landed = Some(new_uid);
                     }
-                    Ok(None) => {}
+                    // The message stays, and the rest of the walk goes on.
+                    Ok(Replayed::TooLarge { refusal, news }) => {
+                        if news {
+                            announce_too_large(folder, summary, &uid, &refusal);
+                            changes.change(&uid.to_string_lossy());
+                            kept = true;
+                        }
+                    }
+                    Ok(Replayed::Nothing) => {}
                     Err(problem) => {
                         failure.get_or_insert(problem);
                     }

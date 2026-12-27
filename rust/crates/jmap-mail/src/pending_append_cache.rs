@@ -11,8 +11,7 @@
 //! not "mail opens one round trip slower"; it is the only copy of a message
 //! the user wrote and has not sent yet. So this is a second, separate
 //! `CamelDataCache`, with expiry disabled entirely: an entry here survives
-//! until [`crate::append`] removes it itself, once the server has accepted
-//! the upload or refused it for good.
+//! until the server has the message, or until the user deletes the message.
 //!
 //! `CamelDataCache` reads its expiry setting from the cache object, not from
 //! the subdirectory a call names, so sharing [`MessageCache`]'s own instance
@@ -57,7 +56,7 @@ const PENDING_APPEND: &CStr = c"pending-append";
 pub(crate) const SHARED_PREFIX: &str = "shared-";
 
 /// The not-yet-uploaded bytes of a message [`crate::append`] appended while
-/// offline, kept until the upload succeeds or is given up on.
+/// offline, kept until the upload succeeds or the user deletes the message.
 pub struct PendingAppendCache {
     /// The Camel object, behind a lock of our own. See
     /// [`crate::cache::MessageCache`]'s identical field for why: Camel
@@ -251,8 +250,8 @@ impl PendingAppendCache {
             .ok_or_else(|| Unreadable("the read stopped before the end".to_owned()))
     }
 
-    /// Removes the entry for `uid`, once the upload it held has either
-    /// succeeded or been given up on.
+    /// Removes the entry for `uid`, after its upload or after the user deleted
+    /// the message.
     pub fn remove(&self, uid: &str) {
         self.remove_here(uid);
         match self.others() {

@@ -9,6 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - A draft or another message that you saved into a folder while offline did
   not open before it was on the server. Now it opens, also offline.
+- A message that you saved into a folder while offline was lost, with no
+  notice, when it was too large for the server. Now it stays in the folder
+  on this computer, and a warning tells you. You can copy it to a local
+  folder or delete it. A move to another folder of the account gives an error.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline

@@ -26,16 +26,17 @@ use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
-    CamelFolder, CamelFolderChangeInfo, CamelFolderInfo, CamelFolderInfoFlags, CamelStore,
-    camel_folder_change_info_get_added_uids, camel_folder_change_info_get_changed_uids,
-    camel_folder_change_info_get_recent_uids, camel_folder_change_info_get_removed_uids,
+    CamelFolder, CamelFolderChangeInfo, CamelFolderInfo, CamelFolderInfoFlags, CamelService,
+    CamelSession, CamelSessionAlertType, CamelStore, camel_folder_change_info_get_added_uids,
+    camel_folder_change_info_get_changed_uids, camel_folder_change_info_get_recent_uids,
+    camel_folder_change_info_get_removed_uids, camel_service_ref_session,
 };
 use glib_sys::{
     GFALSE, GMainContext, GPtrArray, g_main_context_iteration, g_main_context_new,
     g_main_context_pop_thread_default, g_main_context_push_thread_default, g_main_context_unref,
     gchar, gpointer,
 };
-use gobject_sys::g_signal_connect_data;
+use gobject_sys::{g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::{CHandler, gcallback};
 
 /// A main context owned by this test, pushed as the thread default for as long
@@ -155,6 +156,59 @@ unsafe extern "C" fn on_changed(
 pub fn emissions(context: &Context) -> Vec<Emission> {
     context.pump();
     EMISSIONS.with(|seen| seen.take())
+}
+
+// ---------------------------------------------------------------------------
+// a session's `user-alert`
+
+thread_local! {
+    /// The text of each alert of the session, in order.
+    static ALERTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Listens to the alerts of the session of `store`, as Evolution does.
+pub fn watch_alerts(store: *mut CamelStore) {
+    ALERTS.with(|seen| seen.borrow_mut().clear());
+    // SAFETY: a live store. The session outlives the reference that is released
+    // here, and the handler has the signature of the signal.
+    unsafe {
+        let session = camel_service_ref_session(store.cast());
+        assert!(!session.is_null(), "the store has no session");
+        connect(
+            session.cast(),
+            c"user-alert",
+            on_alert
+                as unsafe extern "C" fn(
+                    *mut CamelSession,
+                    *mut CamelService,
+                    CamelSessionAlertType,
+                    *const gchar,
+                    gpointer,
+                ),
+        );
+        g_object_unref(session.cast());
+    }
+}
+
+unsafe extern "C" fn on_alert(
+    _session: *mut CamelSession,
+    _service: *mut CamelService,
+    _kind: CamelSessionAlertType,
+    message: *const gchar,
+    _data: gpointer,
+) {
+    // SAFETY: the signal gives a NUL-terminated string for the emission.
+    let message = unsafe { CStr::from_ptr(message) };
+    ALERTS.with(|seen| {
+        seen.borrow_mut()
+            .push(message.to_string_lossy().into_owned())
+    });
+}
+
+/// Each alert since [`watch_alerts`] or the last call, after a pump.
+pub fn alerts(context: &Context) -> Vec<String> {
+    context.pump();
+    ALERTS.with(|seen| seen.take())
 }
 
 // ---------------------------------------------------------------------------
