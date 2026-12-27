@@ -150,6 +150,9 @@ const HEADER_VERSION: i64 = 2;
 /// The format that stores the state only. It loads as a state with no origin.
 const HEADER_VERSION_STATE_ONLY: i64 = 1;
 
+/// The format that stores the origin only, for rows whose state was removed.
+const HEADER_VERSION_ORIGIN_ONLY: i64 = 3;
+
 /// What the summary records about its rows: the state and the origin of the
 /// listing that gave them.
 ///
@@ -575,15 +578,16 @@ unsafe extern "C" fn summary_header_save(
     })
 }
 
-/// Writes the state into the `bdata` of a record, for both vfuncs above.
+/// Writes the state and the origin into the `bdata` of a record, for both vfuncs above.
 ///
 /// It writes all of the field and does not append, because a header's `bdata`
 /// is not shared through the class chain (see the module documentation). It
 /// frees the old value of the field first: if a base class starts to use the
 /// field, a leak at each save would occur otherwise.
 ///
-/// A summary with no state stores nothing. Thus a mailbox that has never
-/// listed loads as a summary with no state, not as an empty-string state.
+/// A summary with no state stores only its origin. Its rows are still from that
+/// server, and [`adopt_origin`] must not give them to a different one. A
+/// mailbox that has never listed has neither, and stores nothing.
 ///
 /// # Safety
 ///
@@ -594,14 +598,19 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
     // string that the record takes ownership of. The record frees it on 3.52,
     // and `camel_store_db_folder_record_clear` frees it from 3.58.
     unsafe {
-        let Some(state) = summary_state(summary) else {
+        let state = summary_state(summary);
+        let origin = summary_origin(summary);
+        if state.is_none() && origin.is_none() {
             return;
-        };
-        let origin = summary_origin(summary).unwrap_or_default();
+        }
         let bdata = g_string_new(ptr::null());
-        camel_util_bdata_put_number(bdata, HEADER_VERSION);
-        camel_util_bdata_put_string(bdata, c_string(state.as_str()).as_ptr());
-        camel_util_bdata_put_string(bdata, c_string(&origin).as_ptr());
+        if let Some(state) = state {
+            camel_util_bdata_put_number(bdata, HEADER_VERSION);
+            camel_util_bdata_put_string(bdata, c_string(state.as_str()).as_ptr());
+        } else {
+            camel_util_bdata_put_number(bdata, HEADER_VERSION_ORIGIN_ONLY);
+        }
+        camel_util_bdata_put_string(bdata, c_string(&origin.unwrap_or_default()).as_ptr());
         g_free((*record).bdata.cast());
         (*record).bdata = g_string_free(bdata, GFALSE);
     }
@@ -639,16 +648,20 @@ unsafe extern "C" fn summary_header_load(
                 return GTRUE;
             }
             let version = camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0);
-            if version != HEADER_VERSION && version != HEADER_VERSION_STATE_ONLY {
-                return GTRUE;
-            }
-            let Some(state) = take_string(ptr::addr_of_mut!(cursor)) else {
-                return GTRUE;
+            let state = match version {
+                HEADER_VERSION | HEADER_VERSION_STATE_ONLY => {
+                    let Some(state) = take_string(ptr::addr_of_mut!(cursor)) else {
+                        return GTRUE;
+                    };
+                    Some(state)
+                }
+                HEADER_VERSION_ORIGIN_ONLY => None,
+                _ => return GTRUE,
             };
-            let origin = if version == HEADER_VERSION {
-                take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
-            } else {
+            let origin = if version == HEADER_VERSION_STATE_ONLY {
                 None
+            } else {
+                take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
             };
             (state, origin)
         };
@@ -660,7 +673,9 @@ unsafe extern "C" fn summary_header_load(
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .origin = origin;
             }
-            set_summary_state(summary, State::new(stored));
+            if let Some(stored) = stored {
+                set_summary_state(summary, State::new(stored));
+            }
         }
         GTRUE
     })

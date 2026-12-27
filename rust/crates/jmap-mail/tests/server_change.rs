@@ -22,7 +22,7 @@ use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
     CamelFolderClass, camel_data_wrapper_construct_from_data_sync, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_get_message_sync, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_folder_summary_get, camel_folder_summary_save, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_message_info_get_subject,
     camel_message_info_set_flags, camel_mime_message_get_subject, camel_mime_message_new,
     camel_store_get_folder_sync,
@@ -36,6 +36,7 @@ use gobject_sys::{
 };
 use jmap_mail::folder::folder_type;
 use jmap_mail::search_body::search_body_sync;
+use jmap_mail::summary::clear_summary_state;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
@@ -919,6 +920,70 @@ fn a_waiting_upload_stays_when_the_new_server_does_not_have_the_folder() {
     account.connect(sync_against(&old));
     assert!(synchronize(folder), "the synchronise failed");
     assert_eq!(filed_in(&old), [["Inbox"]]);
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// Removes the state of `folder` and saves its rows, as a move or an expunge
+/// of a message that the server does not know does.
+fn save_without_state(folder: *mut CamelFolder) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live folder with a summary, and an out-parameter that is
+    // writable and NULL.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        clear_summary_state(summary);
+        let ok = camel_folder_summary_save(summary, &mut error);
+        assert!(ok != GFALSE && error.is_null(), "the save failed");
+    }
+}
+
+/// The rows on disk have no state. They are still rows of the old server.
+#[test]
+fn rows_saved_with_no_state_do_not_become_rows_of_another_server() {
+    let (old, uid) = server_with("Old", "old");
+    let (new, _) = server_with("New", "new");
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    mark_seen(folder, &uid);
+    save_without_state(folder);
+    assert!(account.jmap().drop_connection());
+    close(folder);
+
+    account.connect(sync_against(&new));
+    let folder = open_inbox(&account);
+    assert!(
+        !seen_on_server(&new, &uid),
+        "the change went to a new message"
+    );
+    assert_eq!(row_subject(folder, &uid).as_deref(), Some("New"));
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn a_waiting_upload_saved_with_no_state_goes_to_the_same_path_on_the_new_server() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    append(folder);
+    save_without_state(folder);
+    close(folder);
+
+    account.connect(sync_against(&new));
+    let folder = open_inbox(&account);
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(filed_in(&new), [["Inbox"]]);
 
     // SAFETY: the reference that `open_inbox` took.
     unsafe { g_object_unref(folder.cast()) };
