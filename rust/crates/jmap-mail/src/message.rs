@@ -48,6 +48,7 @@ use jmap_proto::Id;
 use crate::cache::MessageCache;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
+use crate::message_info::is_synthetic_uid;
 use crate::summary::summary_origin;
 
 /// Installs the message vfuncs on a class whose first member is a
@@ -192,7 +193,9 @@ unsafe extern "C" fn get_uncached_uids(
                     read_string(raw)
                         .is_some_and(|uid| cache.contains(&uid, listed_size(folder, raw)))
                 });
-                if !present {
+                // The server has no message under a local uid to download.
+                let local = read_string(raw).is_some_and(|uid| is_synthetic_uid(&uid));
+                if !present && !local {
                     // A pooled string, the element type `new_uncached_uids_array`'s
                     // result expects on every EDS this crate supports.
                     g_ptr_array_add(result, camel_pstring_strdup(raw).cast_mut().cast());
@@ -261,6 +264,9 @@ unsafe fn cached_message(
         let Some(uid) = read_string(message_uid) else {
             return ptr::null_mut();
         };
+        if is_synthetic_uid(&uid) {
+            return queued_message(folder, &uid);
+        }
         let cache = cache_of_rows(folder);
         // The size in the row identifies a truncated entry (see [`crate::cache`]).
         let listed = listed_size(folder, message_uid);
@@ -270,6 +276,23 @@ unsafe fn cached_message(
         // A parse failure here is silent and is a miss. The download in
         // `get_message_sync` then replaces the entry.
         parse(&source, ptr::null_mut())
+    }
+}
+
+/// The message that [`crate::append`] keeps under `uid` until its upload, or
+/// NULL. These bytes are the only copy, and no server has them.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn queued_message(folder: *mut CamelFolder, uid: &str) -> *mut CamelMimeMessage {
+    // SAFETY: the contract above, and `parse` accepts a NULL error.
+    unsafe {
+        let queue = JmapFolder::borrow(folder).and_then(JmapFolder::pending_append_cache);
+        match queue.map(|queue| queue.load(uid)) {
+            Some(Ok(Some(source))) => parse(&source, ptr::null_mut()),
+            _ => ptr::null_mut(),
+        }
     }
 }
 

@@ -260,6 +260,11 @@ pub fn synthetic_uid() -> String {
     uid
 }
 
+/// Whether `uid` is from [`synthetic_uid`], so the server does not know it.
+pub(crate) fn is_synthetic_uid(uid: &str) -> bool {
+    uid.starts_with(SYNTHETIC_UID_PREFIX)
+}
+
 impl JmapMessageInfo {
     /// The Rust view of a row from Camel, or `None` if the row is not of this
     /// type.
