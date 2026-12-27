@@ -201,6 +201,21 @@ pub fn only_object<K: ObjectKind>(
     }
 }
 
+/// The object of a `/get` that a delete of `id` sends first, to see which collections hold it.
+///
+/// `None` also when the answer does not name `id`: Stalwart and Cyrus do this for an id that is
+/// not theirs. An object that does not parse is an error, because another collection can hold it.
+pub fn object_to_remove<K: ObjectKind>(
+    id: &Id,
+    response: GetResponse<K::Object>,
+) -> Result<Option<K::Object>, jmap_client::Error> {
+    let answered = response.list.iter().any(|object| K::id(object) == Some(id));
+    if !answered && response.invalid.is_empty() {
+        return Ok(None);
+    }
+    only_object::<K>(id, response)
+}
+
 /// The ids of `requested` that `response` neither gives as a usable object nor names as not found.
 ///
 /// Each object that does not parse is one of them, also one without a usable

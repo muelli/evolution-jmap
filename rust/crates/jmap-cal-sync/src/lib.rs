@@ -40,6 +40,7 @@ use jmap_proto::calendars::{
     RecurrenceRule, calendar_event_set_error,
 };
 use jmap_proto::methods::SetRequest;
+use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
@@ -1197,14 +1198,14 @@ impl CalSync {
     /// The condition keeps an event that another client adds to a second calendar after the read.
     fn remove_read(&self, uid: &str, itip: Itip, tries: u32) -> Result<(), SyncError> {
         let received = matches!(itip, Itip::Received { .. });
-        let read = match self.fetch_with_state(uid) {
-            Ok(read) => Some(read),
-            Err(SyncError::NotFound(_)) if !received => None,
-            Err(error) if received || (itip == Itip::Suppress && self.server_schedules) => {
-                return Err(error);
+        // A failed read stops the delete: a different calendar can also hold the event.
+        let read = if received || (itip == Itip::Suppress && self.server_schedules) {
+            match self.fetch_with_state(uid) {
+                Err(SyncError::NotFound(_)) if !received => None,
+                read => Some(read?),
             }
-            // As before the condition: an event that does not read is destroyed with no condition.
-            Err(_) => None,
+        } else {
+            self.fetch_calendars(uid)?
         };
         let schedule = match itip {
             Itip::Suppress if self.server_schedules => match &read {
@@ -1387,6 +1388,23 @@ impl CalSync {
             |ids| self.client.event_get(&self.account_id, ids),
             |event| self.render_since(event, earlier),
         )
+    }
+
+    /// The event with only its calendars, and the `state` of the answer. `None` when the
+    /// server does not have it. An event with a different property that does not parse is usable.
+    fn fetch_calendars(&self, uid: &str) -> Result<Option<(CalendarEvent, State)>, SyncError> {
+        let id = Id::from(uid);
+        let response = self.client.get_chunked_each(
+            &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
+            "CalendarEvent/get",
+            &self.account_id,
+            std::slice::from_ref(&id),
+            Some(&["id", "calendarIds"]),
+            |event: &CalendarEvent| event.id.as_ref(),
+        )?;
+        let state = response.state.clone();
+        let event = jmap_object_sync::object_to_remove::<Events>(&id, response)?;
+        Ok(event.map(|event| (event, state)))
     }
 
     fn fetch(&self, uid: &str) -> Result<CalendarEvent, SyncError> {

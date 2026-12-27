@@ -28,7 +28,8 @@ enum Change {
 #[derive(Clone)]
 pub struct Flaw {
     change: Change,
-    only_named: bool,
+    /// Only an answer to a `/get` with (`true`) or without `properties` has the flaw.
+    named: Option<bool>,
     left: usize,
 }
 
@@ -36,7 +37,7 @@ impl Flaw {
     fn new(change: Change) -> Self {
         Self {
             change,
-            only_named: false,
+            named: None,
             left: usize::MAX,
         }
     }
@@ -69,7 +70,13 @@ impl Flaw {
 
     /// Only a `/get` that names `properties` has the flaw.
     pub fn when_named(mut self) -> Self {
-        self.only_named = true;
+        self.named = Some(true);
+        self
+    }
+
+    /// Only a `/get` for all properties has the flaw.
+    pub fn when_not_named(mut self) -> Self {
+        self.named = Some(false);
         self
     }
 }
@@ -143,10 +150,9 @@ impl Spoil {
             let mut fails = false;
             list.retain_mut(|object| {
                 let id = object["id"].clone();
-                let Some(flaw) = bad
-                    .get_mut(id.as_str().unwrap_or_default())
-                    .filter(|flaw| flaw.left > 0 && (is_named || !flaw.only_named))
-                else {
+                let Some(flaw) = bad.get_mut(id.as_str().unwrap_or_default()).filter(|flaw| {
+                    flaw.left > 0 && flaw.named.is_none_or(|named| named == is_named)
+                }) else {
                     return true;
                 };
                 flaw.left -= 1;

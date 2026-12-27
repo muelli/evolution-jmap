@@ -27,6 +27,7 @@ use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_up
 use jmap_object_sync::{ObjectKind, SyncTag, overlaps, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
+use jmap_proto::session::{CAPABILITY_CONTACTS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
 use jmap_vcard::contact::{old_vendor_name, with_current_vendor_names};
 use jmap_vcard::{
@@ -475,10 +476,10 @@ impl BookSync {
         let mut tries = 0;
         loop {
             tries += 1;
-            // On a failed read the destroy decides with no condition: a card that does not parse can still go.
-            let (books, state) = match self.fetch_with_state(uid) {
-                Ok((card, state)) => (card.address_book_ids.unwrap_or_default(), Some(state)),
-                Err(_) => (BTreeMap::new(), None),
+            // A failed read stops the removal: a different book can also hold the card.
+            let (books, state) = match self.fetch_books(&id)? {
+                Some((card, state)) => (card.address_book_ids.unwrap_or_default(), Some(state)),
+                None => (BTreeMap::new(), None),
             };
             let in_book = |book: &Id| books.get(book) == Some(&true);
             if books
@@ -575,6 +576,22 @@ impl BookSync {
             |ids| self.client.contact_get(&self.account_id, ids),
             |card| ContactInfo::render(&self.client, &self.account_id, card),
         )
+    }
+
+    /// The card with only its address books, and the `state` of the answer. `None` when the
+    /// server does not have it. A card with a different property that does not parse is usable.
+    fn fetch_books(&self, id: &Id) -> Result<Option<(ContactCard, State)>, SyncError> {
+        let response = self.client.get_chunked_each(
+            &[CAPABILITY_CORE, CAPABILITY_CONTACTS],
+            "ContactCard/get",
+            &self.account_id,
+            std::slice::from_ref(id),
+            Some(&["id", "addressBookIds"]),
+            |card: &ContactCard| card.id.as_ref(),
+        )?;
+        let state = response.state.clone();
+        let card = jmap_object_sync::object_to_remove::<Cards>(id, response)?;
+        Ok(card.map(|card| (card, state)))
     }
 
     fn fetch(&self, uid: &str) -> Result<ContactCard, SyncError> {

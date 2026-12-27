@@ -216,6 +216,18 @@ fn an_edit_and_a_delete_by_uid_are_refused_when_the_get_is_silent_about_the_uid(
     }
 }
 
+/// Two servers do not name an unknown `UID` in the answer to a get. The event is gone, as the
+/// user wanted: an error would keep the offline delete in the queue.
+#[test]
+fn a_delete_of_an_event_that_is_gone_succeeds_when_the_get_is_silent_about_it() {
+    for fixture in servers_silent_about_a_uid() {
+        let removed = fixture
+            .sync()
+            .remove_component("appointment-bbbb@localhost");
+        assert!(removed.is_ok(), "{removed:?}");
+    }
+}
+
 /// A delete by a local iCalendar UID gets `notFound`, but the server holds an
 /// event with that UID under its own id. The delete is not done, so it must
 /// not look done.
