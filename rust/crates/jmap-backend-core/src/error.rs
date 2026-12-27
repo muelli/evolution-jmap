@@ -259,7 +259,7 @@ const MAX_MESSAGE_CHARS: usize = 1000;
 ///
 /// A server, or the sender of an invitation, can choose parts of the text. The
 /// result has no character that hides text or changes its order. A text with more
-/// than [`MAX_MESSAGE_CHARS`] characters ends there with an ellipsis.
+/// than 1000 characters ends there with an ellipsis.
 pub fn message_cstring(message: &str) -> CString {
     let mut text = visible_text(message).unwrap_or_default();
     if let Some((end, _)) = text.char_indices().nth(MAX_MESSAGE_CHARS) {
