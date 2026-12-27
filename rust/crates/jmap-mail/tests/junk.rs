@@ -15,6 +15,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::append::append_source;
 use common::array::StringArray;
 use common::race::{DelayedDeliveryTransport, Gate};
 use common::{Account, calls_of, sync_against};
@@ -187,6 +188,14 @@ impl Folder {
     }
 
     fn try_drag(&self, uid: &Id, to: &Folder) -> Result<(), String> {
+        self.transfer(uid, to, GTRUE)
+    }
+
+    fn copy(&self, uid: &Id, to: &Folder) {
+        self.transfer(uid, to, GFALSE).expect("the copy");
+    }
+
+    fn transfer(&self, uid: &Id, to: &Folder, moves: gboolean) -> Result<(), String> {
         let uids = StringArray::of(&[uid]);
         let mut moved: *mut GPtrArray = ptr::null_mut();
         // SAFETY: two live folders of one store, an array that outlives the
@@ -196,7 +205,7 @@ impl Folder {
                 self.0,
                 uids.as_ptr(),
                 to.0,
-                GTRUE,
+                moves,
                 &mut moved,
                 ptr::null_mut(),
                 error,
@@ -302,6 +311,17 @@ impl Fixture {
 
     fn open(&self, path: &str) -> Folder {
         Folder::open(&self.account, path)
+    }
+
+    /// The id of the one message on the server.
+    #[track_caller]
+    fn only_message(&self) -> Id {
+        self.server
+            .with_account(self.server.account_id(), |account| {
+                let ids: Vec<_> = account.emails.iter().map(|(id, _)| id.clone()).collect();
+                assert_eq!(ids.len(), 1, "messages on the server: {ids:?}");
+                ids[0].clone()
+            })
     }
 
     fn mailboxes(&self, uid: &Id) -> BTreeSet<Id> {
@@ -758,6 +778,52 @@ fn a_mark_made_offline_moves_the_message_at_once_and_reaches_the_server_once() {
     }
 }
 
+/// The message gets its id from the server only with the upload, so the mark
+/// waits for it. The user then sees one message, in the Junk folder.
+#[test]
+fn a_message_saved_offline_and_marked_as_junk_moves_after_its_upload() {
+    let fixture = Fixture::start();
+    let junk = fixture.open(JUNK);
+    fixture.go_offline();
+    let local = append_source(fixture.inbox.0, b"Subject: Saved offline\r\n\r\nBody.\r\n");
+    fixture.inbox.mark_junk(&local);
+    fixture.inbox.synchronize().unwrap();
+    assert!(fixture.inbox.shows(&local));
+
+    fixture.go_online();
+    fixture.synchronize_both(&junk, true);
+
+    let uid = fixture.only_message();
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    assert!(fixture.has_keyword(&uid, "$junk"));
+    assert_eq!(fixture.inbox.uids(), Vec::<String>::new());
+    assert!(junk.shows(&uid) && !junk.waits(&uid));
+}
+
+/// The row in the Inbox is the only record of a copy that the user made
+/// before the upload. The move into the Junk folder must not write over it.
+#[test]
+fn a_copy_that_waits_for_an_upload_is_not_lost_when_the_message_is_marked_as_junk() {
+    let fixture = Fixture::start();
+    let junk = fixture.open(JUNK);
+    let projects = fixture.open("Projects");
+    fixture.go_offline();
+    let local = append_source(fixture.inbox.0, b"Subject: Saved offline\r\n\r\nBody.\r\n");
+    fixture.inbox.copy(&local, &projects);
+    fixture.inbox.mark_junk(&local);
+
+    fixture.go_online();
+    fixture.synchronize_both(&junk, true);
+
+    let uid = fixture.only_message();
+    assert_eq!(
+        fixture.mailboxes(&uid),
+        BTreeSet::from([fixture.junk_id.clone(), fixture.projects_id.clone()])
+    );
+    assert!(fixture.has_keyword(&uid, "$junk"));
+    assert_eq!(fixture.inbox.uids(), Vec::<String>::new());
+}
+
 #[test]
 fn a_mark_made_offline_survives_a_restart() {
     let fixture = Fixture::on(Account::open().keep_directory(), Some(role::JUNK));
@@ -1029,6 +1095,7 @@ fn not_junk_moves_a_dragged_message_that_has_the_keyword_already() {
     junk.synchronize().unwrap();
 
     fixture.assert_only_in(&uid, &fixture.inbox_id);
+    fixture.assert_shows_as_good(&fixture.inbox, &uid);
 }
 
 /// The two rows of the queued move send one update, as for Mark as Junk.

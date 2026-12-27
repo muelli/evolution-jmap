@@ -1599,6 +1599,9 @@ pub(crate) unsafe fn replay_filing(
         true => unsafe { junk_change(folder, info.as_ptr()) },
         false => None,
     };
+    // The server can have the keyword already, for example from an upload. Then
+    // the click has no keyword change to send, but it still moves the message.
+    let by_mark = marked.is_some() || (mark == Mark::Send && !crosses && click.is_some());
     // SAFETY: the contract above.
     let arrived = unsafe { arrived_here(folder, &filing) };
     // The other folder that has a row with this filing.
@@ -1618,11 +1621,12 @@ pub(crate) unsafe fn replay_filing(
     };
     match result {
         Ok(()) => {
-            let sent_mark = marked.is_some();
-            if let Some((_, sent)) = marked {
-                // SAFETY: `info` is still the live row.
-                unsafe {
+            // SAFETY: `info` is still the live row.
+            unsafe {
+                if let Some((_, sent)) = marked {
                     set_server_keywords(info.as_ptr(), sent);
+                }
+                if by_mark {
                     settle_junk_click(info.as_ptr(), click);
                 }
             }
@@ -1630,7 +1634,7 @@ pub(crate) unsafe fn replay_filing(
             unsafe {
                 if let Some(out_of) = twin {
                     walk.drop_twin(folder, uid, &filing, out_of);
-                } else if sent_mark && leaves_here {
+                } else if by_mark && leaves_here {
                     walk.arrive(folder, summary, uid, &filing, false);
                 }
             }
@@ -1696,7 +1700,7 @@ pub(crate) unsafe fn replay_filing(
             unsafe {
                 if let Some(out_of) = twin {
                     walk.restore_twin(folder, uid, &filing, out_of);
-                } else if marked.is_some() && leaves_here {
+                } else if by_mark && leaves_here {
                     walk.drop_twin(folder, uid, &filing, filing.into_mailbox());
                 }
             }

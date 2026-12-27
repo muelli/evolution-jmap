@@ -87,8 +87,9 @@ use crate::connect::StoreError;
 use crate::failures::warn_user;
 use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
-    clear_pending_write, drop_pending_filing, new_pending_append_row, pending_append, row_keywords,
-    server_keywords, set_pending_append, set_server_keywords, synthetic_uid,
+    clear_pending_write, drop_pending_filing, junk_click, new_pending_append_row, pending_append,
+    row_keywords, server_keywords, set_junk_click, set_pending_append, set_server_keywords,
+    synthetic_uid,
 };
 use crate::pending_append_cache::Unreadable;
 use crate::summary::clear_summary_state;
@@ -580,8 +581,10 @@ pub(crate) unsafe fn replay_append(
     unsafe {
         camel_message_info_set_uid(copy.as_ptr(), new_cstring.as_ptr());
         set_pending_append(copy.as_ptr(), None);
-        // `add` marks the row, and `push_row` then sends each keyword change
-        // that the import did not carry.
+        // The upload sends the junk keyword, but the click still moves the message.
+        set_junk_click(copy.as_ptr(), junk_click(info.as_ptr()));
+        // `add` marks the row, and the walk then sends each keyword change that
+        // the import did not carry.
         camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
         // Only this row knows a queued filing and a keyword change. The caller
         // sends them next, and a crash before that must not lose them.

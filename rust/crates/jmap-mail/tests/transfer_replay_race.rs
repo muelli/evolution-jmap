@@ -21,16 +21,14 @@ use std::sync::Arc;
 use std::thread;
 
 use eds_sys::{
-    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper,
-    CamelFolder, CamelFolderClass, CamelStoreClass, camel_data_wrapper_construct_from_data_sync,
-    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
-    camel_folder_summary_check_uid, camel_folder_summary_count, camel_folder_summary_get,
-    camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
-    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
+    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
+    CamelFolderClass, CamelStoreClass, camel_folder_get_folder_summary, camel_folder_info_free,
+    camel_folder_refresh_info_sync, camel_folder_summary_check_uid, camel_folder_summary_count,
+    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_folder_flagged,
+    camel_message_info_set_flags, camel_store_get_folder_sync,
 };
 use glib_sys::{
-    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_free, g_ptr_array_free, gboolean, gchar,
-    gssize,
+    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_free, g_ptr_array_free, gboolean,
 };
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
@@ -43,6 +41,7 @@ use jmap_proto::mail::role;
 
 mod common;
 use common::Account;
+use common::append::append_source;
 use common::array::StringArray;
 use common::race::{DelayedDeliveryTransport, Gate};
 
@@ -558,51 +557,6 @@ fn a_click_during_a_refused_filing_replay_stays_on_the_work_list() {
 /// and gives back the uid of the new row.
 fn append_straight(folder: *mut CamelFolder) -> Id {
     append_source(folder, b"Subject: An offline draft\r\n\r\nBody.\r\n")
-}
-
-/// Appends `source` to `folder` through the pointer in the class, and gives
-/// back the uid of the new row.
-fn append_source(folder: *mut CamelFolder, source: &[u8]) -> Id {
-    let mut uid: *mut gchar = ptr::null_mut();
-    let mut error: *mut GError = ptr::null_mut();
-    // SAFETY: a fresh message is a valid `CamelDataWrapper`, the buffer is
-    // live for the call, referencing the class runs the class_init that
-    // installs the vfunc, and both out-parameters are writable and NULL.
-    let appended = unsafe {
-        let message = camel_mime_message_new();
-        assert_ne!(
-            camel_data_wrapper_construct_from_data_sync(
-                message.cast::<CamelDataWrapper>(),
-                source.as_ptr().cast(),
-                source.len() as gssize,
-                ptr::null_mut(),
-                &mut error,
-            ),
-            GFALSE,
-            "the fixture message would not parse"
-        );
-        let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
-        let vfunc = (*class)
-            .append_message_sync
-            .expect("the folder cannot append messages");
-        let ok = vfunc(
-            folder,
-            message,
-            ptr::null_mut(),
-            &mut uid,
-            ptr::null_mut(),
-            &mut error,
-        );
-        g_type_class_unref(class.cast());
-        g_object_unref(message.cast());
-        ok
-    };
-    assert_ne!(appended, GFALSE, "the offline append failed");
-    // SAFETY: a NUL-terminated string the vfunc gives to the caller.
-    let text = unsafe { std::ffi::CStr::from_ptr(uid).to_string_lossy().into_owned() };
-    // SAFETY: the same string, released the way Camel's own callers do.
-    unsafe { g_free(uid.cast()) };
-    Id::new(&text)
 }
 
 /// The same walk sends a click on an offline draft that comes while the upload
