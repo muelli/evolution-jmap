@@ -1,3 +1,9 @@
+evolution-jmap (0.8.2) unstable; urgency=medium
+
+  * Release 0.8.2. No changes since 0.8.2~rc5.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Sun, 27 Dec 2026 04:08:20 +0000
+
 evolution-jmap (0.8.2~rc5) unstable; urgency=medium
 
   * Fifth release candidate for 0.8.2.
