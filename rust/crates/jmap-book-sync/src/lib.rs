@@ -226,59 +226,109 @@ impl BookSync {
         vcard: &str,
         existing_uid: Option<&str>,
     ) -> Result<ContactInfo, SyncError> {
+        let Some(uid) = existing_uid else {
+            return self.create_contact(vcard, &CreateAttempt::first());
+        };
         tracing::trace!(existing_uid, vcard, "vCard text from EDS");
+        let card = vcard_to_card(vcard)?;
+        tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
+        self.write_update(uid, base, &card, true)
+    }
+
+    /// Creates a card from `vcard`, one time also when the answer of the server gets lost.
+    ///
+    /// If `attempt` is not the first one, the server can have the card already.
+    /// Then this updates that card and creates no second one.
+    pub fn create_contact(
+        &self,
+        vcard: &str,
+        attempt: &CreateAttempt,
+    ) -> Result<ContactInfo, SyncError> {
+        tracing::trace!(vcard, "vCard text from EDS");
         let mut card = vcard_to_card(vcard)?;
         tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
-        let Some(uid) = existing_uid else {
-            let members = member_keys(&card);
-            let uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
-            refuse_any_of(&uids.unparsed, &members)?;
-            let details = member_details(&card);
-            uids.rekey(&mut card);
-            let unresolved = uids.unresolved(&members);
-            keep_as_bare_members(None, &mut card, &details, &unresolved, true)?;
-            card.id = None;
-            if card.uid.as_deref().is_none_or(is_eds_local_uid) {
-                card.uid = Some(new_uid());
-            }
-            card.address_book_ids = Some(BTreeMap::from([(self.address_book_id.clone(), true)]));
-            let account_id = self.account_id().to_string();
-            let address_book_id = self.address_book_id().to_string();
-            tracing::debug!(account_id, address_book_id, "creating contact card");
-            let stored = loop {
-                match self.client.contact_create(&self.account_id, &card) {
-                    Ok(stored) => break stored,
-                    Err(error) if drop_refused_vendor_extras(&mut card, &error) => {
-                        tracing::info!(
-                            account_id,
-                            address_book_id,
-                            %error,
-                            "creating contact card again without the refused vendor property"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            account_id,
-                            address_book_id,
-                            %error,
-                            "contact card create failed"
-                        );
-                        return Err(refused(&card, error));
-                    }
-                }
-            };
-            // RFC 8620 §5.3 requires only the properties the server set, so
-            // `stored` can hold only `id` (see `tests/terse_create.rs`).
-            // A fresh load gives EDS the card as the server stored it.
-            let id = stored
-                .id
-                .as_ref()
-                .ok_or_else(|| SyncError::protocol("ContactCard/set created a card without an id"))?
-                .to_string();
-            return self.load_contact(&id);
+        let uid = match card.uid.take() {
+            Some(uid) if !is_eds_local_uid(&uid) => uid,
+            _ => attempt.uid.clone(),
         };
+        if attempt.again
+            && let Some(id) = self.card_with_uid(&uid)?
+        {
+            // An imported contact can have the `uid` of an older card. Do not change such a card.
+            if uid == attempt.uid || self.patch_for(&id, None, &card)?.0.is_empty() {
+                return self.write_update(&id, None, &card, true);
+            }
+        }
+        card.uid = Some(uid);
+        let members = member_keys(&card);
+        let uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
+        refuse_any_of(&uids.unparsed, &members)?;
+        let details = member_details(&card);
+        uids.rekey(&mut card);
+        let unresolved = uids.unresolved(&members);
+        keep_as_bare_members(None, &mut card, &details, &unresolved, true)?;
+        card.id = None;
+        card.address_book_ids = Some(BTreeMap::from([(self.address_book_id.clone(), true)]));
+        let account_id = self.account_id().to_string();
+        let address_book_id = self.address_book_id().to_string();
+        tracing::debug!(account_id, address_book_id, "creating contact card");
+        let stored = loop {
+            match self.client.contact_create(&self.account_id, &card) {
+                Ok(stored) => break stored,
+                Err(error) if drop_refused_vendor_extras(&mut card, &error) => {
+                    tracing::info!(
+                        account_id,
+                        address_book_id,
+                        %error,
+                        "creating contact card again without the refused vendor property"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        account_id,
+                        address_book_id,
+                        %error,
+                        "contact card create failed"
+                    );
+                    return Err(refused(&card, error));
+                }
+            }
+        };
+        // RFC 8620 §5.3 requires only the properties the server set, so
+        // `stored` can hold only `id` (see `tests/terse_create.rs`).
+        // A fresh load gives EDS the card as the server stored it.
+        let id = stored
+            .id
+            .as_ref()
+            .ok_or_else(|| SyncError::protocol("ContactCard/set created a card without an id"))?
+            .to_string();
+        self.load_contact(&id)
+    }
 
-        self.write_update(uid, base, &card, true)
+    /// The id of the card in this address book with the JSContact `uid`.
+    fn card_with_uid(&self, uid: &str) -> Result<Option<String>, SyncError> {
+        let filter = ContactCardQueryFilter::default().uid(uid);
+        let ids = match self.client.contact_query_every_id(&self.account_id, filter) {
+            Err(error) if is_lasting_refusal(&error) => return Ok(None),
+            ids => ids?,
+        };
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let response = self.client.contact_get(&self.account_id, &ids)?;
+        // With no card for an id, a create could make a second card.
+        if let Some(id) = jmap_object_sync::unparsed::<Cards>(&ids, &response).first() {
+            return Err(SyncError::protocol(format!(
+                "ContactCard/get gave no usable card for {id}"
+            )));
+        }
+        let found = response.list.into_iter().find(|card| {
+            let books = card.address_book_ids.as_ref();
+            // A server can ignore the filter.
+            card.uid.as_deref() == Some(uid)
+                && books.is_some_and(|books| books.get(&self.address_book_id) == Some(&true))
+        });
+        Ok(found.and_then(|card| card.id).map(|id| id.to_string()))
     }
 
     /// The patch for an edit of `uid`, against the given `base`/`on_conflict`
@@ -546,6 +596,25 @@ fn kept_copies(
             })
         })
         .collect()
+}
+
+/// One try to create a card. Each later try for the same contact uses the same `uid`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateAttempt {
+    /// The JSContact `uid` for a contact that has none.
+    pub uid: String,
+    /// Whether an earlier try can have created the card.
+    pub again: bool,
+}
+
+impl CreateAttempt {
+    /// The first try, with a new `uid`.
+    pub fn first() -> Self {
+        Self {
+            uid: new_uid(),
+            again: false,
+        }
+    }
 }
 
 /// A `UID` that EDS gives a new contact: `e_util_generate_uid()` (40 hex digits)

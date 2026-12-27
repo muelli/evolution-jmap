@@ -34,6 +34,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the change stays on your computer, a message gives the reason of the
   server, and the other changes go on. You can correct the contact and
   save it again.
+- When you added a contact offline and the connection broke before the answer
+  of the server arrived, the next upload added the contact one more time. Now
+  the upload finds the contact that the server already has.
 - When you changed a contact offline and it was deleted on the server in the
   meantime, the upload stopped there each time. Changes from the server could
   also not arrive. Now the contact goes away, a message tells you, and the

@@ -92,11 +92,12 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
-use jmap_book_sync::{BookSync, ContactInfo, SyncError, edit_base};
+use jmap_book_sync::{BookSync, ContactInfo, CreateAttempt, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
+use crate::create_attempts;
 use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome, RefusedSave};
@@ -584,6 +585,15 @@ unsafe extern "C" fn save_contact_sync(
             Some((_, _, Some(Pending::Created))) => GFALSE,
             _ => overwrite_existing,
         };
+        let mut attempt = match &row {
+            Some((cache, uid, Some(Pending::Created))) => {
+                guard("start_create_attempt", None, || {
+                    Some(create_attempts::start(cache.as_ptr().cast(), uid))
+                })
+            }
+            _ => None,
+        }
+        .unwrap_or_else(CreateAttempt::first);
         let mut refused = None;
         let saved = with_connection(
             "save_contact_sync",
@@ -591,7 +601,7 @@ unsafe extern "C" fn save_contact_sync(
             cancellable,
             error,
             |sync, error| {
-                ops::save_contact(
+                let saved = ops::save_contact_as(
                     sync,
                     overwrite_existing,
                     conflict_resolution,
@@ -599,9 +609,13 @@ unsafe extern "C" fn save_contact_sync(
                     extra,
                     out_new_uid,
                     out_new_extra,
+                    &attempt,
                     &mut refused,
                     error,
-                )
+                );
+                // A new sign-in runs this one more time.
+                attempt.again = true;
+                saved
             },
         );
         // A save of a row with no offline change does not wait for the cache here.
@@ -612,6 +626,9 @@ unsafe extern "C" fn save_contact_sync(
         if saved != GFALSE {
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &uid);
+                if pending == Pending::Created {
+                    create_attempts::finish(cache, &uid);
+                }
             });
             return saved;
         }

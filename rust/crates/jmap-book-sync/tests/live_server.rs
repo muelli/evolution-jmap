@@ -29,7 +29,7 @@
 //!
 //! A test skips (it does not fail) when `JMAP_LIVE_SERVER_WRITE_USER` is unset.
 
-use jmap_book_sync::BookSync;
+use jmap_book_sync::{BookSync, CreateAttempt};
 use jmap_proto::session::CAPABILITY_CONTACTS;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -109,4 +109,38 @@ fn saving_then_removing_a_contact_round_trips_through_the_real_server() {
         !remaining.iter().any(|contact| contact.uid == saved.uid),
         "the removed card should no longer be listed"
     );
+}
+
+/// The answer to a create got lost, so the client sends the contact again.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_second_try_finds_the_card_of_the_first_one() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client.primary_account(CAPABILITY_CONTACTS).unwrap();
+    let books = client.address_books(&account_id).unwrap();
+    let book_id = books.into_iter().next().unwrap().id.unwrap();
+    let sync = BookSync::new(client, account_id, book_id);
+    let name = format!("agent-booksync-{}", unique_suffix());
+    let vcard = format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-1\r\nFN:{name}\r\nN:{name};;;;\r\nEND:VCARD\r\n"
+    );
+    let mut attempt = CreateAttempt::first();
+    let first = sync.create_contact(&vcard, &attempt).unwrap();
+    attempt.again = true;
+
+    let second = sync.create_contact(&vcard, &attempt);
+
+    let (_, listed) = sync.list_existing().unwrap();
+    let made: Vec<_> = listed
+        .iter()
+        .filter(|contact| contact.vcard.contains(&name))
+        .collect();
+    for contact in &made {
+        sync.remove_contact(&contact.uid).unwrap();
+    }
+    assert_eq!(second.unwrap().uid, first.uid);
+    assert_eq!(made.len(), 1);
 }

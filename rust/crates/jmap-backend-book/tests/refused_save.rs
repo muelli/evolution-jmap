@@ -21,12 +21,13 @@ use eds_sys::{
     E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState,
     e_book_backend_schedule_custom_operation, e_book_cache_put_contact,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
-    e_cache_clear_offline_changes, e_cache_get_offline_state,
+    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GTRUE, gchar, gpointer};
 use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_book::marshal;
+use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_book_sync::BookSync;
 use jmap_client::transport::{
@@ -69,6 +70,12 @@ struct Refused {
     answers: usize,
     /// Whether the server gives HTTP 503 in place of the `SetError`.
     unavailable: bool,
+    /// Whether the server makes a new contact, but its answer does not arrive.
+    lose_create_answers: bool,
+    /// Whether each `ContactCard/get` gets an answer about no contact.
+    unusable_reads: bool,
+    /// How often the client looked for a contact with a given `uid`.
+    uid_queries: usize,
 }
 
 impl Refusal {
@@ -89,6 +96,21 @@ impl Refusal {
         let request: Value = serde_json::from_slice(body).ok()?;
         let call = &request["methodCalls"][0];
         let mut refused = self.0.lock().unwrap();
+        if call[0] == "ContactCard/query" && call[1]["filter"]["uid"].is_string() {
+            refused.uid_queries += 1;
+        }
+        if call[0] == "ContactCard/get" && refused.unusable_reads {
+            let answer = json!({
+                "methodResponses": [["ContactCard/get", {
+                    "accountId": call[1]["accountId"],
+                    "state": "1",
+                    "list": [],
+                    "notFound": [],
+                }, call[2]]],
+                "sessionState": "1",
+            });
+            return Some((200, serde_json::to_vec(&answer).ok()?));
+        }
         let (error_type, description) = refused.error?;
         if call[0] != "ContactCard/set" {
             return None;
@@ -133,7 +155,15 @@ impl Transport for RefusingTransport {
                 final_url: request.url.to_owned(),
             });
         }
-        self.inner.execute(request)
+        let creates = request
+            .body
+            .and_then(|body| serde_json::from_slice::<Value>(body).ok())
+            .is_some_and(|body| body["methodCalls"][0][1]["create"].is_object());
+        let response = self.inner.execute(request)?;
+        if creates && self.refusal.0.lock().unwrap().lose_create_answers {
+            return Err(TransportError::Failed("connection reset".to_owned()));
+        }
+        Ok(response)
     }
 }
 
@@ -265,17 +295,26 @@ impl Fixture {
 
     /// Adds a contact offline that the server refuses, and gives its local uid.
     fn create_offline(&self) -> &'static str {
+        self.create_offline_as("local-1")
+    }
+
+    fn create_offline_as(&self, uid: &'static str) -> &'static str {
         self.save_offline(
             &format!(
-                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:local-1\r\nFN:Dora Dean\r\nN:Dean;Dora;;;\r\nNOTE:{BAD}\r\nEND:VCARD\r\n"
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Dora Dean\r\nN:Dean;Dora;;;\r\nNOTE:{BAD}\r\nEND:VCARD\r\n"
             ),
             None,
         );
-        assert_eq!(
-            self.offline_state("local-1"),
-            E_OFFLINE_STATE_LOCALLY_CREATED
-        );
-        "local-1"
+        assert_eq!(self.offline_state(uid), E_OFFLINE_STATE_LOCALLY_CREATED);
+        uid
+    }
+
+    /// The one card of Dora on the server.
+    fn only_dora(&self) -> String {
+        let mut cards = self.cards_on_the_server();
+        cards.retain(|card| card.contains("Dora Dean"));
+        assert_eq!(cards.len(), 1, "{cards:#?}");
+        cards.remove(0)
     }
 
     fn offline_state(&self, uid: &str) -> EOfflineState {
@@ -729,4 +768,122 @@ fn a_refusal_after_a_successful_save_does_not_mark_the_server_copy_as_an_edit() 
         fixture.offline_state(alice.as_str()),
         E_OFFLINE_STATE_SYNCED
     );
+}
+
+type Fault = fn(&mut Refused) -> &mut bool;
+
+/// The server makes the contact, but the client gets no usable answer.
+const FAULTS_AFTER_A_CREATE: [Fault; 2] = [
+    |server| &mut server.lose_create_answers,
+    |server| &mut server.unusable_reads,
+];
+
+/// A `UID` that EDS makes, and one of an imported contact.
+const LOCAL_UIDS: [&str; 2] = ["0123456789abcdef0123456789abcdef01234567", "imported-1"];
+
+#[test]
+fn an_offline_contact_gets_one_card_when_the_answer_to_its_create_is_lost() {
+    for (fault, uid) in FAULTS_AFTER_A_CREATE
+        .into_iter()
+        .flat_map(|fault| LOCAL_UIDS.map(|uid| (fault, uid)))
+    {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        for _ in 0..3 {
+            fixture.upload_and_refresh();
+            fixture.only_dora();
+        }
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        fixture.upload_and_refresh();
+
+        fixture.only_dora();
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+        // SAFETY: a live cache and a NUL-terminated string.
+        let note = unsafe {
+            let key = CString::new(format!("jmap-create-attempt:{dora}")).unwrap();
+            take_string(e_cache_dup_key(
+                fixture.backend.cache.cast(),
+                key.as_ptr(),
+                ptr::null_mut(),
+            ))
+        };
+        assert_eq!(note, None);
+    }
+}
+
+#[test]
+fn an_edit_after_a_lost_answer_goes_to_the_card_that_the_server_made() {
+    for fault in FAULTS_AFTER_A_CREATE {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        fixture.upload_and_refresh();
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        let vcard = fixture.cached(dora).replace(BAD, "corrected");
+        fixture.save_offline(&vcard, None);
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"));
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    }
+}
+
+/// An import of a contact that the server already has with other details.
+#[test]
+fn a_second_try_does_not_change_an_older_card_with_the_same_uid() {
+    let fixture = Fixture::start();
+    let older = ContactCard::simple(fixture.book_id.clone(), "Dora Older", "old@example.com")
+        .with_uid(LOCAL_UIDS[1]);
+    fixture
+        .client
+        .contact_create(&fixture.server.account_id(), &older)
+        .expect("the server made the card");
+    fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.refusal.refuse("forbidden", "");
+    fixture.upload_and_refresh();
+    fixture.refusal.0.lock().unwrap().error = None;
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Dora Older", "old@example.com"]));
+    fixture.only_dora();
+}
+
+/// Another client deleted the card before the client learned about it.
+#[test]
+fn an_offline_contact_is_made_again_when_its_card_is_gone() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline();
+    fixture.refusal.0.lock().unwrap().lose_create_answers = true;
+    fixture.upload_and_refresh();
+    fixture.refusal.0.lock().unwrap().lose_create_answers = false;
+    let card: Value = serde_json::from_str(&fixture.only_dora()).unwrap();
+    fixture
+        .client
+        .contact_destroy(
+            &fixture.server.account_id(),
+            &Id::new(card["id"].as_str().unwrap()),
+        )
+        .expect("the server deleted the card");
+
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+}
+
+#[test]
+fn the_first_create_of_an_offline_contact_does_not_look_for_a_card() {
+    let fixture = Fixture::start();
+    fixture.create_offline();
+
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.refusal.0.lock().unwrap().uid_queries, 0);
 }

@@ -16,7 +16,7 @@ use jmap_backend_core::error::{
 use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_string};
-use jmap_book_sync::{Base, BookSync, SyncError, edit_base};
+use jmap_book_sync::{Base, BookSync, CreateAttempt, SyncError, edit_base};
 use jmap_client::Error;
 use jmap_proto::State;
 
@@ -286,18 +286,11 @@ pub unsafe fn load_contact(
     GTRUE
 }
 
-/// Creates or updates a contact for `save_contact_sync`.
-///
-/// An edit with `extra` (the versions that [`load_contact`] stored) patches only the
-/// properties that the user changed since the version that the stamp of the edit
-/// names. It resolves a conflict as `conflict_resolution` asks.
-///
-/// `refused` gets the reason if a later try of the same save gets the same answer.
+/// [`save_contact_as`] with a create that no earlier call tried.
 ///
 /// # Safety
 ///
-/// As [`list_existing`], `contact` must be NULL or a valid `EContact`, and `extra`
-/// must be NULL or a valid NUL-terminated string.
+/// As [`save_contact_as`].
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
 pub unsafe fn save_contact(
     sync: &BookSync,
@@ -307,6 +300,49 @@ pub unsafe fn save_contact(
     extra: *const gchar,
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
+    refused: &mut Option<RefusedSave>,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the contract of this function.
+    unsafe {
+        save_contact_as(
+            sync,
+            overwrite_existing,
+            conflict_resolution,
+            contact,
+            extra,
+            out_new_uid,
+            out_new_extra,
+            &CreateAttempt::first(),
+            refused,
+            error,
+        )
+    }
+}
+
+/// Creates or updates a contact for `save_contact_sync`.
+///
+/// An edit with `extra` (the versions that [`load_contact`] stored) patches only the
+/// properties that the user changed since the version that the stamp of the edit
+/// names. It resolves a conflict as `conflict_resolution` asks.
+///
+/// `attempt` tells if an earlier call can have created the contact.
+/// `refused` gets the reason if a later try of the same save gets the same answer.
+///
+/// # Safety
+///
+/// As [`list_existing`], `contact` must be NULL or a valid `EContact`, and `extra`
+/// must be NULL or a valid NUL-terminated string.
+#[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
+pub unsafe fn save_contact_as(
+    sync: &BookSync,
+    overwrite_existing: gboolean,
+    conflict_resolution: EConflictResolution,
+    contact: *mut EContact,
+    extra: *const gchar,
+    out_new_uid: *mut *mut gchar,
+    out_new_extra: *mut *mut gchar,
+    attempt: &CreateAttempt,
     refused: &mut Option<RefusedSave>,
     error: *mut *mut GError,
 ) -> gboolean {
@@ -386,7 +422,11 @@ pub unsafe fn save_contact(
         "saving contact"
     );
 
-    let info = match sync.save_contact_since(base, &vcard, existing_uid.as_deref()) {
+    let saved = match existing_uid.as_deref() {
+        Some(uid) => sync.save_contact_since(base, &vcard, Some(uid)),
+        None => sync.create_contact(&vcard, attempt),
+    };
+    let info = match saved {
         Ok(info) => info,
         Err(failure) => {
             tracing::debug!(

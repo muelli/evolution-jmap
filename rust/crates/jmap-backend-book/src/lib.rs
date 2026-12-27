@@ -10,6 +10,7 @@
 //! - [`backend`]: `EBookMetaBackend` GObject subclass and vfunc dispatch.
 //! - [`module`]: module loading routines for EDS.
 //! - [`factory`]: `EBookBackendFactory` subclass mapping `BackendName=jmap`.
+//! - `create_attempts`: finds the card of a contact whose create had no answer.
 //! - `held_updates`: holds the view updates of a refresh until EDS releases the cache.
 //!
 //! [`BookSync`]: jmap_book_sync::BookSync
@@ -19,6 +20,7 @@
 pub mod backend;
 pub mod capabilities;
 pub mod connect;
+mod create_attempts;
 pub mod factory;
 mod held_updates;
 pub mod marshal;
