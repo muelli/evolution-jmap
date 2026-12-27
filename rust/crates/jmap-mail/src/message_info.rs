@@ -114,6 +114,11 @@
 //! takes the message out of the copy's destination before the copy lands.
 //! [`Filing::patch`](jmap_mail_sync::Filing::patch) ignores this column:
 //! the server never removes a copy's source.
+//!
+//! ## The blob of the message
+//!
+//! The last column. With the `blobId` of the listing, [`crate::message`] opens
+//! a message with one request. Without it, it asks for the id first.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -196,6 +201,9 @@ struct RowData {
     /// An append that [`crate::append`] could not send to the server yet
     /// (offline), or `None` if the row carries no such append.
     append: Option<PendingAppend>,
+    /// The `blobId` that the last listing gave, or `None` for a row from
+    /// before this column.
+    blob: Option<Box<str>>,
 }
 
 impl JmapMessageInfo {
@@ -469,6 +477,54 @@ unsafe fn set_server_thread_id(info: *mut CamelMessageInfo, thread_id: Option<Id
     }
 }
 
+/// The `blobId` that the last listing gave for `info`, or `None` if the row
+/// has none.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn server_blob_id(info: *mut CamelMessageInfo) -> Option<Id> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) }?;
+    row.data()?.blob.as_deref().map(Id::new)
+}
+
+/// Records the `blobId` of the row, and reports whether it changed. `None`
+/// keeps the one that the row has.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn set_server_blob_id(info: *mut CamelMessageInfo, blob_id: Option<&Id>) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    let (Some(mut data), Some(id)) = (row.and_then(JmapMessageInfo::data), blob_id) else {
+        return false;
+    };
+    let changed = data.blob.as_deref() != Some(id.as_str());
+    if changed {
+        data.blob = Some(id.as_str().into());
+    }
+    changed
+}
+
+/// Writes the `blobId` of a later listing into a row that exists.
+///
+/// The message list does not show it, so a new one is no change to report. The
+/// row is only marked for the next save of the summary.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn renew_blob_id(info: *mut CamelMessageInfo, blob_id: Option<&Id>) {
+    // SAFETY: the contract above.
+    unsafe {
+        if set_server_blob_id(info, blob_id) {
+            camel_message_info_set_dirty(info, GTRUE);
+        }
+    }
+}
+
 /// The filing that [`crate::transfer`] could not send while offline, if the
 /// row carries one, or `None` if this provider did not build the row or the
 /// row has no pending filing.
@@ -638,7 +694,7 @@ pub(crate) unsafe fn new_pending_append_row(
     info
 }
 
-/// `CamelMessageInfoClass.save`: appends the four columns to the stored data
+/// `CamelMessageInfoClass.save`: appends our columns to the stored data
 /// of the row.
 ///
 /// The keyword count comes first, then the names, because [`load`] reads this
@@ -794,6 +850,17 @@ unsafe extern "C" fn save(
                 }
             }
         }
+
+        // SAFETY: as above. A presence flag and the blob id.
+        unsafe {
+            match server_blob_id(info.cast_mut()) {
+                Some(id) => {
+                    camel_util_bdata_put_number(bdata, 1);
+                    camel_util_bdata_put_string(bdata, c_string(id.as_str()).as_ptr());
+                }
+                None => camel_util_bdata_put_number(bdata, 0),
+            }
+        }
         GTRUE
     })
 }
@@ -803,7 +870,7 @@ const OTHER_ACCOUNT_NONE: i64 = 0;
 const OTHER_ACCOUNT_OWN: i64 = 1;
 const OTHER_ACCOUNT_SHARED: i64 = 2;
 
-/// `CamelMessageInfoClass.load`: reads the four columns back from the stored
+/// `CamelMessageInfoClass.load`: reads our columns back from the stored
 /// data.
 ///
 /// If the count goes past the end of the string, the record is truncated or
@@ -909,6 +976,10 @@ unsafe extern "C" fn load(
         };
         // SAFETY: `info` is a row of this type, because of the guard above.
         unsafe { set_pending_filing(info, filing) };
+
+        // SAFETY: the cursor is after all other columns, where `save` wrote the
+        // blob id. A row from before this column has no data there.
+        unsafe { set_server_blob_id(info, read_id_column(cursor).as_ref()) };
         GTRUE
     })
 }
@@ -979,7 +1050,7 @@ unsafe fn read_pending_filing(cursor: *mut *mut gchar) -> Option<Filing> {
     }
 }
 
-/// Reads the other-account column that [`save`] writes last. A record from
+/// Reads the other-account column that [`save`] writes. A record from
 /// before this column has no data there, and gives `None`.
 ///
 /// # Safety
@@ -1036,7 +1107,7 @@ unsafe fn read_pending_copy_source(cursor: *mut *mut gchar) -> Option<(Id, Optio
     }
 }
 
-/// `CamelMessageInfoClass.clone`: gives the four columns to the copy.
+/// `CamelMessageInfoClass.clone`: gives our columns to the copy.
 ///
 /// This function does not select which copies get them. The clone of the parent
 /// builds its result from the *summary* of the copy: it is
@@ -1079,6 +1150,7 @@ unsafe extern "C" fn clone(
             if let Some(append) = pending_append(info.cast_mut()) {
                 set_pending_append(copy, Some(append));
             }
+            set_server_blob_id(copy, server_blob_id(info.cast_mut()).as_ref());
         }
         copy
     })
@@ -1222,6 +1294,7 @@ pub unsafe fn new_message_info(
                 camel_message_info_take_references(info, ancestors);
             }
             set_server_thread_id(info, message.thread_id.clone());
+            set_server_blob_id(info, message.blob_id.as_ref());
         });
     }
 

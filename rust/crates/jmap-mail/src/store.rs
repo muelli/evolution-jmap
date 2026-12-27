@@ -52,9 +52,9 @@ use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
 use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
-    Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListingUpdate,
-    MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError, folder_tree_from_json,
-    folder_tree_to_json,
+    Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
+    ListingUpdate, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
+    folder_tree_from_json, folder_tree_to_json,
 };
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::Filter;
@@ -1158,10 +1158,18 @@ impl JmapStore {
     /// item 179(d)): a message id, like a mailbox id, collides across
     /// accounts, so a shared mailbox's message must be fetched from its own
     /// account, not this store's.
-    pub fn message_source(&self, uid: &Id, owner: Option<&Id>) -> Result<Vec<u8>, StoreError> {
+    ///
+    /// `listed` is the blob in the row of the message, which saves a request
+    /// ([`MailSync::message_source_as`]).
+    pub fn message_source(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        listed: Option<&ListedBlob>,
+    ) -> Result<Vec<u8>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(uid = uid.as_str(), "fetching message source");
-        match self.retried(&sync, || sync.message_source_as(&account, uid)) {
+        match self.retried(&sync, || sync.message_source_as(&account, uid, listed)) {
             Ok(source) => {
                 tracing::debug!(
                     uid = uid.as_str(),

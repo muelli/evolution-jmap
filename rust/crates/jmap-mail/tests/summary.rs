@@ -38,16 +38,18 @@ use eds_sys::{
     camel_folder_summary_get_next_uid, camel_folder_summary_get_type,
     camel_folder_summary_get_unread_count, camel_folder_summary_header_load,
     camel_folder_summary_load, camel_folder_summary_save, camel_folder_summary_set_flags,
-    camel_message_info_clone, camel_message_info_get_flags, camel_message_info_get_subject,
-    camel_message_info_get_uid, camel_message_info_get_user_flag, camel_message_info_ref_summary,
-    camel_message_info_set_flags,
+    camel_message_info_clone, camel_message_info_get_dirty, camel_message_info_get_flags,
+    camel_message_info_get_subject, camel_message_info_get_uid, camel_message_info_get_user_flag,
+    camel_message_info_ref_summary, camel_message_info_set_flags,
 };
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use gobject_sys::{
     GTypeInstance, g_object_unref, g_type_class_peek, g_type_class_ref, g_type_class_unref,
 };
 use jmap_mail::folder::new_folder;
-use jmap_mail::message_info::{message_info_type, server_keywords, server_thread_id};
+use jmap_mail::message_info::{
+    message_info_type, server_blob_id, server_keywords, server_thread_id,
+};
 use jmap_mail::summary::{
     Adopted, adopt_origin, apply_delta, apply_listing, set_summary_state, summary_origin,
     summary_state, summary_type,
@@ -783,6 +785,41 @@ fn a_row_cloned_into_the_summary_keeps_the_thread_id_it_remembered() {
         assert_eq!(server_thread_id(clone), Some(Id::new("T2002")));
         g_object_unref(clone.cast());
         g_object_unref(info.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+/// A new blob id is on disk after the next save, also when the listing changed
+/// nothing else. A clone has it too.
+#[test]
+fn a_new_blob_id_is_saved_and_cloned() {
+    let account = Account::open();
+    let folder = open_folder(&account);
+    let mut listed = message("M2003");
+    listed.blob_id = Some(Id::new("B1"));
+
+    // SAFETY: `folder` is live; each row is a reference this test owns.
+    unsafe {
+        let summary = summary_of(folder);
+        apply_listing(summary, std::slice::from_ref(&listed));
+        assert_ne!(camel_folder_summary_save(summary, ptr::null_mut()), GFALSE);
+
+        for (blob, relist) in [("B2", true), ("B3", false)] {
+            listed.blob_id = Some(Id::new(blob));
+            let changes = match relist {
+                true => apply_listing(summary, std::slice::from_ref(&listed)),
+                false => apply_delta(summary, std::slice::from_ref(&listed), &[]),
+            };
+            assert!(changes.is_empty(), "a new blob id is no change to show");
+            let info = row(summary, "M2003").expect("a row for the message");
+            assert_eq!(server_blob_id(info), Some(Id::new(blob)));
+            assert_ne!(camel_message_info_get_dirty(info), GFALSE);
+            let clone = camel_message_info_clone(info, summary);
+            assert_eq!(server_blob_id(clone), Some(Id::new(blob)));
+            g_object_unref(clone.cast());
+            g_object_unref(info.cast());
+            assert_ne!(camel_folder_summary_save(summary, ptr::null_mut()), GFALSE);
+        }
         g_object_unref(folder.cast());
     }
 }

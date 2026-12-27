@@ -168,7 +168,7 @@ fn message_source_and_keywords_trace_structured_fields() {
 
     let (_, logs) = capture(|| {
         let source = store
-            .message_source(&message_uid, None)
+            .message_source(&message_uid, None, None)
             .expect("message_source");
         assert!(!source.is_empty());
 

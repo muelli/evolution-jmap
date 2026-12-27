@@ -4,12 +4,11 @@
 //! The cache that keeps a fetched message, so that the next open does not
 //! download it again.
 //!
-//! [`crate::message`] makes mail from a row with two round trips: an
-//! `Email/get` for the blob id, then the blob. RFC 8621 §4.1 makes an `Email`
-//! immutable, so a second open of the same row always gives the same bytes.
-//! Without a cache, the two round trips of each open are waste. Also, a message
-//! that the user has read becomes unreadable when the network goes away, in a
-//! provider whose store is a `CamelOfflineStore`.
+//! [`crate::message`] makes mail from a row with a download. RFC 8621 §4.1
+//! makes an `Email` immutable, so a second open of the same row always gives
+//! the same bytes. Without a cache, the download of each open is waste. Also,
+//! a message that the user has read becomes unreadable when the network goes
+//! away, in a provider whose store is a `CamelOfflineStore`.
 //!
 //! Camel's own providers keep these bytes in a `CamelDataCache`: a directory,
 //! one subdirectory for each kind of cached data, and one file for each entry,
@@ -65,7 +64,7 @@
 //! **Shorter, not different.** This check prevents truncation, and truncation
 //! always gives a short file. A server whose `size` is too small by a byte has
 //! a *reporting* fault. An exact comparison would make that message one that
-//! the cache can never keep, so each open costs two more round trips forever.
+//! the cache can never keep, so each open costs a download forever.
 //! A mail client that accepts an entry that is too long stays usable. A client
 //! that downloads again each message from a slightly incorrect server does not.
 //!
@@ -183,7 +182,7 @@ const CHUNK: usize = 64 * 1024;
 ///
 /// Thirty days: long enough to keep the message from last month, short enough
 /// not to keep a year of mail. If the bound is wrong, the cost is one
-/// `Email/get` and one blob download for a message that the user opens again.
+/// blob download for a message that the user opens again.
 /// Each open had that cost before this cache existed. Thus the failure of the
 /// bound is the behaviour that the cache replaced.
 const UNUSED_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);

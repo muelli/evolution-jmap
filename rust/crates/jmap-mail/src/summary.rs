@@ -135,7 +135,8 @@ use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
     PendingAppend, clear_pending_write, drop_pending_filing, message_info_type, new_message_info,
-    pending_append, pending_filing, set_pending_append, update_listed_columns, update_message_info,
+    pending_append, pending_filing, renew_blob_id, set_pending_append, update_listed_columns,
+    update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -917,8 +918,10 @@ pub struct ListedRow {
     uid: Id,
     flags: MessageFlags,
     tags: Vec<String>,
+    /// The blob id for a message that has a row.
+    blob_id: Option<Id>,
     /// The row for a message that the summary does not have. A message that
-    /// has a row needs only the flags and the labels above.
+    /// has a row needs only the columns above.
     row: Option<Owned<CamelMessageInfo>>,
 }
 
@@ -927,7 +930,7 @@ pub struct ListedRow {
 /// The function does not add the row to the summary and does not take the
 /// summary lock. Camel lets the setters of a row run before the row is in the
 /// summary. It makes no row for a message that the summary has a row for: a
-/// relist updates the flags and the labels of that row.
+/// relist updates the flags, the labels and the blob id of that row.
 ///
 /// # Safety
 ///
@@ -949,6 +952,7 @@ pub unsafe fn listed_row(summary: *mut CamelFolderSummary, message: &MessageSumm
         uid: message.uid.clone(),
         flags: message.flags,
         tags: message.tags.clone(),
+        blob_id: message.blob_id.clone().filter(|_| row.is_none()),
         row,
     }
 }
@@ -1217,6 +1221,7 @@ unsafe fn apply_listed_row(
         if camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
             && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
         {
+            renew_blob_id(info.as_ptr(), listed.blob_id.as_ref());
             if update_listed_columns(info.as_ptr(), &listed.flags, &listed.tags) {
                 changes.change(listed.uid.as_str());
             }
@@ -1258,6 +1263,7 @@ unsafe fn apply_message(
         if camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
             && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
         {
+            renew_blob_id(info.as_ptr(), message.blob_id.as_ref());
             // Report the row only when it changed. A refresh is a poll, so
             // almost all rows that it gets are unchanged. If the folder reported
             // all of them, the message list would redraw at each poll.

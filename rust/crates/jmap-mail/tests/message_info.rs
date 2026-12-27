@@ -44,8 +44,8 @@ use eds_sys::{
 use glib_sys::{GFALSE, GTRUE, g_free, g_string_free, g_string_new, gchar};
 use gobject_sys::{g_object_unref, g_type_check_instance_is_a};
 use jmap_mail::message_info::{
-    message_info_type, new_message_info, row_keywords, server_keywords, server_thread_id,
-    update_message_info,
+    message_info_type, new_message_info, row_keywords, server_blob_id, server_keywords,
+    server_thread_id, update_message_info,
 };
 use jmap_mail_sync::{KeywordChange, Keywords, MessageFlags, MessageSummary};
 use jmap_proto::Id;
@@ -1684,6 +1684,54 @@ fn a_row_stored_without_the_thread_column_loads_as_remembering_none() {
         assert_eq!(server_thread_id(info), None);
         g_string_free(bdata, GTRUE);
         g_object_unref(info.cast());
+    }
+}
+
+/// The blob id goes through the summary database, and a row from before the
+/// column loads with none.
+#[test]
+fn the_blob_id_survives_a_trip_through_the_summary_database() {
+    let mut message = row("Em0044");
+    message.blob_id = Some(Id::new("G-1 2"));
+    let info = info_of(&message);
+    let restored = info_of(&row("Em0044"));
+    let older = info_of(&row("Em0044"));
+
+    // SAFETY: as in the thread id test. `older` reads the same record with the
+    // last column cut off, so the cut string must outlive its load.
+    unsafe {
+        let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+        let bdata = g_string_new(ptr::null());
+        assert_ne!(
+            camel_message_info_save(info, ptr::addr_of_mut!(record), bdata),
+            GFALSE
+        );
+        record.bdata = (*bdata).str;
+        let mut cursor = record.bdata;
+        assert_ne!(
+            camel_message_info_load(restored, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+            GFALSE
+        );
+        assert_eq!(server_blob_id(restored), Some(Id::new("G-1 2")));
+
+        let whole = std::ffi::CStr::from_ptr(record.bdata).to_str().unwrap();
+        let cut = whole
+            .strip_suffix(" 1 5-G-1 2")
+            .expect("the column is last");
+        let cut = std::ffi::CString::new(cut).unwrap();
+        record.bdata = cut.as_ptr().cast_mut();
+        let mut cursor = record.bdata;
+        assert_ne!(
+            camel_message_info_load(older, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+            GFALSE
+        );
+        assert_eq!(server_blob_id(older), None);
+
+        free_saved_strings(&mut record);
+        g_string_free(bdata, GTRUE);
+        for row in [info, restored, older] {
+            g_object_unref(row.cast());
+        }
     }
 }
 

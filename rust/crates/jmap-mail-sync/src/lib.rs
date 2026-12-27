@@ -49,7 +49,8 @@ pub use folder::{
 pub use keywords::{KeywordChange, Keywords};
 pub use mailboxes::{Filing, OtherAccount};
 pub use message::{
-    MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES, download_ceiling,
+    ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
+    download_ceiling,
 };
 pub use send::{Outgoing, OutgoingMailboxes};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
@@ -632,19 +633,6 @@ impl MailSync {
     /// The RFC 5322 bytes of one message. `get_message_sync` parses them into
     /// a `CamelMimeMessage`.
     ///
-    /// ## Why this function gets the blob id again
-    ///
-    /// [`MessageSummary`] has a blob id, but the caller cannot keep it. A
-    /// `CamelFolderSummary` row has no field for it. The row is a Camel struct,
-    /// and there is one row for each message. Thus the caller can only supply
-    /// a uid, and the blob id costs one `Email/get`.
-    ///
-    /// That is one round trip for each opened message, but it is always
-    /// correct. RFC 8621 §4.1 makes an `Email` immutable, but it does not
-    /// prevent a server from issuing a new blob id. RFC 8620 §6.2 lets a server
-    /// forget a blob id at any time. A cached blob id would then fail without
-    /// warning.
-    ///
     /// ## Failures
     ///
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
@@ -653,7 +641,7 @@ impl MailSync {
     /// no fallback: a message built again from its body parts has different
     /// bytes, and its signature fails.
     pub fn message_source(&self, uid: &Id) -> Result<Vec<u8>, SyncError> {
-        self.message_source_as(&self.account_id, uid)
+        self.message_source_as(&self.account_id, uid, None)
     }
 
     /// [`Self::message_source`], against `account` instead of this sync's own
@@ -668,8 +656,25 @@ impl MailSync {
     /// same way [`Self::messages_as`] already does: a message id, like a
     /// mailbox id, is unique only within its own account (RFC 8621 section
     /// 2).
-    pub fn message_source_as(&self, account: &Id, uid: &Id) -> Result<Vec<u8>, SyncError> {
+    ///
+    /// `listed` is the blob of the last listing. With it, the download is the
+    /// only request. A server can give a message a new blob id, so when it does
+    /// not serve the listed blob, this function asks for the present blob id.
+    pub fn message_source_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        listed: Option<&ListedBlob>,
+    ) -> Result<Vec<u8>, SyncError> {
         tracing::trace!(uid = uid.as_ref(), "get_message_sync entry");
+        if let Some(blob) = listed {
+            match self.download_message(account, uid, blob) {
+                Err(error) if refuses_blob(&error) => {
+                    tracing::debug!(uid = uid.as_ref(), %error, "asking for the present blob id");
+                }
+                outcome => return outcome,
+            }
+        }
         let email = self
             .client
             .email_get(account, std::slice::from_ref(uid), Some(SOURCE_PROPERTIES))?
@@ -679,20 +684,31 @@ impl MailSync {
             .find(|email| email.id.as_ref() == Some(uid))
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
 
-        let blob_id = email.blob_id.ok_or_else(|| {
+        let id = email.blob_id.ok_or_else(|| {
             SyncError::protocol(format!("Email/get returned {uid} without a blobId"))
         })?;
+        let size = email.size;
+        self.download_message(account, uid, &ListedBlob { id, size })
+    }
+
+    /// Downloads the bytes of the message `uid`.
+    fn download_message(
+        &self,
+        account: &Id,
+        uid: &Id,
+        blob: &ListedBlob,
+    ) -> Result<Vec<u8>, SyncError> {
         // The size in the row sets the download limit, not a constant. See
         // [`download_ceiling`] for the margin, and `jmap_client::limits` for
         // why a limit is necessary.
-        let ceiling = download_ceiling(email.size);
+        let ceiling = download_ceiling(blob.size);
 
         // `{name}` in the download template is a filename hint for a browser.
         // Nothing reads it. The uid is safe in a URL: RFC 8620 §1.2 limits an
         // id to URL-safe characters.
         let source = self
             .client
-            .download_blob(account, &blob_id, uid.as_str(), ceiling)?;
+            .download_blob(account, &blob.id, uid.as_str(), ceiling)?;
         tracing::trace!(
             uid = uid.as_ref(),
             size = source.len(),
@@ -2283,6 +2299,23 @@ fn message_id_of(source: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// Whether the server does not serve this blob, but can serve another one of the
+/// same message: an HTTP 4xx answer, or more bytes than the listing promised.
+///
+/// 401 and a rate limit are about the client, so another blob id does not help.
+fn refuses_blob(error: &SyncError) -> bool {
+    let SyncError::Client(error) = error else {
+        return false;
+    };
+    match error {
+        jmap_client::Error::ResponseTooLarge { .. } => true,
+        jmap_client::Error::Http { status, .. } => {
+            (400..500).contains(status) && !error.is_unauthorized() && !error.is_rate_limited()
+        }
+        _ => false,
+    }
+}
+
 /// `error` about the message `uid`: a `notFound` is [`SyncError::NoSuchMessage`].
 fn missing_message(uid: &Id, error: jmap_client::Error) -> SyncError {
     match &error {
@@ -2352,6 +2385,27 @@ mod tests {
     use jmap_mock::MockServer;
     use jmap_proto::{Id, State};
     use std::collections::BTreeMap;
+
+    /// Only an answer about the blob makes the client ask for another blob id.
+    #[test]
+    fn a_blob_is_refused_by_a_client_error_that_is_not_about_the_login() {
+        use super::{SyncError, refuses_blob};
+        let http = |status| {
+            SyncError::Client(jmap_client::Error::Http {
+                status,
+                problem: None,
+            })
+        };
+        for status in [400, 403, 404, 410] {
+            assert!(refuses_blob(&http(status)), "{status}");
+        }
+        for status in [302, 401, 429, 500, 503] {
+            assert!(!refuses_blob(&http(status)), "{status}");
+        }
+        assert!(!refuses_blob(&SyncError::Client(
+            jmap_client::Error::Cancelled
+        )));
+    }
 
     #[test]
     fn one_request_holds_no_more_changes_than_the_server_allows() {

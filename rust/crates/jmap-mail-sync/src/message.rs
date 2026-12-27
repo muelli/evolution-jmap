@@ -73,6 +73,17 @@ pub const SUMMARY_PROPERTIES: &[&str] = &[
 /// `blobId` gets the size, so the size costs no round trip.
 pub const SOURCE_PROPERTIES: &[&str] = &["id", "blobId", "size"];
 
+/// The bytes of a message, as the last listing named them.
+///
+/// The blob id can be old: a server can give the message a new one, or forget
+/// this one (RFC 8620 §6.2). See [`crate::MailSync::message_source_as`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedBlob {
+    pub id: Id,
+    /// The `size` of the message, or `None` if the listing had none.
+    pub size: Option<u64>,
+}
+
 /// How many octets of blob to accept for a message whose row says it is
 /// `advertised` octets long.
 ///
