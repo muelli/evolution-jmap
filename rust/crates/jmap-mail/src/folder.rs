@@ -149,6 +149,11 @@ impl JmapFolder {
         }
     }
 
+    /// The server and account that gave the ids of this folder, if known.
+    pub(crate) fn origin(&self) -> Option<String> {
+        self.place()?.origin.clone()
+    }
+
     fn place(&self) -> Option<MutexGuard<'_, Place>> {
         let place = self.place.get()?;
         Some(place.lock().unwrap_or_else(PoisonError::into_inner))

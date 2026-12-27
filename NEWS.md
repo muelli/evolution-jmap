@@ -44,6 +44,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   into it, or that waited for its upload, could go to that folder. Now the
   folder keeps its path, and such a message goes to the folder with the same
   path.
+- When you changed the server of an account and then moved a message with no
+  connection, the message could go to a different folder, or a different
+  message could move. Now the move gives an error until you are online.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.
