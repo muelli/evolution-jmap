@@ -70,9 +70,8 @@ impl Harness {
     /// Writes a file to the local attachment store, as Evolution does before a save.
     /// EDS 3.64 does not read a `file:` attachment from another folder.
     fn write_local_file(&self, name: &str, contents: &[u8]) -> (PathBuf, String) {
-        let store = self.cache_dir.path().join("local");
-        std::fs::create_dir_all(&store).expect("create the local attachment store");
-        let path = store.join(name);
+        let path = self.cache_dir.path().join("local").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create the attachment store");
         std::fs::write(&path, contents).expect("write local attachment file");
         let uri = format!("file://{}", path.to_str().unwrap());
         (path, uri)
@@ -678,9 +677,6 @@ fn a_title_edit_keeps_files_with_long_titles() {
 #[test]
 fn the_user_attaches_two_files_of_one_name_and_removes_one() {
     let h = Harness::start(MockServer::builder());
-    for dir in ["x", "y"] {
-        std::fs::create_dir(h.files_dir.path().join(dir)).unwrap();
-    }
     let (_, one) = h.write_local_file("x/scan.pdf", b"first");
     let (_, two) = h.write_local_file("y/scan.pdf", b"second");
     let (_, cached) = h
