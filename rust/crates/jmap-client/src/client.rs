@@ -1046,18 +1046,6 @@ impl Client {
         self.single_call_with_log_policy(using, method, arguments, created_ids, |_| false)
     }
 
-    /// Send one method call with `createdIds`, logging errors matched by `extra_handled` at DEBUG.
-    pub(crate) fn single_call_with_created_ids_expecting(
-        &self,
-        using: &[&str],
-        method: &str,
-        arguments: &impl serde::Serialize,
-        created_ids: &BTreeMap<Id, Id>,
-        extra_handled: impl FnOnce(&Error) -> bool,
-    ) -> Result<Value, Error> {
-        self.single_call_with_log_policy(using, method, arguments, created_ids, extra_handled)
-    }
-
     /// Execute one method call, logging errors matched by `extra_handled` at
     /// DEBUG in addition to cancellations and globally handled method errors.
     pub(crate) fn single_call_expecting(
@@ -1078,9 +1066,26 @@ impl Client {
         created_ids: &BTreeMap<Id, Id>,
         extra_handled: impl FnOnce(&Error) -> bool,
     ) -> Result<Value, Error> {
+        self.call_with_reads(using, method, arguments, created_ids, &[], extra_handled)
+            .map(|(arguments, _)| arguments)
+    }
+
+    /// Execute one method call with `reads` after it in the same request.
+    ///
+    /// The result has the answer to the call, and each answer to `reads`, also an `error`.
+    /// Only the call itself decides between `Ok` and `Err`.
+    pub(crate) fn call_with_reads(
+        &self,
+        using: &[&str],
+        method: &str,
+        arguments: &impl serde::Serialize,
+        created_ids: &BTreeMap<Id, Id>,
+        reads: &[Invocation],
+        extra_handled: impl FnOnce(&Error) -> bool,
+    ) -> Result<(Value, Vec<Invocation>), Error> {
         let call_id = self.next_call_id();
         tracing::debug!(method, call_id, "sending JMAP method call");
-        let result = self.single_call_inner(using, method, arguments, created_ids, &call_id);
+        let result = self.single_call_inner(using, method, arguments, created_ids, &call_id, reads);
         if let Err(error) = &result {
             if is_debug_logged_call_error(error)
                 || self.failed_while_websocket_reconnects(error)
@@ -1117,7 +1122,8 @@ impl Client {
         arguments: &impl serde::Serialize,
         created_ids: &BTreeMap<Id, Id>,
         call_id: &str,
-    ) -> Result<Value, Error> {
+        reads: &[Invocation],
+    ) -> Result<(Value, Vec<Invocation>), Error> {
         let is_idempotent = Self::is_method_idempotent(method);
         let max_attempts = if is_idempotent {
             self.max_rate_limit_retries.max(1)
@@ -1133,7 +1139,15 @@ impl Client {
             if !created_ids.is_empty() {
                 request = request.with_created_ids(created_ids.clone());
             }
-            let mut response = self.api_call(&request)?;
+            request.method_calls.extend_from_slice(reads);
+            let mut response = match self.api_call(&request) {
+                // Nothing was sent. The call can still fit without the reads.
+                Err(Error::RequestTooLarge { .. }) if !reads.is_empty() => {
+                    request.method_calls.truncate(1);
+                    self.api_call(&request)?
+                }
+                response => response?,
+            };
             let invocation = Self::take_response(&mut response, call_id)
                 .ok_or_else(|| Error::Protocol(format!("no response for call id {call_id}")))?;
 
@@ -1165,7 +1179,7 @@ impl Client {
                     invocation.name
                 )));
             }
-            return Ok(invocation.arguments);
+            return Ok((invocation.arguments, response.method_responses));
         }
     }
 

@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Client::query_every_id_after` is a `query_every_id` for a caller that has
   the answer for the first page.
 - `Client::get_chunked_each` is a `get_chunked` that parses each object on its own.
+- `Client::contact_set_and_get` and `Client::event_set_and_get` create or update one
+  object and read it back in the same request.
 
 ### Changed
 - `Client::contact_get` and `Client::event_get` put an object that does not
