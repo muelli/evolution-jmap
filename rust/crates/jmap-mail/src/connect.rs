@@ -49,7 +49,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GQuark, g_error_new_literal};
 use jmap_backend_core::connect::is_wrong_password;
-use jmap_backend_core::error::cstring_lossy;
+use jmap_backend_core::error::message_cstring;
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::source::{self, SourceError};
 use jmap_client::{Credentials, Error};
@@ -401,7 +401,7 @@ impl StoreError {
     /// Allocates a `GError` for this failure. The caller owns it. Free it with
     /// `g_error_free`, or give it to a C caller that frees it.
     pub fn to_gerror(&self) -> *mut GError {
-        let message = cstring_lossy(&self.to_string());
+        let message = message_cstring(&self.to_string());
         let (domain, code) = self.gerror_code();
 
         // SAFETY: a live quark, a code from that domain's own enum, and a

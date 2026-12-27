@@ -73,7 +73,7 @@ use glib_sys::{
 use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
+use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -618,9 +618,9 @@ unsafe fn restore_refused_removal(
             .and_then(|contact| {
                 read_string(e_contact_get_const(contact.as_ptr(), E_CONTACT_FULL_NAME).cast())
             })
-            .filter(|name| !name.is_empty())
+            .and_then(|name| visible_text(&name))
             .unwrap_or(uid_text);
-        let message = cstring_lossy(&ops::removal_refused(&name, reason));
+        let message = message_cstring(&ops::removal_refused(&name, reason));
         e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
         true
     }

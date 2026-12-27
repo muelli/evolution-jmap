@@ -31,6 +31,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GQuark, g_error_new_literal, g_quark_from_static_string, gboolean};
 use jmap_client::Error;
+pub use jmap_collection_sync::resources::visible_text;
 use jmap_proto::error::{method, set};
 
 /// Error domain for failures of this code, not of the server or the
@@ -51,7 +52,7 @@ pub const JMAP_BACKEND_ERROR_INTERNAL: c_int = 1;
 /// caller. The caller must `g_error_free` it or give it to a C caller that
 /// frees it.
 pub fn to_gerror(err: &Error) -> *mut GError {
-    let message = cstring_lossy(&err.to_string());
+    let message = message_cstring(&err.to_string());
 
     let io_code = match err {
         Error::Cancelled => Some(gio_sys::G_IO_ERROR_CANCELLED),
@@ -145,7 +146,7 @@ pub unsafe fn is_authentication_failed(error: *const GError) -> bool {
 /// an operation with no object. Call sites in all backend crates share it.
 /// Before, each call site built this same `GError` independently.
 pub fn invalid_arg_gerror(message: &str) -> *mut GError {
-    let message = cstring_lossy(message);
+    let message = message_cstring(message);
     // SAFETY: the code is a value of the enum, and the call copies the
     // message.
     unsafe { e_client_error_create(E_CLIENT_ERROR_INVALID_ARG, message.as_ptr()) }
@@ -154,7 +155,7 @@ pub fn invalid_arg_gerror(message: &str) -> *mut GError {
 /// A `GError` for a save that the server copy changed after the base copy, when
 /// EDS asked for `E_CONFLICT_RESOLUTION_FAIL`.
 pub fn out_of_sync_gerror(message: &str) -> *mut GError {
-    let message = cstring_lossy(message);
+    let message = message_cstring(message);
     // SAFETY: the code is a value of the enum, and the call copies the
     // message.
     unsafe { e_client_error_create(E_CLIENT_ERROR_OUT_OF_SYNC, message.as_ptr()) }
@@ -235,7 +236,8 @@ pub fn refusal(err: &Error) -> Option<&str> {
         }
         _ => return None,
     };
-    Some(description.as_deref().unwrap_or(error_type))
+    let visible = |text: &&str| visible_text(text).is_some();
+    Some(description.as_deref().filter(visible).unwrap_or(error_type))
 }
 
 fn client_error_code(err: &Error) -> EClientError {
@@ -248,6 +250,14 @@ fn client_error_code(err: &Error) -> EClientError {
         // this operation failed. The message contains the details.
         _ => E_CLIENT_ERROR_OTHER_ERROR,
     }
+}
+
+/// `message` as the text of an error that the user sees.
+///
+/// A server, or the sender of an invitation, can choose parts of the text. The
+/// result has no character that hides text or changes its order.
+pub fn message_cstring(message: &str) -> CString {
+    cstring_lossy(&visible_text(message).unwrap_or_default())
 }
 
 /// `CString::new` refuses interior NULs, and a hostile or broken server can
@@ -342,6 +352,8 @@ mod tests {
         assert_eq!(refusal(&set("vendorLock")), Some("vendorLock"));
         let described = jmap_proto::error::SetError::new("forbidden").with_description("locked");
         assert_eq!(refusal(&Error::Set(described)), Some("locked"));
+        let invisible = jmap_proto::error::SetError::new("forbidden").with_description("\u{200b}");
+        assert_eq!(refusal(&Error::Set(invisible)), Some("forbidden"));
 
         for error in [
             set("notFound"),

@@ -35,6 +35,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed the server of an account and opened a message before the
   folder refreshed, a different message could open. Now you get an error
   until the refresh is done, or the old message if it is in the cache.
+- The text of an error could contain invisible characters from the server or
+  from an invitation, and these could show the text in a wrong order. Now
+  such characters are removed.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

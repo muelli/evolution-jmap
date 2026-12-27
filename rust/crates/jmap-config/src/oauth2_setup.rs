@@ -93,7 +93,7 @@ impl Error {
     /// - `G_IO_ERROR_FAILED` with the message of this error for all other
     ///   failures.
     pub fn to_gerror(&self) -> *mut glib_sys::GError {
-        let message = jmap_backend_core::error::cstring_lossy(&self.to_string());
+        let message = jmap_backend_core::error::message_cstring(&self.to_string());
         let code = if matches!(
             self,
             Self::Discovery(jmap_client::Error::Cancelled)

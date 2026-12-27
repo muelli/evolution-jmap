@@ -87,7 +87,7 @@ impl Refusal {
             return None;
         }
         refused.reads_fail = refused.then_fail_reads;
-        let error = json!({ "type": error_type, "description": "the card is locked" });
+        let error = json!({ "type": error_type, "description": "the card is \u{202e}locked" });
         let answer = json!({
             "methodResponses": [["ContactCard/set", {
                 "accountId": call[1]["accountId"],
@@ -365,4 +365,35 @@ fn a_refused_online_delete_gives_the_error_to_the_client() {
     }
     assert_eq!(fixture.offline_state(&alice), E_OFFLINE_STATE_SYNCED);
     assert_eq!(fixture.notices(), [""; 0]);
+}
+
+/// The notice after the server refused the offline deletion of a contact with this name.
+fn notice_for_the_name(name: &str) -> (Id, Vec<String>) {
+    let fixture = Fixture::start();
+    let contact = fixture.add_contact(name);
+    fixture.upload_and_refresh();
+    fixture.delete_offline(&contact);
+    fixture.refusal.refuse(&contact, "forbidden");
+    fixture.upload_and_refresh();
+    (contact, fixture.notices())
+}
+
+#[test]
+fn a_contact_name_cannot_turn_the_text_of_the_notice_around() {
+    let (_, notices) = notice_for_the_name("Alice \u{202e}Adams");
+    assert_eq!(
+        notices,
+        ["The server did not delete the contact “Alice Adams”: the card is locked"]
+    );
+}
+
+#[test]
+fn the_notice_names_a_contact_with_an_invisible_name_by_its_id() {
+    let (id, notices) = notice_for_the_name("\u{200b}");
+    assert_eq!(
+        notices,
+        [format!(
+            "The server did not delete the contact “{id}”: the card is locked"
+        )]
+    );
 }

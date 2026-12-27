@@ -662,3 +662,27 @@ fn a_disconnected_store_has_no_message_to_hand_over() {
         Ok(_) => panic!("a store with no connection fetched a message"),
     }
 }
+
+#[test]
+fn a_folder_name_or_a_reason_cannot_turn_the_error_text_around() {
+    let refused =
+        jmap_proto::error::SetError::new("forbidden").with_description("read\u{202e} only");
+    for (failure, expected) in [
+        (
+            StoreError::Client(Error::Set(refused)),
+            "set error: forbidden (read only)",
+        ),
+        (
+            StoreError::NoPermission("Team\u{202e} mail".into()),
+            "you do not have permission to add messages to Team mail",
+        ),
+    ] {
+        let error = failure.to_gerror();
+        // SAFETY: a newly allocated GError that this test owns.
+        unsafe {
+            let message = std::ffi::CStr::from_ptr((*error).message);
+            assert_eq!(message.to_str(), Ok(expected));
+            glib_sys::g_error_free(error);
+        }
+    }
+}

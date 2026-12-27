@@ -57,7 +57,7 @@ use glib_sys::{
 use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
+use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -794,9 +794,9 @@ unsafe fn restore_refused_removal(
             .or_else(|| read_string(object))
             .and_then(|ical| Owned::from_raw(marshal::component_from_ical(&ical)))
             .and_then(|component| read_string(i_cal_component_get_summary(component.as_ptr())))
-            .filter(|title| !title.is_empty())
+            .and_then(|title| visible_text(&title))
             .unwrap_or(uid_text);
-        let message = cstring_lossy(&ops::removal_refused(&title, reason));
+        let message = message_cstring(&ops::removal_refused(&title, reason));
         e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
         true
     }
