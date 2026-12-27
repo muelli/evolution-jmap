@@ -65,8 +65,9 @@ use eds_sys::{
     camel_folder_summary_get, camel_folder_summary_save, camel_message_info_clone,
     camel_message_info_get_date_received, camel_message_info_get_flags,
     camel_message_info_get_subject, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
-    camel_message_info_set_uid, camel_service_ref_session, camel_session_user_alert,
+    camel_message_info_property_unlock, camel_message_info_set_dirty,
+    camel_message_info_set_folder_flagged, camel_message_info_set_uid, camel_service_ref_session,
+    camel_session_user_alert,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -460,16 +461,27 @@ pub(crate) unsafe fn replay_append(
     };
 
     // SAFETY: `info` is still the live row.
-    let keywords = unsafe { row_keywords(info.as_ptr()) };
-    // SAFETY: as above.
-    let recv = unsafe { received_at(info.as_ptr()) };
+    let (keywords, recv) = unsafe { (row_keywords(info.as_ptr()), received_at(info.as_ptr())) };
 
     let result = match store {
         Some(store) => {
             // The caller settled the folder, and the id in the row can be from another server.
             let mailbox = jmap_folder.and_then(JmapFolder::mailbox);
             let mailbox = mailbox.as_ref().unwrap_or(append.mailbox());
-            store.import_queued_message(mailbox, owner.as_ref(), source, &keywords, recv)
+            match store.find_queued_import(mailbox, owner.as_ref(), &source, recv) {
+                Ok(Some(earlier)) => Ok(earlier),
+                Ok(None) => {
+                    // The answer of this import can get lost. A later walk then
+                    // finds the message, and needs the keywords that it has.
+                    // SAFETY: `info` is still the live row.
+                    unsafe {
+                        set_server_keywords(info.as_ptr(), keywords.clone());
+                        camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                    }
+                    store.import_message(mailbox, owner.as_ref(), source, &keywords, recv)
+                }
+                Err(problem) => Err(problem),
+            }
         }
         None => Err(StoreError::Disconnected),
     };
@@ -524,8 +536,8 @@ pub(crate) unsafe fn replay_append(
     unsafe {
         camel_message_info_set_uid(copy.as_ptr(), new_cstring.as_ptr());
         set_pending_append(copy.as_ptr(), None);
-        set_server_keywords(copy.as_ptr(), keywords);
-        clear_pending_write(copy.as_ptr());
+        // `add` marks the row, and `push_row` then sends each keyword change
+        // that the import did not carry.
         camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
         // The caller removes the local row. If its delete on disk fails, the
         // row stays, and a listing removes only a row with no pending append.

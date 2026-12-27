@@ -94,10 +94,9 @@ fn calls(store: &JmapStore) -> Vec<Call<'_>> {
                 .import_message(&mailbox(), None, source, &keywords(), None)
                 .err()
         }),
-        call("import_queued_message", move || {
-            let source = SOURCE.to_vec();
+        call("find_queued_import", move || {
             store
-                .import_queued_message(&mailbox(), None, source, &keywords(), None)
+                .find_queued_import(&mailbox(), None, SOURCE, Some(1_700_000_000))
                 .err()
         }),
         call("set_subscribed", move || {

@@ -228,6 +228,11 @@ unsafe extern "C" fn synchronize_sync(
                         if let Ok(new_text) = new_uid.to_str() {
                             changes.add(new_text);
                         }
+                        // A keyword change that the upload did not carry.
+                        if let Err(problem) = push_row(folder, summary, &new_uid) {
+                            unsent_keywords |= !problem.refuses_retry();
+                            failure.get_or_insert(problem);
+                        }
                         landed = Some(new_uid);
                     }
                     // The message stays, and the rest of the walk goes on.

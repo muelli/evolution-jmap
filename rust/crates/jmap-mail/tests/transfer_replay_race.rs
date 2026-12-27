@@ -605,14 +605,13 @@ fn append_source(folder: *mut CamelFolder, source: &[u8]) -> Id {
     Id::new(&text)
 }
 
-/// A click on an offline draft while its upload is in flight must stay on
-/// the work list of the row that replaces it.
+/// The same walk sends a click on an offline draft that comes while the upload
+/// is in flight.
 ///
 /// `replay_append` builds the replacement row after the request, with the
-/// keywords it read before the request as the server copy. The click is
-/// sent because `camel_folder_summary_add` puts the new row on the work list.
+/// keywords of the import as the server copy.
 #[test]
-fn a_click_during_the_append_replay_stays_on_the_work_list() {
+fn a_click_during_the_append_replay_reaches_the_server() {
     let server = MockServer::builder().start();
     let account_id = server.account_id();
     {
@@ -668,11 +667,10 @@ fn a_click_during_the_append_replay_stays_on_the_work_list() {
     let still_queued = with_row(inbox, &landed, |info| unsafe {
         camel_message_info_get_folder_flagged(info) != GFALSE
     });
-    assert!(synchronize(inbox), "the second walk failed");
     let seen_on_server = keyword_on_server(&server, &landed, "$seen");
     // SAFETY: the one reference `open` handed back.
     unsafe { g_object_unref(inbox.cast()) };
-    assert!(still_queued, "the click left the work list unsent");
+    assert!(!still_queued, "a sent click stays on the work list");
     assert!(seen_on_server, "the click never reached the server");
 }
 

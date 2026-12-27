@@ -1546,34 +1546,30 @@ impl JmapStore {
         }
     }
 
-    /// [`Self::import_message`] for a queued append: it first looks for an
-    /// earlier import of the same bytes, and imports only if there is none.
+    /// The id of an earlier import of a queued append, or `None`. Call this
+    /// before [`Self::import_message`] for each queued append.
     ///
     /// The server can run an import and lose the answer. The queued row then
     /// stays, and a plain import on the next walk makes a second copy.
-    pub fn import_queued_message(
+    pub fn find_queued_import(
         &self,
         mailbox: &Id,
         owner: Option<&Id>,
-        source: Vec<u8>,
-        keywords: &Keywords,
+        source: &[u8],
         received_at: Option<i64>,
-    ) -> Result<Id, StoreError> {
+    ) -> Result<Option<Id>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
-        let found = self
-            .retried(&sync, || {
-                sync.find_import_as(&account, mailbox, &source, received_at)
-            })
-            .map_err(StoreError::from)?;
-        if let Some(id) = found {
+        let found = self.retried(&sync, || {
+            sync.find_import_as(&account, mailbox, source, received_at)
+        })?;
+        if let Some(id) = &found {
             tracing::debug!(
                 mailbox_id = mailbox.as_str(),
                 uid = id.as_str(),
                 "a queued append is on the server already"
             );
-            return Ok(id);
         }
-        self.import_message(mailbox, owner, source, keywords, received_at)
+        Ok(found)
     }
 
     /// The refusal of a queued append that is still too large for the server.
