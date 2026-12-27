@@ -35,8 +35,10 @@
 //! message's own headers, [`crate::pending_append_cache::PendingAppendCache`]
 //! keeps the bytes `Email/import` has not seen yet, and
 //! `message_info::set_pending_append` marks the row with the destination
-//! mailbox. `replay_append` is the reconnect walk that uploads a pending
-//! append, called from `synchronize.rs`'s own `synchronize_sync`.
+//! mailbox. [`crate::summary::adopt_origin`] replaces that mailbox when the
+//! account moves to a different server. `replay_append` is the reconnect walk
+//! that uploads a pending append, called from `synchronize.rs`'s own
+//! `synchronize_sync`.
 //! `queue_append` saves the summary at once. A `CamelOfflineStore` stops the
 //! automatic save of Camel while it is offline, so a crash would lose the draft.
 //!
@@ -76,7 +78,7 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::folder::{JmapFolder, parent_store};
+use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
     clear_pending_write, new_pending_append_row, pending_append, row_keywords, set_pending_append,
     set_server_keywords, synthetic_uid,
@@ -120,16 +122,6 @@ unsafe extern "C" fn append_message_sync(
             // cancel the requests below.
             let _cancel = observe(cancellable);
 
-            let jmap_folder = JmapFolder::borrow(folder);
-            let Some(mailbox) = jmap_folder.and_then(JmapFolder::mailbox) else {
-                return fail_bool(
-                    error,
-                    &StoreError::NoFolder(name_of(folder)),
-                    StoreError::to_gerror,
-                );
-            };
-            let owner = jmap_folder.and_then(JmapFolder::owner);
-
             // Write the message before the store is found: this failure is not
             // the fault of the account.
             //
@@ -148,13 +140,41 @@ unsafe extern "C" fn append_message_sync(
             };
             let received_at = received_at(info);
 
+            let settled = settle_place(folder);
+            let jmap_folder = JmapFolder::borrow(folder);
+            let Some(mailbox) = jmap_folder.and_then(JmapFolder::mailbox) else {
+                return fail_bool(
+                    error,
+                    &StoreError::NoFolder(name_of(folder)),
+                    StoreError::to_gerror,
+                );
+            };
+            let owner = jmap_folder.and_then(JmapFolder::owner);
+            match settled {
+                Ok(()) => {}
+                // The id is not valid on this server. The queue gets the new
+                // id when the folder settles.
+                Err(StoreError::Disconnected) => {
+                    return queue_append(
+                        folder,
+                        message,
+                        &source,
+                        info,
+                        mailbox,
+                        appended_uid,
+                        error,
+                    );
+                }
+                Err(problem) => return fail_bool(error, &problem, StoreError::to_gerror),
+            }
+
             let Some(store) = parent_store(folder) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
 
             // Refuse from the last listing. Otherwise a read-only shared mailbox
             // accepts the upload, and RFC 8621 §4.8 `Email/import` then rejects it.
-            if store.may_add_items(mailbox, owner) == Some(false) {
+            if store.may_add_items(&mailbox, owner.as_ref()) == Some(false) {
                 return fail_bool(
                     error,
                     &StoreError::NoPermission(name_of(folder)),
@@ -164,20 +184,20 @@ unsafe extern "C" fn append_message_sync(
 
             // The upload takes `source` by value, so a failed attempt gives it
             // back no other way than a clone kept for the offline path below.
-            match store.import_message(mailbox, owner, source.clone(), &keywords, received_at) {
+            match store.import_message(
+                &mailbox,
+                owner.as_ref(),
+                source.clone(),
+                &keywords,
+                received_at,
+            ) {
                 Ok(uid) => {
                     report(appended_uid, &uid);
                     GTRUE
                 }
-                Err(StoreError::Disconnected) => queue_append(
-                    folder,
-                    message,
-                    &source,
-                    info,
-                    mailbox.clone(),
-                    appended_uid,
-                    error,
-                ),
+                Err(StoreError::Disconnected) => {
+                    queue_append(folder, message, &source, info, mailbox, appended_uid, error)
+                }
                 Err(problem) => fail_bool(error, &problem, StoreError::to_gerror),
             }
         })
@@ -368,7 +388,7 @@ pub(crate) unsafe fn replay_append(
     let store = unsafe { parent_store(folder) };
     let result = match store {
         Some(store) => {
-            store.import_queued_message(append.mailbox(), owner, source, &keywords, recv)
+            store.import_queued_message(append.mailbox(), owner.as_ref(), source, &keywords, recv)
         }
         None => Err(StoreError::Disconnected),
     };

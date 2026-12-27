@@ -126,7 +126,7 @@ unsafe extern "C" fn get_message_sync(
             }
             let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
 
-            let source = match store.message_source(&uid, owner) {
+            let source = match store.message_source(&uid, owner.as_ref()) {
                 Ok(source) => source,
                 Err(failure) => return fail(error, &failure, StoreError::to_gerror),
             };

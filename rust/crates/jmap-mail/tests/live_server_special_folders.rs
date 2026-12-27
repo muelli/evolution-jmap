@@ -81,7 +81,6 @@ impl Purpose {
             .expect("a folder of ours")
             .mailbox()
             .expect("a folder with no mailbox behind it")
-            .clone()
     }
 }
 

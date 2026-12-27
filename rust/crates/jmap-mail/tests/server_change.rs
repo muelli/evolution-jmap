@@ -13,6 +13,7 @@ mod common;
 
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
@@ -27,9 +28,15 @@ use eds_sys::{
     camel_message_info_set_flags, camel_mime_message_get_subject, camel_mime_message_new,
     camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, g_error_free, g_free, gssize};
-use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use glib_sys::{
+    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_error_free, g_free,
+    g_main_context_iteration, g_ptr_array_unref, gpointer, gssize,
+};
+use gobject_sys::{
+    g_object_add_weak_pointer, g_object_unref, g_type_class_ref, g_type_class_unref,
+};
 use jmap_mail::folder::folder_type;
+use jmap_mail::search_body::search_body_sync;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
@@ -744,4 +751,305 @@ A draft.\r\n";
         g_free(uid.cast());
         Id::new(text)
     }
+}
+
+/// A server with an inbox under `inbox_first` or not, so that the ids of the
+/// inbox and the archive change places between two servers.
+fn server_with_ids(inbox_first: bool) -> MockServer {
+    let server = MockServer::builder().start();
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&server.account_id()).unwrap();
+    if inbox_first {
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+        account.seed_mailbox("Archive", None);
+    } else {
+        account.seed_mailbox("Archive", None);
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+    drop(state);
+    server
+}
+
+/// The names of the mailboxes of each message on `server`.
+fn filed_in(server: &MockServer) -> Vec<Vec<String>> {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    let name = |id: &Id| account.mailboxes.get(id).map(|m| m.name.clone());
+    account
+        .emails
+        .iter()
+        .map(|(_, email)| {
+            let ids = email.mailbox_ids.iter().flatten();
+            ids.filter_map(|(id, _)| name(id)).collect()
+        })
+        .collect()
+}
+
+/// Adds one message to the mailbox `name` of `server`.
+fn seed_into(server: &MockServer, name: &str) -> Id {
+    let state = server.state();
+    let mut state = state.lock().unwrap();
+    let account = state.account_mut(&server.account_id()).unwrap();
+    let mailbox = account
+        .mailboxes
+        .iter()
+        .find(|(_, mailbox)| mailbox.name == name)
+        .map(|(id, _)| id.clone())
+        .expect("the server has the mailbox");
+    account.seed_email(EmailSeed::new(
+        mailbox,
+        ("Bob", "bob@example.com"),
+        name,
+        "body",
+        "2026-01-01T09:00:00Z",
+    ))
+}
+
+fn synchronize(folder: *mut CamelFolder) -> bool {
+    // SAFETY: a live folder, and no out-parameter.
+    unsafe {
+        camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), ptr::null_mut()) != GFALSE
+    }
+}
+
+/// Drops the last reference of `folder`, so that the next open makes a new
+/// folder from the disk. The idle calls of Camel hold references until the
+/// main loop runs.
+fn close(folder: *mut CamelFolder) {
+    let mut alive: gpointer = folder.cast();
+    // SAFETY: a live folder whose reference this function takes. `alive` stays
+    // in place until the weak pointer is gone or removed.
+    unsafe {
+        g_object_add_weak_pointer(folder.cast(), &mut alive);
+        g_object_unref(folder.cast());
+        // Another test can run the main loop at the same time.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ptr::addr_of!(alive).read_volatile().is_null() && Instant::now() < deadline {
+            if g_main_context_iteration(ptr::null_mut(), GFALSE) == GFALSE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+    assert!(alive.is_null(), "the folder is still open");
+}
+
+/// Saves a message in the inbox with no connection, connects a server that
+/// has other mailbox ids, and synchronises.
+fn an_upload_waits_for_other_ids(
+    between: impl FnOnce(&Account, *mut CamelFolder) -> *mut CamelFolder,
+) {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    append(folder);
+
+    let folder = between(&account, folder);
+    account.connect(sync_against(&new));
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(
+        filed_in(&new),
+        [["Inbox"]],
+        "the upload went to another folder"
+    );
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn a_waiting_upload_of_an_open_folder_goes_to_the_same_path_on_the_new_server() {
+    an_upload_waits_for_other_ids(|_, folder| folder);
+}
+
+#[test]
+fn a_waiting_upload_of_a_folder_opened_offline_goes_to_the_same_path_on_the_new_server() {
+    an_upload_waits_for_other_ids(|account, folder| {
+        close(folder);
+        open_inbox(account)
+    });
+}
+
+#[test]
+fn a_waiting_upload_of_a_folder_opened_on_the_new_server_goes_to_the_same_path() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    append(folder);
+    close(folder);
+
+    account.connect(sync_against(&new));
+    let folder = open_inbox(&account);
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(
+        filed_in(&new),
+        [["Inbox"]],
+        "the upload went to another folder"
+    );
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn an_open_folder_lists_the_same_path_on_the_new_server() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let inbox = seed_into(&new, "Inbox");
+    let archive = seed_into(&new, "Archive");
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    refresh(folder);
+    assert_eq!(row_subject(folder, &inbox).as_deref(), Some("Inbox"));
+    assert_eq!(row_subject(folder, &archive), None, "a row of the archive");
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn a_message_saved_in_an_open_folder_goes_to_the_same_path_on_the_new_server() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    append(folder);
+    assert_eq!(filed_in(&new), [["Inbox"]]);
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+#[test]
+fn a_move_into_an_open_folder_goes_to_the_same_path_on_the_new_server() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let uid = seed_into(&new, "Inbox");
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    let archive = open_folder(&account, c"Archive");
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    refresh(folder);
+    let uids = StringArray::of(&[uid.as_str()]);
+    // SAFETY: two live folders, a uid array that outlives the call, and no
+    // out-parameters.
+    let ok = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            folder,
+            uids.as_ptr(),
+            archive,
+            GTRUE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, GFALSE, "the move failed");
+    assert_eq!(filed_in(&new), [["Archive"]]);
+
+    // SAFETY: the references that the two opens took.
+    unsafe {
+        g_object_unref(archive.cast());
+        g_object_unref(folder.cast());
+    }
+}
+
+#[test]
+fn a_body_search_of_an_open_folder_asks_the_same_path_on_the_new_server() {
+    let old = server_with_ids(true);
+    let new = server_with_ids(false);
+    let _no_push = new.hold_event_source();
+    let inbox = seed_into(&new, "Inbox");
+    seed_into(&new, "Archive");
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+
+    account.connect(sync_against(&new));
+    let words = StringArray::of(&["body"]);
+    let mut found: *mut GPtrArray = ptr::null_mut();
+    // SAFETY: a live folder, an array that outlives the call, and a writable
+    // out-parameter. The result is a new array of strings, freed once.
+    let found = unsafe {
+        let ok = search_body_sync(
+            folder,
+            words.as_ptr(),
+            &mut found,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert_ne!(ok, GFALSE, "the search failed");
+        let uids: Vec<String> = (0..(*found).len as usize)
+            .map(|index| CStr::from_ptr((*found).pdata.add(index).read().cast()))
+            .map(|uid| uid.to_string_lossy().into_owned())
+            .collect();
+        g_ptr_array_unref(found);
+        uids
+    };
+    assert_eq!(found, [inbox.as_str()]);
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// The new server has no folder at the path. The message must stay in the
+/// queue, and nothing may go to the mailbox that has the old id.
+#[test]
+fn a_waiting_upload_stays_when_the_new_server_does_not_have_the_folder() {
+    let old = server_with_ids(true);
+    let new = MockServer::builder().start();
+    {
+        let state = new.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&new.account_id()).unwrap();
+        account.seed_mailbox("Other", Some(role::INBOX));
+    }
+    let _no_push = new.hold_event_source();
+    let account = Account::open();
+    account.connect(sync_against(&old));
+    let folder = open_inbox(&account);
+    refresh(folder);
+    assert!(account.jmap().drop_connection());
+    let waiting = append(folder);
+
+    account.connect(sync_against(&new));
+    synchronize(folder);
+    assert!(
+        filed_in(&new).is_empty(),
+        "the message went to another folder"
+    );
+    assert_eq!(row_subject(folder, &waiting).as_deref(), Some("Draft"));
+
+    account.connect(sync_against(&old));
+    assert!(synchronize(folder), "the synchronise failed");
+    assert_eq!(filed_in(&old), [["Inbox"]]);
+
+    // SAFETY: the reference that `open_inbox` took.
+    unsafe { g_object_unref(folder.cast()) };
 }

@@ -39,6 +39,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The text of an error could contain invisible characters from the server or
   from an invitation, and these could show the text in a wrong order. Now
   such characters are removed.
+- When you changed the server of an account, an open mail folder could show
+  a different folder of the new server. A message that you saved or moved
+  into it, or that waited for its upload, could go to that folder. Now the
+  folder keeps its path, and such a message goes to the folder with the same
+  path.
 - When you moved a message into another account while another program filed
   it into a second folder, the move deleted the message in the second folder
   too. Now the message stays in the second folder.

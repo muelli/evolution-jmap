@@ -1200,7 +1200,6 @@ impl Opened {
             .expect("a folder of ours")
             .mailbox()
             .expect("a folder with no mailbox behind it")
-            .clone()
     }
 }
 
@@ -1429,7 +1428,6 @@ impl Purpose {
             .expect("a folder of ours")
             .mailbox()
             .expect("a folder with no mailbox behind it")
-            .clone()
     }
 
     /// What Camel believes about the folder it handed back.
