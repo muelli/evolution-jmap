@@ -398,6 +398,7 @@ fn save_load_and_remove_component_trace_structured_fields() {
                 Itip::Send,
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
@@ -606,6 +607,7 @@ fn save_component_traces_entry_at_trace() {
                 Itip::Send,
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
