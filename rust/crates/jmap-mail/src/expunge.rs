@@ -75,6 +75,11 @@
 //! The reconnect flush reads only open folders, and "Empty Trash" closes the
 //! trash again. Thus a refresh of the folder also sends the requests.
 //!
+//! The request can wait for a long time. Another client can take the message
+//! out of the trash and delete it again, which only asks for the trash. So a
+//! message that changed since the last listing of the folder is not destroyed:
+//! its row shows again (`take_back_changed`).
+//!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
@@ -107,7 +112,8 @@ use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{pending_filing, removal_requested, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
-use crate::summary::remove_settled_row;
+use crate::store::JmapStore;
+use crate::summary::{remove_settled_row, summary_state};
 use crate::synchronize::one_change_can_cause;
 use crate::transfer::waits_for_upload;
 
@@ -276,6 +282,15 @@ pub(crate) unsafe fn expunge_folder(
     let move_into = trash.filter(|_| !in_trash);
 
     let mut changes = Changes::new();
+    if destroys && walk != Walk::Expunge {
+        // SAFETY: the live summary of the folder.
+        match unsafe { take_back_changed(store, summary, owner.as_ref(), &work) } {
+            // Offline: each request stays on its row.
+            Err(StoreError::Disconnected) if only_requested => return Ok(()),
+            Ok(()) | Err(StoreError::Disconnected) => {}
+            Err(problem) => return Err(problem),
+        }
+    }
     let mut failure = None;
     // The user can undelete or move a row during an earlier request.
     let wanted = |uid: &CStr, marked: bool| {
@@ -473,6 +488,51 @@ unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> 
         }
         Some(camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0)
     }
+}
+
+/// Takes back each waiting removal of a message that changed on the server
+/// since the last listing, or of each message if the server cannot tell.
+///
+/// A message that is new since then is an upload of this folder, and goes.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn take_back_changed(
+    store: &JmapStore,
+    summary: *mut CamelFolderSummary,
+    owner: Option<&Id>,
+    rows: &[(CString, bool)],
+) -> Result<(), StoreError> {
+    // SAFETY: the contract above, and NUL-terminated uids.
+    unsafe {
+        let waiting: Vec<&CStr> = rows
+            .iter()
+            .map(|(uid, _)| uid.as_c_str())
+            .filter(|uid| is_requested(summary, uid) && !waits_for_upload(summary, uid))
+            .collect();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let changed = match summary_state(summary) {
+            Some(since) => store.updated_since(owner, &since)?,
+            None if store.is_connected() => None,
+            None => return Err(StoreError::Disconnected),
+        };
+        for uid in waiting {
+            let Ok(text) = uid.to_str() else { continue };
+            if changed
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&Id::new(text)))
+            {
+                continue;
+            }
+            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
+                camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether the row for `uid` holds a removal that waits for a connection.

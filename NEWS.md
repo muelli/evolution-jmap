@@ -173,7 +173,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   after the reconnect, and no message told you. The same was true for an
   expunge in an account with no trash folder. Now the messages go away in
   the list at once, and on the server after the reconnect. A message that
-  you undelete or move out of the trash before that stays.
+  you undelete or move out of the trash before that stays. A message that
+  another program changed in the meantime also stays, and shows again.
 - When you made a contact offline and put it into a contact list before the
   reconnect, the list kept only its name and address, or the save of the list
   failed. Now the contact is a member of the list.

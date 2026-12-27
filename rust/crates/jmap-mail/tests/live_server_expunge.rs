@@ -42,7 +42,7 @@ use eds_sys::{
 use glib_sys::{GError, GFALSE};
 use gobject_sys::g_object_unref;
 use jmap_mail::folder::new_folder;
-use jmap_mail_sync::{Keywords, MailSync};
+use jmap_mail_sync::{Filing, FolderRole, Keywords, MailSync};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -193,6 +193,82 @@ fn expunge_sync_removes_only_the_deleted_message_on_the_real_server() {
         .delete_folder(&created.id, None)
         .expect("delete_folder failed against the real server");
 
+    // SAFETY: this is the one reference that `new_folder` returned.
+    unsafe { g_object_unref(folder.cast()) };
+}
+
+/// An offline "Empty Trash" goes out at the refresh after the reconnect. A
+/// message that another client took out of the trash and deleted again stays.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_offline_empty_trash_spares_a_changed_message_on_the_real_server() {
+    let (Some(client), Some(other)) = (connect_for_write(), connect_for_write()) else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let account = Account::open();
+    account.connect(MailSync::new(client, account_id.clone()));
+    let tree = account.jmap().folders(0).expect("the folder listing");
+    let trash = tree.role(FolderRole::Trash).expect("a trash").clone();
+    let inbox = tree.role(FolderRole::Inbox).expect("an inbox").id.clone();
+    let import = |subject: &str| {
+        let message = format!(
+            "From: a@example.invalid\r\nSubject: agent-{subject}-{}\r\n\r\nBody.\r\n",
+            unique_suffix()
+        );
+        account
+            .jmap()
+            .import_message(
+                &trash.id,
+                None,
+                message.into_bytes(),
+                &Keywords::default(),
+                None,
+            )
+            .expect("import_message failed")
+    };
+    let (old, again) = (import("old"), import("again"));
+    // SAFETY: as in the test above.
+    let folder = unsafe { new_folder(account.store, &trash) };
+    assert!(!folder.is_null(), "the folder would not construct");
+    let refresh = || {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live folder, and a writable out-parameter that is NULL.
+        let ok = unsafe { camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error) };
+        assert_ne!(ok, GFALSE, "the folder would not refresh");
+    };
+    refresh();
+
+    assert!(account.jmap().drop_connection());
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: as above.
+    let ok = unsafe { camel_folder_expunge_sync(folder, ptr::null_mut(), &mut error) };
+    assert_ne!(ok, GFALSE, "the offline expunge failed");
+    let other = MailSync::new(other, account_id.clone());
+    for (from, to) in [(&trash.id, &inbox), (&inbox, &trash.id)] {
+        other
+            .file_message_as(
+                &account_id,
+                &again,
+                &Filing::moved(from.clone(), to.clone()),
+            )
+            .expect("the move of the other client failed");
+    }
+    let client = connect_for_write().expect("the write-test account is still there");
+    account.connect(MailSync::new(client, account_id.clone()));
+
+    refresh();
+
+    let (_, messages) = other.messages(&trash.id).expect("the listing failed");
+    let holds = |uid| messages.iter().any(|listed| &listed.uid == uid);
+    assert!(!holds(&old), "Empty Trash was lost");
+    assert!(holds(&again), "the second delete destroyed the message");
+    other
+        .expunge_message(&again, &trash.id)
+        .expect("the clean-up failed");
     // SAFETY: this is the one reference that `new_folder` returned.
     unsafe { g_object_unref(folder.cast()) };
 }

@@ -25,7 +25,7 @@
 //! together with the connection. The docs of that module tell why there are
 //! two.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::ptr;
@@ -1080,6 +1080,16 @@ impl JmapStore {
         held: usize,
     ) -> Result<MessageUpdate, StoreError> {
         self.messages_since_into(mailbox, owner, since, held, |summary| summary)
+    }
+
+    /// The older messages that changed since `since` (see `MailSync::updated_since`).
+    pub fn updated_since(
+        &self,
+        owner: Option<&Id>,
+        since: &State,
+    ) -> Result<Option<BTreeSet<Id>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        Ok(self.retried(&sync, || sync.updated_since(&account, since))?)
     }
 
     /// [`Self::messages_since`], with each summary of a relist given to

@@ -460,6 +460,20 @@ impl MailSync {
         Ok((state, slots.into_iter().flatten().collect()))
     }
 
+    /// The messages of `account` that are older than `since` and changed after
+    /// it, or `None` if the server cannot tell. A new message is not in the set.
+    pub fn updated_since(
+        &self,
+        account: &Id,
+        since: &State,
+    ) -> Result<Option<BTreeSet<Id>>, SyncError> {
+        match self.client.all_changes(account, "Email", since) {
+            Ok(changes) => Ok(Some(changes.updated.into_iter().collect())),
+            Err(error) if error.needs_full_resync() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The current contents of one mailbox, compared with the contents at
     /// `since`. This is the refresh part of the folder summary fill.
     ///

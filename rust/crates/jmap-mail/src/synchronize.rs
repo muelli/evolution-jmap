@@ -143,7 +143,8 @@ use crate::connect::StoreError;
 use crate::expunge::Walk;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
-    pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
+    pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
+    set_server_keywords,
 };
 use crate::refresh::{Origin, settle_origin};
 use crate::summary::remove_settled_row;
@@ -556,6 +557,12 @@ pub(crate) unsafe fn unsent(
             // on the server, so there is no keyword state to diff it against.
             // `crate::append::replay_append`, called later in the same walk, is
             // the only thing allowed to touch this row until the append lands.
+            return None;
+        }
+
+        // The removal goes out instead. A keyword write would also make the
+        // message look changed by another client (`crate::expunge`).
+        if removal_requested(info.as_ptr()) && pending_filing(info.as_ptr()).is_none() {
             return None;
         }
 

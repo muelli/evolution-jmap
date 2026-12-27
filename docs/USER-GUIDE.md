@@ -276,7 +276,7 @@ These actions work offline. Evolution queues each one and sends it to the server
 - Mark a message read or unread. Flag it. Mark it junk or not junk. Add or remove a label.
 - Move or copy a message to another folder.
 - Delete a message.
-- Empty the trash: right-click the trash folder, then select `Empty Trash`. `File` > `Empty Trash` needs a connection.
+- Empty the trash: right-click the trash folder, then select `Empty Trash`. `File` > `Empty Trash` needs a connection. If another program changes a message in the trash before Evolution sends this, the message stays and shows again.
 - Save a draft.
 - Create, edit or delete a contact or a calendar event.
 - Delete an address book or a calendar. If you then change the server or the user name of the account, Evolution shows it again and deletes nothing.

@@ -56,8 +56,8 @@ use common::signals::{Context, close, emissions, watch};
 use common::sync_against;
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, camel_folder_expunge_sync,
-    camel_folder_get_folder_summary, camel_folder_get_message_count,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FLAGGED, CamelFolder, CamelFolderClass,
+    camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_get_message_count,
     camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
     camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
     camel_message_info_get_flags, camel_message_info_set_flags,
@@ -68,6 +68,7 @@ use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
 use jmap_mail::store::JmapStore;
+use jmap_mail::summary::clear_summary_state;
 use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
@@ -304,12 +305,17 @@ impl Fixture {
 
     /// Moves a message into the archive, as another client does.
     fn file_only_into_archive(&self, uid: &Id) {
+        self.file_only_into(uid, &self.archive_id);
+    }
+
+    /// Moves a message into `mailbox`, as another client does.
+    fn file_only_into(&self, uid: &Id, mailbox: &Id) {
         let account_id = self.server.account_id();
         let state = self.server.state();
         let mut state = state.lock().unwrap();
         let account = state.account_mut(&account_id).unwrap();
         let mut email = account.emails.get(uid).expect("the seeded message").clone();
-        email.mailbox_ids = Some(BTreeMap::from([(self.archive_id.clone(), true)]));
+        email.mailbox_ids = Some(BTreeMap::from([(mailbox.clone(), true)]));
         account
             .emails
             .transaction(|transaction| transaction.update(uid, email));
@@ -901,11 +907,15 @@ fn is_deleted_in(folder: *mut CamelFolder, uid: &Id) -> bool {
 }
 
 fn undelete_in(folder: *mut CamelFolder, uid: &Id) {
+    set_flags_in(folder, uid, CAMEL_MESSAGE_DELETED, 0);
+}
+
+fn set_flags_in(folder: *mut CamelFolder, uid: &Id, mask: u32, set: u32) {
     let uid = CString::new(uid.as_str()).unwrap();
     // SAFETY: as above.
     unsafe {
         let info = camel_folder_summary_get(camel_folder_get_folder_summary(folder), uid.as_ptr());
-        camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        camel_message_info_set_flags(info, mask, set);
         g_object_unref(info.cast());
     }
 }
@@ -1081,6 +1091,75 @@ fn an_offline_empty_trash_keeps_a_message_that_another_client_rescued() {
             .keys()
             .collect::<Vec<_>>(),
         vec![&fixture.archive_id],
+    );
+}
+
+#[test]
+fn a_message_rescued_and_deleted_again_survives_an_offline_empty_trash() {
+    let calls: [fn(*mut CamelFolder); 3] = [
+        refresh,
+        |trash| synchronize_of(trash, false).expect_ok(),
+        |trash| synchronize_of(trash, true).expect_ok(),
+    ];
+    for call in calls {
+        let fixture = Fixture::with_trash();
+        let again = fixture.seed_into_trash("Deleted again");
+        let old = fixture.seed_into_trash("Old news");
+        let trash = fixture.open_trash();
+        assert!(fixture._account.jmap().drop_connection());
+        expunge_of(trash.0).expect_ok();
+        // Another client takes the message out of the trash, and deletes it later.
+        fixture.file_only_into_archive(&again);
+        fixture.file_only_into(&again, fixture.trash_id());
+        fixture.reconnect();
+
+        call(trash.0);
+
+        assert!(fixture.holds(&again), "the second delete destroyed it");
+        assert!(!is_deleted_in(trash.0, &again), "the row does not show");
+        assert!(!fixture.holds(&old), "Empty Trash was lost");
+    }
+}
+
+#[test]
+fn a_flag_set_offline_does_not_stop_an_offline_empty_trash() {
+    let fixture = Fixture::with_trash();
+    let read = fixture.seed_into_trash("Read, then removed");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    set_flags_in(trash.0, &read, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
+    expunge_of(trash.0).expect_ok();
+    fixture.reconnect();
+
+    refresh(trash.0);
+
+    assert!(!fixture.holds(&read), "Empty Trash was lost");
+}
+
+#[test]
+fn an_offline_empty_trash_destroys_nothing_when_the_changes_are_unknown() {
+    let context = Context::push();
+    let fixture = Fixture::with_trash();
+    let old = fixture.seed_into_trash("Old news");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    // SAFETY: the live summary of a live folder.
+    unsafe { clear_summary_state(camel_folder_get_folder_summary(trash.0)) };
+    synchronize_of(trash.0, false).expect_ok();
+    assert!(is_deleted_in(trash.0, &old), "offline, the request stays");
+    emissions(&context);
+    watch(trash.0);
+    fixture.reconnect();
+
+    synchronize_of(trash.0, false).expect_ok();
+
+    assert!(fixture.holds(&old));
+    assert!(!is_deleted_in(trash.0, &old), "the row does not show");
+    let told = emissions(&context);
+    assert!(
+        told.iter().any(|told| told.changed == [old.as_str()]),
+        "an open message list does not show the row again"
     );
 }
 
