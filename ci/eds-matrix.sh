@@ -28,11 +28,13 @@ fi
 
 cargo clippy --locked "${CRATES[@]}" --all-targets -- -D warnings
 
+# --no-fail-fast: one run shows every test that a new EDS breaks.
+#
 # jmap-ui runs apart from the rest, one test at a time. Its tests build GTK
 # objects straight from test functions, and the default test harness gives
 # every test its own thread. GTK is not thread-safe: two threads that build a
 # GTK object at the same time can corrupt process-wide GTK state and crash.
-cargo test --locked -p eds-sys -p evo-sys -p jmap-backend-core \
+cargo test --locked --no-fail-fast -p eds-sys -p evo-sys -p jmap-backend-core \
     -p jmap-backend-book -p jmap-backend-cal -p jmap-mail \
     -p jmap-backend-collection -p jmap-config
-cargo test --locked -p jmap-ui -- --test-threads=1
+cargo test --locked --no-fail-fast -p jmap-ui -- --test-threads=1
