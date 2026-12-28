@@ -258,7 +258,7 @@ pub unsafe fn finish(cache: *mut EBookCache, uid: &str, id: Option<&str>) {
 ///
 /// The row keeps `uploaded`, because it has no server version of its own. Until EDS
 /// removes the row, another save of it must send only what differs from `uploaded`.
-/// If the cache cannot store `uploaded`, the note of the create stays.
+/// If the cache cannot store `id` or `uploaded`, the note of the create stays.
 ///
 /// # Safety
 ///
@@ -269,9 +269,15 @@ pub unsafe fn finish_with(
     id: Option<&str>,
     uploaded: Option<&str>,
 ) {
-    if let Some(uploaded) = uploaded {
-        // SAFETY: a live cache and NUL-terminated strings.
-        unsafe {
+    // SAFETY: a live cache and NUL-terminated strings.
+    let unmarked = unsafe {
+        if let Some(id) = id {
+            note_server_id(cache.cast(), uid, id);
+        }
+        // The mark tells the next save to edit the card with this id.
+        if let Some(uploaded) = uploaded
+            && server_id(cache.cast(), uid).as_deref() == id
+        {
             e_book_cache_set_contact_extra(
                 cache,
                 cstring_lossy(uid).as_ptr(),
@@ -279,12 +285,6 @@ pub unsafe fn finish_with(
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
-        }
-    }
-    // SAFETY: a live cache.
-    let unmarked = unsafe {
-        if let Some(id) = id {
-            note_server_id(cache.cast(), uid, id);
         }
         id.is_some() && row(cache, uid) == (Row::Waits { uploaded: None })
     };

@@ -22,7 +22,8 @@ use eds_sys::{
     E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
     e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
-    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state, e_cache_sqlite_exec,
+    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state, e_cache_set_key,
+    e_cache_sqlite_exec,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
@@ -1269,6 +1270,46 @@ fn a_contact_gets_one_card_when_the_cache_cannot_mark_it_as_uploaded() {
         if with_list {
             fixture.assert_dora_is_in_the_list("the row was not marked");
         }
+    }
+}
+
+/// The row shows the upload, but the cache has no server id for it, or that of an earlier import.
+#[test]
+fn a_contact_gets_one_card_when_the_cache_cannot_store_its_server_id() {
+    for earlier in [false, true] {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        if earlier {
+            let key = CString::new(format!("jmap-created-contact:{dora}")).unwrap();
+            // SAFETY: a live cache and NUL-terminated strings.
+            let stored = unsafe {
+                e_cache_set_key(
+                    fixture.backend.cache.cast(),
+                    key.as_ptr(),
+                    c"gone".as_ptr(),
+                    ptr::null_mut(),
+                )
+            };
+            assert_eq!(stored, GTRUE);
+        }
+        fixture.run_sql(
+            "CREATE TRIGGER \"refuse id\" BEFORE INSERT ON ECacheKeys \
+             WHEN NEW.key LIKE '%:jmap-created-contact:%' \
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+        );
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+        fixture.only_dora();
+        fixture.run_sql("DROP TRIGGER \"refuse id\"");
+
+        fixture.upload_and_refresh();
+
+        fixture.only_dora();
+        assert_eq!(fixture.notices(), Vec::<String>::new());
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        fixture.assert_dora_is_in_the_list("the id was not stored");
     }
 }
 
