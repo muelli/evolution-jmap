@@ -21,6 +21,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - In a shared folder where you may change only the read state, a message that
   you read and starred at the same time stayed unread on the server. Now the
   read state goes to the server.
+- A star, a label or a read mark that you set at the moment when a folder
+  refreshed could go away again. Now it stays.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline

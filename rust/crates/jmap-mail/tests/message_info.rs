@@ -35,11 +35,11 @@ use eds_sys::{
     camel_message_info_get_message_id, camel_message_info_get_preview,
     camel_message_info_get_references, camel_message_info_get_size, camel_message_info_get_subject,
     camel_message_info_get_to, camel_message_info_get_uid, camel_message_info_get_user_flag,
-    camel_message_info_load, camel_message_info_new_from_headers, camel_message_info_save,
-    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
-    camel_message_info_set_user_flag, camel_name_value_array_append, camel_name_value_array_free,
-    camel_name_value_array_new, camel_named_flags_free, camel_named_flags_get,
-    camel_named_flags_get_length,
+    camel_message_info_load, camel_message_info_new_from_headers, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_save, camel_message_info_set_flags,
+    camel_message_info_set_folder_flagged, camel_message_info_set_user_flag,
+    camel_name_value_array_append, camel_name_value_array_free, camel_name_value_array_new,
+    camel_named_flags_free, camel_named_flags_get, camel_named_flags_get_length,
 };
 use glib_sys::{GFALSE, GTRUE, g_free, g_string_free, g_string_new, gchar};
 use gobject_sys::{g_object_unref, g_type_check_instance_is_a};
@@ -1780,4 +1780,65 @@ fn a_pending_removal_of_work_survives_a_listing_with_another_keyword_for_work() 
         assert_eq!(pending, serde_json::json!({"keywords/$label2": null}));
         assert_ne!(waits, GFALSE, "the row no longer waits for the server");
     }
+}
+
+/// A pointer to a row that two threads use.
+#[derive(Clone, Copy)]
+struct SharedRow(*mut CamelMessageInfo);
+// SAFETY: the test joins the second thread before it releases the row, and
+// each Camel accessor takes the lock of the row.
+unsafe impl Send for SharedRow {}
+
+/// A click between the read and the write of a listing stays on the row.
+///
+/// The click holds the lock of the row, because Camel sets the flag and the
+/// mark in two steps.
+#[test]
+fn a_click_while_a_listing_is_written_is_not_undone() {
+    let mut lost = 0;
+    let clicks = 20_000;
+    let info = info_of(&row("M1"));
+    let start = std::sync::Barrier::new(2);
+    let done = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let shared = SharedRow(info);
+        let (start, done) = (&start, &done);
+        scope.spawn(move || {
+            let shared = shared;
+            for _ in 0..clicks {
+                start.wait();
+                // SAFETY: the row lives until this thread ends.
+                unsafe {
+                    camel_message_info_property_lock(shared.0);
+                    camel_message_info_set_flags(
+                        shared.0,
+                        CAMEL_MESSAGE_FLAGGED,
+                        CAMEL_MESSAGE_FLAGGED,
+                    );
+                    camel_message_info_property_unlock(shared.0);
+                }
+                done.wait();
+            }
+        });
+        for round in 0..clicks {
+            let mut listed = row("M1");
+            listed.flags.seen = round % 2 == 0;
+            listed.tags = vec![format!("tag{}", round % 3)];
+            start.wait();
+            // SAFETY: a live row. The other thread uses only its accessors.
+            unsafe { update_message_info(info, &listed) };
+            done.wait();
+            // SAFETY: as above.
+            unsafe {
+                let marked = camel_message_info_get_folder_flagged(info) != GFALSE;
+                let shown = camel_message_info_get_flags(info) & CAMEL_MESSAGE_FLAGGED != 0;
+                lost += usize::from(!marked || !shown);
+                camel_message_info_set_flags(info, CAMEL_MESSAGE_FLAGGED, 0);
+                camel_message_info_set_folder_flagged(info, GFALSE);
+            }
+        }
+    });
+    // SAFETY: the reference that `info_of` gave.
+    unsafe { g_object_unref(info.cast()) };
+    assert_eq!(lost, 0, "of {clicks} clicks");
 }

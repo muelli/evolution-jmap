@@ -1466,8 +1466,12 @@ pub(crate) unsafe fn update_listed_columns(
 
     // SAFETY: the caller guarantees the info. The mask keeps the setter away
     // from the bits that this provider does not control. `set_user_flags`
-    // gives its flag set to Camel with its ownership.
+    // gives its flag set to Camel with its ownership. The thaw comes after the
+    // unlock, because it takes the lock of the summary.
     unsafe {
+        camel_message_info_freeze_notifications(info);
+        // A click between the read and the write would be undone.
+        camel_message_info_property_lock(info);
         let replayed = match outstanding_change(info) {
             Some((before, after)) => without_removed_labels(
                 listed.patched(&KeywordChange::between(&before, &after)),
@@ -1490,6 +1494,8 @@ pub(crate) unsafe fn update_listed_columns(
         // really added also changes a flag or a label, and the result
         // includes that change.
         set_server_keywords(info, listed);
+        camel_message_info_property_unlock(info);
+        camel_message_info_thaw_notifications(info);
         word != GFALSE || labels != GFALSE
     }
 }
