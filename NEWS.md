@@ -12,6 +12,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   it, and a second click on Save could create a duplicate. Now the save
   succeeds with the copy you sent. When the answer of the server got lost, a
   second click on Save now finds the contact that the first one made.
+- When an event attachment failed to download while loading one event or saving
+  with no change, the cached event could lose its file and never retry it. Now
+  Evolution keeps cached files during a failed save download, retries failed
+  loads on the next refresh, and downloads at most 32 files per event while
+  leaving any extra files untouched on the server.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

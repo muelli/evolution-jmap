@@ -37,6 +37,15 @@ const MIN_DOWNLOAD_BYTES: u64 = 1024 * 1024;
 /// Hard safety ceiling for downloading a single attachment blob into memory.
 const HARD_MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Maximum number of `blobId` file attachments downloaded for one event.
+///
+/// Bounding the count per event keeps a single event with hundreds or
+/// thousands of `blobId` links from causing unbounded HTTP round-trips and
+/// memory amplification when EDS stores every attachment inline as base64.
+/// Links above this limit are skipped without retrying and stay untouched on
+/// the server across unrelated edits. Plain `href` links do not count.
+pub const MAX_ATTACHMENTS_PER_EVENT: usize = 32;
+
 /// Returns true if `link` carries a non-empty `blobId`.
 pub fn has_blob_id(link: &Value) -> bool {
     link.get("blobId")
@@ -63,12 +72,15 @@ pub(crate) struct FailedAttachment {
     pub content_type: Option<String>,
 }
 
-/// Downloads every `blobId` link of `event` for rendering as inline binary `ATTACH`.
+/// Downloads up to [`MAX_ATTACHMENTS_PER_EVENT`] `blobId` links of `event`
+/// (in link-key order) for rendering as inline binary `ATTACH`.
 ///
 /// A cancelled download returns [`SyncError::Client`] with
 /// [`jmap_client::Error::Cancelled`] so an interrupted sync does not cache an
 /// event missing its attachments. Other per-blob download failures are logged
 /// and skipped so one broken blob does not prevent loading the calendar.
+/// Links beyond [`MAX_ATTACHMENTS_PER_EVENT`] are logged and skipped without
+/// triggering a retry on later refreshes.
 ///
 /// The second value is the first of those failures that can pass, so that a
 /// later download can succeed.
@@ -93,11 +105,30 @@ pub(crate) fn download_attachments_detailed(
         .unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES)
         .clamp(MIN_DOWNLOAD_BYTES, HARD_MAX_DOWNLOAD_BYTES);
 
+    let uid = event.id.as_ref().map_or("", |id| id.as_str());
+    let total_blobs = event
+        .links
+        .iter()
+        .flatten()
+        .filter(|(_, link)| has_blob_id(link))
+        .count();
+    if total_blobs > MAX_ATTACHMENTS_PER_EVENT {
+        tracing::warn!(
+            account_id = account_id.as_str(),
+            uid,
+            count = total_blobs,
+            limit = MAX_ATTACHMENTS_PER_EVENT,
+            skipped = total_blobs - MAX_ATTACHMENTS_PER_EVENT,
+            "event has more file attachments than the per-event download limit; skipping the rest"
+        );
+    }
+
     let links: Vec<(&str, &Value)> = event
         .links
         .iter()
         .flatten()
         .filter(|(_, link)| has_blob_id(link))
+        .take(MAX_ATTACHMENTS_PER_EVENT)
         .map(|(key, link)| (key.as_str(), link))
         .collect();
     let titles: Vec<(&str, String)> = links
@@ -108,7 +139,6 @@ pub(crate) fn download_attachments_detailed(
         })
         .collect();
 
-    let uid = event.id.as_ref().map_or("", |id| id.as_str());
     let mut files = Vec::new();
     let mut failed = Vec::new();
     let mut later = None;

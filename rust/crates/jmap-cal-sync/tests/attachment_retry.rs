@@ -381,3 +381,106 @@ fn a_save_with_no_change_does_not_keep_a_file_removed_on_the_server() {
         "file removed on the server must not be resurrected from base"
     );
 }
+
+/// Seeds an event with `blob_count` enclosure blobs (`a00`, `a01`, ...) and
+/// `href_count` plain web links (`h00`, ...).
+fn event_with_many_links(
+    fixture: &Fixture,
+    blob_count: usize,
+    href_count: usize,
+) -> (Id, CalSync, BlobFault) {
+    let id = fixture.seed(&fixture.ours, "Budget", "2026-12-10T10:00:00");
+    let mut links = serde_json::Map::new();
+    for i in 0..href_count {
+        links.insert(
+            format!("h{i:02}"),
+            json!({
+                "@type": "Link",
+                "href": format!("https://example.com/doc-{i}"),
+                "title": format!("Doc {i}"),
+            }),
+        );
+    }
+    for i in 0..blob_count {
+        let blob = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", format!("file {i}").into_bytes())
+            });
+        links.insert(
+            format!("a{i:02}"),
+            json!({
+                "@type": "Link",
+                "blobId": blob.as_str(),
+                "contentType": "text/plain",
+                "title": format!("file-{i:02}.txt"),
+                "rel": "enclosure",
+            }),
+        );
+    }
+    fixture.patch(&id, json!({"links": links}));
+    let fault = BlobFault::default();
+    let sync = fixture.sync_with(blob_client(fixture.server.origin(), &fault));
+    (id, sync, fault)
+}
+
+#[test]
+fn an_event_downloads_at_most_the_attachment_limit_and_does_not_retry_the_rest() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, limit + 8, 3);
+
+    let (tag, events) = sync.list_existing().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        fault.downloads(),
+        limit,
+        "download count must be capped at {limit} per event"
+    );
+
+    let inline = jmap_ical::read_inline_attachments(&events[0].icalendar).unwrap();
+    assert_eq!(inline.len(), limit);
+    assert_eq!(inline[0].key.as_deref(), Some("a00"));
+    assert_eq!(
+        inline[limit - 1].key.as_deref(),
+        Some(format!("a{:02}", limit - 1)).as_deref()
+    );
+    // Plain href links do not count against the download limit and stay visible.
+    for i in 0..3 {
+        assert!(
+            events[0]
+                .icalendar
+                .contains(&format!("https://example.com/doc-{i}")),
+            "plain href link {i} must stay visible"
+        );
+    }
+
+    // Skipped files above the limit must not enter SyncTag.retry.
+    fault.reset_downloads();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert!(changes.changed.is_empty());
+    assert_eq!(changes.new_state, tag);
+    assert_eq!(fault.downloads(), 0);
+
+    // Editing the title leaves all blob links and href links intact on the server.
+    let saved = save(&sync, &id, &events[0], "Costs", true).unwrap();
+    assert!(saved.icalendar.contains("SUMMARY:Costs"));
+    let server_links = fixture.event(&id).links.unwrap();
+    assert_eq!(server_links.len(), limit + 8 + 3);
+}
+
+#[test]
+fn failing_downloads_still_count_against_the_per_event_attachment_limit() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, limit + 8, 0);
+    fault.set(Some(500));
+
+    let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+    assert_eq!(
+        fault.downloads(),
+        limit,
+        "failed download attempts must also stop at the {limit}-file cap"
+    );
+    assert!(loaded.retry_files);
+}
