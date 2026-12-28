@@ -2113,3 +2113,73 @@ fn an_occurrence_that_becomes_floating_loses_a_stated_zone() {
         );
     }
 }
+
+/// The series and the occurrence get the same zone, and nothing defines it. The save cannot send
+/// it, so each of them keeps its zone.
+#[test]
+fn an_undefined_zone_of_the_series_and_an_occurrence_keeps_both_zones() {
+    for zone in [json!("Europe/Paris"), json!(null)] {
+        for (stamp, start) in [
+            ("T110000", "2026-01-20T11:00:00"),
+            ("T120000", "2026-01-20T12:00:00"),
+        ] {
+            for with_base in [true, false] {
+                let fixture = Fixture::start();
+                let own = json!({"start": "2026-01-20T11:00:00", "timeZone": zone});
+                let id = seed_shown_in_part(&fixture, own);
+                fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+                let sync = fixture.sync();
+                let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+                let undefined = "DTSTART;TZID=Unknown Vendor Standard Time";
+                let edited = in_the_series(&shown, "DTSTART;TZID=Europe/Berlin", undefined);
+                let was = match zone.as_str() {
+                    Some(zone) => format!("DTSTART;TZID={zone}:20260120T110000"),
+                    None => "DTSTART:20260120T110000".to_owned(),
+                };
+                let edited =
+                    in_the_occurrence(&edited, &was, &format!("{undefined}:20260120{stamp}"));
+                let base = with_base.then_some(Base {
+                    icalendar: &shown,
+                    on_conflict: OnConflict::Fail,
+                });
+
+                sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+                    .unwrap();
+
+                assert_eq!(
+                    fixture.event(&id).time_zone.as_deref(),
+                    Some("Europe/Berlin")
+                );
+                assert_eq!(
+                    occurrence(&fixture, &id),
+                    json!({"start": start, "timeZone": zone}),
+                    "with a base: {with_base}"
+                );
+            }
+        }
+    }
+}
+
+/// Another client gives a floating series a zone. The user saw no zone at the new time.
+#[test]
+fn a_new_floating_time_of_an_occurrence_stays_floating_when_the_series_gets_a_zone() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": null}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"timeZone": "America/New_York"}));
+    let edited = in_the_occurrence(&shown, "20260120T110000", "20260120T120000");
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::Fail,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T12:00:00", "timeZone": null})
+    );
+}

@@ -277,7 +277,11 @@ pub(crate) fn name_zones_of_starts(
             match own_value(edited, id).and_then(|own| own.get(TIME_ZONE)) {
                 Some(zone) => zone.clone(),
                 None if maps_time_zone(edited) => json!(edited.time_zone),
-                None => continue,
+                // The save cannot send the zone of the series in `edited`.
+                None => {
+                    let [_, zone] = time_of(id, current);
+                    zone
+                }
             }
         } else {
             let stated = shown.and_then(|shown| stated_zone(id, start, shown, edited));
@@ -293,9 +297,7 @@ pub(crate) fn name_zones_of_starts(
                 (false, stated) => stated.unwrap_or_else(|| json!(current.time_zone)),
             }
         };
-        // A null replaces only a zone that the entry names: the time has no zone now.
-        let replaces = zone.is_string() || fields.contains_key(TIME_ZONE);
-        if replaces && fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
+        if fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
             fields.insert(TIME_ZONE.to_owned(), zone);
             named = true;
             match patch.get_mut(OVERRIDES).and_then(Value::as_object_mut) {
