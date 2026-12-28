@@ -864,10 +864,12 @@ unsafe fn file_settled(
         let unsent = waits_for_upload(summary, uid);
         let filed = match crosses {
             true => {
-                // Offline, the move is held, and [`replay_filing`] sends the
-                // copies before it.
-                let copies = match moving && !unsent && store.is_connected() {
-                    true => land_other_arrivals(walk, folder, uid),
+                // Offline, a queued copy holds the move, also if a different
+                // thread connects now. [`replay_filing`] then sends both.
+                let copies = match moving && !unsent {
+                    true => store
+                        .permits_removal(filing, owner.as_ref())
+                        .and_then(|()| land_other_arrivals(walk, folder, uid)),
                     false => Ok(()),
                 };
                 let sent = match unsent {

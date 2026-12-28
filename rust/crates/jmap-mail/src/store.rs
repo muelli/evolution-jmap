@@ -1044,6 +1044,19 @@ impl JmapStore {
         (folder.may_remove_items == Some(false)).then(|| folder.display_name.clone())
     }
 
+    /// Refuses a move out of a mailbox that [keeps](Self::keeps_its_messages)
+    /// its messages.
+    pub(crate) fn permits_removal(
+        &self,
+        filing: &Filing,
+        owner: Option<&Id>,
+    ) -> Result<(), StoreError> {
+        let kept = filing
+            .out_of_mailbox()
+            .and_then(|out_of| self.keeps_its_messages(out_of, owner));
+        kept.map_or(Ok(()), |name| Err(StoreError::NoRemovePermission(name)))
+    }
+
     /// Tells if the folder listing lets this mailbox mark a message seen or
     /// unseen ([`FolderInfo::may_set_seen`]), the same way as
     /// [`Self::may_add_items`].
@@ -1519,11 +1532,7 @@ impl JmapStore {
         tried_before: bool,
     ) -> Result<Id, StoreError> {
         // The copy comes before the removal, so a refused removal is too late.
-        if let Some(out_of) = filing.out_of_mailbox()
-            && let Some(name) = self.keeps_its_messages(out_of, owner)
-        {
-            return Err(StoreError::NoRemovePermission(name));
-        }
+        self.permits_removal(filing, owner)?;
         let (sync, account) = self.connection_for(owner)?;
         let unfinished = self
             .unfinished_transfers

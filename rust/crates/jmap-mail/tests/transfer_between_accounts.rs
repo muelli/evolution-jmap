@@ -754,6 +754,20 @@ fn an_offline_move_out_of_a_mailbox_that_gives_no_message_away_is_refused() {
     assert!(!moved.ok, "a move without the right waits");
 }
 
+/// The same with a queued copy of the message in another folder: the copy
+/// holds back a move, but not the reason of the refusal.
+#[test]
+fn an_offline_move_of_a_message_with_a_queued_copy_is_refused_without_the_right() {
+    let read_only = MailboxRights::all().with_may_remove_items(false);
+    let fixture = Fixture::start_with_rights(MockServer::builder(), Some(read_only));
+    assert!(fixture.account.jmap().drop_connection());
+    let file =
+        |to, moves| fixture.transfer_straight(fixture.shared_inbox, to, &fixture.shared_uid, moves);
+    file(fixture.shared_archive, false).expect_ok();
+
+    assert!(!file(fixture.own_archive, true).ok, "the move waits");
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.
