@@ -16,6 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   notice, when it was too large for the server. Now it stays in the folder
   on this computer, and a warning tells you. You can copy it to a local
   folder or delete it. A move to another folder of the account gives an error.
+- When the connection broke while you saved a draft, the draft could be in the
+  folder two times after the next save. Now Evolution looks for the first one.
 - When Evolution crashed while offline, a deleted message could come back,
   for example the old version of a draft. Now the deletion stays.
 - In a shared folder where you may change only the read state, a message that

@@ -205,7 +205,20 @@ unsafe extern "C" fn append_message_sync(
                 Err(StoreError::Disconnected) => {
                     queue_append(folder, message, &source, info, mailbox, appended_uid, error)
                 }
-                Err(problem) => fail_bool(error, &problem, StoreError::to_gerror),
+                Err(problem) => match store.find_unanswered_import(
+                    &mailbox,
+                    owner.as_ref(),
+                    &source,
+                    received_at,
+                    &problem,
+                ) {
+                    Some(uid) => {
+                        tracing::info!(uid = uid.as_str(), %problem, "an import with no answer landed");
+                        report(appended_uid, &uid);
+                        GTRUE
+                    }
+                    None => fail_bool(error, &problem, StoreError::to_gerror),
+                },
             }
         })
     }

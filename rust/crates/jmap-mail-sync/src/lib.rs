@@ -1814,24 +1814,64 @@ impl MailSync {
         source: &[u8],
         received_at: Option<i64>,
     ) -> Result<Option<Id>, SyncError> {
-        if message_id_of(source).is_none() && received_at.is_none() {
+        let found = self.imports_of(account, mailbox, source, received_at)?;
+        Ok(found.into_iter().next())
+    }
+
+    /// [`Self::find_import_as`], for an email with the exact bytes of `source`.
+    ///
+    /// Call this after an import that got no answer. The caller then reports
+    /// the message as saved, so an older text with the same `Message-ID` must
+    /// not match.
+    pub fn find_exact_import_as(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        source: &[u8],
+        received_at: Option<i64>,
+    ) -> Result<Option<Id>, SyncError> {
+        let copies = self.imports_of(account, mailbox, source, received_at)?;
+        if copies.is_empty() {
             return Ok(None);
         }
+        let found = self
+            .client
+            .email_get(account, &copies, Some(&["id", "blobId"]))?;
+        for email in found {
+            if let (Some(id), Some(blob)) = (email.id, email.blob_id)
+                && self.blob_is(account, &blob, &id, source)?
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The emails that [`Self::find_import_as`] matches.
+    fn imports_of(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        source: &[u8],
+        received_at: Option<i64>,
+    ) -> Result<Vec<Id>, SyncError> {
+        if message_id_of(source).is_none() && received_at.is_none() {
+            return Ok(Vec::new());
+        }
         let Some(mut condition) = Self::same_size_in(mailbox, source) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if let Some(seconds) = received_at {
             let (Some(after), Some(before)) =
                 (date::utc_date(seconds), date::utc_date(seconds + 1))
             else {
-                return Ok(None);
+                return Ok(Vec::new());
             };
             condition = condition
                 .after(UtcDate::new(after))
                 .before(UtcDate::new(before));
         }
-        let found = self.copies_of(account, Filter::condition(condition), source)?;
-        Ok(found.into_iter().next())
+        self.copies_of(account, Filter::condition(condition), source)
     }
 
     /// What an earlier send of `outgoing` left in the account, or `None`.
@@ -1910,24 +1950,28 @@ impl MailSync {
             let (true, Some(id), Some(blob)) = (staged, email.id, email.blob_id) else {
                 continue;
             };
-            let limit = outgoing.source.len() as u64;
-            match self
-                .client
-                .download_blob(&self.account_id, &blob, id.as_str(), limit)
-            {
-                Ok(bytes) if bytes == outgoing.source => return Ok(Some(id)),
-                Ok(_) => {}
-                // No answer about the bytes, but the send can still import them.
-                Err(
-                    error @ (jmap_client::Error::Http { .. }
-                    | jmap_client::Error::ResponseTooLarge { .. }),
-                ) if !error.is_unauthorized() => {
-                    tracing::debug!(uid = id.as_str(), %error, "an earlier draft did not read");
-                }
-                Err(error) => return Err(error.into()),
+            if self.blob_is(&self.account_id, &blob, &id, &outgoing.source)? {
+                return Ok(Some(id));
             }
         }
         Ok(None)
+    }
+
+    /// Whether the blob of the email `id` has the bytes of `source`. A blob that
+    /// the server does not give counts as different.
+    fn blob_is(&self, account: &Id, blob: &Id, id: &Id, source: &[u8]) -> Result<bool, SyncError> {
+        let limit = source.len() as u64;
+        match self.client.download_blob(account, blob, id.as_str(), limit) {
+            Ok(bytes) => Ok(bytes == source),
+            Err(
+                error @ (jmap_client::Error::Http { .. }
+                | jmap_client::Error::ResponseTooLarge { .. }),
+            ) if !error.is_unauthorized() => {
+                tracing::debug!(uid = id.as_str(), %error, "an earlier copy did not read");
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// A query condition for the emails in `mailbox` with the size of `source`.

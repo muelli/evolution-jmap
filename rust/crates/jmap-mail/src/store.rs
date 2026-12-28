@@ -72,6 +72,22 @@ fn origin_of(sync: &MailSync) -> String {
     crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
 }
 
+/// Whether the server can hold the message of an import that failed with
+/// `failure`: the request went out, and no usable answer came back.
+fn leaves_import_unknown(failure: &StoreError) -> bool {
+    let StoreError::Client(error) = failure else {
+        return false;
+    };
+    match error {
+        Error::Transport(_)
+        | Error::Json(_)
+        | Error::Protocol(_)
+        | Error::ResponseTooLarge { .. } => true,
+        Error::Http { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
 /// A folder listing and the state that it is current for.
 ///
 /// The tree is in an [`Arc`] because it must live longer than the lock. A
@@ -1623,6 +1639,34 @@ impl JmapStore {
             );
         }
         Ok(found)
+    }
+
+    /// The id of the message that [`Self::import_message`] put on the server
+    /// when it failed with `failure`, or `None`.
+    ///
+    /// The server can run an import and lose the answer. Evolution makes a new
+    /// `Message-ID` for the next save, so only this save can find the message.
+    pub fn find_unanswered_import(
+        &self,
+        mailbox: &Id,
+        owner: Option<&Id>,
+        source: &[u8],
+        received_at: Option<i64>,
+        failure: &StoreError,
+    ) -> Option<Id> {
+        if !leaves_import_unknown(failure) {
+            return None;
+        }
+        let (sync, account) = self.connection_for(owner).ok()?;
+        match self.retried(&sync, || {
+            sync.find_exact_import_as(&account, mailbox, source, received_at)
+        }) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::debug!(?error, "could not look for an import with no answer");
+                None
+            }
+        }
     }
 
     /// The refusal of a queued append that is still too large for the server.
