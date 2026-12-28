@@ -25,6 +25,7 @@ use eds_sys::{
 };
 use jmap_backend_core::marshal::{extension_if_present, read_string, take_string};
 use jmap_backend_core::owned::Owned;
+use jmap_backend_core::source::ascii_address;
 use jmap_collection_sync::aliases::{Alias, update};
 use jmap_config::added_aliases;
 use jmap_proto::mail::Identity;
@@ -90,7 +91,13 @@ unsafe fn sync_one(
         let list = take_string(e_source_mail_identity_dup_aliases(identity)).unwrap_or_default();
         let aliases = decode(&list)?;
         let added = decode(&added_aliases::read(source))?;
-        let Some(new) = update(own.trim(), &aliases, &added, identities, as_read) else {
+        let Some(new) = update(
+            &ascii_address(own.trim()),
+            &aliases,
+            &added,
+            identities,
+            as_read,
+        ) else {
             return Some(false);
         };
         let added = match encode(&new.added)? {

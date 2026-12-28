@@ -164,6 +164,15 @@ fn the_identities_of_the_server_become_aliases_with_their_names() {
     assert_eq!(mail.sync(&server), 0, "a second run wrote the source again");
 }
 
+/// The server has the domain in ASCII, and the user wrote it as it reads.
+#[test]
+fn the_own_address_with_an_internationalised_domain_is_no_alias() {
+    let mail = Mail::new(c"jmap");
+    mail.set_address("vera@m\u{fc}nchen.example");
+    assert_eq!(mail.sync(&[("Vera", "vera@xn--mnchen-3ya.example")]), 0);
+    assert_eq!(mail.aliases(), None);
+}
+
 #[test]
 fn only_an_alias_that_the_server_gave_goes_away() {
     let mail = Mail::new(c"jmap");
