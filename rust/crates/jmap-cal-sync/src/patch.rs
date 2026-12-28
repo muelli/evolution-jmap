@@ -293,7 +293,9 @@ pub(crate) fn name_zones_of_starts(
                 (false, stated) => stated.unwrap_or_else(|| json!(current.time_zone)),
             }
         };
-        if zone.is_string() && fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
+        // A null replaces only a zone that the entry names: the time has no zone now.
+        let replaces = zone.is_string() || fields.contains_key(TIME_ZONE);
+        if replaces && fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
             fields.insert(TIME_ZONE.to_owned(), zone);
             named = true;
             match patch.get_mut(OVERRIDES).and_then(Value::as_object_mut) {
@@ -313,7 +315,7 @@ fn own_value<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
 }
 
 /// The zone of the occurrence `id` in `edited`, if the edit from `shown` gives it the time `start`,
-/// for example the same time in a new zone.
+/// for example the same time in a new zone. `None` for a zone that a save cannot send.
 fn stated_zone(
     id: &str,
     start: &Value,
@@ -323,7 +325,8 @@ fn stated_zone(
     let now = time_of(id, edited);
     let stated = now[0] == *start && now != time_of(id, shown);
     let [_, zone] = now;
-    stated.then_some(zone)
+    let sendable = || sends_recurrence_override(edited, id, &json!({TIME_ZONE: &zone}));
+    (stated && sendable()).then_some(zone)
 }
 
 /// The start and the zone of the occurrence `id` of `event`.

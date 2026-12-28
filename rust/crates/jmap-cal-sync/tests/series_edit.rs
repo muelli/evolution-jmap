@@ -2012,3 +2012,104 @@ fn a_time_that_wins_on_the_server_does_not_get_the_zone_that_the_user_gave() {
         assert_eq!(occurrence(&fixture, &id), expected);
     }
 }
+
+/// The text gives the occurrence a zone that nothing defines. The save leaves such an occurrence
+/// alone, but another edit in the same save must arrive.
+#[test]
+fn an_undefined_zone_of_an_occurrence_stays_out_and_other_edits_arrive() {
+    for own in [
+        json!({"start": "2026-01-20T11:00:00"}),
+        json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"}),
+    ] {
+        for zone in [
+            "TZID=Unknown Vendor Standard Time",
+            "TZID=/example.com/Office",
+        ] {
+            for with_base in [true, false] {
+                let fixture = Fixture::start();
+                let id = seed_shown_in_part(&fixture, own.clone());
+                fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+                let sync = fixture.sync();
+                let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+                let edited = in_the_occurrence(
+                    &shown,
+                    "DTSTART;TZID=Europe/Berlin",
+                    &format!("DTSTART;{zone}"),
+                );
+                let edited = in_the_series(
+                    &edited,
+                    "SUMMARY:",
+                    "EXDATE;TZID=Europe/Berlin:20260122T090000\r\nSUMMARY:",
+                );
+                let base = with_base.then_some(Base {
+                    icalendar: &shown,
+                    on_conflict: OnConflict::Fail,
+                });
+
+                sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+                    .unwrap();
+
+                assert_eq!(occurrence(&fixture, &id), own, "{zone}, base: {with_base}");
+                let overrides = fixture.event(&id).recurrence_overrides.unwrap();
+                assert_eq!(
+                    overrides.get("2026-01-22T09:00:00"),
+                    Some(&json!({"excluded": true})),
+                    "{zone}, base: {with_base}"
+                );
+            }
+        }
+    }
+}
+
+/// The series gets a new zone, and the occurrence a zone that nothing defines. The occurrence
+/// keeps the time and the zone of the server.
+#[test]
+fn an_undefined_zone_of_an_occurrence_keeps_the_zone_of_the_server() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+    let edited = in_the_occurrence(
+        &edited,
+        "DTSTART;TZID=Europe/Berlin",
+        "DTSTART;TZID=Unknown Vendor Standard Time",
+    );
+
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"})
+    );
+}
+
+/// The user takes the zone from the series and from the occurrence, so both become floating.
+#[test]
+fn an_occurrence_that_becomes_floating_loses_a_stated_zone() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+        let id = seed_shown_in_part(&fixture, own);
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = shown.replace(";TZID=Europe/Berlin", "");
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone, None);
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T11:00:00", "timeZone": null}),
+            "with a base: {with_base}"
+        );
+    }
+}
