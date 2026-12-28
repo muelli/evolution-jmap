@@ -46,7 +46,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied or moved an event from another JMAP account to a calendar, it
   could replace a different event there, because the two accounts can use the
   same id for different events. Now it is a new event. A series that you move
-  keeps its changed occurrences.
+  keeps its changed occurrences. If the id of a series is already in use there,
+  Evolution now says so. Before, the message was only "Object not found".
 - When you deleted an event while offline and then copied or moved the same event
   back from a calendar of another kind, such as CalDAV, the event disappeared
   after the reconnect. Now it stays.

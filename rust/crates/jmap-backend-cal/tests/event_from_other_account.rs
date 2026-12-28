@@ -367,7 +367,8 @@ fn an_occurrence_of_an_unknown_series_changes_no_other_event() {
         let (_, moved) = series(JMAP_ID, "gym@example.com");
 
         for scope in [E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_ALL] {
-            fixture.save(&moved, Some(scope)).unwrap_err();
+            let reason = fixture.save(&moved, Some(scope)).unwrap_err();
+            assert!(reason.contains("uses the same identifier"), "{reason}");
         }
 
         assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));

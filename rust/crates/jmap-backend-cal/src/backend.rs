@@ -2462,14 +2462,15 @@ unsafe fn target_of(
         if !plan.taken {
             return Ok(Target::Named);
         }
-        // With no series here, EDS then finds no event for an occurrence.
-        Ok(if plan.master {
-            let row = deleted_row(backend, plan.key(), cancellable, error)?;
-            let uid = row.unwrap_or_else(generated_uid);
-            Target::New(with_uid(&event, &uid))
-        } else {
-            Target::Other(with_uid(&event, &generated_uid()))
-        })
+        // For a series, Evolution gives only one occurrence, so there is no series to save.
+        if !plan.master {
+            tracing::debug!("a different event has the UID of this series");
+            set_raw_gerror(error, ops::unknown_series_gerror());
+            return Err(Failed);
+        }
+        let row = deleted_row(backend, plan.key(), cancellable, error)?;
+        let uid = row.unwrap_or_else(generated_uid);
+        Ok(Target::New(with_uid(&event, &uid)))
     }
 }
 

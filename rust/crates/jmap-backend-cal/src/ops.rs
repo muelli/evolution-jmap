@@ -948,6 +948,15 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
     }
 }
 
+/// The error for an occurrence of a series that is not in the calendar, when a different event
+/// has the `UID` of that series.
+pub fn unknown_series_gerror() -> *mut GError {
+    invalid_arg_gerror(&translate(
+        // TRANSLATORS: shown when the user copies or moves a repeating event to a calendar of another account, and that calendar has a different event with the same internal identifier.
+        c"This repeating event was not saved, because a different event in this calendar uses the same identifier. To have it in this calendar, create it there as a new event.",
+    ))
+}
+
 /// The message for a received change of a meeting that the user organizes.
 fn own_meeting() -> String {
     translate(
