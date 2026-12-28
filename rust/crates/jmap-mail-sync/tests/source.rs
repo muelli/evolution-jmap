@@ -4,7 +4,11 @@
 //! The bytes of one summary row, against a mock server: the second `Email/get`
 //! request, the download result, and the three failure cases.
 
-use jmap_mail_sync::{ListedBlob, SyncError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
+use jmap_client::{Client, Credentials};
+use jmap_mail_sync::{ListedBlob, MailSync, SyncError};
 use jmap_mock::EmailSeed;
 use jmap_proto::Id;
 
@@ -264,4 +268,71 @@ fn a_lost_connection_does_not_ask_for_the_blob_id() {
         ),
         "{error:?}"
     );
+}
+
+/// Each download loses the number of last bytes that `lost` names for it.
+/// The downloads after those are complete.
+struct ShortDownloads {
+    inner: UreqTransport,
+    lost: &'static [usize],
+    downloads: AtomicUsize,
+}
+
+impl Transport for ShortDownloads {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let download = request.url.contains("/download/");
+        let mut response = self.inner.execute(request)?;
+        if download {
+            let number = self.downloads.fetch_add(1, Ordering::Relaxed);
+            let lost = self.lost.get(number).copied().unwrap_or(0);
+            response.body.truncate(response.body.len() - lost);
+        }
+        Ok(response)
+    }
+}
+
+fn read_with_losses(lost: &'static [usize]) -> (Vec<u8>, Result<Vec<u8>, SyncError>) {
+    let fixture = Fixture::start();
+    let uid = fixture.seed_message("Lunch?", "One o'clock at the usual place.");
+    let complete = fixture.sync().message_source(&uid).unwrap();
+    let client = Client::builder()
+        .transport(ShortDownloads {
+            inner: UreqTransport::default(),
+            lost,
+            downloads: AtomicUsize::new(0),
+        })
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let read = MailSync::new(client, fixture.account_id.clone()).message_source(&uid);
+    (complete, read)
+}
+
+#[test]
+fn a_download_that_ends_early_runs_again() {
+    let (complete, read) = read_with_losses(&[10]);
+
+    assert_eq!(read.unwrap(), complete);
+}
+
+#[test]
+fn a_message_that_never_arrives_complete_is_an_error() {
+    for lost in [&[10, 12], &[12, 10]] {
+        let (_, read) = read_with_losses(lost);
+
+        assert!(
+            matches!(
+                read,
+                Err(SyncError::Client(jmap_client::Error::Transport(_)))
+            ),
+            "{read:?}"
+        );
+    }
+}
+
+/// The `size` of the server is wrong here, and the message is complete.
+#[test]
+fn a_message_that_is_smaller_than_its_size_still_opens() {
+    let (complete, read) = read_with_losses(&[10, 10]);
+
+    assert_eq!(read.unwrap(), complete[..complete.len() - 10]);
 }

@@ -213,6 +213,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A move of a message to another account could keep only the first part of
   the message, when the connection ended early during the move. Now the
   message stays where it is, and you get an error.
+- The same could happen when you moved a message to a local folder or to a
+  different account. Now the download runs again, and if the message still
+  does not arrive complete, it stays where it is and you get an error.
 
 ## 0.8.2 (unreleased)
 

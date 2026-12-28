@@ -740,9 +740,26 @@ impl MailSync {
         // `{name}` in the download template is a filename hint for a browser.
         // Nothing reads it. The uid is safe in a URL: RFC 8620 §1.2 limits an
         // id to URL-safe characters.
-        let source = self
-            .client
-            .download_blob(account, &blob.id, uid.as_str(), ceiling)?;
+        let download = || {
+            self.client
+                .download_blob(account, &blob.id, uid.as_str(), ceiling)
+        };
+        let is_short = |source: &[u8]| blob.size.is_some_and(|size| (source.len() as u64) < size);
+        let mut source = download()?;
+        // A response with no `Content-Length` can end early without an error.
+        // For a move to another store, Camel then deletes the original.
+        if is_short(&source) {
+            let again = download()?;
+            // The same bytes two times: the `size` of the server is wrong.
+            if is_short(&again) && again != source {
+                return Err(SyncError::Client(jmap_client::Error::Transport(format!(
+                    "the download of message {uid} ended after {} of {} bytes",
+                    again.len(),
+                    blob.size.unwrap_or_default()
+                ))));
+            }
+            source = again;
+        }
         tracing::trace!(
             uid = uid.as_ref(),
             size = source.len(),
