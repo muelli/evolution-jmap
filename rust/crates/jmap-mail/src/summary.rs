@@ -111,10 +111,10 @@ use eds_sys::compat::{CamelSummaryFolderRecord, summary_dup_uids, summary_free_u
 use eds_sys::{
     CamelFolder, CamelFolderSummary, CamelFolderSummaryClass, CamelMessageInfo,
     camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
-    camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
-    camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
-    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_message_info_clone,
-    camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
+    camel_folder_summary_get, camel_folder_summary_get_folder, camel_folder_summary_get_type,
+    camel_folder_summary_load, camel_folder_summary_lock, camel_folder_summary_remove_uid,
+    camel_folder_summary_touch, camel_folder_summary_unlock, camel_folder_take_folder_summary,
+    camel_message_info_clone, camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
     camel_message_info_set_folder_flagged, camel_util_bdata_get_number,
     camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
 };
@@ -139,6 +139,7 @@ use crate::message_info::{
     pending_append, pending_filing, renew_blob_id, set_pending_append, update_listed_columns,
     update_message_info,
 };
+use crate::transfer::arrived_here;
 
 /// The format number of the stored header. Increase it when the meaning of the
 /// fields after it changes. A header with a different number gives a summary
@@ -1155,6 +1156,37 @@ pub unsafe fn apply_delta(
     changes
 }
 
+/// Whether a row that the server calls absent waits for its own upload or filing.
+///
+/// Such a row stays. If the message was in this mailbox before, another client took
+/// it out. The filing can change nothing on the server then, for example a copy that
+/// is there already, and no later delta names the message. So `changes` keeps the
+/// row, and each refresh lists in full until the filing settles.
+///
+/// # Safety
+///
+/// `summary` must be live and `info` a live row of it.
+unsafe fn waits(
+    summary: *mut CamelFolderSummary,
+    info: *mut CamelMessageInfo,
+    uid: &str,
+    changes: &mut Changes,
+) -> bool {
+    // SAFETY: the contract above. The folder of a live summary is live or NULL.
+    unsafe {
+        if pending_append(info).is_some() {
+            return true;
+        }
+        let Some(filing) = pending_filing(info) else {
+            return false;
+        };
+        if !arrived_here(camel_folder_summary_get_folder(summary), &filing) {
+            changes.keep(uid);
+        }
+        true
+    }
+}
+
 /// Removes the row for one uid that a delta reports as absent, if the folder
 /// has that row.
 ///
@@ -1190,7 +1222,7 @@ unsafe fn remove_row(summary: *mut CamelFolderSummary, uid: &str, changes: &mut 
             changes.keep(uid);
             return;
         };
-        if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
+        if waits(summary, info.as_ptr(), uid, changes) {
             return;
         }
         if answer_is_old(summary, &key) || !remove_uid(summary, key.as_ptr()) {
@@ -1250,7 +1282,8 @@ unsafe fn remove_absent(
                 changes.keep(&CStr::from_ptr(uid).to_string_lossy());
                 continue;
             };
-            if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
+            let name = CStr::from_ptr(uid).to_string_lossy();
+            if waits(summary, info.as_ptr(), &name, changes) {
                 continue;
             }
             let removed = !answer_is_old(summary, CStr::from_ptr(uid)) && remove_uid(summary, uid);

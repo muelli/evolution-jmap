@@ -31,6 +31,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `forbiddenMailFrom` with the given SMTP reply.
 
 ### Changed
+- An `Email/set` update that changes nothing gives no new state and no entry in
+  `Email/changes`, as Stalwart does.
 - `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the
   implicit `Email/set`, as RFC 8621 section 7.5 states.
 - `MockServerBuilder::query_page_size` also caps each `Principal/query` page,

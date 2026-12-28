@@ -1528,7 +1528,10 @@ pub fn email_set(
             transaction.create(id, email);
         }
         for (id, email) in to_update {
-            transaction.update(&id, email);
+            // Stalwart 1.3.2 gives no new state for an update that changes nothing.
+            if transaction.get(&id) != Some(&email) {
+                transaction.update(&id, email);
+            }
             updated.insert(id, None);
         }
         for id in destroy_ids {

@@ -1064,6 +1064,47 @@ fn a_refused_chain_shows_the_message_in_the_folder_between() {
     }
 }
 
+/// Another client moves the message to the Archive, and a refresh skips the waiting row
+/// of the Inbox. The queued copy then changes nothing that a delta names.
+#[test]
+fn a_queued_copy_of_a_message_that_left_does_not_keep_its_row() {
+    for shared in [true, false] {
+        let fixture = Fixture::start();
+        let target = if shared {
+            fixture.shared_archive
+        } else {
+            fixture.own_archive
+        };
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(fixture.own_inbox, target, &fixture.own_uid, false)
+            .expect_ok();
+        let account = fixture.own_account.clone();
+        fixture.server.with_account_mut(account, |account| {
+            account.emails.transaction(|emails| {
+                let mut email = emails.get(&fixture.own_uid).expect("the message").clone();
+                email.mailbox_ids = Some(BTreeMap::from([(fixture.own_archive_id.clone(), true)]));
+                emails.update(&fixture.own_uid, email);
+            });
+        });
+        fixture.reconnect();
+        let folders = [fixture.own_inbox, fixture.own_archive];
+        for folder in folders {
+            refresh(folder);
+        }
+        for folder in folders {
+            assert!(synchronize(folder));
+        }
+
+        for folder in folders {
+            refresh(folder);
+        }
+
+        let there = vec![fixture.own_uid.to_string()];
+        assert_eq!(folders.map(listed), [vec![], there], "shared: {shared}");
+    }
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.
