@@ -21,6 +21,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the next accepted submission fail, with a `SubmissionUpdateFault`.
 - `MockServerBuilder::proxy_size_upload` and `ServerState::proxy_size_upload`: a
   larger upload gets HTTP 413 with no problem details, as from a reverse proxy.
+- `ServerState::refused_recipients`: a submission to these addresses is created,
+  and its `deliveryStatus` has `delivered: "no"` for them, as on Stalwart.
 
 ### Changed
 - `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the

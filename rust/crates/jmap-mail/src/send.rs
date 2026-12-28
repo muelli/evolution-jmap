@@ -62,17 +62,19 @@
 use std::ffi::c_int;
 
 use eds_sys::{
-    CAMEL_SERVICE_ERROR_INVALID, CamelAddress, CamelMimeMessage, CamelTransport,
+    CAMEL_SERVICE_ERROR_INVALID, CamelAddress, CamelMimeMessage, CamelService, CamelTransport,
     CamelTransportClass, camel_service_error_quark,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::{fail_bool, set_raw_gerror};
+use jmap_backend_core::i18n::translate_with;
 use jmap_backend_core::trampoline::guard_bool;
 
 use crate::connect::StoreError;
 use crate::envelope::{EnvelopeError, read_envelope};
+use crate::failures::warn_user_of;
 use crate::transport::JmapTransport;
 use jmap_backend_core::mime::{Unwritable, write_message};
 
@@ -135,6 +137,7 @@ unsafe extern "C" fn send_to_sync(
 
             // SAFETY: as above; a NULL is the only thing `borrow` rejects, and
             // Camel dispatches this slot on instances of our type.
+            let service = transport.cast::<CamelService>();
             let Some(transport) = JmapTransport::borrow(transport) else {
                 return fail_bool(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
@@ -143,6 +146,18 @@ unsafe extern "C" fn send_to_sync(
                 Ok(sent) => {
                     // SAFETY: NULL or writable, as above.
                     report_saved(out_sent_message_saved, sent.saved);
+                    if !sent.refused.is_empty() {
+                        // An error would make the user send the message again to
+                        // the recipients that have it.
+                        let refused = sent.refused.to_string();
+                        let text = translate_with(
+                            // TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
+                            c"The message was sent, but the server refused these recipients:\n%1$s",
+                            &[&refused],
+                        );
+                        // SAFETY: the transport is live, by this block's contract.
+                        warn_user_of(service, &text);
+                    }
                     GTRUE
                 }
                 Err(problem) => fail_bool(error, &problem, StoreError::to_gerror),

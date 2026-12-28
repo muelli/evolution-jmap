@@ -199,6 +199,10 @@ pub struct ServerState {
     pub email_copy_already_exists: Option<Id>,
     /// One-shot failure of the `onSuccessUpdateEmail` of an accepted `EmailSubmission/set`.
     pub fail_next_submission_update: Option<SubmissionUpdateFault>,
+    /// Recipients that every `EmailSubmission/set` refuses, with the SMTP reply for each.
+    ///
+    /// The submission is still `created`; only its `deliveryStatus` says `no`, as on Stalwart.
+    pub refused_recipients: BTreeMap<String, String>,
     /// The implicit `Email/set` answer of the current `EmailSubmission/set` (RFC 8621 §7.5).
     pub(crate) implicit_email_set: Option<Result<serde_json::Value, MethodError>>,
     /// One-shot HTTP status failures armed by method name.
@@ -332,6 +336,7 @@ impl ServerState {
             refuse_email_copy: None,
             email_copy_already_exists: None,
             fail_next_submission_update: None,
+            refused_recipients: BTreeMap::new(),
             implicit_email_set: None,
             fail_next_method_with_status: VecDeque::new(),
             fail_next_email_set_update: VecDeque::new(),

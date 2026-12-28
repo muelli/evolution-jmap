@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine;
 use jmap_proto::error::{self, MethodError, SetError};
 use jmap_proto::mail::{
-    Email, EmailAddress, EmailBodyPart, EmailBodyValue, EmailHeader, EmailImportRequest,
-    EmailImportResponse, EmailParseRequest, EmailQueryFilter, EmailSubmission,
+    DeliveryStatus, Email, EmailAddress, EmailBodyPart, EmailBodyValue, EmailHeader,
+    EmailImportRequest, EmailImportResponse, EmailParseRequest, EmailQueryFilter, EmailSubmission,
     EmailSubmissionQueryFilter, EmailSubmissionSetRequest, Envelope, EnvelopeAddress, Identity,
     Mailbox, SearchSnippet, SearchSnippetGetRequest, SearchSnippetGetResponse, Thread,
     VacationResponse, email_import_error, role,
@@ -2059,6 +2059,31 @@ fn hold_seconds(envelope: Option<&Envelope>) -> Result<Option<i64>, String> {
     }
 }
 
+/// Record the refused recipients of `submission` in its `deliveryStatus`.
+///
+/// Returns `envelope` with the accepted recipients only.
+fn refuse_recipients(
+    submission: &mut EmailSubmission,
+    envelope: &Envelope,
+    refused: &BTreeMap<String, String>,
+) -> Envelope {
+    let mut accepted = envelope.clone();
+    accepted
+        .rcpt_to
+        .retain(|recipient| !refused.contains_key(&recipient.email));
+    if accepted.rcpt_to.len() < envelope.rcpt_to.len() {
+        let status = |recipient: &EnvelopeAddress| {
+            let status = match refused.get(&recipient.email) {
+                Some(reply) => DeliveryStatus::new(reply).with_delivered("no"),
+                None => DeliveryStatus::new("250 2.1.5 Queued").with_delivered("queued"),
+            };
+            (recipient.email.clone(), status)
+        };
+        submission.delivery_status = Some(envelope.rcpt_to.iter().map(status).collect());
+    }
+    accepted
+}
+
 pub fn email_submission_set(
     state: &mut ServerState,
     arguments: Value,
@@ -2071,6 +2096,7 @@ pub fn email_submission_set(
         Some(_) => state.fail_next_submission_update.take(),
         None => None,
     };
+    let refused_recipients = state.refused_recipients.clone();
     let account = account_mut(state, &request.set.account_id)?;
 
     let old_state = account.submissions.state();
@@ -2186,8 +2212,14 @@ pub fn email_submission_set(
         submission.thread_id = email.thread_id.clone();
         submission.envelope = Some(envelope.clone());
 
+        let accepted = refuse_recipients(&mut submission, &envelope, &refused_recipients);
+
         // Positive holds keep `pending` until `sendAt`. Others send now.
         match hold {
+            _ if accepted.rcpt_to.is_empty() => {
+                submission.send_at = Some(UtcDate::new(MOCK_NOW));
+                submission.undo_status = Some("final".to_owned());
+            }
             Some(seconds) if seconds > 0 => {
                 let now = crate::time::parse_utc(MOCK_NOW).expect("MOCK_NOW parses");
                 submission.send_at = Some(UtcDate::new(crate::time::format_utc(now + seconds)));
@@ -2200,7 +2232,7 @@ pub fn email_submission_set(
                     id: id.clone(),
                     email_id: submission.email_id.clone(),
                     identity_id: submission.identity_id.clone(),
-                    envelope,
+                    envelope: accepted,
                 });
             }
         }

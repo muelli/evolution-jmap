@@ -81,11 +81,19 @@ impl Failures {
 ///
 /// `folder` must point at a live `CamelFolder` with a parent store.
 pub(crate) unsafe fn warn_user(folder: *mut CamelFolder, text: &str) {
+    // SAFETY: the contract above. The folder keeps its store alive.
+    unsafe { warn_user_of(camel_folder_get_parent_store(folder).cast(), text) };
+}
+
+/// Shows `text` to the user as a warning of the account of `service`.
+///
+/// # Safety
+///
+/// `service` must point at a live `CamelService`.
+pub(crate) unsafe fn warn_user_of(service: *mut CamelService, text: &str) {
     let message = message_cstring(text);
-    // SAFETY: the contract above. The folder keeps its store alive, and `Owned`
-    // releases the reference to the session.
+    // SAFETY: the contract above. `Owned` releases the reference to the session.
     unsafe {
-        let service = camel_folder_get_parent_store(folder).cast::<CamelService>();
         let Some(session) = Owned::from_raw(camel_service_ref_session(service)) else {
             return;
         };

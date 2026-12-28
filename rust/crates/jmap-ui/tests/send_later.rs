@@ -60,7 +60,9 @@ fn schedule_and_check(fault: Option<SubmissionUpdateFault>) {
     }
     let link = link_to(&server);
 
-    let send_at = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600).unwrap();
+    let send_at = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600)
+        .unwrap()
+        .send_at;
     // The clock of the mock is at 2026-01-01T00:00:00Z.
     assert_eq!(send_at.as_deref(), Some("2026-01-01T00:10:00Z"));
 
@@ -83,6 +85,54 @@ fn schedule_and_check(fault: Option<SubmissionUpdateFault>) {
             .as_ref()
             .is_none_or(|keywords| !keywords.contains_key(keyword::DRAFT)),
         "the draft keyword must be gone once the submission is accepted"
+    );
+}
+
+/// The server creates the submission and says only in `deliveryStatus` that
+/// nobody gets the message.
+#[test]
+fn a_scheduled_message_that_no_recipient_gets_stays_in_drafts() {
+    let server = MockServer::builder().max_delayed_send(86_400).start();
+    let account_id = server.account_id();
+    let drafts = {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let reply = "550 5.1.1 Mailbox does not exist.".to_owned();
+        state.refused_recipients = [("bob@example.com".to_owned(), reply)].into();
+        let account = state.account_mut(&account_id).unwrap();
+        account.seed_identity("Alice", "alice@example.com");
+        account.seed_mailbox("Sent", Some(role::SENT));
+        account.seed_mailbox("Drafts", Some(role::DRAFTS))
+    };
+    let link = link_to(&server);
+
+    let refused = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600)
+        .expect_err("the user was told that the message goes out");
+
+    assert!(refused.contains("bob@example.com: 550 5.1.1"), "{refused}");
+    {
+        let state = server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&account_id).unwrap();
+        let (_, email) = account.emails.iter().next().expect("the staged message");
+        assert_eq!(email.mailbox_ids, Some([(drafts, true)].into()));
+        assert!(
+            email
+                .keywords
+                .as_ref()
+                .unwrap()
+                .contains_key(keyword::DRAFT)
+        );
+    }
+
+    // One of two recipients: the server holds the message for the other one.
+    let mut both = envelope();
+    both.rcpt_to.push(EnvelopeAddress::new("carol@example.com"));
+    let held = schedule_send(&link, MESSAGE.to_vec(), both, 600).expect("scheduled");
+    let refused = held.refused.to_string();
+    assert_eq!(
+        refused,
+        "bob@example.com: 550 5.1.1 Mailbox does not exist."
     );
 }
 

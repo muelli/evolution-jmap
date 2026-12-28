@@ -438,7 +438,10 @@ fn a_sent_message_that_the_real_server_cannot_file_is_not_a_draft() {
     };
     let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
 
-    let filed = sync.submit_staged_message(&uid, &outgoing).expect("sent");
+    let filed = sync
+        .submit_staged_message(&uid, &outgoing)
+        .expect("sent")
+        .filed;
 
     assert!(!filed, "no such mailbox");
     let (_, rows) = sync

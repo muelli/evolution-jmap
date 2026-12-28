@@ -88,7 +88,7 @@ use crate::dispatch;
 use crate::hold::Hold;
 use crate::link::{self, AccountLink, SendSource};
 use crate::send_later::schedule::{self, Preset};
-use crate::send_later::submit;
+use crate::send_later::submit::{self, Scheduled};
 use crate::widget;
 
 const STATE: ObjectData<RefCell<SendState>> = ObjectData::new(c"jmap-send-later-state");
@@ -104,6 +104,9 @@ const OFFERED: &CStr = N_(c"The server holds the message and sends it at the cho
 const REFUSED: &CStr = N_(
     c"The message could not be scheduled: %1$s (a copy may remain in the server’s Drafts folder)",
 );
+// TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
+const PARTLY_REFUSED: &CStr =
+    N_(c"The server sends the message at the chosen time, but it refused these recipients:\n%1$s");
 const NO_RECIPIENTS: &CStr = N_(c"The message names no recipients.");
 const NO_FROM: &CStr = N_(c"The message has no From address.");
 const TOO_FAR: &CStr = N_(c"The chosen time is further ahead than the server accepts.");
@@ -1184,23 +1187,33 @@ unsafe extern "C" fn got_message(
 
         let PendingSchedule { link, hold, open } = *pending;
         let work = move || submit::schedule_send(&link, bytes, envelope, hold);
-        let finish =
-            move |composer: *mut GObject, outcome: Result<Option<String>, String>| match outcome {
-                Ok(send_at) => {
-                    tracing::debug!(send_at, "message scheduled; closing the composer");
-                    // SAFETY: `with_strong` gives back the live composer window.
-                    // Evolution also destroys it after a successful send.
-                    unsafe {
-                        let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
-                        drop(busy);
+        let finish = move |composer: *mut GObject, outcome: Result<Scheduled, String>| match outcome
+        {
+            Ok(Scheduled { send_at, refused }) => {
+                tracing::debug!(send_at, "message scheduled; closing the composer");
+                // SAFETY: `with_strong` gives back the live composer window.
+                // The user can close it while the dialog runs. Evolution
+                // also destroys it after a successful send.
+                unsafe {
+                    if !refused.is_empty() {
+                        refuse_unless_closed(
+                            composer,
+                            &open,
+                            translate_with(PARTLY_REFUSED, &[&refused.to_string()]),
+                        );
+                    }
+                    let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
+                    drop(busy);
+                    if open.with_strong(|_| ()).is_some() {
                         gtk_widget_destroy(composer.cast());
                     }
                 }
-                // SAFETY: `with_strong` gives back a live composer object.
-                Err(why) => unsafe {
-                    refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
-                },
-            };
+            }
+            // SAFETY: `with_strong` gives back a live composer object.
+            Err(why) => unsafe {
+                refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
+            },
+        };
         // SAFETY: the GIO source_object is a live composer window.
         unsafe { dispatch::spawn_for(composer, work, finish) };
     });

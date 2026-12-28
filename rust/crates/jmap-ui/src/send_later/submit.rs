@@ -35,19 +35,29 @@
 //! a sent message that never appears in Sent.
 
 use jmap_backend_core::i18n::{translate, translate_with};
-use jmap_mail_sync::send::file_sent;
+use jmap_mail_sync::Refusals;
+use jmap_mail_sync::send::{file_sent, take_back};
 use jmap_proto::mail::{EmailImport, Envelope, Schedule, keyword, role};
 
 use crate::link::AccountLink;
 
+/// A message that the server holds.
+#[derive(Debug)]
+pub struct Scheduled {
+    /// The release time (`sendAt`), if the server reported one.
+    pub send_at: Option<String>,
+    /// The recipients that do not get the message.
+    pub refused: Refusals,
+}
+
 /// Tells the server to hold the message for `hold` seconds and then send it.
-/// Returns the release time (`sendAt`), if the server reported one.
+/// If the server refuses each recipient, the message stays in Drafts.
 pub fn schedule_send(
     link: &AccountLink,
     message: Vec<u8>,
     envelope: Envelope,
     hold: u64,
-) -> Result<Option<String>, String> {
+) -> Result<Scheduled, String> {
     let account_id = &link.features.account_id;
 
     let mailboxes = link
@@ -93,7 +103,8 @@ pub fn schedule_send(
         format!("keywords/{}", keyword::DRAFT),
         serde_json::Value::Null,
     );
-    if let Some(sent) = mailbox_id(role::SENT) {
+    let sent = mailbox_id(role::SENT);
+    if let Some(sent) = &sent {
         on_success.insert(
             format!("mailboxIds/{}", drafts.as_str()),
             serde_json::Value::Null,
@@ -118,6 +129,25 @@ pub fn schedule_send(
             )
         })
         .map_err(|error| crate::link::describe(&error))?;
+    let refused = link
+        .call(|client| {
+            let submission = &submitted.submission;
+            Ok(Refusals::ask(client, account_id, submission, Some(&held)))
+        })
+        .unwrap_or_default();
+    if refused.is_everyone() {
+        if submitted.update_error.is_none() {
+            let _ = link.call(|client| {
+                take_back(client, account_id, &email_id, &drafts, sent.as_ref());
+                Ok(())
+            });
+        }
+        return Err(translate_with(
+            // TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
+            c"the server refused all recipients, and the message was not sent:\n%1$s",
+            &[&refused.to_string()],
+        ));
+    }
     if let Some(refusal) = &submitted.update_error {
         // The server holds the message, so a failure here is not a failed send.
         let _ = link.call(|client| {
@@ -128,8 +158,11 @@ pub fn schedule_send(
 
     // No `sendAt` is not an error: the server holds the message. A refusal
     // would make the user send it a second time.
-    Ok(submitted
-        .submission
-        .send_at
-        .map(|send_at| send_at.as_str().to_owned()))
+    Ok(Scheduled {
+        send_at: submitted
+            .submission
+            .send_at
+            .map(|send_at| send_at.as_str().to_owned()),
+        refused,
+    })
 }

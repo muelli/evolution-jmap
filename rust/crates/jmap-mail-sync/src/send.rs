@@ -52,11 +52,12 @@
 //! by *role* (RFC 8621 §2). Only the role identifies a mailbox across servers
 //! and languages.
 
-use std::fmt::Display;
+use std::collections::BTreeSet;
+use std::fmt::{self, Display};
 
 use jmap_client::Client;
 use jmap_proto::Id;
-use jmap_proto::mail::{Envelope, keyword};
+use jmap_proto::mail::{EmailSubmission, Envelope, delivered, keyword};
 use serde_json::{Map, Value, json};
 
 use crate::folder::{FolderRole, FolderTree};
@@ -159,6 +160,132 @@ pub fn file_sent(
     false
 }
 
+/// What the server did with a submission that it accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submitted {
+    /// Whether the message is in the mailbox where [`Outgoing`] puts it.
+    pub filed: bool,
+    /// The recipients that do not get the message. The others get it.
+    pub refused: Refusals,
+}
+
+/// The recipients that the server refused, from the `deliveryStatus` of a
+/// submission (RFC 8621 §7).
+///
+/// A server can create a submission and refuse its recipients: Stalwart does
+/// this for an unknown mailbox and for its rate limit, and sends no bounce.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusals {
+    /// Each refused address with the SMTP reply for it.
+    recipients: Vec<(String, String)>,
+    everyone: bool,
+}
+
+/// The largest number of refused recipients in one text for the user.
+const MOST_REFUSALS: usize = 10;
+
+impl Refusals {
+    /// The refusals in `submission`. `envelope` is the envelope of the client,
+    /// for a server that leaves it out of its answer.
+    pub fn of(submission: &EmailSubmission, envelope: Option<&Envelope>) -> Self {
+        let statuses = submission.delivery_status.iter().flatten();
+        let recipients: Vec<_> = statuses
+            .filter(|(_, status)| status.delivered == delivered::NO)
+            .map(|(address, status)| (address.clone(), status.smtp_reply.clone()))
+            .collect();
+        // A server can leave out a recipient. Then somebody can have the message.
+        let addressed: BTreeSet<_> = submission
+            .envelope
+            .as_ref()
+            .or(envelope)
+            .into_iter()
+            .flat_map(|envelope| &envelope.rcpt_to)
+            .map(|recipient| recipient.email.to_lowercase())
+            .collect();
+        let listed = submission
+            .delivery_status
+            .as_ref()
+            .map_or(0, |all| all.len());
+        let everyone = !recipients.is_empty()
+            && recipients.len() == listed
+            && recipients.len() >= addressed.len();
+        Self {
+            recipients,
+            everyone,
+        }
+    }
+
+    /// Asks the server which recipients of `submission` it refused.
+    ///
+    /// Gives no error: the server has the message, and an error would make the
+    /// user send it again.
+    pub fn ask(
+        client: &Client,
+        account_id: &Id,
+        submission: &EmailSubmission,
+        envelope: Option<&Envelope>,
+    ) -> Self {
+        let Some(id) = &submission.id else {
+            return Self::default();
+        };
+        match client.email_submission_get(account_id, [id.clone()]) {
+            // A server can delete the record as soon as the message is out.
+            Ok(found) => found
+                .first()
+                .map(|found| Self::of(found, envelope))
+                .unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(submission = id.as_str(), %error, "the delivery status did not read");
+                Self::default()
+            }
+        }
+    }
+
+    /// Whether the server refused no recipient.
+    pub fn is_empty(&self) -> bool {
+        self.recipients.is_empty()
+    }
+
+    /// Whether nobody gets the message.
+    pub fn is_everyone(&self) -> bool {
+        self.everyone
+    }
+}
+
+/// One line for each recipient: the address and the reply of the server.
+impl Display for Refusals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, (address, reply)) in self.recipients.iter().take(MOST_REFUSALS).enumerate() {
+            let separator = if index == 0 { "" } else { "\n" };
+            write!(f, "{separator}{address}: {}", reply.trim())?;
+        }
+        if self.recipients.len() > MOST_REFUSALS {
+            f.write_str("\n…")?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes the email `uid` a draft in `staging` again, after the server filed it
+/// in `destination` and then sent it to nobody.
+pub fn take_back(
+    client: &Client,
+    account_id: &Id,
+    uid: &Id,
+    staging: &Id,
+    destination: Option<&Id>,
+) {
+    let mut patch = Map::new();
+    patch.insert(format!("keywords/{}", keyword::DRAFT), Value::Bool(true));
+    if let Some(destination) = destination {
+        let back = Filing::moved(destination.clone(), staging.clone());
+        merge(&mut patch, back.patch());
+    }
+    if let Err(error) = client.email_update(account_id, uid, Value::Object(patch)) {
+        tracing::warn!(uid = uid.as_str(), %error, "the unsent message stays in its mailbox");
+    }
+}
+
 /// What an earlier send of the same message left in the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EarlierSend {
@@ -239,5 +366,87 @@ impl OutgoingMailboxes {
 fn merge(patch: &mut Map<String, Value>, other: Value) {
     if let Value::Object(members) = other {
         patch.extend(members);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jmap_proto::mail::{DeliveryStatus, EnvelopeAddress};
+
+    use super::*;
+
+    fn envelope(recipients: &[&str]) -> Envelope {
+        Envelope::new(
+            EnvelopeAddress::new("alice@example.com"),
+            recipients
+                .iter()
+                .map(|address| EnvelopeAddress::new(*address)),
+        )
+    }
+
+    fn submission(statuses: &[(&str, &str)]) -> EmailSubmission {
+        let mut submission = EmailSubmission::new("I1", "E1");
+        let status = |delivered: &str| DeliveryStatus::new("reply").with_delivered(delivered);
+        submission.delivery_status = Some(
+            statuses
+                .iter()
+                .map(|(address, delivered)| ((*address).to_owned(), status(delivered)))
+                .collect(),
+        );
+        submission
+    }
+
+    #[test]
+    fn everyone_is_refused_only_if_the_server_says_so_for_each_recipient() {
+        let two = envelope(&["bob@example.com", "carol@example.com"]);
+        for (statuses, refused, everyone) in [
+            (&[][..], 0, false),
+            (
+                &[("bob@example.com", "no"), ("carol@example.com", "no")],
+                2,
+                true,
+            ),
+            (
+                &[("bob@example.com", "no"), ("carol@example.com", "queued")],
+                1,
+                false,
+            ),
+            (
+                &[("bob@example.com", "yes"), ("carol@example.com", "unknown")],
+                0,
+                false,
+            ),
+            // The server says nothing about carol.
+            (&[("bob@example.com", "no")], 1, false),
+        ] {
+            let refusals = Refusals::of(&submission(statuses), Some(&two));
+            assert_eq!(refusals.recipients.len(), refused, "{statuses:?}");
+            assert_eq!(refusals.is_everyone(), everyone, "{statuses:?}");
+        }
+    }
+
+    #[test]
+    fn a_recipient_that_is_named_two_times_counts_one_time() {
+        let twice = envelope(&["Bob@example.com", "bob@example.com"]);
+        let refusals = Refusals::of(&submission(&[("bob@example.com", "no")]), Some(&twice));
+        assert!(refusals.is_everyone());
+    }
+
+    #[test]
+    fn the_envelope_of_the_server_comes_first() {
+        let mut submission = submission(&[("bob@example.com", "no")]);
+        submission.envelope = Some(envelope(&["bob@example.com", "carol@example.com"]));
+        let refusals = Refusals::of(&submission, Some(&envelope(&["bob@example.com"])));
+        assert!(!refusals.is_everyone());
+    }
+
+    #[test]
+    fn a_long_list_of_refusals_is_cut() {
+        let addresses: Vec<_> = (0..12).map(|n| format!("u{n:02}@example.com")).collect();
+        let statuses: Vec<_> = addresses.iter().map(|a| (a.as_str(), "no")).collect();
+        let text = Refusals::of(&submission(&statuses), None).to_string();
+        assert_eq!(text.lines().count(), MOST_REFUSALS + 1);
+        assert_eq!(text.lines().next(), Some("u00@example.com: reply"));
+        assert_eq!(text.lines().last(), Some("…"));
     }
 }

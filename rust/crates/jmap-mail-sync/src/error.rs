@@ -45,6 +45,9 @@ pub enum SyncError {
     /// [`OutgoingMailboxes::of`](crate::send::OutgoingMailboxes::of) for why
     /// the Inbox is not used.
     NoOutgoingFolder,
+    /// The server accepted a submission and refused each of its recipients.
+    /// The message is a draft again.
+    NobodyReached(crate::send::Refusals),
 }
 
 impl SyncError {
@@ -78,6 +81,9 @@ impl std::fmt::Display for SyncError {
             Self::NoOutgoingFolder => {
                 f.write_str("the account has no Drafts or Sent folder to send a message from")
             }
+            Self::NobodyReached(refused) => {
+                write!(f, "the server refused each recipient: {refused}")
+            }
         }
     }
 }
@@ -89,7 +95,8 @@ impl std::error::Error for SyncError {
             Self::NoSuchMessage(_)
             | Self::NoSuchFolder(_)
             | Self::NoIdentity(_)
-            | Self::NoOutgoingFolder => None,
+            | Self::NoOutgoingFolder
+            | Self::NobodyReached(_) => None,
         }
     }
 }

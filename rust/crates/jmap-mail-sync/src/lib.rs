@@ -62,7 +62,7 @@ pub use message::{
     ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
     download_ceiling,
 };
-pub use send::{EarlierSend, Outgoing, OutgoingMailboxes};
+pub use send::{EarlierSend, Outgoing, OutgoingMailboxes, Refusals, Submitted};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
 pub use transport::{
     MAIL_PUSH_TYPES, TransportMode, UnifiedPushItem, UnifiedPushSubscription,
@@ -2006,7 +2006,8 @@ impl MailSync {
     }
 
     /// The first of `copies` that is the message `source` ([`is_same_message`])
-    /// and has a submission that is not canceled (RFC 8621 Section 7.3).
+    /// and has a submission that is not canceled (RFC 8621 Section 7.3) and that
+    /// the server did not refuse for each recipient.
     ///
     /// The size and the `Message-ID` are not sufficient here: Evolution keeps
     /// the `Message-ID` in a redirect, and a second redirect would not go out.
@@ -2025,6 +2026,7 @@ impl MailSync {
         let submitted: BTreeSet<Id> = submissions
             .into_iter()
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
+            .filter(|submission| !Refusals::of(submission, None).is_everyone())
             .map(|submission| submission.email_id)
             .filter(|email| copies.contains(email))
             .collect();
@@ -2171,9 +2173,14 @@ impl MailSync {
     /// submission function of the server. [`MailSync::stage_outgoing_message`]
     /// must import `uid` first.
     ///
-    /// Tells if the message is in the mailbox where `outgoing` puts it. If the
-    /// server sends the message but does not file it, see [`send::file_sent`].
-    pub fn submit_staged_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
+    /// If the server sends the message but does not file it, see
+    /// [`send::file_sent`]. If it refuses each recipient, the message is a draft
+    /// again and the error is [`SyncError::NobodyReached`].
+    pub fn submit_staged_message(
+        &self,
+        uid: &Id,
+        outgoing: &Outgoing,
+    ) -> Result<Submitted, SyncError> {
         let account_id = self.account_id().to_string();
         let identity_id = outgoing.identity.to_string();
         let message_uid = uid.to_string();
@@ -2193,19 +2200,44 @@ impl MailSync {
                 tracing::warn!(account_id, identity_id, uid = message_uid, %error, "message submission failed");
                 error
             })?;
+        let refused = Refusals::ask(
+            &self.client,
+            &self.account_id,
+            &submitted.submission,
+            outgoing.envelope.as_ref(),
+        );
+        if refused.is_everyone() {
+            tracing::warn!(
+                account_id,
+                uid = message_uid,
+                "no recipient gets the message"
+            );
+            // Without the update, the message is still a draft.
+            if submitted.update_error.is_none() {
+                let last = outgoing.destination.as_ref();
+                let staging = &outgoing.staging;
+                send::take_back(&self.writer(), &self.account_id, uid, staging, last);
+            }
+            return Err(SyncError::NobodyReached(refused));
+        }
         let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
-            return Ok(true);
+            return Ok(Submitted {
+                filed: true,
+                refused,
+            });
         };
         let filed = send::file_sent(&self.writer(), &self.account_id, uid, patch, refusal);
-        // With no destination, the message is already in its last mailbox.
-        Ok(filed || outgoing.destination.is_none())
+        Ok(Submitted {
+            // With no destination, the message is already in its last mailbox.
+            filed: filed || outgoing.destination.is_none(),
+            refused,
+        })
     }
 
     /// Files `uid`, which an earlier send submitted ([`EarlierSend::Submitted`]).
     ///
     /// The server can stop between the submission and the move, and then the
-    /// sent message is still a draft. The result is that of
-    /// [`MailSync::submit_staged_message`].
+    /// sent message is still a draft. The result is [`Submitted::filed`].
     pub fn file_submitted_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
         let found = self.client.email_get(
             &self.account_id,

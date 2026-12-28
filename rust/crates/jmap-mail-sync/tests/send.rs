@@ -345,7 +345,8 @@ fn a_sent_message_that_the_server_did_not_file_is_filed_by_a_second_request() {
 
         let filed = sync
             .submit_staged_message(&uid, &outgoing)
-            .expect("the message went out");
+            .expect("the message went out")
+            .filed;
 
         assert!(filed);
         assert_eq!(fixture.only_submission().email_id, uid);
@@ -367,7 +368,8 @@ fn a_sent_message_with_no_place_to_go_is_not_a_draft() {
 
     let filed = sync
         .submit_staged_message(&uid, &outgoing)
-        .expect("the message went out");
+        .expect("the message went out")
+        .filed;
 
     assert!(!filed, "the message is not in the Sent mailbox");
     let row = only(sync.messages(&drafts).expect("lists").1);
@@ -397,7 +399,8 @@ fn a_message_that_waits_in_its_last_mailbox_is_filed_there_after_a_refusal() {
 
     let filed = sync
         .submit_staged_message(&uid, &outgoing)
-        .expect("the message went out");
+        .expect("the message went out")
+        .filed;
 
     assert!(filed, "the message is in Sent");
 }
@@ -425,7 +428,12 @@ fn the_next_try_files_a_sent_message_that_is_no_draft_any_more() {
     let outgoing = outgoing(identity, &drafts, &sent);
     let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
     refuse_the_filing(&fixture, 1);
-    assert!(!sync.submit_staged_message(&uid, &outgoing).expect("sent"));
+    assert!(
+        !sync
+            .submit_staged_message(&uid, &outgoing)
+            .expect("sent")
+            .filed
+    );
 
     assert!(sync.file_submitted_message(&uid, &outgoing).expect("read"));
 

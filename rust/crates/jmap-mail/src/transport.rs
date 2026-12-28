@@ -72,7 +72,7 @@ use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_client::Credentials;
-use jmap_mail_sync::{EarlierSend, MailSync, Outgoing, SyncError};
+use jmap_mail_sync::{EarlierSend, MailSync, Outgoing, Refusals, SyncError};
 use jmap_proto::Id;
 use jmap_proto::mail::Envelope;
 
@@ -94,6 +94,8 @@ pub struct Sent {
     ///
     /// [`OutgoingMailboxes::saves_sent_copy`]: jmap_mail_sync::OutgoingMailboxes::saves_sent_copy
     pub saved: bool,
+    /// The recipients that do not get the message.
+    pub refused: Refusals,
 }
 
 /// The instance struct. `#[repr(C)]` with the parent instance struct first
@@ -255,6 +257,7 @@ impl JmapTransport {
                 return Ok(Sent {
                     uid,
                     saved: mailboxes.saves_sent_copy && filed,
+                    refused: Refusals::default(),
                 });
             }
             Ok(Some(EarlierSend::Staged(uid))) => Some(uid),
@@ -289,12 +292,12 @@ impl JmapTransport {
                 return Err(failure.into());
             }
         };
-        let filed = match retry_once_after(
+        let submitted = match retry_once_after(
             || sync.submit_staged_message(&uid, &outgoing),
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(filed) => filed,
+            Ok(submitted) => submitted,
             Err(failure) => {
                 tracing::debug!(?failure, "submitting staged message failed");
                 return Err(failure.into());
@@ -303,7 +306,8 @@ impl JmapTransport {
 
         let sent = Sent {
             uid,
-            saved: mailboxes.saves_sent_copy && filed,
+            saved: mailboxes.saves_sent_copy && submitted.filed,
+            refused: submitted.refused,
         };
         tracing::debug!(uid = sent.uid.as_str(), saved = sent.saved, "sent message");
         Ok(sent)

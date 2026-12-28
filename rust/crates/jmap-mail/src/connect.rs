@@ -182,6 +182,10 @@ pub enum StoreError {
     /// mailbox has. A `CamelTransport` gives this error, and a transport is not
     /// a store. Also, Camel did not ask for a folder that can be missing.
     NoOutgoingFolder,
+    /// The server refused each recipient of a message, so nobody gets it. The
+    /// string has the reason for each address. The code is
+    /// `CAMEL_SERVICE_ERROR_INVALID`, as for [`Self::NoIdentity`].
+    NobodyReached(String),
     /// A call to `get_quota_info_sync` found no `Quota` object of the account
     /// that applies to Mail.
     ///
@@ -239,6 +243,7 @@ impl From<SyncError> for StoreError {
             // variant holds no data in either crate, because the missing mailbox
             // does not exist and thus has no id or path.
             SyncError::NoOutgoingFolder => Self::NoOutgoingFolder,
+            SyncError::NobodyReached(refused) => Self::NobodyReached(refused.to_string()),
         }
     }
 }
@@ -300,6 +305,11 @@ impl fmt::Display for StoreError {
             )),
             Self::NoOutgoingFolder => f.write_str(&translate(
                 c"this account has no Drafts or Sent folder to send a message from",
+            )),
+            Self::NobodyReached(refused) => f.write_str(&translate_with(
+                // TRANSLATORS: %1$s is a list with one line for each recipient: the address and the reply of the server.
+                c"the server refused all recipients, and the message was not sent:\n%1$s",
+                &[refused.as_str()],
             )),
             Self::NoQuota => f.write_str("no quota information available for this account"),
             Self::NoLocalFile => f.write_str("this message has no local file"),

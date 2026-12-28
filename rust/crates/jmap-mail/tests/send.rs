@@ -40,7 +40,7 @@ mod common;
 use std::ffi::CStr;
 use std::ptr;
 
-use common::{Account, Transport};
+use common::{Account, Transport, signals};
 use eds_sys::{
     CAMEL_SERVICE_ERROR_INVALID, CAMEL_SERVICE_ERROR_NOT_CONNECTED, CamelAddress, CamelDataWrapper,
     CamelInternetAddress, CamelMimeMessage, CamelTransport, CamelTransportClass,
@@ -779,4 +779,88 @@ fn a_failed_send_says_no_copy_was_saved() {
         "a failed send left the caller believing the copy was saved"
     );
     assert!(fixture.outbox_is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// recipients that the server refuses
+
+const NO_MAILBOX: &str = "550 5.1.1 Mailbox does not exist.";
+
+impl Fixture {
+    /// The server refuses exactly `addresses` from now on.
+    fn refuse(&self, addresses: &[&str]) {
+        let state = self.server.state();
+        state.lock().unwrap().refused_recipients = addresses
+            .iter()
+            .map(|address| ((*address).to_owned(), NO_MAILBOX.to_owned()))
+            .collect();
+    }
+}
+
+/// The server creates the submission and says only in `deliveryStatus` that
+/// nobody gets the message.
+#[test]
+fn a_message_that_no_recipient_gets_is_not_sent() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    fixture.seed_identity("Alice", "alice@example.com");
+    fixture.refuse(&["bbo@example.com"]);
+    let transport = fixture.transport();
+    let message = Message::parsed(MESSAGE);
+    let from = Addresses::of(&[("Alice", "alice@example.com")]);
+    let recipients = Addresses::of(&[("", "bbo@example.com")]);
+
+    let outcome = send(&transport, &message, &from, &recipients);
+
+    assert!(!outcome.sent, "the user was told that the message went out");
+    assert!(!outcome.saved);
+    assert_eq!(
+        outcome.failure(),
+        Some((service_domain(), CAMEL_SERVICE_ERROR_INVALID as i32))
+    );
+    let text = outcome.message().expect("a reason");
+    assert!(text.contains("bbo@example.com"), "no address in: {text}");
+    assert!(text.contains(NO_MAILBOX), "no reason in: {text}");
+    assert!(fixture.listing(&sent).is_empty(), "an unsent copy in Sent");
+    assert!(only(fixture.listing(&drafts)).flags.draft);
+
+    // The next try must send, and must not count the refused one as sent.
+    fixture.refuse(&[]);
+    let outcome = send(&transport, &message, &from, &recipients);
+
+    assert!(outcome.sent, "{:?}", outcome.message());
+    fixture.only_submission();
+    assert!(fixture.listing(&drafts).is_empty(), "a second copy");
+    assert!(!only(fixture.listing(&sent)).flags.draft);
+}
+
+/// The others already have the message, so an error would make the user send
+/// it to them again.
+#[test]
+fn a_message_that_one_recipient_does_not_get_is_sent_with_a_warning() {
+    let context = signals::Context::push();
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    fixture.seed_identity("Alice", "alice@example.com");
+    fixture.refuse(&["bbo@example.com"]);
+    let transport = fixture.transport();
+    signals::watch_alerts(transport.service.cast());
+
+    let outcome = send(
+        &transport,
+        &Message::parsed(MESSAGE),
+        &Addresses::of(&[("Alice", "alice@example.com")]),
+        &Addresses::of(&[("", "bbo@example.com"), ("", "carol@example.com")]),
+    );
+
+    assert!(outcome.sent, "{:?}", outcome.message());
+    assert!(outcome.saved);
+    only(fixture.listing(&sent));
+    let alerts = signals::alerts(&context);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("bbo@example.com"), "{alerts:?}");
+    assert!(alerts[0].contains(NO_MAILBOX), "{alerts:?}");
+    assert!(!alerts[0].contains("carol@example.com"), "{alerts:?}");
 }
