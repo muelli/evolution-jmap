@@ -850,7 +850,10 @@ unsafe fn file_settled(
             Err(StoreError::Disconnected) => true,
             Err(other) => return Err(other),
         };
-        if moving {
+        let goes_back = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .and_then(|info| pending_filing(info.as_ptr()))
+            .is_some_and(|waiting| waiting.out_of_mailbox() == Some(filing.into_mailbox()));
+        if moving || (goes_back && !crosses) {
             land_arrival_first(walk, folder, summary, uid)?;
         }
         let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
@@ -1103,6 +1106,18 @@ pub(crate) unsafe fn queue_filing(
         // filing, so a later move out of the new row falls through and
         // overwrites it instead of rechaining onto this one.
         if filing.out_of_mailbox().is_none() {
+            if waiting.out_of_mailbox() == Some(filing.into_mailbox())
+                // SAFETY: the contract above.
+                && let Some(kept) = unsafe { keep_in_origin(folder, uid, &waiting) }
+            {
+                // SAFETY: `info` is a live row for as long as this function holds it.
+                unsafe {
+                    set_pending_filing(info.as_ptr(), Some(kept.clone()));
+                    camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
+                    camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                }
+                return Ok(Filed::Queued(kept));
+            }
             tracing::trace!(
                 uid = uid.to_string_lossy().as_ref(),
                 "queued a copy beside a waiting filing"
@@ -1264,6 +1279,7 @@ pub(crate) unsafe fn open_folder(
 
 /// Writes `joined` on the row that holds the first filing, in the folder
 /// that shows `origin`. An empty `joined` clears that row's filing instead.
+/// A row with a newer move of its own keeps it, unless `joined` is empty.
 /// Returns `false` if that folder is open and has no such row.
 ///
 /// # Safety
@@ -1292,6 +1308,14 @@ unsafe fn rewrite_origin_row(
     else {
         return false;
     };
+    // The user moved this row after the copy that the chain starts with. Only
+    // a way back to this folder ends that move.
+    // SAFETY: as above.
+    let own = unsafe { pending_filing(info.as_ptr()) };
+    let moved = own.is_some_and(|own| own.out_of_mailbox().is_some());
+    if moved && joined.out_of_mailbox().is_none() && !joined.is_empty() {
+        return true;
+    }
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
         if let Some(marked) = marked {
@@ -1317,14 +1341,54 @@ unsafe fn rewrite_origin_row(
     // is also open for this call alone, and Camel keeps only a weak
     // reference to it, so it can go as soon as the reference below does.
     // SAFETY: a live row, and the live summary that row belongs to.
+    unsafe { save_row(summary, info.as_ptr()) };
+    true
+}
+
+/// Writes a changed row to the summary database now.
+///
+/// # Safety
+///
+/// `summary` must be a live summary and `info` a live row of it.
+unsafe fn save_row(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo) {
+    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
     unsafe {
-        camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+        camel_message_info_set_dirty(info, GTRUE);
         camel_folder_summary_touch(summary);
         let mut save_error: *mut GError = ptr::null_mut();
         camel_folder_summary_save(summary, &mut save_error);
         g_clear_error(&mut save_error);
     }
-    true
+}
+
+/// Changes the queued move `waiting` into a copy, for a copy back into the
+/// folder that the move leaves. The row there shows again. Gives back the copy
+/// for the other row, or `None` if no row there carries `waiting`.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing) -> Option<Filing> {
+    let origin = waiting.out_of_mailbox()?;
+    let owner = waiting.origin_owner().cloned();
+    let kept = Filing::copied_from_account(origin.clone(), owner, waiting.into_mailbox().clone());
+    // SAFETY: the contract above. `opened` keeps the summary alive, and `Owned`
+    // releases the reference of the row.
+    unsafe {
+        let opened = open_folder(folder, origin, waiting.origin_owner())?;
+        let summary = camel_folder_get_folder_summary(opened.as_ptr());
+        if summary.is_null() {
+            return None;
+        }
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
+        swap_pending_filing(info.as_ptr(), Some(waiting), Some(kept.clone())).ok()?;
+        // The click asked for the move that does not take place now.
+        set_junk_click(info.as_ptr(), None);
+        camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+        camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
+        save_row(summary, info.as_ptr());
+    }
+    Some(kept)
 }
 
 /// Gives the destination folder a row for a message whose filing is still
@@ -1859,11 +1923,12 @@ unsafe fn settle_rows_of(
 }
 
 /// Sends the queued filing that brings the message of this row here, before a
-/// move takes the message out again.
+/// move takes the message out again, or a copy puts it back where it was.
 ///
 /// The server does not have the message in this mailbox before that. A move out
-/// of it would leave the message in the first mailbox too. With no connection,
-/// the filing stays, and [`queue_filing`] joins the two.
+/// of it would leave the message in the first mailbox too, and the filing would
+/// undo the copy. With no connection, the filing stays, and [`queue_filing`]
+/// joins the two.
 ///
 /// # Safety
 ///

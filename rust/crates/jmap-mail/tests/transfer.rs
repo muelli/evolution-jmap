@@ -2711,6 +2711,88 @@ fn a_copy_beside_a_waiting_move_does_not_let_a_later_move_corrupt_that_move() {
     );
 }
 
+/// The user copied the message and then moved the original. The original row
+/// is hidden and carries its move, so a move of the copy must not replace it:
+/// a hidden row with no move goes to the trash.
+#[test]
+fn a_move_of_a_copy_keeps_a_newer_move_of_the_original() {
+    let fixture = Fixture::start();
+    let account_id = fixture.server.account_id().clone();
+    let (later, trash) = fixture
+        .server
+        .with_account_mut(account_id.clone(), |account| {
+            (
+                account.create_mailbox("Later", None, None),
+                account.create_mailbox("Trash", Some(role::TRASH), None),
+            )
+        });
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    let later_folder = open(&fixture.account, "Later");
+    assert!(fixture.account.jmap().drop_connection());
+    for (from, to, moves) in [
+        (fixture.inbox, projects, false),
+        (fixture.inbox, fixture.archive, true),
+        (projects, later_folder, true),
+    ] {
+        fixture
+            .transfer_straight(from, to, &[fixture.uid()], moves)
+            .expect_ok();
+    }
+    let kept = filing_of(fixture.inbox, fixture.uid());
+
+    // Another client deleted the folder of the copy.
+    fixture
+        .server
+        .with_account_mut(account_id.clone(), |account| {
+            account.mailboxes.transaction(|all| all.destroy(&later));
+        });
+    fixture.reconnect();
+    let _ = fixture.synchronize(fixture.inbox);
+    let _ = fixture.synchronize(fixture.archive);
+    // SAFETY: the references this test took from `get_folder_sync`.
+    unsafe {
+        g_object_unref(projects.cast());
+        g_object_unref(later_folder.cast());
+    }
+
+    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+    assert!(!mailboxes.contains_key(&trash), "got {mailboxes:?}");
+    assert!(mailboxes.contains_key(&fixture.archive_id));
+    let moved = Filing::moved(fixture.inbox_id.clone(), fixture.archive_id.clone());
+    assert_eq!(kept, Some(moved));
+}
+
+/// The two steps together are a copy: the message is in both folders.
+#[test]
+fn a_copy_back_out_of_a_queued_move_keeps_the_message_in_both_folders() {
+    for (destination_first, online) in [(false, false), (true, false), (false, true)] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(fixture.inbox, projects, &[fixture.uid()], true)
+            .expect_ok();
+        if online {
+            fixture.reconnect();
+        }
+        fixture
+            .transfer_straight(projects, fixture.inbox, &[fixture.uid()], false)
+            .expect_ok();
+
+        fixture.reconnect();
+        if destination_first {
+            fixture.synchronize(projects).expect_ok();
+        }
+        let mut mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        mailboxes.sort();
+        let mut both = vec![fixture.inbox_id.clone(), fixture.projects_id.clone()];
+        both.sort();
+        assert_eq!(mailboxes, both, "{destination_first} {online}");
+    }
+}
+
 /// ROADMAP item 182(c): the offline mail queue traces its own uid so a GUI
 /// scenario can assert "queued", "replayed" and "dropped" without reading
 /// server state.

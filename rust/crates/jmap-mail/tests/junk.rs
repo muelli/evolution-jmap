@@ -1869,3 +1869,28 @@ fn not_junk_on_a_queued_copy_also_ends_a_junk_mark_on_the_original() {
     fixture.assert_only_in(&uid, &fixture.inbox_id);
     fixture.assert_shows_as_good(&fixture.inbox, &uid);
 }
+
+/// Offline, the user copies a new junk message back to the Inbox. The two
+/// steps together are a copy, so the click must not move the original again.
+#[test]
+fn a_copy_back_out_of_junk_keeps_the_message_in_both_folders() {
+    for inbox_first in [false, true] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let junk = fixture.open(JUNK);
+        fixture.go_offline();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        junk.copy(&uid, &fixture.inbox);
+        assert!(fixture.inbox.shows(&uid));
+
+        fixture.go_online();
+        fixture.synchronize_both(&junk, inbox_first);
+
+        assert_eq!(
+            fixture.mailboxes(&uid),
+            BTreeSet::from([fixture.inbox_id.clone(), fixture.junk_id.clone()]),
+            "inbox first: {inbox_first}"
+        );
+    }
+}

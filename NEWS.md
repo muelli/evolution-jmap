@@ -481,6 +481,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the external editor for a filter script failed, the Server Filters page
   showed nothing. Now it shows a message.
 - A log that goes to a file has no colour codes now.
+- Offline, a message that you moved to a folder and then copied back was only
+  in the new folder after the reconnect. Now it is in both folders. A message
+  that you copied and then moved could get into the Trash too, when the folder
+  of the copy was gone on the server. Now it does not.
 
 ## 0.8.2 (2026-12-28)
 
