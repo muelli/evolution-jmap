@@ -1,0 +1,421 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! An event of another account can have the id of a different event of this calendar.
+//!
+//! For a copy or a move to this calendar, Evolution looks for the `UID` here. If it finds
+//! one, it calls `modify_objects`, else `create_objects`.
+
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::ptr;
+
+use eds_sys::{
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_OFFLINE_STATE_LOCALLY_CREATED, E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackendSync,
+    ECalObjModType, ECalOperationFlags, e_backend_get_source, e_backend_set_online,
+    e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
+    e_cal_meta_backend_disconnect_sync, e_cal_meta_backend_set_sync_tag,
+    e_source_authentication_set_port, e_source_get_extension, e_util_free_nullable_object_slist,
+};
+use glib_sys::{
+    GError, GSList, g_error_free, g_free, g_slist_free, g_slist_free_full, g_slist_length,
+    g_slist_prepend,
+};
+use jmap_backend_core::marshal::read_string;
+use jmap_proto::Id;
+use jmap_proto::calendars::CalendarEvent;
+
+mod common;
+#[path = "common/offline_upload.rs"]
+mod offline_upload;
+
+/// The mock server gives this id to its first event.
+const JMAP_ID: &str = "CE1";
+const TEAM: &str = "team@example.com";
+const LUNCH: &str = "lunch@example.com";
+
+#[derive(Clone, Default)]
+struct NoRefusal;
+
+impl offline_upload::Refuse for NoRefusal {
+    fn answer(&self, _body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        None
+    }
+}
+
+type Fixture = offline_upload::Fixture<NoRefusal>;
+
+/// An event from a JMAP calendar: `id` is its id there.
+fn event(id: &str, uid: &str, title: &str) -> String {
+    format!(
+        "BEGIN:VEVENT\r\nUID:{id}\r\nX-JMAP-UID:{uid}\r\nDTSTAMP:20261201T080000Z\r\n\
+         DTSTART:20261230T130000Z\r\nDTEND:20261230T140000Z\r\nSUMMARY:{title}\r\nEND:VEVENT\r\n"
+    )
+}
+
+/// A daily series, and one occurrence of it with a title of its own.
+fn series(id: &str, uid: &str) -> (String, String) {
+    let master = event(id, uid, "Gym").replace("SUMMARY", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY");
+    let moved = event(id, uid, "Sauna")
+        .replace("20261230T", "20261231T")
+        .replace("SUMMARY", "RECURRENCE-ID:20261231T130000Z\r\nSUMMARY");
+    (master, moved)
+}
+
+/// The text of the error in `error`, which this function frees.
+fn result(error: *mut GError) -> Result<(), String> {
+    if error.is_null() {
+        return Ok(());
+    }
+    // SAFETY: the caller gives an owned `GError`.
+    unsafe {
+        let message = read_string((*error).message).unwrap_or_default();
+        g_error_free(error);
+        Err(message)
+    }
+}
+
+impl Fixture {
+    /// A calendar with one event, `TEAM`, whose id is `JMAP_ID`.
+    fn with_team_event() -> Self {
+        let fixture = Self::start();
+        let mut event = CalendarEvent::simple(
+            fixture.calendar_id.clone(),
+            "Team",
+            "2026-12-28T10:00:00",
+            "PT1H",
+        );
+        event.uid = Some(TEAM.to_owned());
+        assert_eq!(fixture.create(&event), Id::new(JMAP_ID));
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
+        fixture
+    }
+
+    /// Runs `modify_objects`, or `create_objects` if `scope` is `None`.
+    /// Gives the number of old and new components.
+    fn save(&self, ical: &str, scope: Option<ECalObjModType>) -> Result<(u32, u32), String> {
+        const FLAGS: ECalOperationFlags = E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
+        let ical = CString::new(ical).unwrap();
+        let backend = self.backend.raw.cast::<ECalBackendSync>();
+        let none = ptr::null_mut();
+        // SAFETY: a live backend, a list of one live string and writable out-parameters.
+        // Each object that the call gives is freed one time.
+        unsafe {
+            let objects = g_slist_prepend(ptr::null_mut(), ical.as_ptr().cast_mut().cast());
+            let mut uids: *mut GSList = ptr::null_mut();
+            let mut old: *mut GSList = ptr::null_mut();
+            let mut new: *mut GSList = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            match scope {
+                Some(scope) => e_cal_backend_sync_modify_objects(
+                    backend,
+                    none,
+                    ptr::null_mut(),
+                    objects,
+                    scope,
+                    FLAGS,
+                    &mut old,
+                    &mut new,
+                    &mut error,
+                ),
+                None => e_cal_backend_sync_create_objects(
+                    backend,
+                    none,
+                    ptr::null_mut(),
+                    objects,
+                    FLAGS,
+                    &mut uids,
+                    &mut new,
+                    &mut error,
+                ),
+            }
+            let counts = (g_slist_length(old), g_slist_length(new));
+            g_slist_free_full(uids, Some(g_free));
+            e_util_free_nullable_object_slist(old);
+            e_util_free_nullable_object_slist(new);
+            g_slist_free(objects);
+            result(error).map(|()| counts)
+        }
+    }
+
+    fn modify(&self, ical: &str) -> Result<(u32, u32), String> {
+        self.save(ical, Some(E_CAL_OBJ_MOD_ALL))
+    }
+
+    /// The uid and the title of each event on the server.
+    fn titles(&self) -> Vec<(String, String)> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let mut titles: Vec<_> = account
+            .calendar_events
+            .iter()
+            .map(|(_, event)| {
+                let text = |value: &Option<String>| value.clone().unwrap_or_default();
+                (text(&event.uid), text(&event.title))
+            })
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    /// The overrides of the event `uid` on the server.
+    fn overrides(&self, uid: &str) -> BTreeMap<String, serde_json::Value> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let mut events = account.calendar_events.iter();
+        let found = events.find(|(_, event)| event.uid.as_deref() == Some(uid));
+        let (_, event) = found.expect("the event is on the server");
+        event.recurrence_overrides.clone().unwrap_or_default()
+    }
+
+    /// Goes online or offline, and waits until the backend knows it.
+    fn set_online(&self, online: bool) {
+        // EDS goes online again at once if it can reach the port of the server.
+        let address = self.server.origin();
+        let port = address.rsplit(':').next().unwrap();
+        let port = if online { port.parse().unwrap() } else { 1 };
+        // SAFETY: a live backend, which owns its source.
+        unsafe {
+            let source = e_backend_get_source(self.backend.raw.cast());
+            let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
+            e_source_authentication_set_port(e_source_get_extension(source, name).cast(), port);
+            e_backend_set_online(self.backend.raw.cast(), online.into());
+            if online {
+                self.connect(false);
+            } else {
+                let mut error = ptr::null_mut();
+                e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
+                result(error).unwrap();
+            }
+        }
+        self.upload_and_refresh();
+    }
+}
+
+fn owned((uid, title): (&str, &str)) -> (String, String) {
+    (uid.to_owned(), title.to_owned())
+}
+
+#[test]
+fn a_copied_event_does_not_replace_the_event_with_its_id() {
+    let fixture = Fixture::with_team_event();
+    let before = fixture.backend.cached_component_ical(JMAP_ID);
+
+    let counts = fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+
+    // EDS reads the two lists in pairs.
+    assert_eq!(counts, (1, 1));
+    let expected = [(LUNCH, "Lunch"), (TEAM, "Team")].map(owned);
+    assert_eq!(fixture.titles(), expected);
+    assert_eq!(fixture.backend.cached_components().len(), 2);
+    assert_eq!(fixture.backend.cached_component_ical(JMAP_ID), before);
+}
+
+#[test]
+fn a_copied_event_updates_the_event_with_its_uid() {
+    let fixture = Fixture::with_team_event();
+    fixture.save(&event("a", LUNCH, "Lunch"), None).unwrap();
+
+    fixture
+        .modify(&event(JMAP_ID, LUNCH, "Late lunch"))
+        .unwrap();
+
+    let expected = [(LUNCH, "Late lunch"), (TEAM, "Team")].map(owned);
+    assert_eq!(fixture.titles(), expected);
+}
+
+#[test]
+fn a_create_of_an_event_that_is_here_is_refused() {
+    let fixture = Fixture::with_team_event();
+
+    fixture
+        .save(&event(JMAP_ID, TEAM, "Copy"), None)
+        .unwrap_err();
+
+    assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
+}
+
+#[test]
+fn an_edit_still_changes_its_event() {
+    let fixture = Fixture::with_team_event();
+    let cached = fixture.backend.cached_component_ical(JMAP_ID);
+    assert!(cached.contains(&format!("X-JMAP-UID:{TEAM}")), "{cached}");
+    let without_uid = cached.replace(&format!("X-JMAP-UID:{TEAM}\r\n"), "");
+    assert!(!without_uid.contains("X-JMAP-UID"), "{without_uid}");
+
+    for (text, title) in [(cached, "One"), (without_uid, "Two")] {
+        let edited = text.replace("SUMMARY:Team", &format!("SUMMARY:{title}"));
+        fixture.modify(&edited).unwrap();
+        assert_eq!(fixture.titles(), [(TEAM, title)].map(owned));
+    }
+}
+
+#[test]
+fn an_edit_of_an_event_with_special_characters_in_its_uid_still_changes_it() {
+    for uid in [
+        "a,b;c\\d",
+        "a\\nb",
+        "line\nbreak",
+        " space ",
+        "quote\"^n:x",
+        "\u{fc}\u{1f600}",
+        "UPPER",
+    ] {
+        let fixture = Fixture::start();
+        let mut event = CalendarEvent::simple(
+            fixture.calendar_id.clone(),
+            "Team",
+            "2026-12-28T10:00:00",
+            "PT1H",
+        );
+        event.uid = Some(uid.to_owned());
+        let id = fixture.create(&event);
+        fixture.upload_and_refresh();
+        let cached = fixture.backend.cached_component_ical(id.as_str());
+
+        fixture
+            .modify(&cached.replace("SUMMARY:Team", "SUMMARY:New"))
+            .unwrap();
+
+        assert_eq!(fixture.titles(), [(uid, "New")].map(owned), "{cached}");
+    }
+}
+
+#[test]
+fn a_moved_series_keeps_its_changed_occurrence() {
+    let (local_master, local_moved) = series("gym@example.com", "gym@example.com");
+    let local = |text: String| text.replace("X-JMAP-UID:gym@example.com\r\n", "");
+    // The second one comes from a calendar that is not a JMAP calendar.
+    for (master, moved) in [
+        series("CE7", "gym@example.com"),
+        (local(local_master), local(local_moved)),
+    ] {
+        let fixture = Fixture::with_team_event();
+
+        fixture.save(&master, None).unwrap();
+        fixture.save(&moved, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+
+        let expected = [("gym@example.com", "Gym"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected);
+        let overrides = fixture.overrides("gym@example.com");
+        assert_eq!(overrides.len(), 1, "{overrides:?}");
+        assert!(
+            overrides.values().all(|value| value["title"] == "Sauna"),
+            "{overrides:?}"
+        );
+    }
+}
+
+#[test]
+fn an_occurrence_of_an_unknown_series_changes_no_other_event() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        if !online {
+            fixture.set_online(false);
+        }
+        let before = fixture.backend.cached_components();
+        let (_, moved) = series(JMAP_ID, "gym@example.com");
+
+        for scope in [E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_ALL] {
+            fixture.save(&moved, Some(scope)).unwrap_err();
+        }
+
+        assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
+        assert!(fixture.overrides(TEAM).is_empty());
+        assert_eq!(fixture.backend.cached_components(), before);
+    }
+}
+
+#[test]
+fn an_edit_of_an_event_that_is_gone_makes_no_new_event() {
+    let fixture = Fixture::with_team_event();
+
+    fixture.modify(&event("CE9", LUNCH, "Lunch")).unwrap_err();
+
+    assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
+}
+
+#[test]
+fn an_edit_of_one_of_two_events_with_one_uid_changes_that_event() {
+    let fixture = Fixture::with_team_event();
+    fixture
+        .server
+        .with_account_mut(fixture.server.account_id(), |account| {
+            let calendar = fixture.calendar_id.clone();
+            let mut twin = CalendarEvent::simple(calendar, "Twin", "2026-12-29T10:00:00", "PT1H");
+            twin.uid = Some(TEAM.to_owned());
+            account.seed_calendar_event(twin);
+        });
+    // The mock server notes no change for a seeded event.
+    // SAFETY: a live backend; NULL removes the tag, and the next refresh lists all events.
+    unsafe { e_cal_meta_backend_set_sync_tag(fixture.backend.raw, ptr::null()) };
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.backend.cached_components().len(), 2);
+
+    fixture.modify(&event(JMAP_ID, TEAM, "New")).unwrap();
+
+    assert_eq!(fixture.titles(), [(TEAM, "New"), (TEAM, "Twin")].map(owned));
+}
+
+#[test]
+fn events_that_are_copied_offline_all_reach_the_server() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+
+    // The server gives `CE2` to the first one, which is the id of the second one elsewhere.
+    fixture
+        .save(&event("CE3", "a@example.com", "A"), None)
+        .unwrap();
+    fixture
+        .save(&event("CE2", "b@example.com", "B"), None)
+        .unwrap();
+    fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+    assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
+    let waiting = fixture.backend.cached_components();
+    assert_eq!(waiting.len(), 4);
+    for id in waiting
+        .keys()
+        .map(|key| key.trim_end())
+        .filter(|id| *id != JMAP_ID)
+    {
+        assert_eq!(
+            fixture.offline_state(&Id::new(id)),
+            E_OFFLINE_STATE_LOCALLY_CREATED
+        );
+    }
+    fixture.set_online(true);
+
+    let mut expected = [
+        ("a@example.com", "A"),
+        ("b@example.com", "B"),
+        (LUNCH, "Lunch"),
+        (TEAM, "Team"),
+    ]
+    .map(owned);
+    expected.sort();
+    assert_eq!(fixture.titles(), expected);
+    assert_eq!(fixture.backend.cached_components().len(), 4);
+}
+
+#[test]
+fn a_new_event_that_waits_survives_a_new_event_of_another_client() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+    fixture.save(&event("CE2", LUNCH, "Lunch"), None).unwrap();
+
+    assert_eq!(fixture.add_event("Other"), Id::new("CE2"));
+    fixture.set_online(true);
+
+    let titles: Vec<_> = fixture
+        .titles()
+        .into_iter()
+        .map(|(_, title)| title)
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(titles.contains(&"Lunch".to_owned()) && titles.contains(&"Other".to_owned()));
+    assert_eq!(fixture.backend.cached_components().len(), 3);
+}

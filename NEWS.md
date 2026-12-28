@@ -42,6 +42,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   contact by its id in the other account, and a different contact could have
   that id here. Now all of them are imported, and contact lists in the file keep
   their contacts.
+- When you copied or moved an event from another JMAP account to a calendar, it
+  could replace a different event there, because the two accounts can use the
+  same id for different events. Now it is a new event. A series that you move
+  keeps its changed occurrences.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this
