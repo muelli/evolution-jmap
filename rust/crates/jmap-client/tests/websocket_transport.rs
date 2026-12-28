@@ -1102,6 +1102,7 @@ fn websocket_close_with_outcome_distinguishes_echoed_close_and_eof() {
 }
 
 /// Refuses `count` requests with each `status` in `limits`, then answers each method call.
+/// It answers the requests with the status 200 too.
 fn refusing_ws_server(limits: &[(u16, usize)]) -> (TestWsServer, Arc<AtomicUsize>) {
     let statuses: Vec<u16> = limits
         .iter()
@@ -1116,7 +1117,8 @@ fn refusing_ws_server(limits: &[(u16, usize)]) -> (TestWsServer, Arc<AtomicUsize
             };
             let request: serde_json::Value = serde_json::from_str(&text).unwrap();
             let number = seen.fetch_add(1, Ordering::SeqCst);
-            let answer = if let Some(status) = statuses.get(number) {
+            let answer = if let Some(status) = statuses.get(number).filter(|&&status| status != 200)
+            {
                 json!({
                     "@type": "RequestError",
                     "requestId": request["id"],
@@ -1166,4 +1168,20 @@ fn a_429_over_the_websocket_repeats_a_read_but_not_a_write() {
     let error = send_over_websocket(&server, "Example/set").unwrap_err();
     assert!(matches!(error, Error::RateLimited { .. }), "got {error:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_answer_over_the_websocket_ends_the_pause_for_a_busy_server() {
+    let (server, requests) = refusing_ws_server(&[(400, 8), (200, 1), (400, 1)]);
+    let http = start_session_server(server.ws_url(), Some(4));
+    let client = Client::connect(http.origin(), Credentials::none()).unwrap();
+    let send = || {
+        let arguments = json!({"a": 1});
+        client.single_call(&["urn:ietf:params:jmap:core"], "Example/set", &arguments)
+    };
+
+    send().expect_err("the server stays busy");
+    send().expect("the server answers");
+    send().expect("one refusal after an answer needs only a short wait");
+    assert_eq!(requests.load(Ordering::SeqCst), 11);
 }
