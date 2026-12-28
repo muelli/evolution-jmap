@@ -42,7 +42,12 @@ jobs:
         with:
           shared-key: checks
           workspaces: rust
-      - run: ci/checks.sh
+      - run: ci/checks.sh 2>&1 | tee "$RUNNER_TEMP/checks.log"
+        shell: bash
+      # Annotations are public, but a job log needs a sign-in.
+      - name: Annotate the failed tests
+        if: failure()
+        run: python3 ci/annotate_test_failures.py "$RUNNER_TEMP/checks.log"
 
   build:
     runs-on: ubuntu-26.04
