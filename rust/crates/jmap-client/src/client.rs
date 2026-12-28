@@ -37,6 +37,13 @@ fn redact_session_for_trace(session: &Session) -> Session {
     copy.download_url = crate::url::redact_url(&copy.download_url);
     copy.upload_url = crate::url::redact_url(&copy.upload_url);
     copy.event_source_url = crate::url::redact_url(&copy.event_source_url);
+    if let Some(Value::String(url)) = copy
+        .capabilities
+        .get_mut(session::CAPABILITY_WEBSOCKET)
+        .and_then(|websocket| websocket.get_mut("url"))
+    {
+        *url = crate::url::redact_url(url);
+    }
     copy
 }
 
@@ -549,8 +556,9 @@ impl Client {
         ] {
             if !crate::url::may_carry_credentials(&self.session_url, endpoint) {
                 return Err(Error::Protocol(format!(
-                    "the session names {name} {endpoint} without TLS; the client sends \
-                     credentials only over TLS, to loopback, or to the configured origin"
+                    "the session names {name} {} without TLS; the client sends \
+                     credentials only over TLS, to loopback, or to the configured origin",
+                    crate::url::redact_url(endpoint)
                 )));
             }
         }
@@ -1869,7 +1877,7 @@ mod tests {
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
     }
 
-    /// The session trace copy redacts only the four endpoint URLs.
+    /// The session trace copy redacts only the endpoint URLs.
     #[test]
     fn redact_session_for_trace_hides_only_the_urls() {
         let session = Session::new(
@@ -1879,7 +1887,11 @@ mod tests {
             "https://host/upload",
             State::from("state-1"),
         )
-        .with_event_source_url("https://host/events?token=abc123");
+        .with_event_source_url("https://host/events?token=abc123")
+        .with_capability(
+            session::CAPABILITY_WEBSOCKET,
+            serde_json::json!({ "url": "wss://host/ws?token=abc123", "supportsWebSocketPush": true }),
+        );
 
         let redacted = redact_session_for_trace(&session);
 
@@ -1888,6 +1900,9 @@ mod tests {
         assert_eq!(redacted.api_url, "https://host/api?…");
         assert_eq!(redacted.download_url, session.download_url);
         assert_eq!(redacted.event_source_url, "https://host/events?…");
+        let websocket = &redacted.capabilities[session::CAPABILITY_WEBSOCKET];
+        assert_eq!(websocket["url"], "wss://host/ws?…");
+        assert_eq!(websocket["supportsWebSocketPush"], true);
         assert!(!redacted.api_url.contains("s3cret-pw"));
         assert!(!redacted.api_url.contains("abc123"));
         assert!(!redacted.event_source_url.contains("abc123"));
