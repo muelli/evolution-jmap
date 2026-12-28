@@ -10,9 +10,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use jmap_client::{
-    Client, Credentials, TransportMode, UnifiedPushItem, WebSocketLimits, WebSocketTimeouts,
-    WebSocketTransportConfig,
+use jmap_blocking::{
+    Client, Credentials, TransportMode, UnifiedPushItem, UnifiedPushSubscription, WebSocketLimits,
+    WebSocketTimeouts, WebSocketTransportConfig,
 };
 use jmap_mock::MockServer;
 use jmap_proto::push::StateChange;
@@ -142,6 +142,7 @@ fn the_fallback_eventsource_reports_its_connect_before_its_first_change() {
                 assert_eq!(mode, TransportMode::HttpFallback);
                 items.push("mode");
             }
+            Some(other) => panic!("unexpected push item {other:?}"),
             None => {}
         }
     }
@@ -473,6 +474,58 @@ fn unified_push_drop_connection_and_cancel_flag_work_for_backend_supervisors() {
 }
 
 #[test]
+fn a_new_socket_for_a_new_token_is_reported_as_a_reconnect() {
+    let server = MockServer::builder()
+        .with_websocket()
+        .bearer_token("token-v1")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::bearer("token-v1"))
+        .expect("connect");
+    let sub = client.unified_push(&["Email"]).expect("start unified push");
+    let next = || sub.recv_item_timeout(Duration::from_secs(5));
+    let mode = |reconnects| UnifiedPushItem::ModeChanged {
+        mode: TransportMode::WebSocket,
+        push_state: None,
+        ws_reconnects: reconnects,
+    };
+    assert_eq!(next(), Some(mode(0)));
+
+    server.set_bearer_token("token-v2");
+    client.set_credentials(Credentials::bearer("token-v2"));
+    assert_eq!(next(), Some(mode(1)));
+}
+
+#[test]
+fn the_canceller_wakes_the_receiver() {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut sub = client.unified_push(&["Email"]).expect("start unified push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+
+    let cancel = sub.canceller();
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel();
+        });
+        assert_eq!(sub.recv_timeout(Duration::from_secs(10)), None);
+    });
+    assert!(sub.cancel_flag().is_cancelled());
+    sub.stop();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "a thread slept through the cancel: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn live_websocket_vs_http_request_latency() {
     use jmap_proto::mail::Mailbox;
@@ -490,7 +543,7 @@ fn live_websocket_vs_http_request_latency() {
         return;
     };
 
-    let rebase = jmap_client::rebase_urls_from_env();
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
     let ws_client = Client::builder()
         .rebase_urls_to_origin(rebase)
         .use_websocket(true)
@@ -623,4 +676,83 @@ fn live_websocket_vs_http_request_latency() {
     );
 
     sub.stop();
+}
+
+/// The number of [`UnifiedPushItem::Unauthorized`] during `time`.
+fn refusals(sub: &UnifiedPushSubscription, time: Duration) -> usize {
+    let deadline = Instant::now() + time;
+    let mut refusals = 0;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if sub.recv_item_timeout(left) == Some(UnifiedPushItem::Unauthorized) {
+            refusals += 1;
+        }
+    }
+    refusals
+}
+
+#[test]
+fn refused_credentials_are_reported_one_time_for_each_credential() {
+    // The first server also refuses the fallback stream, the second has none.
+    for event_source in [true, false] {
+        let mut builder = MockServer::builder().with_websocket().bearer_token("a");
+        if !event_source {
+            builder = builder.without_event_source();
+        }
+        let server = builder.start();
+        let client = Client::builder()
+            .websocket_config(fast_ws_config())
+            .connect(server.origin(), Credentials::bearer("a"))
+            .expect("connect");
+        let mut sub = client.unified_push(&["Email"]).expect("start unified push");
+        server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+        assert_eq!(refusals(&sub, Duration::from_millis(200)), 0);
+
+        server.set_bearer_token("b");
+        server.drop_websocket_connections();
+        assert_eq!(refusals(&sub, Duration::from_secs(2)), 1, "{event_source}");
+
+        client.set_credentials(Credentials::bearer("still wrong"));
+        assert_eq!(refusals(&sub, Duration::from_secs(2)), 1, "{event_source}");
+
+        client.set_credentials(Credentials::bearer("b"));
+        server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+        assert_eq!(refusals(&sub, Duration::from_millis(200)), 0);
+
+        // The same credential worked again, so its next refusal is news.
+        for _ in 0..2 {
+            server.set_bearer_token("c");
+            server.drop_websocket_connections();
+            assert_eq!(refusals(&sub, Duration::from_secs(2)), 1, "{event_source}");
+            server.set_bearer_token("b");
+            server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+            assert_eq!(refusals(&sub, Duration::from_millis(200)), 0);
+        }
+        sub.stop();
+    }
+}
+
+/// A caller can start a new subscription before it drops the old one.
+#[test]
+fn a_new_subscription_stays_after_the_old_one_stops() {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut old = client.unified_push(&["Mailbox"]).expect("the first push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(2));
+    let new = client.unified_push(&["Email"]).expect("the second push");
+    old.stop();
+
+    // The server can handle the new `WebSocketPushEnable` after the first change.
+    let mut received = None;
+    for state in 1..=20 {
+        server.push_state_change(&state_change("A1", "Email", &state.to_string()));
+        received = new.recv_timeout(Duration::from_millis(100));
+        if received.is_some() {
+            break;
+        }
+    }
+
+    assert!(received.is_some(), "the new subscription gets no change");
 }

@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
-    ECalMetaBackend, ESourceSelectable, I_CAL_VEVENT_COMPONENT, e_source_authentication_set_host,
-    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
-    e_source_selectable_set_color, e_source_set_display_name,
+    ECalMetaBackend, ESource, ESourceSelectable, I_CAL_VEVENT_COMPONENT,
+    e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
+    e_source_security_set_secure, e_source_selectable_set_color, e_source_set_display_name,
 };
 use glib_sys::{GError, GTRUE, g_error_free};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_peek};
@@ -31,6 +31,15 @@ struct Backend {
 
 impl Backend {
     fn new(server: &MockServer, color: Option<&str>) -> Self {
+        Self::with_source(server, color, |_| {})
+    }
+
+    /// As [`Backend::new`]. `prepare` changes the source before the backend exists.
+    fn with_source(
+        server: &MockServer,
+        color: Option<&str>,
+        prepare: impl FnOnce(*mut ESource),
+    ) -> Self {
         let port: u16 = server
             .origin()
             .rsplit_once(':')
@@ -54,6 +63,7 @@ impl Backend {
                 e_source_get_extension(source.as_ptr(), E_SOURCE_EXTENSION_SECURITY.as_ptr());
             e_source_security_set_secure(security.cast(), 0);
         }
+        prepare(source.as_ptr());
         let gtype = register_static::<JmapCalBackend>();
         // SAFETY: a registered type, construct properties of `ECalBackend`,
         // and a NULL terminator.
@@ -183,8 +193,14 @@ fn server_colors(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
+/// A server without push. A push starts an EDS refresh, which connects at the
+/// same time as the test but without the lock that EDS holds for `connect_sync`.
+fn start_server() -> MockServer {
+    MockServer::builder().without_event_source().start()
+}
+
 fn server_with_calendar() -> MockServer {
-    let server = MockServer::builder().start();
+    let server = start_server();
     server.with_account_mut(server.account_id(), |account| {
         account.seed_calendar("Personal", true);
     });
@@ -250,7 +266,7 @@ fn a_colour_change_by_the_user_is_sent_once() {
 
 #[test]
 fn a_colour_change_on_the_server_is_not_sent_back() {
-    let server = MockServer::builder().start();
+    let server = start_server();
     let id = server.with_account_mut(server.account_id(), |account| {
         let id = account.seed_calendar("Personal", true);
         account
@@ -346,7 +362,7 @@ fn a_rename_without_a_connection_sends_no_colour_at_the_next_connection() {
 
 #[test]
 fn a_server_colour_that_comes_to_the_source_without_a_connection_is_not_sent_back() {
-    let server = MockServer::builder().start();
+    let server = start_server();
     server.with_account_mut(server.account_id(), |account| {
         let id = account.seed_calendar("Personal", true);
         account
@@ -366,6 +382,135 @@ fn a_server_colour_that_comes_to_the_source_without_a_connection_is_not_sent_bac
         0,
         "the colour from the server went back to the server"
     );
+}
+
+/// A backend after a restart. The last fan-out stored `stored`, and the user
+/// then changed the colour to `color` with no connection.
+fn restarted(server: &MockServer, stored: &str, color: &str) -> Backend {
+    Backend::with_source(server, Some(color), |source| {
+        // SAFETY: a live source.
+        unsafe { jmap_config::server_color::write(source, stored) };
+    })
+}
+
+fn server_with_color(color: &str) -> MockServer {
+    let server = start_server();
+    server.with_account_mut(server.account_id(), |account| {
+        let id = account.seed_calendar("Personal", true);
+        account
+            .calendars
+            .get_mut(&id)
+            .expect("the seeded calendar")
+            .color = Some(color.to_owned());
+    });
+    server
+}
+
+#[test]
+fn a_colour_change_before_a_restart_is_sent_at_the_connection() {
+    // The fan-out stores the text of the server, which can have capital letters.
+    let server = server_with_color("#FF8800");
+    let backend = restarted(&server, "#FF8800", "#33d17a");
+
+    backend.connect();
+    backend.rename("Personal, renamed");
+
+    assert_eq!(
+        server_colors(&server),
+        vec!["#33d17a".to_owned()],
+        "the colour that the user set before the restart did not reach the server"
+    );
+    assert_eq!(calendar_sets(&server), 1, "the colour must go out once");
+}
+
+#[test]
+fn a_colour_change_before_a_restart_is_sent_to_a_calendar_without_a_server_colour() {
+    let server = server_with_calendar();
+    let backend = restarted(&server, "#ff8800", "#33d17a");
+
+    backend.connect();
+
+    assert_eq!(server_colors(&server), vec!["#33d17a".to_owned()]);
+}
+
+#[test]
+fn a_restart_does_not_replace_a_newer_colour_of_another_client() {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#33d17a");
+
+    backend.connect();
+    backend.rename("Personal, renamed");
+    // The fan-out writes the server colour to the source.
+    backend.recolor("#e01b24");
+
+    assert_eq!(
+        calendar_sets(&server),
+        0,
+        "the colour of the other client is lost"
+    );
+
+    backend.recolor("#3584e4");
+    assert_eq!(
+        server_colors(&server),
+        vec!["#3584e4".to_owned()],
+        "a later colour change by the user must reach the server"
+    );
+}
+
+/// The collection connects first and shows the colour of the other client. The
+/// user then chooses a colour, before the calendar backend connects.
+#[test]
+fn a_colour_that_the_user_sets_after_the_colour_of_another_client_is_sent() {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    // SAFETY: a live source.
+    unsafe { jmap_config::server_color::write(backend.source.as_ptr(), "#e01b24") };
+    backend.recolor("#e01b24");
+
+    backend.recolor("#33d17a");
+    backend.connect();
+
+    assert_eq!(server_colors(&server), vec!["#33d17a".to_owned()]);
+}
+
+/// The backend sent a colour after the last fan-out. The server still has it.
+#[test]
+fn a_second_colour_change_without_a_connection_is_sent() {
+    let server = server_with_color("#ff8800");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    backend.connect();
+    backend.recolor("#33d17a");
+    backend.disconnect();
+
+    backend.recolor("#3584e4");
+    backend.connect();
+
+    assert_eq!(server_colors(&server), vec!["#3584e4".to_owned()]);
+}
+
+/// The colour of the last fan-out is not a choice of the user.
+#[test]
+fn a_colour_of_the_last_fan_out_does_not_replace_a_newer_one() {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    // SAFETY: a live source.
+    unsafe { jmap_config::server_color::write(backend.source.as_ptr(), "#3584e4") };
+    backend.recolor("#3584e4");
+
+    backend.connect();
+
+    assert_eq!(calendar_sets(&server), 0);
+}
+
+#[test]
+fn a_restart_with_no_colour_change_sends_nothing() {
+    let server = server_with_color("#ff8800");
+    // Evolution can store the same colour in a different form.
+    let backend = restarted(&server, "#FF8800", "rgb(255,136,0)");
+
+    backend.connect();
+
+    assert_eq!(calendar_sets(&server), 0);
 }
 
 /// Lets a test thread use the backend while the main thread holds it.

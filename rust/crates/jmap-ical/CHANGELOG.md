@@ -1,0 +1,62 @@
+<!--
+SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Changelog
+
+All notable changes to the `jmap-ical` crate are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- `InlineAttachment` and `ResolvedAttachment` have a `title` field for a file whose
+  `FILENAME` differs from the `title` of its link. The `X-JMAP-TITLE` parameter of
+  the `ATTACH` line carries it.
+- `ends_after_on_the_wall_clock` tells whether the `DTEND` of a series is a given
+  duration after its `DTSTART` on the wall clock. libical adds a duration this way
+  when Evolution replaces `DURATION` with `DTEND`. Across a change of the clock,
+  `ical_to_event` reads that end as a different, exact duration.
+  `occurrence_ends_after_on_the_wall_clock` tells the same for one occurrence.
+
+### Fixed
+- `event_to_ical` left out the `ORGANIZER` of a meeting with guests when only
+  `organizerCalendarAddress` named the organizer and no participant had the `owner`
+  role. It now writes the line, also in each changed occurrence of a series.
+- `ical_to_event` dropped an organizer or a guest whose address has a Unicode space
+  at an edge, for example a no-break space. It now removes the space.
+- `ical_to_event` read a `;` without an escape in `X-JMAP-UID` as a `,`, so the event
+  got a different uid. libical writes this line without the escape.
+- `ical_to_event` kept the time of day on a `DATE-TIME` `UNTIL` next to a `DATE`
+  `DTSTART` (which Evolution's iTIP writer can emit), causing `event_to_ical` to
+  re-export the all-day series as timed. It now keeps the date of `UNTIL` at midnight,
+  matching libical's expansion and preserving `showWithoutTime`.
+- `ical_to_event` read a `;` without an escape in `X-ALT-DESC` as a `,`, which
+  damaged an HTML description. libical writes this line without the escape.
+- `ical_to_event` read no feature from a `CONFERENCE` line with `FEATURE="AUDIO,VIDEO"`,
+  which is how libical writes two features.
+
+## [0.9.1] - 2026-12-23
+
+### Fixed
+- `event_to_ical` left out the `RRULE` when the end of the rule was in UTC and the
+  time zone of the event was unknown. It now writes the end in UTC.
+- The documentation said to remove `id` before an import, which loses the `UID` of
+  the file. It now says to move the value to `uid`, with an example.
+
+## [0.9.0] - 2026-12-22
+
+### Changed
+- First release on crates.io. Up to 0.8.2-rc.3, the crate had the name
+  `evolution-jmap-ical`. From this release on, the crate gets its version
+  numbers independently of the evolution-jmap plugin.
+- The API is the root of the crate. The modules are hidden from the documentation
+  and can change in any release.
+- `ICalError`, `InlineAttachment`, and `ResolvedAttachment` are non-exhaustive. Make
+  attachments with `new`.
+- `ResolvedAttachment` has no `size` field. The `SIZE` parameter is the length of
+  the data.
+- `MAPPED_PROPERTIES` and `OVERRIDE_PROPERTIES` are slices.

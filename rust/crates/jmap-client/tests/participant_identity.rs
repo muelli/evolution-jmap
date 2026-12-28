@@ -5,7 +5,7 @@
 //! (draft-ietf-jmap-calendars-28 section 3): how an account tells the
 //! server which calendar addresses are its own, for iTIP scheduling.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::State;
 use jmap_proto::calendars::ParticipantIdentity;
@@ -281,7 +281,7 @@ fn participant_identity_roundtrips_calendar_address_and_send_to() {
     assert_eq!(all[0].calendar_address.as_deref(), Some(ALICE));
 }
 
-use jmap_client::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
 
 const FASTMAIL_UNKNOWN_METHOD_RESPONSE: &str =
     r#"{"methodResponses":[["error",{"type":"unknownMethod"},"c0"]],"sessionState":"xyz"}"#;

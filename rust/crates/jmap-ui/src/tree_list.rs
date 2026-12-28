@@ -45,17 +45,34 @@ pub unsafe fn add_text_column(
     column: c_int,
     expand: bool,
 ) {
+    let ellipsize = expand.then_some(widget::PANGO_ELLIPSIZE_END);
+    // SAFETY: the contract of this function.
+    unsafe { add_ellipsized_column(view, title, column, ellipsize) }
+}
+
+/// [`add_text_column`] that expands if `ellipsize` gives the part of a long
+/// value that "…" replaces.
+///
+/// # Safety
+///
+/// As [`add_text_column`].
+pub unsafe fn add_ellipsized_column(
+    view: *mut GtkWidget,
+    title: &'static CStr,
+    column: c_int,
+    ellipsize: Option<c_int>,
+) {
     // SAFETY: the column and the renderer are new, and the view takes the
     // column, which takes the renderer.
     unsafe {
         let renderer: *mut GtkCellRenderer = gtk_cell_renderer_text_new();
         let tree_column = gtk_tree_view_column_new();
         gtk_tree_view_column_set_title(tree_column, translate_static(title));
-        gtk_tree_view_column_set_expand(tree_column, widget::flag(expand));
-        if expand {
+        gtk_tree_view_column_set_expand(tree_column, widget::flag(ellipsize.is_some()));
+        if let Some(part) = ellipsize {
             widget::set_enum_named(tree_column.cast(), c"sizing", GTK_TREE_VIEW_COLUMN_FIXED);
             widget::set_int_named(tree_column.cast(), c"fixed-width", TEXT_COLUMN_WIDTH);
-            widget::set_enum_named(renderer.cast(), c"ellipsize", widget::PANGO_ELLIPSIZE_END);
+            widget::set_enum_named(renderer.cast(), c"ellipsize", part);
         }
         gtk_tree_view_column_pack_start(tree_column, renderer, GTRUE);
         gtk_tree_view_column_add_attribute(tree_column, renderer, c"text".as_ptr(), column);

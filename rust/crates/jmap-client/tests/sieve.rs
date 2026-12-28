@@ -7,8 +7,8 @@
 
 mod common;
 
-use jmap_client::sieve::{Activation, SieveSetErrorKind, set_error_kind};
-use jmap_client::{Client, Credentials, Error, rebase_urls_from_env};
+use jmap_blocking::sieve::{Activation, SieveSetErrorKind, set_error_kind};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::blob::{BlobUploadRequest, UploadBlob};
@@ -668,7 +668,7 @@ fn sieve_script_text_rejects_non_utf8_blob_bytes() {
     );
 }
 
-/// Verifies `jmap_client::sieve::set_error_kind` across RFC 9661 and server-variant error types,
+/// Verifies `jmap_blocking::sieve::set_error_kind` across RFC 9661 and server-variant error types,
 /// and checks that `SetError` description stays reachable through `Error::Set`.
 #[test]
 fn sieve_set_error_kind_maps_standard_and_server_variant_codes_with_description() {
@@ -766,7 +766,9 @@ fn connect_live_write() -> Option<Client> {
     let pass = std::env::var("JMAP_LIVE_SERVER_WRITE_PASSWORD").ok()?;
     Some(
         Client::builder()
-            .rebase_urls_to_origin(rebase_urls_from_env())
+            .rebase_urls_to_origin(
+                std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0"),
+            )
             .connect(&url, Credentials::basic(user, pass))
             .expect("failed to connect to live JMAP server"),
     )
@@ -922,7 +924,7 @@ fn sieve_scripts_with_state_returns_the_state_a_guarded_set_needs() {
     assert!(scripts.is_empty());
 
     let blob = client
-        .upload_blob_slice(&account_id, "application/sieve", b"keep;\n")
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap()
         .blob_id;
     let create = |key: &str| {

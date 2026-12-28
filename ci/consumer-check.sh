@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Standalone consumer check.
-# The script packages the jmap-proto and evolution-jmap-client crates.
+# The script packages the jmap-proto and jmap-blocking crates.
 # It extracts the packages into an isolated scratch directory outside the workspace.
 # It builds an external consumer binary that depends on the extracted packages.
 # It runs standard JMAP operations against a local jmap-mockd daemon.
@@ -44,7 +44,7 @@ trap cleanup EXIT INT TERM
 echo "== Packaging jmap-proto =="
 cargo package --manifest-path "${workspace_dir}/crates/jmap-proto/Cargo.toml" --allow-dirty --no-verify
 
-echo "== Packaging evolution-jmap-client =="
+echo "== Packaging jmap-blocking =="
 cargo package --manifest-path "${workspace_dir}/crates/jmap-client/Cargo.toml" --allow-dirty --no-verify \
     --config "patch.crates-io.jmap-proto.path=\"${workspace_dir}/crates/jmap-proto\""
 
@@ -52,7 +52,7 @@ target_dir="${CARGO_TARGET_DIR:-${workspace_dir}/target}"
 package_dir="${target_dir}/package"
 
 proto_crate="$(find "${package_dir}" -maxdepth 1 -name "jmap-proto-*.crate" | sort -V | tail -n 1)"
-client_crate="$(find "${package_dir}" -maxdepth 1 -name "evolution-jmap-client-*.crate" | sort -V | tail -n 1)"
+client_crate="$(find "${package_dir}" -maxdepth 1 -name "jmap-blocking-*.crate" | sort -V | tail -n 1)"
 
 if [ -z "${proto_crate}" ] || [ ! -f "${proto_crate}" ]; then
     echo "ci/consumer-check.sh: proto .crate package not found in ${package_dir}" >&2
@@ -70,14 +70,14 @@ tar -xzf "${proto_crate}" -C "${extracted_dir}"
 tar -xzf "${client_crate}" -C "${extracted_dir}"
 
 extracted_proto="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "jmap-proto-*" | head -n 1)"
-extracted_client="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "evolution-jmap-client-*" | head -n 1)"
+extracted_client="$(find "${extracted_dir}" -mindepth 1 -maxdepth 1 -type d -name "jmap-blocking-*" | head -n 1)"
 
 if [ -z "${extracted_proto}" ] || [ ! -d "${extracted_proto}" ]; then
     echo "ci/consumer-check.sh: failed to extract jmap-proto" >&2
     exit 1
 fi
 if [ -z "${extracted_client}" ] || [ ! -d "${extracted_client}" ]; then
-    echo "ci/consumer-check.sh: failed to extract evolution-jmap-client" >&2
+    echo "ci/consumer-check.sh: failed to extract jmap-blocking" >&2
     exit 1
 fi
 
@@ -92,7 +92,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-evolution-jmap-client = { path = "${extracted_client}" }
+jmap-blocking = { path = "${extracted_client}" }
 jmap-proto = { path = "${extracted_proto}" }
 
 [patch.crates-io]
@@ -103,8 +103,8 @@ cat << 'EOF' > "${consumer_dir}/src/main.rs"
 use std::env;
 use std::time::Duration;
 
-use jmap_client::eventsource::{expand_url, SharedHeaders};
-use jmap_client::{CancelFlag, Client, Credentials, EventSourceSubscription};
+use jmap_blocking::eventsource::{expand_url, SharedHeaders};
+use jmap_blocking::{CancelFlag, Client, Credentials, EventSourceSubscription};
 use jmap_proto::mail::{EmailImport, Mailbox};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_proto::Id;

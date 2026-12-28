@@ -9,7 +9,7 @@
 // sent, field by field.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example caldav-put-probe -- \
+//   cargo run -p jmap-blocking --example caldav-put-probe -- \
 //       <origin> <user> <password>
 
 use std::collections::{BTreeMap, BTreeSet};

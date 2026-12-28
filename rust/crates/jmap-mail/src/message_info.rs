@@ -114,6 +114,18 @@
 //! takes the message out of the copy's destination before the copy lands.
 //! [`Filing::patch`](jmap_mail_sync::Filing::patch) ignores this column:
 //! the server never removes a copy's source.
+//!
+//! ## The blob of the message
+//!
+//! The column after the account of a filing. With the `blobId` of the listing, [`crate::message`] opens
+//! a message with one request. Without it, it asks for the id first.
+//!
+//! ## A removal that the user asked for with no connection
+//!
+//! The last column. `CAMEL_MESSAGE_DELETED` alone does not destroy a message.
+//! An "Expunge" or "Empty Trash" does. With no connection, [`crate::expunge`]
+//! records the request here ([`removal_requested`]), and a later walk sends it.
+//! An undelete takes the request back (`set_flags`).
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -122,23 +134,25 @@ use std::sync::Mutex;
 
 use eds_sys::compat::CamelSummaryMessageRecord;
 use eds_sys::{
-    CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_ATTACHMENTS, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
-    CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
-    CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo, CamelMessageInfoBase,
-    CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, camel_address_format,
-    camel_folder_summary_info_new_from_message, camel_internet_address_add,
+    CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_ATTACHMENTS, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK,
+    CAMEL_MESSAGE_SEEN, CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo,
+    CamelMessageInfoBase, CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage,
+    camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
     camel_internet_address_new, camel_message_info_base_get_type,
     camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
-    camel_message_info_get_flags, camel_message_info_get_folder_flagged, camel_message_info_set_cc,
-    camel_message_info_set_date_received, camel_message_info_set_date_sent,
-    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
-    camel_message_info_set_from, camel_message_info_set_message_id, camel_message_info_set_preview,
-    camel_message_info_set_size, camel_message_info_set_subject, camel_message_info_set_to,
-    camel_message_info_set_uid, camel_message_info_take_references,
-    camel_message_info_take_user_flags, camel_message_info_thaw_notifications,
-    camel_named_flags_free, camel_named_flags_get, camel_named_flags_get_length,
-    camel_named_flags_insert, camel_named_flags_new, camel_util_bdata_get_number,
-    camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
+    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_cc, camel_message_info_set_date_received,
+    camel_message_info_set_date_sent, camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_set_folder_flagged, camel_message_info_set_from,
+    camel_message_info_set_message_id, camel_message_info_set_preview, camel_message_info_set_size,
+    camel_message_info_set_subject, camel_message_info_set_to, camel_message_info_set_uid,
+    camel_message_info_take_references, camel_message_info_take_user_flags,
+    camel_message_info_thaw_notifications, camel_named_flags_free, camel_named_flags_get,
+    camel_named_flags_get_length, camel_named_flags_insert, camel_named_flags_new,
+    camel_util_bdata_get_number, camel_util_bdata_get_string, camel_util_bdata_put_number,
+    camel_util_bdata_put_string,
 };
 use glib_sys::{
     G_CHECKSUM_MD5, GArray, GFALSE, GString, GTRUE, GType, g_array_append_vals, g_array_sized_new,
@@ -156,6 +170,7 @@ use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
 
 use crate::folder_info::c_string;
+use crate::labels::{evolution_tag, keywords_for, without_removed_labels};
 
 /// The server keywords of a row, in the compact form that the row stores.
 type KeywordNames = Box<[Box<str>]>;
@@ -192,8 +207,14 @@ struct RowData {
     /// because almost no row has one.
     filing: Option<Box<Filing>>,
     /// An append that [`crate::append`] could not send to the server yet
-    /// (offline), or `None` if the row carries no such append.
-    append: Option<PendingAppend>,
+    /// (offline), or `None` if the row carries no such append. Boxed, as the
+    /// filing.
+    append: Option<Box<PendingAppend>>,
+    /// The `blobId` that the last listing gave, or `None` for a row from
+    /// before this column.
+    blob: Option<Box<str>>,
+    /// Whether the user asked for the removal of the message with no connection.
+    removal: bool,
 }
 
 impl JmapMessageInfo {
@@ -259,6 +280,11 @@ pub fn synthetic_uid() -> String {
     uid
 }
 
+/// Whether `uid` is from [`synthetic_uid`], so the server does not know it.
+pub(crate) fn is_synthetic_uid(uid: &str) -> bool {
+    uid.starts_with(SYNTHETIC_UID_PREFIX)
+}
+
 impl JmapMessageInfo {
     /// The Rust view of a row from Camel, or `None` if the row is not of this
     /// type.
@@ -308,6 +334,7 @@ unsafe impl ObjectSubclass for JmapMessageInfo {
         class.load = Some(load);
         class.save = Some(save);
         class.clone = Some(clone);
+        class.set_flags = Some(set_flags);
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
@@ -360,7 +387,8 @@ pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
 /// columns, the flags word and the user flags, because the click of the user
 /// changes those. This function is `flags_word` and `set_user_flags` in
 /// reverse, over the same bits and names. Thus an unchanged row gives the set
-/// that built it, and no change.
+/// that built it, and no change. A label gives the keyword that the server has
+/// for it (see `crate::labels`).
 ///
 /// The function reads `attachments` from the word for symmetry, but it has no
 /// effect: [`Keywords::new`] ignores it. RFC 8621 §4.1.4 makes `hasAttachment`
@@ -370,11 +398,28 @@ pub unsafe fn server_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
 ///
 /// `info` must point at a live `CamelMessageInfo`.
 pub unsafe fn row_keywords(info: *mut CamelMessageInfo) -> Keywords {
+    // SAFETY: the contract above.
+    unsafe {
+        let flags = message_flags(camel_message_info_get_flags(info));
+        let listed = server_keywords(info).unwrap_or_default();
+        let tags: Vec<String> = user_tags(info)
+            .into_iter()
+            .flat_map(|tag| keywords_for(tag, &listed))
+            .collect();
+        Keywords::new(&flags, &tags)
+    }
+}
+
+/// The user flags of the row, as Evolution spells them.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+unsafe fn user_tags(info: *mut CamelMessageInfo) -> Vec<String> {
     // SAFETY: the contract above. `dup_user_flags` gives a copy that this
     // function owns and frees. Thus it is safe to read the copy without the
     // property lock of the row during the walk.
     unsafe {
-        let flags = message_flags(camel_message_info_get_flags(info));
         let user_flags = camel_message_info_dup_user_flags(info);
         let tags = (0..camel_named_flags_get_length(user_flags))
             .filter_map(|index| {
@@ -383,9 +428,9 @@ pub unsafe fn row_keywords(info: *mut CamelMessageInfo) -> Keywords {
                     decode_camel_label(&CStr::from_ptr(name).to_string_lossy()).into_owned()
                 })
             })
-            .collect::<Vec<String>>();
+            .collect();
         camel_named_flags_free(user_flags);
-        Keywords::new(&flags, &tags)
+        tags
     }
 }
 
@@ -441,6 +486,54 @@ unsafe fn set_server_thread_id(info: *mut CamelMessageInfo, thread_id: Option<Id
     };
     if let Some(mut data) = row.data() {
         data.thread = thread_id;
+    }
+}
+
+/// The `blobId` that the last listing gave for `info`, or `None` if the row
+/// has none.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn server_blob_id(info: *mut CamelMessageInfo) -> Option<Id> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) }?;
+    row.data()?.blob.as_deref().map(Id::new)
+}
+
+/// Records the `blobId` of the row, and reports whether it changed. `None`
+/// keeps the one that the row has.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn set_server_blob_id(info: *mut CamelMessageInfo, blob_id: Option<&Id>) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    let (Some(mut data), Some(id)) = (row.and_then(JmapMessageInfo::data), blob_id) else {
+        return false;
+    };
+    let changed = data.blob.as_deref() != Some(id.as_str());
+    if changed {
+        data.blob = Some(id.as_str().into());
+    }
+    changed
+}
+
+/// Writes the `blobId` of a later listing into a row that exists.
+///
+/// The message list does not show it, so a new one is no change to report. The
+/// row is only marked for the next save of the summary.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn renew_blob_id(info: *mut CamelMessageInfo, blob_id: Option<&Id>) {
+    // SAFETY: the contract above.
+    unsafe {
+        if set_server_blob_id(info, blob_id) {
+            camel_message_info_set_dirty(info, GTRUE);
+        }
     }
 }
 
@@ -510,6 +603,73 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
     }
 }
 
+/// Drops the queued filing of a row, if it has one, and shows the row again if
+/// the filing is a move. Returns whether there was a filing.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn drop_pending_filing(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above.
+    unsafe {
+        let Some(filing) = pending_filing(info) else {
+            return false;
+        };
+        set_pending_filing(info, None);
+        if filing.out_of_mailbox().is_some() {
+            camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        }
+        camel_message_info_set_dirty(info, GTRUE);
+        true
+    }
+}
+
+/// Whether the row holds a removal that [`crate::expunge`] could not send.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn removal_requested(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    row.and_then(JmapMessageInfo::data)
+        .is_some_and(|data| data.removal)
+}
+
+/// Records that the user asked for the removal of a row that is marked
+/// deleted. Returns whether the row holds a new request.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above. The lock is recursive. It stops an undelete
+    // between the read of the mark and the write of the request.
+    unsafe {
+        camel_message_info_property_lock(info);
+        let deleted = camel_message_info_get_flags(info) & CAMEL_MESSAGE_DELETED != 0;
+        let new = deleted && !removal_requested(info) && set_removal(info, true);
+        camel_message_info_property_unlock(info);
+        if new {
+            camel_message_info_set_dirty(info, GTRUE);
+        }
+        new
+    }
+}
+
+/// Writes the removal column. Returns `false` for a row of a different type.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn set_removal(info: *mut CamelMessageInfo, removal: bool) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    row.and_then(JmapMessageInfo::data)
+        .map(|mut data| data.removal = removal)
+        .is_some()
+}
+
 /// The append that [`crate::append`] could not send while offline, if the
 /// row carries one, or `None` if this provider did not build the row or the
 /// row has no pending append.
@@ -520,7 +680,7 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
 pub unsafe fn pending_append(info: *mut CamelMessageInfo) -> Option<PendingAppend> {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) }?;
-    row.data()?.append.clone()
+    row.data()?.append.as_deref().cloned()
 }
 
 /// Records the append that a message could not send while offline, or clears
@@ -542,7 +702,7 @@ pub(crate) unsafe fn set_pending_append(
         return;
     };
     if let Some(mut data) = row.data() {
-        data.append = append;
+        data.append = append.map(Box::new);
     }
 }
 
@@ -592,7 +752,7 @@ pub(crate) unsafe fn new_pending_append_row(
     info
 }
 
-/// `CamelMessageInfoClass.save`: appends the four columns to the stored data
+/// `CamelMessageInfoClass.save`: appends our columns to the stored data
 /// of the row.
 ///
 /// The keyword count comes first, then the names, because [`load`] reads this
@@ -748,6 +908,23 @@ unsafe extern "C" fn save(
                 }
             }
         }
+
+        // SAFETY: as above. A presence flag and the blob id.
+        unsafe {
+            match server_blob_id(info.cast_mut()) {
+                Some(id) => {
+                    camel_util_bdata_put_number(bdata, 1);
+                    camel_util_bdata_put_string(bdata, c_string(id.as_str()).as_ptr());
+                }
+                None => camel_util_bdata_put_number(bdata, 0),
+            }
+        }
+
+        // SAFETY: as above. 1 for a removal that waits, 0 for none.
+        unsafe {
+            let removal = removal_requested(info.cast_mut());
+            camel_util_bdata_put_number(bdata, i64::from(removal));
+        }
         GTRUE
     })
 }
@@ -757,7 +934,7 @@ const OTHER_ACCOUNT_NONE: i64 = 0;
 const OTHER_ACCOUNT_OWN: i64 = 1;
 const OTHER_ACCOUNT_SHARED: i64 = 2;
 
-/// `CamelMessageInfoClass.load`: reads the four columns back from the stored
+/// `CamelMessageInfoClass.load`: reads our columns back from the stored
 /// data.
 ///
 /// If the count goes past the end of the string, the record is truncated or
@@ -782,6 +959,16 @@ unsafe extern "C" fn load(
             .map_or(GFALSE, |load| unsafe { load(info, record, cursor) });
         if chained == GFALSE {
             return GFALSE;
+        }
+
+        // An older version stored the labels as the server spells them.
+        //
+        // SAFETY: `info` is a live row.
+        unsafe {
+            let tags = user_tags(info);
+            if !tags.is_empty() {
+                set_user_flags(info, &tags);
+            }
         }
 
         // SAFETY: the cursor belongs to Camel and points into the `bdata` of
@@ -853,6 +1040,14 @@ unsafe extern "C" fn load(
         };
         // SAFETY: `info` is a row of this type, because of the guard above.
         unsafe { set_pending_filing(info, filing) };
+
+        // SAFETY: the cursor is after the other-account column, where `save`
+        // wrote the blob id. A row from before this column has no data there.
+        unsafe { set_server_blob_id(info, read_id_column(cursor).as_ref()) };
+
+        // SAFETY: the cursor is after all other columns. A row from before the
+        // removal column has no data there, and 0 is the default.
+        unsafe { set_removal(info, camel_util_bdata_get_number(cursor, 0) == 1) };
         GTRUE
     })
 }
@@ -923,7 +1118,7 @@ unsafe fn read_pending_filing(cursor: *mut *mut gchar) -> Option<Filing> {
     }
 }
 
-/// Reads the other-account column that [`save`] writes last. A record from
+/// Reads the other-account column that [`save`] writes. A record from
 /// before this column has no data there, and gives `None`.
 ///
 /// # Safety
@@ -980,7 +1175,7 @@ unsafe fn read_pending_copy_source(cursor: *mut *mut gchar) -> Option<(Id, Optio
     }
 }
 
-/// `CamelMessageInfoClass.clone`: gives the four columns to the copy.
+/// `CamelMessageInfoClass.clone`: gives our columns to the copy.
 ///
 /// This function does not select which copies get them. The clone of the parent
 /// builds its result from the *summary* of the copy: it is
@@ -1023,8 +1218,35 @@ unsafe extern "C" fn clone(
             if let Some(append) = pending_append(info.cast_mut()) {
                 set_pending_append(copy, Some(append));
             }
+            set_server_blob_id(copy, server_blob_id(info.cast_mut()).as_ref());
+            if removal_requested(info.cast_mut()) {
+                set_removal(copy, true);
+            }
         }
         copy
+    })
+}
+
+/// `CamelMessageInfoClass.set_flags`: an undelete takes a waiting removal back.
+///
+/// Without this, a message that the user undeletes and deletes again would be
+/// destroyed, although a delete alone destroys nothing.
+///
+/// # Safety
+///
+/// Camel calls this with a live row of this type, and holds its property lock.
+unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32) -> gboolean {
+    guard_row("set_flags", info, GFALSE, || {
+        // SAFETY: a chain-up to the `set_flags` of the parent with the
+        // arguments from Camel.
+        let changed = unsafe { parent_class() }
+            .and_then(|class| class.set_flags)
+            .map_or(GFALSE, |set_flags| unsafe { set_flags(info, mask, set) });
+        if mask & !set & CAMEL_MESSAGE_DELETED != 0 {
+            // SAFETY: a live row of this type.
+            unsafe { set_removal(info, false) };
+        }
+        changed
     })
 }
 
@@ -1131,7 +1353,7 @@ pub unsafe fn new_message_info(
             set_string(
                 info,
                 camel_message_info_set_subject,
-                message.subject.as_deref().map(isolate_if_bidi).as_deref(),
+                message.subject.as_deref().map(close_bidi).as_deref(),
             );
             set_string(
                 info,
@@ -1151,7 +1373,7 @@ pub unsafe fn new_message_info(
             set_string(
                 info,
                 camel_message_info_set_preview,
-                message.preview.as_deref().map(isolate_if_bidi).as_deref(),
+                message.preview.as_deref().map(close_bidi).as_deref(),
             );
 
             camel_message_info_set_size(info, message.size);
@@ -1166,6 +1388,7 @@ pub unsafe fn new_message_info(
                 camel_message_info_take_references(info, ancestors);
             }
             set_server_thread_id(info, message.thread_id.clone());
+            set_server_blob_id(info, message.blob_id.as_ref());
         });
     }
 
@@ -1243,9 +1466,21 @@ pub(crate) unsafe fn update_listed_columns(
 
     // SAFETY: the caller guarantees the info. The mask keeps the setter away
     // from the bits that this provider does not control. `set_user_flags`
-    // gives its flag set to Camel with its ownership.
+    // gives its flag set to Camel with its ownership. The thaw comes after the
+    // unlock, because it takes the lock of the summary.
     unsafe {
-        let (mut flags, tags) = listed.patched(&outstanding_change(info)).split();
+        camel_message_info_freeze_notifications(info);
+        // A click between the read and the write would be undone.
+        camel_message_info_property_lock(info);
+        let replayed = match outstanding_change(info) {
+            Some((before, after)) => without_removed_labels(
+                listed.patched(&KeywordChange::between(&before, &after)),
+                &before,
+                &after,
+            ),
+            None => listed.clone(),
+        };
+        let (mut flags, tags) = replayed.split();
         flags.attachments = listed_flags.attachments;
 
         let (word, labels) = without_queueing(info, || {
@@ -1259,6 +1494,8 @@ pub(crate) unsafe fn update_listed_columns(
         // really added also changes a flag or a label, and the result
         // includes that change.
         set_server_keywords(info, listed);
+        camel_message_info_property_unlock(info);
+        camel_message_info_thaw_notifications(info);
         word != GFALSE || labels != GFALSE
     }
 }
@@ -1271,25 +1508,53 @@ pub(crate) unsafe fn update_listed_columns(
 /// keywords that the row shows now. Thus this is the same patch that the next
 /// synchronisation sends, read as a change that is still waiting.
 ///
-/// The result is empty if Camel does not mark the row as waiting for the
-/// server. The bit decides, not the two sets. A row with no waiting change
-/// takes the full answer from the server. This is the usual case, and the only
+/// The result is the two ends of the change, or `None` if Camel does not
+/// mark the row as waiting for the server. The bit decides, not the two sets.
+/// A row with no waiting change takes the full answer from the server. This is the usual case, and the only
 /// way that a row with old data becomes correct again. If the sets differ but
 /// the bit is clear, nothing waits to send that difference.
 ///
 /// # Safety
 ///
 /// `info` must be a live message info.
-unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> KeywordChange {
+unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> Option<(Keywords, Keywords)> {
     // SAFETY: the contract above. Both accessors read the columns of the row.
     unsafe {
         if camel_message_info_get_folder_flagged(info) == GFALSE {
-            return KeywordChange::default();
+            return None;
         }
-        KeywordChange::between(
-            &server_keywords(info).unwrap_or_default(),
-            &row_keywords(info),
-        )
+        Some((
+            server_keywords(info).unwrap_or_default(),
+            row_keywords(info),
+        ))
+    }
+}
+
+/// Takes `refused`, a change that the server does not accept, back from what the
+/// row shows.
+///
+/// A change that the user made after `refused` was read stays. The result tells
+/// if there is one. The caller sets or clears the mark of the row.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn undo_refused_change(
+    info: *mut CamelMessageInfo,
+    refused: &KeywordChange,
+) -> bool {
+    // SAFETY: the contract above. The mask and the ownership of the flag set are
+    // those of `update_listed_columns`.
+    unsafe {
+        let server = server_keywords(info).unwrap_or_default();
+        let newer = KeywordChange::between(&server.patched(refused), &row_keywords(info));
+        let (mut flags, tags) = server.patched(&newer).split();
+        flags.attachments = message_flags(camel_message_info_get_flags(info)).attachments;
+        without_queueing(info, || {
+            camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));
+            set_user_flags(info, &tags);
+        });
+        !newer.is_empty()
     }
 }
 
@@ -1376,7 +1641,8 @@ unsafe fn set_user_flags(info: *mut CamelMessageInfo, tags: &[String]) -> glib_s
     unsafe {
         let flags = camel_named_flags_new();
         for tag in tags {
-            camel_named_flags_insert(flags, c_string(&encode_camel_label(tag)).as_ptr());
+            let tag = evolution_tag(tag);
+            camel_named_flags_insert(flags, c_string(&encode_camel_label(&tag)).as_ptr());
         }
         camel_message_info_take_user_flags(info, flags)
     }
@@ -1482,23 +1748,46 @@ fn has_bidi_control(text: &str) -> bool {
     text.chars().any(is_bidi_control)
 }
 
-/// Wraps `text` in a directional isolate (FSI U+2068 ... PDI U+2069) if it
-/// carries a bidi control, so an unpaired override cannot reach past this
-/// text into whatever the caller shows beside it.
+/// `text` with each direction control closed at its end, so an override in it
+/// cannot reach the text that the message list shows after it.
 ///
-/// RFC 8621 lets a subject or a display name be any Unicode string, so a
-/// hostile server can send one with an override and no closing mark.
-/// Evolution's message list shows that text next to other columns in the
-/// same row. Unicode's isolate rule (TR9) stops an unpaired override at the
-/// nearest enclosing isolate, so wrapping the text in one keeps the change of
-/// direction inside it. Ordinary text has no control to contain, so it comes
-/// back unchanged.
-fn isolate_if_bidi(text: &str) -> Cow<'_, str> {
-    if has_bidi_control(text) {
-        Cow::Owned(format!("\u{2068}{text}\u{2069}"))
-    } else {
-        Cow::Borrowed(text)
+/// This adds nothing at the start: a search for the start of a subject, and
+/// Camel's threading by subject, compare the first characters.
+fn close_bidi(text: &str) -> Cow<'_, str> {
+    const PDF: char = '\u{202c}';
+    const PDI: char = '\u{2069}';
+    if !text.contains(['\u{202a}', '\u{202b}', PDF, '\u{202d}', '\u{202e}'])
+        && !text.contains(['\u{2066}', '\u{2067}', '\u{2068}', PDI])
+    {
+        return Cow::Borrowed(text);
     }
+    let mut closed = String::with_capacity(text.len() + PDI.len_utf8());
+    // The control that closes each open level.
+    let mut open = Vec::new();
+    let mut isolates = 0_usize;
+    for c in text.chars() {
+        match c {
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' => open.push(PDF),
+            '\u{2066}'..='\u{2068}' => {
+                open.push(PDI);
+                isolates += 1;
+            }
+            PDF if open.last() == Some(&PDF) => {
+                open.pop();
+            }
+            PDI if isolates > 0 => {
+                // It also closes the embeddings inside the isolate (UAX 9, X6a).
+                while open.pop() == Some(PDF) {}
+                isolates -= 1;
+            }
+            // It closes nothing here, but it could close a level of the caller.
+            PDF | PDI => continue,
+            _ => {}
+        }
+        closed.push(c);
+    }
+    closed.extend(open.iter().rev());
+    Cow::Owned(closed)
 }
 
 /// A keyword, with a space, `%`, NUL, CR, LF or a bidi control character
@@ -1514,11 +1803,11 @@ fn isolate_if_bidi(text: &str) -> Cow<'_, str> {
 /// A bidi control (see [`is_bidi_control`]) is escaped for a third reason:
 /// Evolution's message list shows a user flag as a label next to the other
 /// columns in the same row, so an unpaired override in a keyword could
-/// otherwise change their reading direction, the same risk [`isolate_if_bidi`]
-/// closes for the subject and preview columns. Wrapping the keyword in an
-/// isolate instead of escaping it is not safe here: [`decode_camel_label`]
-/// must give back the exact original keyword for the diff this crate sends
-/// to the server, and the isolate marks would become part of that keyword.
+/// otherwise change their reading direction, the same risk [`close_bidi`]
+/// closes for the subject and preview columns. Closing the override instead
+/// of escaping it is not safe here: [`decode_camel_label`] must give back the
+/// exact original keyword for the diff this crate sends to the server, and
+/// the closing marks would become part of that keyword.
 /// [`decode_camel_label`] reverses this.
 fn encode_camel_label(tag: &str) -> Cow<'_, str> {
     if !tag.contains([' ', '%', '\0', '\r', '\n']) && !has_bidi_control(tag) {
@@ -1579,18 +1868,20 @@ fn decode_camel_label(tag: &str) -> Cow<'_, str> {
     Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
 }
 
-/// An addr-spec, with any `<`, `>` or `,` replaced.
+/// An addr-spec, with any `<`, `>`, `,` or bidi control replaced.
 ///
 /// `camel_internet_address_format_address` quotes a display name that
 /// contains one of these characters, but always inserts the addr-spec raw
 /// into `<%s>` with no quoting at all. A hostile server's address containing
 /// one of them would close the angle bracket early and open a second,
 /// forged address in the same From/To/Cc summary cell that filters and
-/// vfolders read. U+FFFD keeps the entry visibly broken and single, the
-/// same treatment `c_string` gives a NUL, CR or LF.
+/// vfolders read. A bidi control would show the address in another order.
+/// U+FFFD keeps the entry visibly broken and single, the same treatment
+/// `c_string` gives a NUL, CR or LF.
 fn safe_addr_spec(email: &str) -> Cow<'_, str> {
-    if email.contains(['<', '>', ',']) {
-        Cow::Owned(email.replace(['<', '>', ','], "\u{fffd}"))
+    let forbidden = |c: char| matches!(c, '<' | '>' | ',') || is_bidi_control(c);
+    if email.contains(forbidden) {
+        Cow::Owned(email.replace(forbidden, "\u{fffd}"))
     } else {
         Cow::Borrowed(email)
     }
@@ -1618,7 +1909,7 @@ fn address_list(addresses: &[EmailAddress]) -> Option<String> {
             let name = entry
                 .name
                 .as_deref()
-                .map(|name| c_string(&isolate_if_bidi(name)));
+                .map(|name| c_string(&close_bidi(name)));
             let email = c_string(&safe_addr_spec(&entry.email));
             camel_internet_address_add(
                 address.as_ptr(),
@@ -1806,6 +2097,51 @@ mod pending_filing_tests {
             );
 
             assert_eq!(pending_filing(restored), Some(filing));
+            free_saved_strings(&mut record);
+            g_string_free(bdata, GTRUE);
+            g_object_unref(restored.cast());
+            g_object_unref(info.cast());
+        }
+    }
+
+    /// A waiting removal survives the summary database, and only an undelete
+    /// takes it back.
+    #[test]
+    fn a_waiting_removal_is_stored_until_the_undelete() {
+        let set = |info, flags| {
+            // SAFETY: `info` is a live message info this test owns.
+            unsafe { camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, flags) };
+        };
+        // SAFETY: as the move test above.
+        unsafe {
+            let info = new_message_info(ptr::null_mut(), &row("Em0110"));
+            let restored = new_message_info(ptr::null_mut(), &row("Em0110"));
+            assert!(!request_removal(info), "the user did not delete this row");
+            set(info, CAMEL_MESSAGE_DELETED);
+            assert!(request_removal(info));
+            assert!(!request_removal(info), "the row holds the request already");
+
+            let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
+            let bdata = g_string_new(ptr::null());
+            assert_ne!(
+                camel_message_info_save(info, ptr::addr_of_mut!(record), bdata),
+                GFALSE
+            );
+            record.bdata = (*bdata).str;
+            let mut cursor = record.bdata;
+            assert_ne!(
+                camel_message_info_load(restored, ptr::addr_of!(record), ptr::addr_of_mut!(cursor)),
+                GFALSE
+            );
+            assert!(removal_requested(restored));
+
+            set(restored, CAMEL_MESSAGE_DELETED);
+            assert!(removal_requested(restored));
+            set(restored, 0);
+            assert!(!removal_requested(restored));
+            set(restored, CAMEL_MESSAGE_DELETED);
+            assert!(!removal_requested(restored), "a delete is not a removal");
+
             free_saved_strings(&mut record);
             g_string_free(bdata, GTRUE);
             g_object_unref(restored.cast());

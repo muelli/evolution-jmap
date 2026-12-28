@@ -7,7 +7,7 @@
 //! rather than stored, since a `ParticipantIdentity/set` can change which
 //! address counts as "this account" between two fetches of the same event.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventSetRequest};

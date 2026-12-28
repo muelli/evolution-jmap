@@ -82,7 +82,7 @@ pub use server::{
 };
 pub use state::{
     AccountState, Blob, Change, ChangeKind, EventSourceHub, RecordedSchedulingMessage,
-    RecordedSubmission, ServerState, Store,
+    RecordedSubmission, ServerState, Store, SubmissionUpdateFault,
 };
 pub use websocket::WebSocketUpgradeFault;
 

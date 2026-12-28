@@ -111,7 +111,7 @@ fn each_sync_from_the_last_state_ends_after_a_fixed_number_of_requests() {
 }
 
 #[test]
-fn a_save_against_a_state_that_always_moves_sends_two_writes_and_fails() {
+fn a_save_against_a_state_that_always_moves_sends_five_writes_and_fails() {
     let fixture = Fixture::start();
     let (ours, transport, client) = moving(&fixture);
     let sync = fixture.sync_with(client);
@@ -131,7 +131,7 @@ fn a_save_against_a_state_that_always_moves_sends_two_writes_and_fails() {
     let used = transport.requests.load(Ordering::SeqCst) - before;
 
     assert!(result.is_err(), "{result:?}");
-    assert_eq!(transport.sets.load(Ordering::SeqCst), 2, "the writes sent");
-    assert!(used <= 4, "the save used {used} requests");
+    assert_eq!(transport.sets.load(Ordering::SeqCst), 5, "the writes sent");
+    assert!(used <= 10, "the save used {used} requests");
     assert_eq!(fixture.event(&ours).description, None);
 }

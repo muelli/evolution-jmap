@@ -60,8 +60,8 @@ use jmap_client::eventsource::{EventSourceItem, SharedHeaders, expand_url};
 use jmap_client::transport::CancelFlag;
 use jmap_client::ws_transport::TransportMode;
 use jmap_client::{
-    Client, EventSourceSubscription, UnifiedPushItem, UnifiedPushSubscription, WebSocketPushItem,
-    WebSocketPushSubscription, WebSocketPushTimeouts,
+    Client, EventSourceSubscription, EventSourceTimeouts, UnifiedPushItem, UnifiedPushSubscription,
+    WebSocketPushItem, WebSocketPushSubscription, WebSocketPushTimeouts, cyrus_push_is_safe,
 };
 use jmap_proto::Id;
 use jmap_proto::State;
@@ -70,11 +70,12 @@ use jmap_proto::session::{CAPABILITY_CYRUS_MAIL, CAPABILITY_WEBSOCKET, Session};
 
 use crate::weak::WeakBackend;
 
-/// How long the pump waits for a push before it examines the cancellation
-/// flag again. This only limits how long [`PushRefresh::stop`] waits,
-/// because a cancelled subscription also closes its socket. Thus this value
-/// can be generous; it is not a busy-wait.
+/// How often the pump of a subscription with its own socket examines the
+/// cancellation flag. A stop cannot wake this pump while the subscription connects.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The longest sleep of the pump on the shared WebSocket. A stop wakes this pump.
+const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 /// How often to ask the server for a `ping` event (RFC 8620 §7.3).
 ///
@@ -101,12 +102,13 @@ enum PushEvent {
     Reconnected,
     /// Push is up for the first time. Changes before this moment got no push.
     Connected,
+    /// The server refused the credentials of the stream.
+    Unauthorized,
 }
 
 /// Finds the gaps of a push on the shared WebSocket of a client.
 ///
-/// The subscription reports a change of transport mode, but a new socket in
-/// the same mode is only visible in the reconnect count of the client.
+/// The subscription reports each change of transport mode and each reconnect.
 struct UnifiedGaps {
     reconnects: u64,
     seen_mode: bool,
@@ -177,6 +179,16 @@ impl GapRefresh {
         self.waiting = true;
     }
 
+    /// How long the pump can sleep before a refresh is due.
+    fn time_left(&self, now: Instant) -> Duration {
+        match self.last {
+            Some(last) if self.waiting => {
+                GAP_REFRESH_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+            }
+            _ => IDLE_WAIT,
+        }
+    }
+
     /// True one time for each interval in which a reconnect waits.
     fn take_due(&mut self, now: Instant) -> bool {
         let too_soon = self
@@ -205,10 +217,9 @@ pub fn authorization_headers(client: &Client) -> Vec<(String, String)> {
 /// advertises `supportsPush: true` and falling back to `eventSourceUrl` (RFC 8620 §7.3). If neither is available
 /// or WebSocket push fails to initialize without an EventSource fallback,
 /// returns `None` without an error: on a server without push, the periodic
-/// refresh of EDS stays the only trigger. Also returns `None`, the same way,
-/// when the account's server is Cyrus: Cyrus holds its own lock for the whole
-/// lifetime of an EventSource stream, and its WebSocket push handler aborts
-/// on `WebSocketPushEnable`.
+/// refresh of EDS stays the only trigger. On Cyrus, push uses only the
+/// WebSocket, and only from Cyrus 3.14 on: an older Cyrus holds the lock of
+/// the user for the whole life of a push connection.
 ///
 /// `schedule_refresh` is the EDS call to make, which is per backend
 /// (`e_book_meta_backend_schedule_refresh` and its calendar twin). The call
@@ -258,13 +269,6 @@ pub unsafe fn start_for_with(
     types: &[&str],
     action: impl Fn(*mut GObject, &[String]) + Send + Sync + 'static,
 ) -> Option<PushRefresh> {
-    if is_cyrus_account(&client.session(), account_id) {
-        tracing::debug!(
-            account_id = account_id.as_str(),
-            "the account is on a Cyrus server; push stays off for it"
-        );
-        return None;
-    }
     // SAFETY: `backend` is valid and referenced, by this function's contract.
     let weak = unsafe { WeakBackend::new(backend) };
     PushRefresh::start_for_client(client, account_id, types, move |matched: &[String]| {
@@ -304,9 +308,9 @@ pub struct PushRefresh {
     pump: Option<(JoinHandle<()>, Receiver<()>)>,
     headers: SharedHeaders,
     drop_conn: Box<dyn Fn() + Send + Sync>,
-    /// False when the socket also carries the JMAP requests of the client.
-    /// Then [`PushRefresh::stop`] must not close it.
-    owns_socket: bool,
+    /// Ends the wait of the pump for the next event. This must not close a
+    /// socket that also carries the JMAP requests of the client.
+    wake_pump: Box<dyn Fn() + Send + Sync>,
     is_websocket: bool,
 }
 
@@ -336,7 +340,10 @@ impl PushRefresh {
     /// `refresh` also runs with all of `types` after the stream connects
     /// again, because the changes of the gap get no push. It also runs one
     /// time when push is up for the first time, because a change after the
-    /// last read of the caller got no push.
+    /// last read of the caller got no push. When the server refuses the
+    /// credentials of the stream, `refresh` runs one time for these
+    /// credentials: the request of the refresh gets a 401 too, and the caller
+    /// then gets a new OAuth 2.0 token.
     pub fn start(
         url: String,
         headers: Vec<(String, String)>,
@@ -344,24 +351,46 @@ impl PushRefresh {
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
+        Self::start_accounts(url, headers, vec![account_id], types, refresh)
+    }
+
+    /// Like [`PushRefresh::start`], for a `StateChange` that names any of
+    /// `accounts`. Each account keeps its own last state string per type.
+    /// `refresh` receives each matched type one time, also when several
+    /// accounts name it.
+    pub fn start_accounts(
+        url: String,
+        headers: Vec<(String, String)>,
+        accounts: Vec<Id>,
+        types: Vec<String>,
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Self {
         let cancel = CancelFlag::new();
         let headers = SharedHeaders::new(headers);
-        let subscription = EventSourceSubscription::start(url, headers.clone(), cancel.clone());
+        let subscription = EventSourceSubscription::start_with_roots(
+            url,
+            headers.clone(),
+            cancel.clone(),
+            EventSourceTimeouts::default(),
+            crate::tls::system_roots(),
+        );
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.connection_dropper());
         Self::spawn_pump(
             cancel,
             headers,
             drop_conn,
-            true,
+            wake_pump,
             false,
-            account_id,
+            accounts,
             types,
-            move || {
-                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
-                    EventSourceItem::State(change) => PushEvent::State(change),
-                    EventSourceItem::Reconnected { .. } => PushEvent::Reconnected,
-                    EventSourceItem::Connected => PushEvent::Connected,
-                })
+            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
+                EventSourceItem::State(change) => Some(PushEvent::State(change)),
+                EventSourceItem::Reconnected { .. } => Some(PushEvent::Reconnected),
+                EventSourceItem::Connected => Some(PushEvent::Connected),
+                EventSourceItem::Unauthorized => Some(PushEvent::Unauthorized),
+                // An item that a later library version added means nothing here.
+                _ => None,
             },
             refresh,
         )
@@ -369,27 +398,28 @@ impl PushRefresh {
 
     fn from_websocket(
         subscription: WebSocketPushSubscription,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
         let cancel = subscription.cancel_flag();
         let headers = subscription.shared_headers();
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.connection_dropper());
         Self::spawn_pump(
             cancel,
             headers,
             drop_conn,
+            wake_pump,
             true,
-            true,
-            account_id,
+            accounts,
             types,
-            move || {
-                Some(match subscription.recv_item_timeout(POLL_INTERVAL)? {
-                    WebSocketPushItem::State { change, .. } => PushEvent::State(change),
-                    WebSocketPushItem::Reconnected { .. } => PushEvent::Reconnected,
-                    WebSocketPushItem::Connected => PushEvent::Connected,
-                })
+            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
+                WebSocketPushItem::State { change, .. } => Some(PushEvent::State(change)),
+                WebSocketPushItem::Reconnected { .. } => Some(PushEvent::Reconnected),
+                WebSocketPushItem::Connected => Some(PushEvent::Connected),
+                // An item that a later library version added means nothing here.
+                _ => None,
             },
             refresh,
         )
@@ -400,29 +430,31 @@ impl PushRefresh {
     /// does not send again the changes of the time without a socket.
     fn from_unified(
         subscription: UnifiedPushSubscription,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
         let cancel = subscription.cancel_flag();
         let drop_conn = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.canceller());
         let mut gaps = UnifiedGaps::new(subscription.ws_reconnect_count());
         Self::spawn_pump(
             cancel,
             SharedHeaders::new(Vec::new()),
             drop_conn,
-            false,
+            wake_pump,
             true,
-            account_id,
+            accounts,
             types,
-            move || {
+            move |wait| {
                 if let Some(event) = gaps.take() {
                     return Some(event);
                 }
-                let item = subscription.recv_item_timeout(POLL_INTERVAL);
+                let item = subscription.recv_item_timeout(wait);
                 gaps.observe(item.as_ref(), subscription.ws_reconnect_count());
                 match item {
                     Some(UnifiedPushItem::State(change)) => Some(PushEvent::State(change)),
+                    Some(UnifiedPushItem::Unauthorized) => Some(PushEvent::Unauthorized),
                     _ => gaps.take(),
                 }
             },
@@ -435,23 +467,25 @@ impl PushRefresh {
         cancel: CancelFlag,
         headers: SharedHeaders,
         drop_conn: Box<dyn Fn() + Send + Sync>,
-        owns_socket: bool,
+        wake_pump: Box<dyn Fn() + Send + Sync>,
         is_websocket: bool,
-        account_id: Id,
+        accounts: Vec<Id>,
         types: Vec<String>,
-        mut recv_next: impl FnMut() -> Option<PushEvent> + Send + 'static,
+        mut recv_next: impl FnMut(Duration) -> Option<PushEvent> + Send + 'static,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Self {
         let (phase, phases) = mpsc::channel();
         let pump = {
             let cancel = cancel.clone();
             thread::spawn(move || {
-                let mut last_state: BTreeMap<String, State> = BTreeMap::new();
+                // The first account names the subscription in the log.
+                let account_id = accounts.first().cloned().unwrap_or_else(|| Id::new(""));
+                let mut last_state = BTreeMap::new();
                 let mut gap = GapRefresh::default();
                 while !cancel.is_cancelled() {
-                    match recv_next() {
+                    match recv_next(gap.time_left(Instant::now())) {
                         Some(PushEvent::State(change)) => {
-                            let matched = concerns(&change, &account_id, &types, &mut last_state);
+                            let matched = concerns_any(&change, &accounts, &types, &mut last_state);
                             if !matched.is_empty() {
                                 tracing::debug!(
                                     account_id = account_id.as_str(),
@@ -461,6 +495,13 @@ impl PushRefresh {
                             }
                         }
                         Some(PushEvent::Reconnected) => gap.reconnected(),
+                        Some(PushEvent::Unauthorized) => {
+                            tracing::debug!(
+                                account_id = account_id.as_str(),
+                                "the server refused the credentials of the push; a refresh gets new ones"
+                            );
+                            gap.reconnected();
+                        }
                         Some(PushEvent::Connected) => {
                             tracing::debug!(
                                 account_id = account_id.as_str(),
@@ -473,7 +514,7 @@ impl PushRefresh {
                     if gap.take_due(Instant::now()) {
                         tracing::debug!(
                             account_id = account_id.as_str(),
-                            "the push stream connected again; scheduling a refresh for the gap"
+                            "the push stream had a gap; scheduling a refresh"
                         );
                         refresh(&types);
                     }
@@ -489,7 +530,7 @@ impl PushRefresh {
             pump: Some((pump, phases)),
             headers,
             drop_conn,
-            owns_socket,
+            wake_pump,
             is_websocket,
         }
     }
@@ -524,11 +565,49 @@ impl PushRefresh {
         ws_timeouts: WebSocketPushTimeouts,
         refresh: impl Fn(&[String]) + Send + 'static,
     ) -> Option<Self> {
+        Self::start_for_client_accounts_with_timeouts(
+            client,
+            std::slice::from_ref(account_id),
+            types,
+            ws_timeouts,
+            refresh,
+        )
+    }
+
+    /// Like [`PushRefresh::start_for_client`], for a `StateChange` that names
+    /// any of `accounts` (see [`PushRefresh::start_accounts`]). Returns `None`
+    /// for an empty `accounts`, and when any of them is on a Cyrus server.
+    pub fn start_for_client_accounts(
+        client: &Client,
+        accounts: &[Id],
+        types: &[&str],
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Option<Self> {
+        Self::start_for_client_accounts_with_timeouts(
+            client,
+            accounts,
+            types,
+            WebSocketPushTimeouts::default(),
+            refresh,
+        )
+    }
+
+    fn start_for_client_accounts_with_timeouts(
+        client: &Client,
+        accounts: &[Id],
+        types: &[&str],
+        ws_timeouts: WebSocketPushTimeouts,
+        refresh: impl Fn(&[String]) + Send + 'static,
+    ) -> Option<Self> {
+        let account_id = accounts.first()?;
         let session = client.session();
-        if is_cyrus_account(&session, account_id) {
+        let cyrus = accounts
+            .iter()
+            .any(|account| is_cyrus_account(&session, account));
+        if cyrus && !cyrus_push_is_safe(&session) {
             tracing::debug!(
                 account_id = account_id.as_str(),
-                "the account is on a Cyrus server; push stays off for it"
+                "the account is on a Cyrus server older than 3.14; push stays off for it"
             );
             return None;
         }
@@ -542,7 +621,7 @@ impl PushRefresh {
                     );
                     return Some(Self::from_unified(
                         subscription,
-                        account_id.clone(),
+                        accounts.to_vec(),
                         type_names,
                         refresh,
                     ));
@@ -565,7 +644,7 @@ impl PushRefresh {
                     );
                     return Some(Self::from_websocket(
                         subscription,
-                        account_id.clone(),
+                        accounts.to_vec(),
                         type_names,
                         refresh,
                     ));
@@ -580,8 +659,8 @@ impl PushRefresh {
             }
         }
         let template = session.event_source_url.trim();
-        if template.is_empty() {
-            tracing::debug!("the server advertises no eventSourceUrl; push is unavailable");
+        if template.is_empty() || cyrus {
+            tracing::debug!("the server offers no usable eventSourceUrl; push is unavailable");
             return None;
         }
         let url = expand_url(template, types, false, PING_SECONDS);
@@ -591,10 +670,10 @@ impl PushRefresh {
             account_id = account_id.as_str(),
             "subscribing to JMAP push over EventSource"
         );
-        Some(Self::start(
+        Some(Self::start_accounts(
             url,
             headers,
-            account_id.clone(),
+            accounts.to_vec(),
             type_names,
             refresh,
         ))
@@ -629,9 +708,7 @@ impl PushRefresh {
     /// `Drop` calls it.
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        if self.owns_socket {
-            (self.drop_conn)();
-        }
+        (self.wake_pump)();
         let Some((pump, phases)) = self.pump.take() else {
             return;
         };
@@ -659,6 +736,27 @@ impl Drop for PushRefresh {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// [`concerns`] for each of `accounts`, each with its own last states. A
+/// type that several accounts name is in the result one time, in the order of
+/// its first match.
+fn concerns_any(
+    change: &StateChange,
+    accounts: &[Id],
+    types: &[String],
+    last_state: &mut BTreeMap<Id, BTreeMap<String, State>>,
+) -> Vec<String> {
+    let mut matched: Vec<String> = Vec::new();
+    for account in accounts {
+        let last = last_state.entry(account.clone()).or_default();
+        for name in concerns(change, account, types, last) {
+            if !matched.contains(&name) {
+                matched.push(name);
+            }
+        }
+    }
+    matched
 }
 
 /// Which of `types` a pushed `StateChange` names for `account_id` with a
@@ -1026,6 +1124,95 @@ mod tests {
         );
     }
 
+    /// A collection watches the calendars and address books of several
+    /// accounts: its own and each shared one. A push that names any watched
+    /// account runs the action, and a push for an account outside the list
+    /// does not.
+    #[test]
+    fn a_push_for_any_watched_account_runs_the_refresh_action() {
+        let server = jmap_mock::MockServer::builder().start();
+        let url = expand_url(
+            &format!("{}/eventsource", server.origin()),
+            &["Calendar"],
+            false,
+            0,
+        );
+        let seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let sink = Arc::clone(&seen);
+        let _push = PushRefresh::start_accounts(
+            url,
+            Vec::new(),
+            vec![Id::new("a1"), Id::new("shared")],
+            names(&["Calendar"]),
+            move |types: &[String]| sink.lock().unwrap().push(types.to_vec()),
+        );
+
+        server.wait_for_event_source_subscriber(Duration::from_secs(5));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the first connect gave no refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        server.push_state_change(&change("someone-else", "Calendar"));
+        server.push_state_change(&change("shared", "Calendar"));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "a push for the shared account did not refresh"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![names(&["Calendar"]), names(&["Calendar"])],
+            "one refresh for the first connect, one for the shared account, none for the other"
+        );
+    }
+
+    /// Each account has its own last state. The same state string in two
+    /// accounts is two changes, not one.
+    #[test]
+    fn each_watched_account_keeps_its_own_last_state() {
+        let accounts = [Id::new("a1"), Id::new("shared")];
+        let types = names(&["Calendar"]);
+        let mut last = BTreeMap::new();
+        assert_eq!(
+            concerns_any(&change("a1", "Calendar"), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+        assert_eq!(
+            concerns_any(&change("shared", "Calendar"), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+        assert!(concerns_any(&change("a1", "Calendar"), &accounts, &types, &mut last).is_empty());
+    }
+
+    /// Two accounts in one `StateChange` that name the same type give that
+    /// type one time.
+    #[test]
+    fn a_type_that_two_accounts_name_is_matched_once() {
+        let accounts = [Id::new("a1"), Id::new("shared")];
+        let types = names(&["Calendar", "AddressBook"]);
+        let mut changed = BTreeMap::new();
+        for account in ["a1", "shared"] {
+            changed.insert(
+                Id::new(account),
+                BTreeMap::from([("Calendar".to_owned(), State::new("s1"))]),
+            );
+        }
+        let mut last = BTreeMap::new();
+        assert_eq!(
+            concerns_any(&StateChange::new(changed), &accounts, &types, &mut last),
+            names(&["Calendar"])
+        );
+    }
+
     /// The pump-level counterpart of the `concerns` unit tests above: if a
     /// server pushes the same state string two times, exactly one refresh
     /// must occur. A state string that is really different must still cause
@@ -1170,6 +1357,21 @@ mod tests {
     }
 
     #[test]
+    fn the_pump_sleeps_until_the_waiting_gap_refresh_is_due() {
+        let start = Instant::now();
+        let mut gap = GapRefresh::default();
+        assert_eq!(gap.time_left(start), IDLE_WAIT);
+        gap.reconnected();
+        assert!(gap.take_due(start));
+        assert_eq!(gap.time_left(start), IDLE_WAIT, "no reconnect waits");
+
+        gap.reconnected();
+        let half = GAP_REFRESH_INTERVAL / 2;
+        assert_eq!(gap.time_left(start + half), half);
+        assert_eq!(gap.time_left(start + 3 * half), Duration::ZERO);
+    }
+
+    #[test]
     fn a_flapping_stream_gets_one_gap_refresh_per_interval() {
         let start = Instant::now();
         let mut gap = GapRefresh::default();
@@ -1264,11 +1466,11 @@ mod tests {
             CancelFlag::new(),
             SharedHeaders::new(Vec::new()),
             Box::new(|| {}),
+            Box::new(|| {}),
             false,
-            false,
-            Id::new("a1"),
+            vec![Id::new("a1")],
             Vec::new(),
-            move || {
+            move |_wait| {
                 let _owned = &subscription;
                 std::thread::sleep(Duration::from_millis(5));
                 None
@@ -1280,6 +1482,32 @@ mod tests {
             closed.load(Ordering::SeqCst),
             "stop returned before the subscription was closed"
         );
+    }
+
+    /// The second of two reconnects must not wait for the longest sleep of the pump.
+    #[test]
+    fn the_pump_does_not_sleep_past_a_waiting_gap_refresh() {
+        let (waits, waited) = mpsc::channel();
+        let mut calls = 0;
+        let _push = PushRefresh::spawn_pump(
+            CancelFlag::new(),
+            SharedHeaders::new(Vec::new()),
+            Box::new(|| {}),
+            Box::new(|| {}),
+            false,
+            vec![Id::new("a1")],
+            Vec::new(),
+            move |wait| {
+                calls += 1;
+                let _ = waits.send(wait);
+                std::thread::sleep(Duration::from_millis(5));
+                (calls <= 2).then_some(PushEvent::Reconnected)
+            },
+            |_types: &[String]| {},
+        );
+        let next = || waited.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((next(), next()), (IDLE_WAIT, IDLE_WAIT));
+        assert!(next() <= GAP_REFRESH_INTERVAL);
     }
 
     #[test]

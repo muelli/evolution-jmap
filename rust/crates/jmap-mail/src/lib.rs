@@ -159,16 +159,18 @@ pub mod changes;
 pub mod connect;
 pub mod envelope;
 pub mod expunge;
+mod failures;
 pub mod folder;
 pub mod folder_info;
 pub mod folders;
+mod labels;
 pub mod manage;
 pub mod message;
 pub mod message_info;
 pub mod module;
 pub mod oauth2;
 pub mod offline_sync;
-pub mod origin;
+pub use jmap_backend_core::origin;
 pub mod pending_append_cache;
 pub mod provider;
 pub mod push;
@@ -181,12 +183,16 @@ pub mod send;
 pub mod server;
 pub mod service;
 pub mod settings;
+pub mod shareable;
 pub mod store;
 pub mod subscribe;
 pub mod summary;
 pub mod synchronize;
 pub mod transfer;
 pub mod transport;
+
+#[cfg(feature = "testing")]
+pub use labels::settings_made as label_settings_made;
 
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]
@@ -196,6 +202,8 @@ jmap_backend_core::initialise_parents_before_main!(
     folder::JmapFolder,
     summary::JmapSummary,
     message_info::JmapMessageInfo,
-    sasl::JmapSasl,
     settings::JmapSettings,
 );
+// An EDS with `CamelSaslXOAuth2Dynamic` needs no mechanism type of this provider.
+#[cfg(all(feature = "testing", not(eds_oauth2_dynamic)))]
+jmap_backend_core::initialise_parents_before_main!(sasl::JmapSasl);

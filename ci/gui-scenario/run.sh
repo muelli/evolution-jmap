@@ -6,9 +6,14 @@
 # jmap-mockd, driven through AT-SPI. A scenario asserts on the server state
 # and on the log, not on pixels. See docs/gui-scenario-tests.md.
 #
-# Usage: ci/gui-scenario/run.sh [--host] [--live] [--locale LOCALE] [--scale PERCENT]
+# Usage: ci/gui-scenario/run.sh [--host | --flatpak] [--live] [--locale LOCALE] [--scale PERCENT]
 #   [--geometry WxH] SCENARIO...
 # SCENARIO is a file name in ci/gui-scenario/scenarios/, without ".py".
+#
+# --flatpak is --host with the Evolution of a Flatpak installation. It needs
+# org.gnome.Evolution and our extension in $FLATPAK_USER_DIR, a jmap-mockd in
+# $JMAP_MOCKD, and a container in which bwrap works. See
+# docs/gui-scenario-tests.md. There is no gdb, so a crash has no backtrace.
 #
 # --locale sets LANG and LC_ALL for the Evolution session (default: C).
 # --scale sets org.gnome.desktop.interface text-scaling-factor to PERCENT/100
@@ -102,7 +107,7 @@ COMPONENTS=(book-backend cal-backend camel-provider collection-backend config-mo
 DOVECOT_ORACLE_NETWORK="${DOVECOT_ORACLE_NETWORK:-evolution-jmap-gui-scenario}"
 
 usage() {
-	echo "usage: ci/gui-scenario/run.sh [--host] [--live] [--locale LOCALE] [--scale PERCENT] [--geometry WxH] SCENARIO..." >&2
+	echo "usage: ci/gui-scenario/run.sh [--host | --flatpak] [--live] [--locale LOCALE] [--scale PERCENT] [--geometry WxH] SCENARIO..." >&2
 	echo "scenarios: $(cd "$SCENARIOS" && find . -name '*.py' -printf '%f ' | sed 's/\.py//g')" >&2
 	exit 2
 }
@@ -159,6 +164,7 @@ print(u.hostname, u.port or (443 if u.scheme == "https" else 80))
 }
 
 host=0
+flatpak=0
 live=0
 locale=""
 scale=""
@@ -166,6 +172,7 @@ geometry=""
 while :; do
 	case "${1-}" in
 	--host) host=1 ;;
+	--flatpak) host=1 flatpak=1 ;;
 	--live) live=1 ;;
 	--locale)
 		shift
@@ -399,7 +406,29 @@ fi
 MOCK_BIN="${JMAP_MOCKD:-$BUILD/cargo-target/release/jmap-mockd}"
 DISPLAY_NUM="${GUI_SCENARIO_DISPLAY:-:96}"
 MOCK_PORT="${GUI_SCENARIO_PORT:-8090}"
-WORK="$(mktemp -d)"
+FLATPAK_APP=org.gnome.Evolution
+if [ "$flatpak" -eq 1 ]; then
+	if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
+		echo "gui-scenario: --flatpak does not support GUI_SCENARIO_ASAN" >&2
+		exit 2
+	fi
+	flatpak info --user "$FLATPAK_APP" >/dev/null || exit 2
+	# The sandbox has a /tmp of its own, so the profile must be elsewhere.
+	WORK="$(mktemp -d -p "$HOME")"
+	# run.sh and the scenarios start "evolution".
+	mkdir "$WORK/bin"
+	printf '#!/bin/sh\nexec flatpak run --user %s "$@"\n' "$FLATPAK_APP" >"$WORK/bin/evolution"
+	chmod 755 "$WORK/bin/evolution"
+	PATH="$WORK/bin:$PATH"
+	SANDBOX_RUNTIME="/run/user/$(id -u)"
+	if [ -e "$SANDBOX_RUNTIME" ] && [ ! -L "$SANDBOX_RUNTIME" ]; then
+		echo "gui-scenario: --flatpak needs the path $SANDBOX_RUNTIME for a link" >&2
+		exit 2
+	fi
+	mkdir -p /run/user
+else
+	WORK="$(mktemp -d)"
+fi
 if [ -n "${GUI_SCENARIO_ASAN:-}" ]; then
 	if [ -f "$ASAN_BIN/bwrap" ]; then
 		# The container copies the stage without its modes.
@@ -418,6 +447,10 @@ PIDS=()
 KEYRING_RUNTIME=""
 cleanup() {
 	local pid killer
+	# The EDS services stay in the sandbox after Evolution ends.
+	if [ "$flatpak" -eq 1 ] && [ -n "$KEYRING_RUNTIME" ]; then
+		XDG_RUNTIME_DIR="$KEYRING_RUNTIME" flatpak kill "$FLATPAK_APP" 2>/dev/null
+	fi
 	for pid in "${PIDS[@]}"; do
 		# gdb is a tracked PID with Evolution as its own child,
 		# not a grandchild of this script; killing gdb alone would leave it
@@ -468,6 +501,20 @@ reap_keyring() {
 	KEYRING_RUNTIME=""
 }
 trap 'cleanup; rm -rf "$WORK"' EXIT
+
+# An application gives each AT-SPI client a socket of its own in its runtime
+# directory. In the Flatpak, that directory is in the sandbox. Without the
+# socket, all clients share one connection, and an action that opens a modal
+# dialog blocks it. So link the directory of the newest Evolution.
+link_sandbox_runtime() {
+	local pid last=""
+	while sleep 0.1; do
+		pid="$(pgrep -n -x evolution.bin)" || continue
+		[ "$pid" != "$last" ] || continue
+		ln -sfn "/proc/$pid/root$SANDBOX_RUNTIME" "$SANDBOX_RUNTIME"
+		last="$pid"
+	done
+}
 
 dump_atspi_tree() {
 	python3 -c '
@@ -524,14 +571,19 @@ instance_env() {
 	local user_var="GUI_SCENARIO_USER$suffix" password_var="GUI_SCENARIO_PASSWORD$suffix"
 	local imap_var="GUI_SCENARIO_MAIL_IMAP_URL$suffix" smtp_var="GUI_SCENARIO_MAIL_SMTP_URL$suffix"
 	local caldav_var="GUI_SCENARIO_CALDAV_URL$suffix"
-	local port=$((MOCK_PORT + 100 * index))
+	local port=$((MOCK_PORT + 100 * index)) profile="$run_dir" process=evolution
+	if [ "$flatpak" -eq 1 ]; then
+		# The directories that the sandbox uses for the XDG base directories.
+		profile="$run_dir/home/.var/app/$FLATPAK_APP"
+		process=evolution.bin
+	fi
 	session_env=(
 		env -i
 		PATH="$PATH"
 		HOME="$run_dir/home"
-		XDG_CONFIG_HOME="$run_dir/config"
-		XDG_DATA_HOME="$run_dir/data"
-		XDG_CACHE_HOME="$run_dir/cache"
+		XDG_CONFIG_HOME="$profile/config"
+		XDG_DATA_HOME="$profile/data"
+		XDG_CACHE_HOME="$profile/cache"
 		XDG_RUNTIME_DIR="$run_dir/runtime"
 		DISPLAY=":$((${DISPLAY_NUM#:} + 10 * index))"
 		LANG="${locale:-C}"
@@ -545,7 +597,8 @@ instance_env() {
 		GUI_SCENARIO_SCALE="$scale"
 		GUI_SCENARIO_GEOMETRY="${geometry:-1280x1024}"
 		GUI_SCENARIO_ARTIFACTS="$out"
-		GUI_SCENARIO_SOURCES="$run_dir/config/evolution/sources"
+		GUI_SCENARIO_SOURCES="$profile/config/evolution/sources"
+		GUI_SCENARIO_EVOLUTION_PROCESS="$process"
 		GUI_SCENARIO_MOCK_PORT="$port"
 		GUI_SCENARIO_JMAP_URL="http://127.0.0.1:$port"
 		GUI_SCENARIO_IMAP_HOST="${JMAP_LIVE_SERVER_IMAP_CONTAINER_HOST:-}"
@@ -583,6 +636,7 @@ instance_env() {
 		GUI_SCENARIO_COLLEAGUE_PASSWORD="${GUI_SCENARIO_COLLEAGUE_PASSWORD:-}"
 		JMAP_LIVE_SERVER_REBASE_URLS="$live"
 	)
+	[ "$flatpak" -eq 0 ] || session_env+=(FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-$HOME/.local/share/flatpak}")
 }
 
 # Run one scenario. A scenario that names instances (see scenario.py's
@@ -624,11 +678,12 @@ run_scenario() {
 run_instance() {
 	local name="$1" index="$2" instance="$3" out="$4" run_dir="$5"
 	rm -rf "$out"
-	mkdir -p "$out" "$run_dir"/{home,config/evolution/sources,data,cache,runtime}
+	mkdir -p "$out" "$run_dir"/{home,runtime}
 	chmod 700 "$run_dir/runtime"
 
 	local session_env=()
 	instance_env "$index" "$instance" "$out" "$run_dir"
+	"${session_env[@]}" sh -c 'mkdir -p "$GUI_SCENARIO_SOURCES" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"'
 	local display=":$((${DISPLAY_NUM#:} + 10 * index))" port=$((MOCK_PORT + 100 * index))
 
 	# The scenario names the Evolution component to start and the arguments of
@@ -665,8 +720,12 @@ run_instance() {
 		# Without --fork, the services that D-Bus starts (the registry and the
 		# factories) keep the standard error of the daemon, so their log goes
 		# to dbus.log.
+		# In the Flatpak, these services run in the sandbox of Evolution and
+		# write to its standard error.
+		: >"$out/evolution.log"
+		[ "$flatpak" -eq 0 ] || ln -s evolution.log "$out/dbus.log"
 		"${session_env[@]}" dbus-daemon --session --nofork --print-address=3 \
-			3>"$run_dir/dbus-address" >"$out/dbus.log" 2>&1 &
+			3>"$run_dir/dbus-address" >>"$out/dbus.log" 2>&1 &
 		PIDS+=($!)
 		local tries
 		for tries in $(seq 100); do
@@ -710,24 +769,30 @@ run_instance() {
 		fi
 
 		"${session_env[@]}" gsettings set org.gnome.desktop.interface toolkit-accessibility true
+		# The Flatpak has its own settings and schemas.
+		local evolution_settings=("${session_env[@]}" gsettings)
+		[ "$flatpak" -eq 0 ] ||
+			evolution_settings=("${session_env[@]}" flatpak run --user --command=gsettings "$FLATPAK_APP")
 		if [ -n "$scale" ]; then
 			"${session_env[@]}" gsettings set org.gnome.desktop.interface \
 				text-scaling-factor "$(python3 -c "print($scale / 100)")"
 		fi
 		# A maximized window shows the full folder tree and message list on the
 		# screenshots.
-		"${session_env[@]}" gsettings set \
+		"${evolution_settings[@]}" set \
 			org.gnome.evolution.window:/org/gnome/evolution/shell/window/ maximized true
 		# A scenario's account can be contacts/calendars-only, with no mail
 		# account; Evolution then shows its first-run "Welcome" assistant
 		# (modules/startup-wizard checks for a mail account specifically),
 		# a real top-level window that can swallow a synthetic click meant
 		# for the window underneath. No scenario tests that assistant.
-		"${session_env[@]}" gsettings set org.gnome.evolution.mail show-startup-wizard false
+		"${evolution_settings[@]}" set org.gnome.evolution.mail show-startup-wizard false
+		# The Flatpak shows this dialog over the main window.
+		"${evolution_settings[@]}" set org.gnome.evolution.mail prompt-check-if-default-mailer false
 		if [ "$component" = "calendar" ]; then
 			# The event/task/memo editor hides its Categories field by
 			# default; show it so a scenario can reach it.
-			"${session_env[@]}" gsettings set \
+			"${evolution_settings[@]}" set \
 				org.gnome.evolution.calendar editor-show-categories true
 		fi
 		if [ "$name" = "mail-flags-server-push" ] || [ "$name" = "offline-replay-transport-error" ]; then
@@ -741,7 +806,7 @@ run_instance() {
 			# consumes it. Turn it off for these scenarios only. Other
 			# scenarios check read/unread through an explicit Message/Mark
 			# As action and rely on mark-seen staying on.
-			"${session_env[@]}" gsettings set org.gnome.evolution.mail mark-seen false
+			"${evolution_settings[@]}" set org.gnome.evolution.mail mark-seen false
 		fi
 		if [ "$name" = "mail-vcard-photo-fetch-remote-content" ]; then
 			# This scenario measures a sender-supplied vCard photo URL with
@@ -749,7 +814,7 @@ run_instance() {
 			# must be set before Evolution starts: flipping it live while a
 			# message is open makes Evolution reformat that message on its
 			# own, which is not a clean measurement.
-			"${session_env[@]}" gsettings set \
+			"${evolution_settings[@]}" set \
 				org.gnome.evolution.mail image-loading-policy always
 		fi
 		"${session_env[@]}" openbox >"$run_dir/openbox.log" 2>&1 &
@@ -763,12 +828,18 @@ run_instance() {
 		# Runs under gdb so a fatal signal leaves a backtrace in evolution.log
 		# instead of a silent crash. gdb is the backgrounded
 		# process, so cleanup's pkill -P reaches Evolution, its direct child.
-		"${session_env[@]}" gdb -q --batch \
-			-iex "python import sys; sys.path.insert(0, '$ROOT/ci/gui-scenario')" \
-			"${gdb_asan[@]}" \
-			-x "$ROOT/ci/gui-scenario/evolution.gdb" \
-			--args evolution -c "$component" --force-online \
-			>"$out/evolution.log" 2>&1 &
+		if [ "$flatpak" -eq 1 ]; then
+			link_sandbox_runtime &
+			PIDS+=($!)
+		fi
+		local debugger=(gdb -q --batch
+			-iex "python import sys; sys.path.insert(0, '$ROOT/ci/gui-scenario')"
+			"${gdb_asan[@]}"
+			-x "$ROOT/ci/gui-scenario/evolution.gdb"
+			--args)
+		[ "$flatpak" -eq 0 ] || debugger=()
+		"${session_env[@]}" "${debugger[@]}" evolution -c "$component" --force-online \
+			>>"$out/evolution.log" 2>&1 &
 		PIDS+=($!)
 
 		"${session_env[@]}" python3 "$SCENARIOS/$name.py" run \

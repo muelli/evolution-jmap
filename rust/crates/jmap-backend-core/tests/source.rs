@@ -356,12 +356,25 @@ fn the_refusal_reaches_evolution_as_a_tls_error_not_a_generic_one() {
     }
 }
 
+/// Calls [`destination_address`] inside [`capture`].
+///
+/// A bare call can fire its trace before the capture subscriber is global.
+/// Its callsite then never reaches a capture, also in a later test.
+///
+/// # Safety
+///
+/// As for [`destination_address`].
+unsafe fn destination(source: *mut ESource) -> Option<(String, u16)> {
+    // SAFETY: a valid source, by this function's contract.
+    capture(|| unsafe { destination_address(source) }).0
+}
+
 #[test]
 fn destination_address_reads_the_explicit_host_and_port() {
     let source = TestSource::new().host("jmap.example.com").port(8443);
 
     // SAFETY: a live source, only read from.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, Some(("jmap.example.com".into(), 8443)));
 }
@@ -374,7 +387,7 @@ fn destination_address_defaults_an_unset_port_to_443() {
     let source = TestSource::new().host("jmap.example.com");
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, Some(("jmap.example.com".into(), 443)));
 }
@@ -384,7 +397,7 @@ fn destination_address_is_none_without_a_host() {
     let source = TestSource::new().user("vera@example.com");
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, None);
 }
@@ -394,7 +407,7 @@ fn destination_address_does_not_create_an_authentication_group_it_lacks() {
     let source = TestSource::new();
 
     // SAFETY: as above.
-    let address = unsafe { destination_address(source.0.as_ptr()) };
+    let address = unsafe { destination(source.0.as_ptr()) };
 
     assert_eq!(address, None);
     assert!(
@@ -468,6 +481,59 @@ fn a_source_without_an_identity_names_no_account_and_no_collection() {
 
     assert_eq!(config.account_id(), None);
     assert_eq!(config.collection_id(), None);
+}
+
+#[test]
+fn from_source_carries_the_rebase_opt_in_of_the_account() {
+    // An account behind a tunnel connects only with the rebase on. A config
+    // that drops the opt-in connects to the host the tunnel hides.
+    let plain = TestSource::new().host("jmap.example.com");
+    let opted_in = TestSource::new().host("jmap.example.com");
+    // SAFETY: a live source.
+    unsafe { jmap_backend_core::rebase::write(opted_in.0.as_ptr(), true) };
+
+    assert!(!plain.config().expect("a valid source").rebase_urls);
+    assert!(opted_in.config().expect("a valid source").rebase_urls);
+}
+
+/// A concrete subclass of the abstract `EBackend`, with no vfuncs of its own.
+fn plain_backend_type() -> glib_sys::GType {
+    static TYPE: std::sync::OnceLock<glib_sys::GType> = std::sync::OnceLock::new();
+    // SAFETY: a new type name and the struct sizes of the parent type.
+    *TYPE.get_or_init(|| unsafe {
+        gobject_sys::g_type_register_static_simple(
+            eds_sys::e_backend_get_type(),
+            c"JmapTestPlainBackend".as_ptr(),
+            size_of::<eds_sys::EBackendClass>() as u32,
+            None,
+            size_of::<eds_sys::EBackend>() as u32,
+            None,
+            0,
+        )
+    })
+}
+
+#[test]
+fn backend_source_gives_the_source_that_a_real_backend_was_made_for() {
+    let source = TestSource::new().host("jmap.example.com");
+    // SAFETY: `source` is a construct property of `EBackend` that takes an
+    // `ESource`, and the NULL name ends the property list.
+    let backend = unsafe {
+        gobject_sys::g_object_new(
+            plain_backend_type(),
+            c"source".as_ptr(),
+            source.0.as_ptr(),
+            std::ptr::null::<std::ffi::c_char>(),
+        )
+    };
+    assert!(!backend.is_null());
+
+    // SAFETY: `backend` is a live `EBackend`.
+    let found = unsafe { jmap_backend_core::source::backend_source(backend.cast()) };
+    assert_eq!(found, source.0.as_ptr());
+
+    // SAFETY: the only reference of this test.
+    unsafe { gobject_sys::g_object_unref(backend) };
 }
 
 /// A source that two threads share, as the backend's worker thread and the
@@ -581,7 +647,7 @@ fn destination_address_on_another_thread_copies_a_host_the_main_thread_is_replac
         long_values(".example"),
         set_host,
         // SAFETY: a live source.
-        |source| unsafe { destination_address(source) }.map(|(host, _)| host),
+        |source| unsafe { destination(source) }.map(|(host, _)| host),
         &[Some("jmap.example.com".into())],
     );
 }
@@ -628,5 +694,46 @@ fn read_auth_reads_every_field_of_both_groups() {
             method: Some("OAuth2".into()),
             secure: false,
         }
+    );
+}
+
+#[test]
+fn an_internationalised_host_is_read_in_its_ascii_form() {
+    let domain = |host: &str| TestSource::new().host(host).config().map(|c| c.target);
+    for host in ["bücher.example", "BÜCHER.example.", "bücher。example"] {
+        assert_eq!(
+            domain(host),
+            Ok(ConnectTarget::Domain("xn--bcher-kva.example".into())),
+            "{host}"
+        );
+    }
+    // Camel keeps the joiner, GLib drops it and names another domain.
+    assert_eq!(
+        domain("a\u{200c}b.example"),
+        Ok(ConnectTarget::Domain("xn--ab-j1t.example".into()))
+    );
+}
+
+#[test]
+fn the_host_is_checked_after_the_conversion() {
+    // The conversion makes ASCII separators from the fullwidth ones.
+    for host in [
+        "good.example\u{ff0f}x",
+        "good.example\u{ff1a}8443",
+        "evil\u{ff20}good.example",
+        "\u{202e}good.example",
+    ] {
+        assert_eq!(
+            TestSource::new().host(host).config().unwrap_err(),
+            SourceError::InvalidHost(host.into())
+        );
+    }
+    assert_eq!(
+        TestSource::new()
+            .host("bücher.example")
+            .secure(false)
+            .config()
+            .unwrap_err(),
+        SourceError::InsecureTransport("bücher.example".into())
     );
 }

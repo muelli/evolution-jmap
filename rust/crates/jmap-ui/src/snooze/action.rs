@@ -17,6 +17,10 @@
 //! submenu is insensitive and shows a "checking" tooltip. If the server does
 //! not have the extension, the submenu stays insensitive and the tooltip
 //! gives the reason.
+//!
+//! While the shell is offline, the submenu is insensitive and the server is
+//! not asked. Evolution sends `update-actions` before each context menu, so
+//! the submenu needs no signal of the shell.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -30,7 +34,6 @@ use evo_sys::{
     EMailReader, GTK_BUTTONS_CLOSE, GTK_MESSAGE_ERROR, GTK_RESPONSE_CLOSE, GtkWidget,
     e_mail_reader_get_selected_uids, e_mail_reader_ref_folder, e_shell_get_default,
     e_shell_get_registry, gtk_dialog_run, gtk_dialog_set_default_response, gtk_message_dialog_new,
-    gtk_widget_destroy,
 };
 use evo_sys::{
     EUIAction, EUIActionEntry, EUIManager, GVariant, e_ui_action_group_get_action,
@@ -48,6 +51,7 @@ use jmap_proto::Id;
 use jmap_proto::mail::SnoozeDetails;
 
 use crate::dispatch;
+use crate::hold::Hold;
 use crate::link::{self, AccountLink, SendSource};
 use crate::send_later::schedule::{self, Preset};
 use crate::session_cache;
@@ -57,6 +61,8 @@ const STATE: ObjectData<RefCell<SnoozeState>> = ObjectData::new(c"jmap-snooze-st
 pub(super) const NOT_JMAP: &CStr = N_(c"The folder does not belong to a JMAP account.");
 pub(super) const CHECKING: &CStr = N_(c"Checking whether the account’s server offers snooze…");
 pub(super) const NOT_OFFERED: &CStr = N_(c"The account’s server does not offer snooze.");
+pub(super) const OFFLINE: &CStr =
+    N_(c"You are offline. A message cannot be snoozed until you reconnect.");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const NOT_REACHED: &CStr = N_(c"The account’s server could not be asked: %1$s");
 pub(super) const OFFERED: &CStr =
@@ -72,7 +78,8 @@ type MenuAction = *mut EUIAction;
 struct SnoozeState {
     /// The reader that supplies the selection and the folder.
     /// It is the mail view (shell window) or the browser itself.
-    /// It stays alive while the owner is alive.
+    /// It stays alive until the dispose of the owner. After that dispose, no
+    /// weak reference to the owner gives the owner back.
     reader: *mut EMailReader,
     /// The action of the submenu. Its sensitivity shows the result of the gate.
     menu_action: MenuAction,
@@ -295,6 +302,8 @@ pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
 
     let verdict = match (&service_uid, selected) {
         (None, _) | (_, 0) => Some((false, translate(NOT_JMAP))),
+        // SAFETY: this runs on the main loop, per the contract.
+        _ if unsafe { link::shell_is_offline() } => Some((false, translate(OFFLINE))),
         (Some(uid), _) => match session_cache::shared().lookup(uid, std::time::Instant::now()) {
             Some(features) if features.snooze => Some((true, translate(OFFERED))),
             Some(_) => Some((false, translate(NOT_OFFERED))),
@@ -623,6 +632,12 @@ unsafe fn activate(owner: *mut GObject, preset: Preset) {
     if uids.is_empty() {
         return;
     }
+    // The shell can go offline while the menu is open.
+    // SAFETY: this runs on the main loop, per the contract.
+    if unsafe { link::shell_is_offline() } {
+        warn_dialog(translate(OFFLINE));
+        return;
+    }
 
     let Some(until) = schedule::resolve(preset)
         .map(|occurrence| occurrence.hold)
@@ -751,8 +766,9 @@ fn warn_dialog(text: String) {
     // SAFETY: the dialog is new, and this code runs and destroys it before it returns.
     unsafe {
         let dialog = build_warn_dialog(&text);
+        let hold = Hold::new(dialog.cast());
         gtk_dialog_run(dialog.cast());
-        gtk_widget_destroy(dialog);
+        hold.destroy();
     }
 }
 
@@ -770,6 +786,35 @@ mod tests {
 
     const UNTIL: &str = "2026-01-02T08:00:00Z";
 
+    /// Something destroys the error dialog while it runs. The code then
+    /// makes no call on the freed dialog. Needs a display; skips without one.
+    #[test]
+    fn a_warning_destroyed_while_it_runs_is_not_destroyed_again() {
+        unsafe extern "C" {
+            fn gtk_init_check(
+                argc: *mut std::ffi::c_int,
+                argv: *mut *mut *mut std::ffi::c_char,
+            ) -> glib_sys::gboolean;
+        }
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this thread. The idle runs in the nested
+            // loop of the dialog.
+            unsafe {
+                if gtk_init_check(std::ptr::null_mut(), std::ptr::null_mut()) == glib_sys::GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                glib_sys::g_idle_add(
+                    Some(crate::gtk_test_main::destroy_dialogs),
+                    std::ptr::null_mut(),
+                );
+            }
+            let criticals =
+                crate::gtk_test_main::criticals_from(|| super::warn_dialog("refused.".to_owned()));
+            assert_eq!(criticals, 0, "a call on the destroyed dialog");
+        });
+    }
+
     /// "Next Monday Morning" is a Monday at 09:00, also from a Tuesday.
     /// 2026-10-20 is a Tuesday, 2026-10-26 the next Monday.
     #[test]
@@ -784,6 +829,7 @@ mod tests {
             super::NOT_JMAP,
             super::NOT_OFFERED,
             super::OFFERED,
+            super::OFFLINE,
             super::NO_CLOCK,
         ] {
             let text = message.to_str().unwrap();

@@ -92,10 +92,10 @@ def list_cell():
     as a plain accessible "label", so a list never shows as `wait_find`
     finds a normal contact. Each minicard's AT-SPI "table cell" still lists
     its visible fields as child labels, so the list is the one cell whose
-    labels name neither member.
+    labels name neither member. Newer Evolutions have a "list item" there.
     """
-    for cell in descendants(evolution(), "table cell"):
-        if not is_showing(cell):
+    for cell in descendants(evolution()):
+        if cell.getRoleName() not in ("table cell", "list item") or not is_showing(cell):
             continue
         names = {label.name for label in descendants(cell, "label") if label.name}
         if names and MEMBER_ONE not in names and MEMBER_TWO not in names:

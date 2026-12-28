@@ -7,7 +7,8 @@
 # changes the account on the server, and the GUI scenario
 # ci/gui-scenario/scenarios/soak.py reads mail in Evolution at the same time.
 # The scenario records stalls of the main loop, RSS and open descriptors at
-# each interval. At the end, it compares the mail cache with the server.
+# each interval. At the end, it compares the caches of mail, contacts and
+# events with the server.
 #
 # Usage: ci/soak.sh [--duration TIME] [--interval TIME] [--rate N]
 # TIME is a number of seconds, or a number with the suffix s, m or h.

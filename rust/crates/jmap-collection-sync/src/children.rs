@@ -40,7 +40,7 @@
 use jmap_proto::Id;
 
 use crate::layout::ServiceAccount;
-use crate::resources::{Fanout, Resource};
+use crate::resources::{Fanout, Resource, shown_plain_name};
 
 /// The Evolution backend that a child source is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,16 +210,20 @@ impl Child {
     /// `/` in it could make a primary child parse back as shared, or a
     /// shared child parse back as primary, routing a later sync or delete
     /// to the wrong account. Refusing the child is safer than guessing.
+    ///
+    /// The same applies to a control character. EDS cuts a string at a NUL, so
+    /// two ids could name one child. RFC 8620 §1.2 allows neither in an id.
     pub fn for_resource(
         kind: ChildKind,
         account: &ServiceAccount,
         resource: &Resource,
     ) -> Option<Self> {
-        if account.id.as_str().contains('/') || resource.id.as_str().contains('/') {
+        let unusable = |id: &Id| id.as_str().contains(|c: char| c == '/' || c.is_control());
+        if unusable(&account.id) || unusable(&resource.id) {
             tracing::warn!(
                 account_id = %account.id,
                 collection_id = %resource.id,
-                "ignoring a collection whose account or collection id contains '/'"
+                "ignoring a collection whose account or collection id contains '/' or a control character"
             );
             return None;
         }
@@ -265,7 +269,11 @@ impl Child {
         let base = Self::for_resource(kind, account, resource)?;
         Some(Self {
             resource_id: kind.shared_resource_id(&account.id, &resource.id),
-            display_name: format!("{}: {}", plain(&account.name), plain(&resource.name)),
+            display_name: format!(
+                "{}: {}",
+                shown_plain_name(&account.name, &account.id),
+                shown_plain_name(&resource.name, &resource.id)
+            ),
             remote_deletable: resource.deletable == Some(true),
             shareable: resource.shareable == Some(true),
             ..base
@@ -285,7 +293,7 @@ impl Child {
 /// `name` without control characters, line or paragraph separators and bidi
 /// formatting characters. These can put text on a new line or move it before
 /// the owner.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     name.chars()
         .filter(|&c| {
             !c.is_control()
@@ -438,6 +446,16 @@ mod tests {
                 "{foreign:?} was read as a child of ours"
             );
         }
+    }
+
+    #[test]
+    fn a_collection_whose_id_has_a_control_character_is_no_child() {
+        // EDS would cut both ids to `C1`, the id of a different collection.
+        let fanout = fanout(vec![resource("C1\0x", "Hidden")], {
+            vec![resource("C1", "Work"), resource("C1\n", "Hidden")]
+        });
+
+        assert_eq!(resource_ids(&fanout), ["calendar:C1"]);
     }
 
     #[test]
@@ -778,6 +796,44 @@ mod tests {
             ],
             "the owner comes first, and no line break or direction mark moves it"
         );
+    }
+
+    #[test]
+    fn a_shared_child_always_shows_an_owner_and_a_collection() {
+        let shown = |owner: &str, collection: &str| {
+            let owner = ServiceAccount {
+                name: owner.to_owned(),
+                ..account("A2")
+            };
+            Child::for_shared_resource(ChildKind::Calendar, &owner, &resource("C1", collection))
+                .unwrap()
+                .display_name
+        };
+        for blank in [
+            "",
+            "\u{202e}",
+            "\n",
+            "\u{ad}",
+            "\u{200b}",
+            "\u{200d}",
+            "\u{2060}",
+            "\u{2800}",
+            "\u{3000}",
+            "\u{3164}",
+            "\u{fe0f}",
+            "\u{e0041}",
+        ] {
+            assert_eq!(shown(blank, "Work"), "A2: Work", "{blank:?}");
+            assert_eq!(shown("bob", blank), "bob: C1", "{blank:?}");
+        }
+        for name in [
+            "\u{1f469}\u{200d}\u{1f4bb} team",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{2764}\u{fe0f}",
+        ] {
+            assert_eq!(shown("bob", name), format!("bob: {name}"));
+        }
     }
 
     #[test]

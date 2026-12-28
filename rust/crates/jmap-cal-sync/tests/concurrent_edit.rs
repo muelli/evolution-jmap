@@ -7,10 +7,11 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use common::Fixture;
-use common::race::{DelayedDeliveryTransport, Gate};
+use common::race::{AfterEachTransport, DelayedDeliveryTransport, Gate};
 use jmap_cal_sync::{Base, Itip, OnConflict, SyncError};
 use jmap_client::{Client, Credentials};
 use jmap_proto::Id;
@@ -154,6 +155,47 @@ fn a_concurrent_edit_landing_between_the_fetch_and_the_write_is_not_silently_ove
     );
 }
 
+/// The other edit lands between the read and the write of the save, so the save tries again.
+#[test]
+fn a_save_that_goes_again_decides_a_conflict_with_the_newer_server_copy() {
+    for (on_conflict, title) in [
+        (OnConflict::KeepLocal, "Standup local"),
+        (OnConflict::KeepServer, "Standup (moved)"),
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = loaded(&fixture);
+        let gate = Arc::new(Gate::default());
+        let transport = DelayedDeliveryTransport::new(Arc::clone(&gate), "CalendarEvent/get");
+        let gated = Client::builder()
+            .transport(transport)
+            .connect(fixture.server.origin(), Credentials::none())
+            .unwrap();
+        let sync = fixture.sync_with(gated);
+        let edited = described(&loaded).replace("SUMMARY:Standup\r\n", "SUMMARY:Standup local\r\n");
+
+        thread::scope(|scope| {
+            let save = scope.spawn(|| {
+                let base = Base {
+                    icalendar: &loaded,
+                    on_conflict,
+                };
+                sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
+            });
+            gate.wait_for_start();
+            fixture.patch(&id, json!({"title": "Standup (moved)", "priority": 3}));
+            gate.release();
+            save.join()
+                .unwrap()
+                .expect("the second try saves the event");
+        });
+
+        let stored = fixture.event(&id);
+        assert_eq!(stored.title.as_deref(), Some(title));
+        assert_eq!(stored.description.as_deref(), Some("new"));
+        assert_eq!(stored.priority, Some(3));
+    }
+}
+
 #[test]
 fn a_base_that_does_not_parse_falls_back_to_the_server_copy() {
     let fixture = Fixture::start();
@@ -169,4 +211,71 @@ fn a_base_that_does_not_parse_falls_back_to_the_server_copy() {
     .unwrap();
 
     assert_eq!(fixture.event(&id).description.as_deref(), Some("new"));
+}
+
+#[test]
+fn a_title_that_libical_trimmed_does_not_replace_the_title_of_a_different_client() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup ", "2026-01-15T09:00:00");
+    let loaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    fixture.patch(&id, json!({"title": "Standup (moved)"}));
+
+    let edited = described(&loaded).replace("SUMMARY:Standup \r\n", "SUMMARY:Standup\r\n");
+    assert!(edited.contains("SUMMARY:Standup\r\n"), "{edited}");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).expect("no conflict");
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Standup (moved)"));
+    assert_eq!(stored.description.as_deref(), Some("new"));
+}
+
+/// The state covers all events of the account (RFC 8620 section 5.3). So each
+/// event that another client changes, for example in an import, refuses a write once.
+#[test]
+fn a_save_and_a_removal_succeed_while_another_client_changes_a_different_event() {
+    let fixture = Fixture::start();
+    let (id, loaded) = loaded(&fixture);
+    let other = fixture.seed(&fixture.ours, "Review", "2026-01-16T10:00:00");
+    let busy_sync = || {
+        let client = fixture.client();
+        let (account_id, other) = (fixture.account_id.clone(), other.clone());
+        let reads = AtomicU32::new(0);
+        let transport = AfterEachTransport::new("CalendarEvent/get", move || {
+            let count = reads.fetch_add(1, Ordering::SeqCst);
+            if count < 4 {
+                let patch = json!({ "description": format!("change {count}") });
+                client.event_update(&account_id, &other, patch).unwrap();
+            }
+        });
+        let client = Client::builder()
+            .transport(transport)
+            .connect(fixture.server.origin(), Credentials::none())
+            .unwrap();
+        fixture.sync_with(client)
+    };
+
+    let saved = busy_sync().save_component_since(
+        Some(Base {
+            icalendar: &loaded,
+            on_conflict: OnConflict::Fail,
+        }),
+        &described(&loaded),
+        Some(id.as_str()),
+        Itip::Send,
+    );
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(fixture.event(&id).description.as_deref(), Some("new"));
+
+    let removed = busy_sync().remove_component(id.as_str());
+    assert!(removed.is_ok(), "{removed:?}");
+    let ids = std::slice::from_ref(&id);
+    let left = fixture.client().event_get(&fixture.account_id, ids);
+    assert!(
+        left.unwrap().list.is_empty(),
+        "the event is still on the server"
+    );
 }

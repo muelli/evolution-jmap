@@ -35,18 +35,19 @@
 //! a sent message that never appears in Sent.
 
 use jmap_backend_core::i18n::{translate, translate_with};
+use jmap_mail_sync::send::file_sent;
 use jmap_proto::mail::{EmailImport, Envelope, Schedule, keyword, role};
 
 use crate::link::AccountLink;
 
 /// Tells the server to hold the message for `hold` seconds and then send it.
-/// Returns the release time (`sendAt`) that the server reported.
+/// Returns the release time (`sendAt`), if the server reported one.
 pub fn schedule_send(
     link: &AccountLink,
     message: Vec<u8>,
     envelope: Envelope,
     hold: u64,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let account_id = &link.features.account_id;
 
     let mailboxes = link
@@ -72,7 +73,7 @@ pub fn schedule_send(
         .ok_or_else(|| translate_with(c"this account cannot send mail as %1$s", &[sender]))?;
 
     let upload = link
-        .call(|client| client.upload_blob(account_id, "message/rfc822", message.clone()))
+        .call(|client| client.upload_blob(account_id, "message/rfc822", &message))
         .map_err(|error| crate::link::describe(&error))?;
     let import = EmailImport::new(upload.blob_id, drafts.clone())
         .keyword(keyword::DRAFT)
@@ -103,27 +104,32 @@ pub fn schedule_send(
         );
     }
 
-    let submission = link
+    let on_success = serde_json::Value::Object(on_success);
+    let held = envelope.with_schedule(&Schedule::HoldFor(hold));
+
+    let submitted = link
         .call(|client| {
-            client.submit_email_at(
+            client.submit_email_and_update(
                 account_id,
                 &email_id,
                 &identity_id,
-                envelope.clone(),
-                &Schedule::HoldFor(hold),
-                Some(serde_json::Value::Object(on_success.clone())),
+                Some(held.clone()),
+                Some(on_success.clone()),
             )
         })
         .map_err(|error| crate::link::describe(&error))?;
+    if let Some(refusal) = &submitted.update_error {
+        // The server holds the message, so a failure here is not a failed send.
+        let _ = link.call(|client| {
+            let patch = on_success.clone();
+            Ok(file_sent(client, account_id, &email_id, patch, refusal))
+        });
+    }
 
-    submission
+    // No `sendAt` is not an error: the server holds the message. A refusal
+    // would make the user send it a second time.
+    Ok(submitted
+        .submission
         .send_at
-        .map(|send_at| send_at.as_str().to_owned())
-        .ok_or_else(|| {
-            // The success message of the caller quotes `sendAt`, thus it must exist.
-            translate_with(
-                c"the server accepted the submission but named no release time (undoStatus %1$s)",
-                &[submission.undo_status.as_deref().unwrap_or("unknown")],
-            )
-        })
+        .map(|send_at| send_at.as_str().to_owned()))
 }

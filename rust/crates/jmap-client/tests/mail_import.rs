@@ -10,7 +10,7 @@
 //! message dragged out of another account) is bytes, and an import is how it
 //! arrives unaltered. It is what `append_message_sync` will be.
 
-use jmap_client::{Client, Credentials, Error, limits};
+use jmap_blocking::{Client, Credentials, Error, limits};
 use jmap_mock::MockServer;
 use jmap_proto::error::set;
 use jmap_proto::mail::{EmailImport, EmailImportRequest, email_import_error, keyword, role};
@@ -70,11 +70,7 @@ impl Fixture {
     /// of every import, since a method call cannot carry bytes.
     fn upload(&self, source: &str) -> Id {
         self.client
-            .upload_blob(
-                &self.account_id,
-                "message/rfc822",
-                source.as_bytes().to_vec(),
-            )
+            .upload_blob(&self.account_id, "message/rfc822", source.as_bytes())
             .unwrap()
             .blob_id
     }

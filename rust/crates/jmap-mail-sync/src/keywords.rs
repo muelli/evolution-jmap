@@ -133,11 +133,11 @@ impl Keywords {
     pub fn patched(&self, change: &KeywordChange) -> Self {
         let mut keywords = self.clone();
         for name in &change.cleared {
-            keywords.0.remove(&name.to_lowercase());
+            keywords.0.remove(&name.to_ascii_lowercase());
         }
         for name in &change.set {
             keywords.insert(name);
-            let folded = name.to_lowercase();
+            let folded = name.to_ascii_lowercase();
             for (a, b) in EXCLUSIVE_PAIRS {
                 if folded == a {
                     keywords.0.remove(b);
@@ -166,7 +166,7 @@ impl Keywords {
 
     fn insert(&mut self, name: &str) {
         self.0
-            .entry(name.to_lowercase())
+            .entry(name.to_ascii_lowercase())
             .or_insert_with(|| name.to_owned());
     }
 }
@@ -243,28 +243,28 @@ impl KeywordChange {
         Value::Object(patch)
     }
 
-    /// Whether `Mailbox.myRights` (RFC 8621 §2) refuses to let this change
-    /// reach the server.
+    /// The part of this change that `Mailbox.myRights` (RFC 8621 §2) permits.
     ///
-    /// `$seen` has its own right, `maySetSeen`, separate from every other
-    /// keyword's `maySetKeywords`. A change touching only `$seen` is refused
-    /// by `may_set_seen` alone; a change touching any other keyword is
-    /// refused by `may_set_keywords` alone, even if it also touches `$seen`.
-    /// `None` is read as allowed, the same as every other reader of
-    /// `myRights` in this crate: a server that sends no `myRights` for a
-    /// mailbox the caller owns gives no reason to refuse.
-    pub fn forbidden_by(&self, may_set_seen: Option<bool>, may_set_keywords: Option<bool>) -> bool {
-        let mut touches_seen = false;
-        let mut touches_other = false;
-        for name in self.set.iter().chain(&self.cleared) {
-            if name.eq_ignore_ascii_case(keyword::SEEN) {
-                touches_seen = true;
-            } else {
-                touches_other = true;
-            }
+    /// `$seen` has its own right, `maySetSeen`. `maySetKeywords` is the right
+    /// for each other keyword. `None` means allowed, as for every other reader
+    /// of `myRights` in this crate.
+    pub fn permitted(
+        &self,
+        may_set_seen: Option<bool>,
+        may_set_keywords: Option<bool>,
+    ) -> KeywordChange {
+        let allowed = |names: &[String]| {
+            let right = |name: &str| match name.eq_ignore_ascii_case(keyword::SEEN) {
+                true => may_set_seen,
+                false => may_set_keywords,
+            };
+            let names = names.iter().filter(|name| right(name) != Some(false));
+            names.cloned().collect()
+        };
+        KeywordChange {
+            set: allowed(&self.set),
+            cleared: allowed(&self.cleared),
         }
-        (touches_seen && may_set_seen == Some(false))
-            || (touches_other && may_set_keywords == Some(false))
     }
 }
 
@@ -289,50 +289,60 @@ mod tests {
         }
     }
 
-    /// `maySetSeen: false` refuses a change that only touches `$seen`.
+    const NO: Option<bool> = Some(false);
+
+    /// `maySetSeen` is the right for `$seen` alone.
     #[test]
-    fn maysetseen_false_refuses_a_seen_only_change() {
-        assert!(seen_change().forbidden_by(Some(false), None));
+    fn maysetseen_false_refuses_only_the_seen_keyword() {
+        assert!(seen_change().permitted(NO, None).is_empty());
+        assert_eq!(label_change().permitted(NO, None), label_change());
     }
 
-    /// `maySetKeywords: false` does not refuse a change that only touches
-    /// `$seen`: that keyword has its own right.
+    /// `maySetKeywords` is the right for every other keyword.
     #[test]
-    fn maysetkeywords_false_does_not_refuse_a_seen_only_change() {
-        assert!(!seen_change().forbidden_by(None, Some(false)));
+    fn maysetkeywords_false_refuses_only_the_other_keywords() {
+        assert!(label_change().permitted(None, NO).is_empty());
+        assert_eq!(seen_change().permitted(None, NO), seen_change());
     }
 
-    /// `maySetKeywords: false` refuses a change to any other keyword.
     #[test]
-    fn maysetkeywords_false_refuses_a_label_change() {
-        assert!(label_change().forbidden_by(None, Some(false)));
-    }
+    fn a_kelvin_sign_is_not_the_k_of_the_junk_keyword() {
+        let name = "$jun\u{212a}".to_owned();
+        let (flags, tags) = Keywords::from_iter([name.clone()]).split();
+        assert!(!flags.junk);
+        assert_eq!(tags, std::slice::from_ref(&name));
 
-    /// `maySetSeen: false` does not refuse a change to a keyword that is not
-    /// `$seen`.
-    #[test]
-    fn maysetseen_false_does_not_refuse_a_label_change() {
-        assert!(!label_change().forbidden_by(Some(false), None));
+        let change = KeywordChange {
+            set: Vec::new(),
+            cleared: vec![name],
+        };
+        let junk = Keywords::from_iter([keyword::JUNK.to_owned()]);
+        assert_eq!(junk.patched(&change), junk);
     }
 
     /// No `myRights` at all is read as allowed, like every other reader of
     /// `myRights` in this crate.
     #[test]
     fn no_rights_named_is_allowed() {
-        assert!(!seen_change().forbidden_by(None, None));
-        assert!(!label_change().forbidden_by(None, None));
+        assert_eq!(seen_change().permitted(None, None), seen_change());
+        assert_eq!(label_change().permitted(None, None), label_change());
     }
 
-    /// A change naming both `$seen` and another keyword is refused if either
-    /// right is missing, even though the other right is granted.
+    /// One missing right does not stop the keywords of the other right, set
+    /// or cleared.
     #[test]
-    fn a_mixed_change_is_refused_if_either_right_is_missing() {
+    fn a_mixed_change_keeps_its_permitted_part() {
         let change = KeywordChange {
-            set: vec![keyword::SEEN.to_owned(), "Work".to_owned()],
-            cleared: Vec::new(),
+            set: vec!["Work".to_owned()],
+            cleared: vec![keyword::SEEN.to_owned()],
         };
-        assert!(change.forbidden_by(Some(false), Some(true)));
-        assert!(change.forbidden_by(Some(true), Some(false)));
-        assert!(!change.forbidden_by(Some(true), Some(true)));
+        let only_seen = KeywordChange {
+            set: Vec::new(),
+            ..change.clone()
+        };
+        assert_eq!(change.permitted(NO, Some(true)), label_change());
+        assert_eq!(change.permitted(Some(true), NO), only_seen);
+        assert!(change.permitted(NO, NO).is_empty());
+        assert_eq!(change.permitted(Some(true), Some(true)), change);
     }
 }

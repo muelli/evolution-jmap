@@ -29,6 +29,7 @@ import subprocess
 
 from scenario import (
     ARTIFACTS,
+    EVOLUTION_PROCESS,
     Jmap,
     evolution,
     expect_no_errors,
@@ -68,7 +69,7 @@ def run():
     screenshot("01-first-launch-online")
     say("first launch, online: folder tree and message list synced")
 
-    subprocess.run(["pkill", "-x", "evolution"], check=False)
+    subprocess.run(["pkill", "-x", EVOLUTION_PROCESS], check=False)
     wait_for(lambda: evolution() is None, "the first Evolution process to exit")
     say("killed the first Evolution process")
 

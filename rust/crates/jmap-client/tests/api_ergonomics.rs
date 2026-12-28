@@ -6,8 +6,8 @@
 use std::error::Error as StdError;
 use std::time::Duration;
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{
     Client, ClientBuilder, Credentials, EventSourceItem, EventSourceSubscription,
     EventSourceTimeouts, Id, SharedHeaders, State, expand_url, proto,
 };
@@ -121,7 +121,7 @@ fn client_builder_implements_debug() {
 }
 
 #[test]
-fn client_upload_blob_slice_and_event_source_conveniences() {
+fn client_upload_blob_of_a_slice_and_event_source_conveniences() {
     let client = Client::builder()
         .transport(MockTransport)
         .connect("https://example.com", Credentials::bearer("token"))
@@ -133,7 +133,7 @@ fn client_upload_blob_slice_and_event_source_conveniences() {
 
     let payload: &[u8] = b"hello world";
     let upload = client
-        .upload_blob_slice(&account_id, "text/plain", payload)
+        .upload_blob(&account_id, "text/plain", payload)
         .expect("upload blob slice");
     assert_eq!(upload.blob_id.as_str(), "blob-1234");
 

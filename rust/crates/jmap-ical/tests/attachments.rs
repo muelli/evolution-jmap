@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use jmap_ical::{
-    InlineAttachment, ResolvedAttachment, event_to_ical_with_attachments, ical_to_event,
-    read_inline_attachments,
+    DEFAULT_FILENAME, InlineAttachment, ResolvedAttachment, event_to_ical_with_attachments,
+    ical_to_event, read_inline_attachments, sanitize_filename,
 };
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::json;
@@ -20,6 +20,19 @@ fn minimal_event() -> CalendarEvent {
     event.start = Some("2026-12-10T10:00:00".into());
     event.duration = Some("PT1H".into());
     event
+}
+
+fn inline_attachment(
+    key: &str,
+    filename: &str,
+    content_type: &str,
+    data: Vec<u8>,
+) -> InlineAttachment {
+    let mut attachment = InlineAttachment::new(data);
+    attachment.key = Some(key.to_owned());
+    attachment.filename = Some(filename.to_owned());
+    attachment.content_type = Some(content_type.to_owned());
+    attachment
 }
 
 #[test]
@@ -42,27 +55,12 @@ fn binary_and_utf8_inline_attachments_round_trip_without_corruption() {
     let rendered = event_to_ical_with_attachments(
         &event,
         &[
-            ResolvedAttachment {
-                key: "a1".to_owned(),
-                filename: "slides.pdf".to_owned(),
-                content_type: Some("application/pdf".to_owned()),
-                size: binary_bytes.len() as u64,
-                data: binary_bytes.clone(),
-            },
-            ResolvedAttachment {
-                key: "a2".to_owned(),
-                filename: "notes with spaces.txt".to_owned(),
-                content_type: Some("text/plain".to_owned()),
-                size: text_bytes.len() as u64,
-                data: text_bytes.clone(),
-            },
-            ResolvedAttachment {
-                key: "a3".to_owned(),
-                filename: "empty.bin".to_owned(),
-                content_type: Some("application/octet-stream".to_owned()),
-                size: 0,
-                data: empty_bytes.clone(),
-            },
+            ResolvedAttachment::new("a1", "slides.pdf", binary_bytes.clone())
+                .with_content_type("application/pdf"),
+            ResolvedAttachment::new("a2", "notes with spaces.txt", text_bytes.clone())
+                .with_content_type("text/plain"),
+            ResolvedAttachment::new("a3", "empty.bin", empty_bytes.clone())
+                .with_content_type("application/octet-stream"),
         ],
     );
 
@@ -82,24 +80,9 @@ fn binary_and_utf8_inline_attachments_round_trip_without_corruption() {
     assert_eq!(
         attachments,
         vec![
-            InlineAttachment {
-                key: Some("a1".to_owned()),
-                filename: Some("slides.pdf".to_owned()),
-                content_type: Some("application/pdf".to_owned()),
-                data: binary_bytes,
-            },
-            InlineAttachment {
-                key: Some("a2".to_owned()),
-                filename: Some("notes with spaces.txt".to_owned()),
-                content_type: Some("text/plain".to_owned()),
-                data: text_bytes,
-            },
-            InlineAttachment {
-                key: Some("a3".to_owned()),
-                filename: Some("empty.bin".to_owned()),
-                content_type: Some("application/octet-stream".to_owned()),
-                data: empty_bytes,
-            },
+            inline_attachment("a1", "slides.pdf", "application/pdf", binary_bytes),
+            inline_attachment("a2", "notes with spaces.txt", "text/plain", text_bytes),
+            inline_attachment("a3", "empty.bin", "application/octet-stream", empty_bytes),
         ]
     );
 }
@@ -121,13 +104,10 @@ fn link_with_both_blob_id_and_href_is_emitted_once_when_resolved() {
 
     let rendered = event_to_ical_with_attachments(
         &event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "fallback.pdf".to_owned(),
-            content_type: Some("application/pdf".to_owned()),
-            size: 5,
-            data: b"%PDF-".to_vec(),
-        }],
+        &[
+            ResolvedAttachment::new("a1", "fallback.pdf", b"%PDF-".to_vec())
+                .with_content_type("application/pdf"),
+        ],
     );
 
     assert!(
@@ -191,13 +171,10 @@ fn x_apple_filename_is_read_as_fallback_and_path_traversal_is_sanitized() {
 
     let rendered = event_to_ical_with_attachments(
         &minimal_event(),
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "../../etc/passwd\r\nX-INJECT:1".to_owned(),
-            content_type: Some("text/plain; charset=utf-8".to_owned()),
-            size: 5,
-            data: b"Hello".to_vec(),
-        }],
+        &[
+            ResolvedAttachment::new("a1", "../../etc/passwd\r\nX-INJECT:1", b"Hello".to_vec())
+                .with_content_type("text/plain; charset=utf-8"),
+        ],
     );
     assert!(!rendered.contains("\r\nX-INJECT"));
     assert!(!rendered.contains(".."));
@@ -211,13 +188,8 @@ fn large_folded_binary_attachment_round_trips_and_respects_75_octet_folding() {
     let payload: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
     let rendered = event_to_ical_with_attachments(
         &minimal_event(),
-        &[ResolvedAttachment {
-            key: "big".to_owned(),
-            filename: "blob.bin".to_owned(),
-            content_type: Some("application/octet-stream".to_owned()),
-            size: payload.len() as u64,
-            data: payload.clone(),
-        }],
+        &[ResolvedAttachment::new("big", "blob.bin", payload.clone())
+            .with_content_type("application/octet-stream")],
     );
 
     for line in rendered.split("\r\n") {
@@ -231,4 +203,35 @@ fn large_folded_binary_attachment_round_trips_and_respects_75_octet_folding() {
     let back = read_inline_attachments(&rendered).expect("parse folded binary");
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].data, payload);
+}
+
+#[test]
+fn a_title_that_differs_from_the_filename_round_trips() {
+    let mut file = ResolvedAttachment::new("a2", "scan (a2).pdf", b"%PDF-".to_vec());
+    file.title = Some("scan.pdf".to_owned());
+    let rendered = event_to_ical_with_attachments(&minimal_event(), &[file]);
+
+    let back = read_inline_attachments(&rendered).expect("inline attachments");
+    assert_eq!(back[0].filename.as_deref(), Some("scan (a2).pdf"));
+    assert_eq!(back[0].title.as_deref(), Some("scan.pdf"));
+    assert_eq!(back[0].effective_filename(), "scan.pdf");
+}
+
+#[test]
+fn a_filename_keeps_only_its_last_part_and_never_names_a_directory() {
+    for (raw, safe) in [
+        ("C:\\Users\\a\\report.pdf", "report.pdf"),
+        ("dir/sub\\scan.pdf", "scan.pdf"),
+        ("  notes.txt \t", "notes.txt"),
+        ("..", DEFAULT_FILENAME),
+        ("a/..", DEFAULT_FILENAME),
+        (".", DEFAULT_FILENAME),
+        ("", DEFAULT_FILENAME),
+        ("   ", DEFAULT_FILENAME),
+        ("folder/", DEFAULT_FILENAME),
+        (". \u{7}.", ". ."),
+        ("\u{0}..\u{1f}", DEFAULT_FILENAME),
+    ] {
+        assert_eq!(sanitize_filename(raw), safe, "{raw:?}");
+    }
 }

@@ -112,3 +112,64 @@ fn a_local_colour_edit_reaches_the_server() {
         "the running backend's source_changed vfunc never pushed the colour edit\n{report}"
     );
 }
+
+/// The last fan-out stored `#ff8800`, and the user then chose [`NEW_COLOR`]
+/// offline. The factory starts after that, so only the keyfile knows it.
+#[test]
+fn a_colour_edit_before_a_restart_reaches_the_server() {
+    let client = required_path("JMAP_FUNCTIONAL_CAL_COLOR_CLIENT");
+    let module = required_path("JMAP_FUNCTIONAL_CAL_MODULE");
+
+    let server = jmap_mock::MockServer::builder().start();
+    let calendar_id = server.with_account_mut(server.account_id(), |account| {
+        let id = account.seed_calendar("Personal", true);
+        account
+            .calendars
+            .get_mut(&id)
+            .expect("the seeded calendar")
+            .color = Some("#ff8800".to_owned());
+        id
+    });
+    let port: u16 = server
+        .origin()
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .expect("the mock's origin ends in a port");
+
+    let mut session = Session::new(concat!(
+        env!("CARGO_TARGET_TMPDIR"),
+        "/calendar-color-restart"
+    ));
+    let plain = keyfile(port);
+    let edited = plain.replacen("[Calendar]", &format!("[Calendar]\nColor={NEW_COLOR}"), 1);
+    assert_ne!(edited, plain, "the keyfile has no [Calendar] group");
+    session.write_source(
+        "jmap-functional",
+        &format!("{edited}\n[JMAP Server Color]\nColor=#ff8800\n"),
+    );
+    session.stage_calendar_backend(&module);
+
+    // The client writes the same colour again, which is not a change.
+    let output = session.run(&client, &["jmap-functional", NEW_COLOR]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = format!("--- client stdout ---\n{stdout}--- client stderr ---\n{stderr}");
+    assert!(output.status.success(), "the client failed\n{report}");
+    assert_eq!(
+        observations(&stdout).get("initial-color"),
+        Some(&NEW_COLOR),
+        "{report}"
+    );
+
+    let color = server.with_account_mut(server.account_id(), |account| {
+        account
+            .calendars
+            .get(&calendar_id)
+            .and_then(|calendar| calendar.color.clone())
+    });
+    assert_eq!(
+        color.as_deref(),
+        Some(NEW_COLOR),
+        "the colour from before the restart did not reach the server\n{report}"
+    );
+}

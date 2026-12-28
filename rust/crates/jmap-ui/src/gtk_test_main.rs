@@ -28,12 +28,20 @@
 //! which is the order Evolution gives them.
 
 use std::any::Any;
+use std::cell::Cell;
+use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-use glib_sys::{GFALSE, GTRUE, g_main_context_acquire, g_main_context_iteration};
+use glib_sys::{
+    G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GFALSE, GList, GLogLevelFlags,
+    GTRUE, g_list_free, g_log_default_handler, g_log_set_default_handler, g_main_context_acquire,
+    g_main_context_iteration, gboolean, gpointer,
+};
+use gobject_sys::{g_type_check_instance_is_a, g_type_from_name};
 
 /// The test thread, started one time.
 static GTK_THREAD: OnceLock<()> = OnceLock::new();
@@ -99,6 +107,72 @@ where
     }
 }
 
+/// `submit_finish` of a page.
+type SubmitFinish = unsafe extern "C" fn(
+    *mut evo_sys::EMailConfigPage,
+    *mut gio_sys::GAsyncResult,
+    *mut *mut glib_sys::GError,
+) -> glib_sys::gboolean;
+
+/// What [`submit`] waits for: the error text, or `None` for a save.
+struct SubmitAnswer {
+    finish: SubmitFinish,
+    text: std::cell::RefCell<Option<Option<String>>>,
+}
+
+/// Submits `page` as the account editor does, and waits for the answer.
+/// Returns the error text, or `None` when the save worked.
+///
+/// # Safety
+///
+/// `page` must be a live page with this `submit` and `finish`. Call from a test body of [`run`].
+pub(crate) unsafe fn submit(
+    submit: unsafe extern "C" fn(
+        *mut evo_sys::EMailConfigPage,
+        *mut gio_sys::GCancellable,
+        gio_sys::GAsyncReadyCallback,
+        gpointer,
+    ),
+    finish: SubmitFinish,
+    page: *mut gobject_sys::GObject,
+) -> Option<String> {
+    unsafe extern "C" fn record(
+        page: *mut gobject_sys::GObject,
+        result: *mut gio_sys::GAsyncResult,
+        answer: gpointer,
+    ) {
+        let answer = answer.cast::<SubmitAnswer>();
+        let mut error = ptr::null_mut();
+        // SAFETY: `result` is the task of the submit, and `answer` outlives the pump.
+        unsafe {
+            ((*answer).finish)(page.cast(), result, &mut error);
+            let text = (!error.is_null()).then(|| {
+                let text = std::ffi::CStr::from_ptr((*error).message);
+                text.to_string_lossy().into_owned()
+            });
+            if !error.is_null() {
+                glib_sys::g_error_free(error);
+            }
+            (*answer).text.replace(Some(text));
+        }
+    }
+    let answer = SubmitAnswer {
+        finish,
+        text: std::cell::RefCell::new(None),
+    };
+    // SAFETY: the page is live, per the contract. `answer` outlives the pump.
+    unsafe {
+        submit(
+            page.cast(),
+            ptr::null_mut(),
+            Some(record),
+            ptr::from_ref(&answer).cast_mut().cast(),
+        );
+    }
+    pump_until(|| answer.text.borrow().is_some());
+    answer.text.into_inner().expect("the submit gave no answer")
+}
+
 /// Iterates the main context until `done`, at most ten seconds. Returns
 /// `false` at the time limit. Call from a test body of [`run`].
 pub(crate) fn pump_until(done: impl Fn() -> bool) -> bool {
@@ -112,6 +186,71 @@ pub(crate) fn pump_until(done: impl Fn() -> bool) -> bool {
         std::thread::yield_now();
     }
     true
+}
+
+/// Counts the GLib warnings and criticals that `body` logs on this thread.
+/// GTK logs a critical for a call on a freed widget. Messages of other
+/// threads, for example a worker of an earlier test, go to the GLib default
+/// handler. Call from a test body of [`run`].
+pub(crate) fn criticals_from(body: impl FnOnce()) -> usize {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static COUNTING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    unsafe extern "C" fn count_one(
+        domain: *const c_char,
+        level: GLogLevelFlags,
+        message: *const c_char,
+        _data: gpointer,
+    ) {
+        if !COUNTING.with(Cell::get) {
+            // SAFETY: GLib passes the same arguments that its handler takes.
+            unsafe { g_log_default_handler(domain, level, message, ptr::null_mut()) };
+        } else if level & (G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING) != 0 {
+            COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    COUNT.store(0, Ordering::SeqCst);
+    COUNTING.with(|counting| counting.set(true));
+    // SAFETY: the handler only counts or forwards. The previous handler goes
+    // back after the body.
+    unsafe {
+        let previous = g_log_set_default_handler(Some(count_one), ptr::null_mut());
+        body();
+        g_log_set_default_handler(previous, ptr::null_mut());
+    }
+    COUNTING.with(|counting| counting.set(false));
+    COUNT.load(Ordering::SeqCst)
+}
+
+unsafe extern "C" {
+    fn gtk_window_list_toplevels() -> *mut GList;
+}
+
+/// An idle callback that destroys every toplevel `GtkDialog`. Queue it with
+/// `g_idle_add` before a `gtk_dialog_run`: it then runs in the nested loop.
+///
+/// # Safety
+///
+/// GLib calls this on the GTK test thread.
+pub(crate) unsafe extern "C" fn destroy_dialogs(_data: gpointer) -> gboolean {
+    // SAFETY: each toplevel in the list is live. The list is freed below.
+    unsafe {
+        let dialog_type = g_type_from_name(c"GtkDialog".as_ptr());
+        let list = gtk_window_list_toplevels();
+        let mut node = list;
+        while !node.is_null() {
+            let window = (*node).data;
+            if g_type_check_instance_is_a(window.cast(), dialog_type) != GFALSE {
+                evo_sys::gtk_widget_destroy(window.cast());
+            }
+            node = (*node).next;
+        }
+        g_list_free(list);
+    }
+    G_SOURCE_REMOVE
 }
 
 /// The message of a panic payload, as `panic!` and `assert!` make it.
@@ -156,6 +295,37 @@ mod tests {
         run(|| {
             // SAFETY: NULL is the global main context.
             assert_ne!(unsafe { g_main_context_is_owner(ptr::null_mut()) }, GFALSE);
+        });
+    }
+
+    /// A critical from another thread, for example a worker of an earlier
+    /// test, is not counted. A critical from the counting thread is.
+    #[test]
+    fn criticals_from_counts_only_the_calling_thread() {
+        run(|| {
+            let counted = criticals_from(|| {
+                thread::spawn(|| {
+                    // SAFETY: a static domain and a format with no arguments.
+                    unsafe {
+                        glib_sys::g_log(
+                            c"jmap-ui-test".as_ptr(),
+                            G_LOG_LEVEL_CRITICAL,
+                            c"from another thread".as_ptr(),
+                        );
+                    }
+                })
+                .join()
+                .unwrap();
+                // SAFETY: as above.
+                unsafe {
+                    glib_sys::g_log(
+                        c"jmap-ui-test".as_ptr(),
+                        G_LOG_LEVEL_WARNING,
+                        c"from the counting thread".as_ptr(),
+                    );
+                }
+            });
+            assert_eq!(counted, 1, "count only the critical of the counting thread");
         });
     }
 

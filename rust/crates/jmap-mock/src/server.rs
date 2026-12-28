@@ -95,6 +95,10 @@ pub struct Faults {
     /// Leave the `iCalendar` member of each event out of a `CalendarEvent/get`
     /// that names no properties.
     pub event_ical_only_when_named: bool,
+    /// Leave an id that no event can have out of the whole `CalendarEvent/get` answer.
+    pub event_get_omits_foreign_ids: bool,
+    /// Answer a `CalendarEvent/get` for an event `uid` with the event.
+    pub event_get_finds_uids: bool,
     /// Keep paginated `Email/query` responses non-terminating.
     pub query_never_terminates: bool,
     /// Omit `limit` from capped query pages.
@@ -173,6 +177,7 @@ pub struct MockServerBuilder {
     query_page_size: Option<u64>,
     size_request: Option<u64>,
     size_upload: Option<u64>,
+    proxy_size_upload: Option<u64>,
     max_concurrent_requests: Option<u64>,
     max_concurrent_upload: Option<u64>,
     well_known_redirect_to: Option<String>,
@@ -405,6 +410,22 @@ impl MockServerBuilder {
         self
     }
 
+    /// Leave an id that no event of this server can have, such as an iCalendar
+    /// `UID`, out of the whole `CalendarEvent/get` answer, as Stalwart does.
+    /// It is not in `notFound`, against RFC 8620 section 5.1.
+    pub fn event_get_omits_foreign_ids(mut self) -> Self {
+        self.faults.event_get_omits_foreign_ids = true;
+        self
+    }
+
+    /// Answer a `CalendarEvent/get` for the `uid` of an event with that event,
+    /// as Cyrus does. The event has its own id, and `notFound` does not name
+    /// the requested one.
+    pub fn event_get_finds_uids(mut self) -> Self {
+        self.faults.event_get_finds_uids = true;
+        self
+    }
+
     /// Rewrite `CalendarEvent/get` link `href` values to a local `file:` URI.
     pub fn calendar_event_link_uses_file_uri(mut self) -> Self {
         self.faults.calendar_event_link_uses_file_uri = true;
@@ -451,6 +472,14 @@ impl MockServerBuilder {
     /// Omit `maxSizeUpload` and accept any upload size.
     pub fn no_size_upload(mut self) -> Self {
         self.size_upload = None;
+        self
+    }
+
+    /// Answer a larger upload with HTTP 413 and an HTML page, as a reverse proxy does.
+    ///
+    /// The session does not advertise this limit.
+    pub fn proxy_size_upload(mut self, bytes: u64) -> Self {
+        self.proxy_size_upload = Some(bytes);
         self
     }
 
@@ -862,11 +891,14 @@ impl MockServerBuilder {
         state.calendar_event_link_uses_file_uri = self.faults.calendar_event_link_uses_file_uri;
         state.alert_ical_only_when_named = self.faults.alert_ical_only_when_named;
         state.event_ical_only_when_named = self.faults.event_ical_only_when_named;
+        state.event_get_omits_foreign_ids = self.faults.event_get_omits_foreign_ids;
+        state.event_get_finds_uids = self.faults.event_get_finds_uids;
         state.query_page_size = self.query_page_size;
         state.query_never_terminates = self.faults.query_never_terminates;
         state.query_hides_limit = self.faults.query_hides_limit;
         state.size_request = self.size_request;
         state.size_upload = self.size_upload;
+        state.proxy_size_upload = self.proxy_size_upload;
         state.max_concurrent_requests = self.max_concurrent_requests;
         state.max_concurrent_upload = self.max_concurrent_upload;
         state.session_via_redirect = self.faults.session_via_redirect;
@@ -1062,6 +1094,7 @@ impl MockServer {
             query_page_size: None,
             size_request: Some(DEFAULT_SIZE_REQUEST),
             size_upload: Some(DEFAULT_SIZE_UPLOAD),
+            proxy_size_upload: None,
             max_concurrent_requests: Some(4),
             max_concurrent_upload: Some(4),
             well_known_redirect_to: None,
@@ -1847,6 +1880,13 @@ fn handle_request(
             let mut state = state.lock().expect("mock state lock");
             let size = data.len() as u64;
             state.request_bytes_received += size;
+            if state.proxy_size_upload.is_some_and(|limit| size > limit) {
+                drop(state);
+                let page = "<html><h1>413 Request Entity Too Large</h1></html>";
+                let _ =
+                    request.respond(tiny_http::Response::from_string(page).with_status_code(413));
+                return;
+            }
             // RFC 8620 §6.1: oversize uploads return a request-level limit error.
             if state.size_upload.is_some_and(|limit| size > limit) {
                 drop(state);

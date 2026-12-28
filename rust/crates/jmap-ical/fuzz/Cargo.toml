@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
-name = "evolution-jmap-ical-fuzz"
+name = "jmap-ical-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -14,7 +14,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1.0"
 
-[dependencies.evolution-jmap-ical]
+[dependencies.jmap-ical]
 path = ".."
 
 [dependencies.jmap-proto]

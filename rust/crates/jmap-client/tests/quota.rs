@@ -4,7 +4,7 @@
 //! JMAP Quota (RFC 9425): capability detection and `Quota/get`. No Evolution
 //! UI or EDS surface consumes this yet; the wiring is a separate increment.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::quota::{
     Quota, QuotaQueryFilter, quota_data_type, quota_resource_type, quota_scope,

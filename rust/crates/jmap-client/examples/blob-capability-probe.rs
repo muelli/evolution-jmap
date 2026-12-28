@@ -8,10 +8,10 @@
 // non-zero on any failure.
 //
 // Usage:
-//   cargo run -p evolution-jmap-client --example blob-capability-probe -- \
+//   cargo run -p jmap-blocking --example blob-capability-probe -- \
 //       <origin> <user> <password>
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::Id;
 use jmap_proto::blob::{
     BlobGetRequest, BlobLookupRequest, BlobUploadRequest, DataSource, UploadBlob,

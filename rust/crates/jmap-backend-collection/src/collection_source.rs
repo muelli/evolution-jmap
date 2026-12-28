@@ -93,6 +93,18 @@ pub struct Server {
     pub rebase_urls: bool,
 }
 
+impl Server {
+    /// The server and the user, as one text. Two logins with the same text find
+    /// the same collection behind one id.
+    pub fn login_name(&self) -> String {
+        let Connection {
+            host, port, user, ..
+        } = &self.connection;
+        let user = user.as_deref().unwrap_or_default();
+        format!("{user}@{host}:{}", port.unwrap_or_default())
+    }
+}
+
 /// Which parts of the account are enabled, by the two rules of
 /// `e_collection_backend_get_part_enabled()`.
 ///

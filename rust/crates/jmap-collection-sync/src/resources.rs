@@ -43,12 +43,14 @@
 //!   collection in `[Resource] Identity`. Without an id, there is nothing to
 //!   write there, and the child would use the account's default collection.
 
+use std::collections::BTreeMap;
+
 use jmap_client::Client;
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 
-use crate::children::ChildKind;
+use crate::children::{ChildKind, plain};
 use crate::layout::{CollectionLayout, ServiceAccount};
 use crate::parts::Parts;
 
@@ -189,11 +191,165 @@ impl Fanout {
 /// collection that it creates. The server can change the requested name to a
 /// blank name, and the sidebar must not show a row without text.
 pub fn shown_name(name: &str, id: &Id) -> String {
-    if name.trim().is_empty() {
-        id.to_string()
-    } else {
+    if name.contains(is_visible) {
         name.to_owned()
+    } else {
+        id.to_string()
     }
+}
+
+/// [`shown_name`] without the characters that change the order of the text
+/// or start a new line. A name from the server goes through this before a label shows it.
+pub fn shown_plain_name(name: &str, id: &Id) -> String {
+    plain(&shown_name(name, id))
+}
+
+/// Appends its id to each name that looks the same as another name of the same kind.
+///
+/// `row` gives the kind, the id and the shown name of a row. `composed` gives
+/// the canonical composition of a text (Unicode NFC), which `std` does not have.
+/// It repeats while a longer name looks the same as a name that has no id yet.
+pub fn tell_names_apart<T, K: Ord>(
+    rows: &mut [T],
+    composed: impl Fn(&str) -> String,
+    row: impl Fn(&mut T) -> (K, &Id, &mut String),
+) {
+    let mut has_id = vec![false; rows.len()];
+    loop {
+        let mut alike: BTreeMap<(K, String), Vec<usize>> = BTreeMap::new();
+        for (index, item) in rows.iter_mut().enumerate() {
+            let (kind, _, name) = row(item);
+            alike
+                .entry((kind, composed(&look(name))))
+                .or_default()
+                .push(index);
+        }
+        let mut changed = false;
+        for index in alike.into_values().filter(|same| same.len() > 1).flatten() {
+            if !std::mem::replace(&mut has_id[index], true) {
+                let (_, id, name) = row(&mut rows[index]);
+                let id = visible_address(id.as_str()).unwrap_or_default();
+                name.push_str(&format!(" ({id})"));
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// What a reader sees of `name`: its visible characters, with one space for each gap.
+///
+/// Only for a comparison. It also drops the joiners and variation selectors
+/// that change the look of some scripts and emoji.
+pub fn look(name: &str) -> String {
+    let spaced: String = name
+        .chars()
+        .map(|c| if is_blank(c) { ' ' } else { c })
+        .filter(|&c| c == ' ' || is_visible(c))
+        .collect();
+    spaced
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// True if `c` shows as a gap: white space, a filler letter or the blank Braille pattern.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+        )
+}
+
+/// `text` from another person as one line for display, or `None` if nothing in
+/// it is visible.
+///
+/// The result has no character that changes the order of the text beside it,
+/// and no wide gap that pushes that text away. The joiners stay, because emoji
+/// and the Persian and Indic scripts need them.
+pub fn visible_text(text: &str) -> Option<String> {
+    // Tag characters spell the region of a flag emoji, for example Scotland.
+    let has_flag = text.contains('\u{1f3f4}');
+    let spaced: String = text
+        .chars()
+        .filter(|c| match c {
+            '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => false,
+            '\u{e0000}'..='\u{e007f}' => has_flag,
+            _ => true,
+        })
+        .map(|c| if is_blank(c) { ' ' } else { c })
+        .collect();
+    let line = plain(&spaced)
+        .split(' ')
+        .filter(|word| word.contains(is_visible))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// `address` from another person for display, or `None` if nothing in it is
+/// visible.
+///
+/// Each character stays, so two different addresses never look the same. A
+/// character that a reader cannot see shows as `[U+XXXX]`, and a literal `[`
+/// before `U+` shows as `[U+005B]` so literal marker text cannot match an
+/// invisible character. A joiner between two visible non-ASCII characters
+/// stays, because the Persian and Indic scripts need it.
+pub fn visible_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !address.contains(is_visible) {
+        return None;
+    }
+    let chars: Vec<char> = address.chars().collect();
+    let script_letter = |at: Option<&char>| at.is_some_and(|&c| !c.is_ascii() && is_visible(c));
+    let mut shown = String::with_capacity(address.len());
+    for (at, &c) in chars.iter().enumerate() {
+        let joins_word = matches!(c, '\u{200c}' | '\u{200d}')
+            && at > 0
+            && script_letter(chars.get(at - 1))
+            && script_letter(chars.get(at + 1));
+        let starts_marker =
+            c == '[' && chars.get(at + 1) == Some(&'U') && chars.get(at + 2) == Some(&'+');
+        if !starts_marker && (c == ' ' || is_visible(c) || joins_word) {
+            shown.push(c);
+        } else {
+            shown.push_str(&format!("[U+{:04X}]", u32::from(c)));
+        }
+    }
+    Some(shown)
+}
+
+/// True if a reader can see `c`. The list is Unicode's
+/// `Default_Ignorable_Code_Point`, which `std` does not have, and the blank
+/// Braille pattern.
+fn is_visible(c: char) -> bool {
+    !(c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        ))
 }
 
 /// The collections of a shared account's listing that get a child, or `None`
@@ -389,6 +545,55 @@ mod tests {
             .into_iter()
             .map(|resource| resource.name)
             .collect()
+    }
+
+    /// The names of `rows`, each an id and a name, after [`tell_names_apart`].
+    fn told_apart(rows: &[(&str, &str)]) -> Vec<String> {
+        let mut rows: Vec<(Id, String)> = rows
+            .iter()
+            .map(|(id, name)| (Id::new(*id), (*name).to_owned()))
+            .collect();
+        tell_names_apart(&mut rows, str::to_owned, |(id, name)| ((), id, name));
+        rows.into_iter().map(|(_, name)| name).collect()
+    }
+
+    #[test]
+    fn each_of_three_names_that_look_alike_gets_its_id() {
+        assert_eq!(
+            told_apart(&[
+                ("A", "Team"),
+                ("B", "Te\u{200c}am"),
+                ("C", " Team\u{3164}"),
+                ("D", "Teams"),
+            ]),
+            ["Team (A)", "Te\u{200c}am (B)", " Team\u{3164} (C)", "Teams"]
+        );
+    }
+
+    #[test]
+    fn a_name_that_looks_like_an_added_id_gets_its_own_id() {
+        assert_eq!(
+            told_apart(&[
+                ("A", "Team"),
+                ("B", "Team"),
+                ("C", "Team\u{a0}(A)\u{200d}"),
+                ("D", "Team (A) (C)"),
+            ]),
+            [
+                "Team (A)",
+                "Team (B)",
+                "Team\u{a0}(A)\u{200d} (C)",
+                "Team (A) (C) (D)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_added_id_shows_its_invisible_characters() {
+        assert_eq!(
+            told_apart(&[("A", "Team"), ("A\u{202e}", "Team")]),
+            ["Team (A)", "Team (A[U+202E])"]
+        );
     }
 
     #[test]
@@ -652,5 +857,143 @@ mod tests {
             listing, None,
             "a server failure must not be read as an empty listing"
         );
+    }
+
+    fn decode_visible_address(shown: &str) -> String {
+        let mut decoded = String::new();
+        let mut rest = shown;
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("[U+") {
+                let end = after.find(']').expect("marker closes with ]");
+                let code =
+                    u32::from_str_radix(&after[..end], 16).expect("marker holds uppercase hex");
+                decoded.push(char::from_u32(code).expect("marker holds a valid Unicode scalar"));
+                rest = &after[end + 1..];
+            } else {
+                let c = rest.chars().next().unwrap();
+                decoded.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        decoded
+    }
+
+    #[test]
+    fn visible_address_escapes_literal_marker_syntax_so_distinct_addresses_never_collide() {
+        let cases = [
+            "\"a\u{200b}b\"@example.org",
+            "\"a[U+200B]b\"@example.org",
+            "\"a[U+005B]U+200B]b\"@example.org",
+            "\"a[U+005B]b\"@example.org",
+            "\"a[\u{200b}]b\"@example.org",
+            "\"a[[U+200B]]b\"@example.org",
+            "\"a[U+\u{200b}]b\"@example.org",
+            "\"a[U+\"@example.org",
+            "\"a[U+005B]U+\"@example.org",
+            "\"a[u+200b]b\"@example.org",
+            "\"a[1]b\"@example.org",
+            "alice@[2001:db8::1]",
+            "a\u{202e}b@example.org",
+            "a[U+202E]b@example.org",
+            "a\u{e0061}b@example.org",
+            "a[U+E0061]b@example.org",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}@example.org",
+            "\"a  b\"@example.org",
+            "\"a b\"@example.org",
+        ];
+
+        let mut outputs = std::collections::BTreeSet::new();
+        for address in cases {
+            let shown = visible_address(address).expect("address has visible characters");
+            assert_eq!(
+                decode_visible_address(&shown),
+                address,
+                "visible_address must stay invertible for {address:?} (got {shown:?})"
+            );
+            assert!(
+                outputs.insert(shown.clone()),
+                "collision on {shown:?} for {address:?}"
+            );
+        }
+
+        assert_eq!(
+            visible_address("alice@[2001:db8::1]").as_deref(),
+            Some("alice@[2001:db8::1]")
+        );
+        assert_eq!(
+            visible_address("\"a[u+200b]b\"@example.org").as_deref(),
+            Some("\"a[u+200b]b\"@example.org")
+        );
+        assert_eq!(
+            visible_address("\"a[Ua]b\"@example.org").as_deref(),
+            Some("\"a[Ua]b\"@example.org")
+        );
+        assert_eq!(
+            visible_address("\"a[+200B]b\"@example.org").as_deref(),
+            Some("\"a[+200B]b\"@example.org")
+        );
+    }
+    #[test]
+    fn visible_text_keeps_the_text_that_a_reader_sees() {
+        assert_eq!(
+            visible_text("Alice Liddell").as_deref(),
+            Some("Alice Liddell")
+        );
+    }
+
+    #[test]
+    fn visible_text_of_only_invisible_characters_is_none() {
+        assert_eq!(visible_text(""), None);
+        assert_eq!(visible_text("\u{200b}\u{feff}\u{ad}"), None);
+        assert_eq!(visible_text("\u{3164} \u{2800}"), None);
+    }
+
+    #[test]
+    fn visible_text_drops_the_invisible_characters_inside_a_word() {
+        assert_eq!(
+            visible_text("Al\u{ad}i\u{200b}c\u{2060}e\u{feff}").as_deref(),
+            Some("Alice")
+        );
+    }
+
+    /// Tag characters spell the region of a flag. With no flag, they only hide text.
+    #[test]
+    fn visible_text_keeps_tag_characters_only_after_a_flag() {
+        assert_eq!(
+            visible_text("Bob\u{e0041}\u{e007f}").as_deref(),
+            Some("Bob")
+        );
+        let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        assert_eq!(visible_text(scotland).as_deref(), Some(scotland));
+    }
+
+    /// The Persian script needs a joiner between two of its letters.
+    #[test]
+    fn visible_address_keeps_a_joiner_between_two_letters_of_a_script() {
+        let address = "\u{645}\u{200c}\u{6cc}@example.org";
+        assert_eq!(visible_address(address).as_deref(), Some(address));
+    }
+
+    /// A joiner beside an ASCII character, or at the start, joins no script letters.
+    #[test]
+    fn visible_address_marks_a_joiner_that_is_not_between_two_script_letters() {
+        for (address, shown) in [
+            (
+                "b\u{200c}\u{6cc}@example.org",
+                "b[U+200C]\u{6cc}@example.org",
+            ),
+            (
+                "\u{6cc}\u{200c}b@example.org",
+                "\u{6cc}[U+200C]b@example.org",
+            ),
+            ("b\u{200d}c@example.org", "b[U+200D]c@example.org"),
+            ("\u{200c}\u{6cc}@example.org", "[U+200C]\u{6cc}@example.org"),
+        ] {
+            assert_eq!(
+                visible_address(address).as_deref(),
+                Some(shown),
+                "{address:?}"
+            );
+        }
     }
 }

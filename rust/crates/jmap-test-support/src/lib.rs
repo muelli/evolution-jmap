@@ -12,6 +12,13 @@ use jmap_client::jmap_proto::principals::PrincipalQueryFilter;
 use jmap_client::jmap_proto::session::CAPABILITY_PRINCIPALS;
 use jmap_client::{Client, ClientBuilder, Credentials, Error as ClientError, Id};
 
+pub mod fault;
+
+pub use fault::{
+    AnswerSwap, DelayedDeliveryTransport, Fault, FaultHandle, FaultTransport, GATE_TIMEOUT, Gate,
+    LateOutcome,
+};
+
 /// Returns a value unique to this run, so that an object from a different run
 /// cannot match.
 pub fn unique_suffix() -> u128 {

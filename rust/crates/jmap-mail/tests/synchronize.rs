@@ -455,6 +455,26 @@ fn a_flag_in_a_mailbox_without_may_set_keywords_stays_local_with_no_error() {
     );
 }
 
+/// The read mark goes out also when the same row has a flag that `myRights`
+/// refuses. Without this, the message is unread again after the next listing.
+#[test]
+fn a_seen_mark_reaches_the_server_beside_a_flag_that_the_rights_refuse() {
+    let fixture =
+        Fixture::start_with_rights(&[], Some(MailboxRights::all().with_may_set_keywords(false)));
+    let both = CAMEL_MESSAGE_SEEN | CAMEL_MESSAGE_FLAGGED;
+    fixture.set_flags(both, both);
+
+    fixture.synchronize().expect_ok();
+
+    let keywords = fixture.keywords_on_server();
+    assert_eq!(
+        keywords.keys().collect::<Vec<_>>(),
+        ["$seen"],
+        "only the permitted part goes to the server"
+    );
+    assert!(!fixture.is_dirty(), "a settled row stays queued");
+}
+
 /// The reason a flag change is a difference, not a full state. `Urgent`
 /// arrives on the server after the folder listed the message, so nothing
 /// on this side knows about it. A write that sent the row's whole keyword

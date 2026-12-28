@@ -29,8 +29,7 @@ from scenario import (
 ACCOUNT = "JMAP scenario mail"
 FIRST = "Welcome to jmap-mockd"
 SECOND = "Second message"
-TRASHED = 'jmap_mail_sync: trashing message .*uid="{}"'
-EXPUNGED = 'jmap_mail_sync: expunging message .*uid="{}"'
+REMOVED = 'jmap_mail_sync: removing message .*uid="{}" mailbox_id="{}"'
 
 
 def setup():
@@ -53,7 +52,7 @@ def run():
     menu_item("Edit/Delete Message")
     wait_for(lambda: server.mailbox_of(FIRST) == {trash}, f"{FIRST!r} only in the server's trash")
     say(f"server: {FIRST!r} moved from the inbox to the trash")
-    expect_log(TRASHED.format(first_id), f"the move of {first_id}")
+    expect_log(REMOVED.format(first_id, inbox), f"the move of {first_id}")
     screenshot("inbox-after-delete")
 
     select_folder(ACCOUNT, "Trash")
@@ -64,7 +63,7 @@ def run():
     confirm("Expunge", "expunge-confirmation")
     wait_for(lambda: server.mailbox_of(FIRST) is None, f"{FIRST!r} destroyed on the server")
     say(f"server: {FIRST!r} destroyed")
-    expect_log(EXPUNGED.format(first_id), f"the destroy of {first_id}")
+    expect_log(REMOVED.format(first_id, trash), f"the destroy of {first_id}")
     screenshot("trash-after-expunge")
 
     select_folder(ACCOUNT, "Inbox")
@@ -72,7 +71,7 @@ def run():
     menu_item("Edit/Delete Message")
     wait_for(lambda: server.mailbox_of(SECOND) == {trash}, f"{SECOND!r} only in the server's trash")
     say(f"server: {SECOND!r} moved to the trash, not marked for removal")
-    expect_log(TRASHED.format(second_id), f"the move of {second_id}")
+    expect_log(REMOVED.format(second_id, inbox), f"the move of {second_id}")
 
     menu_item("File/Empty Trash")
     confirm("Empty Trash", "empty-trash-confirmation")
@@ -83,7 +82,7 @@ def run():
     if inbox in {m for e in server.emails().values() for m in e["mailboxIds"]}:
         raise ScenarioFailure("the server's inbox is not empty")
     say("server: the trash is empty")
-    expect_log(EXPUNGED.format(second_id), f"the destroy of {second_id}")
+    expect_log(REMOVED.format(second_id, trash), f"the destroy of {second_id}")
     expect_no_errors()
     select_folder(ACCOUNT, "Trash")
     screenshot("trash-after-empty-trash")

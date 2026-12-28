@@ -5,13 +5,15 @@
 
 use std::collections::BTreeMap;
 use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use gobject_sys::{G_TYPE_OBJECT, GObject, g_object_new_with_properties, g_object_unref};
-use jmap_backend_core::push;
-use jmap_client::ws_transport::WebSocketTransportConfig;
-use jmap_client::{Client, Credentials, WebSocketLimits, WebSocketTimeouts};
+use jmap_backend_core::push::{self, PushRefresh};
+use jmap_client::ws_transport::{TransportMode, WebSocketTransportConfig};
+use jmap_client::{Client, Credentials, Error, WebSocketLimits, WebSocketTimeouts};
 use jmap_mock::MockServer;
 use jmap_proto::State;
 use jmap_proto::push::StateChange;
@@ -197,4 +199,155 @@ fn a_change_before_push_is_up_gets_a_refresh_on_the_first_connect() {
     push.stop();
     // SAFETY: releases this test's sole reference to `backend`.
     unsafe { g_object_unref(backend) };
+}
+
+/// Runs a refresh as the backends do: a read, and after a 401 a new token and
+/// the read again. Counts the calls.
+fn refresh_with_new_token(client: &Client, refreshes: &AtomicUsize) {
+    refreshes.fetch_add(1, Ordering::SeqCst);
+    if let Err(Error::Http { status: 401, .. }) = client.echo(json!({"read": 1})) {
+        client.set_credentials(Credentials::bearer("new"));
+        client.echo(json!({"read": 2})).expect("read again");
+    }
+}
+
+fn push_subscribers(server: &MockServer) -> usize {
+    let state = server.state();
+    let event_source = state
+        .lock()
+        .expect("mock state")
+        .event_source
+        .subscriber_count();
+    server.websocket_push_subscribers() + event_source
+}
+
+#[test]
+fn push_on_the_shared_socket_works_again_after_the_token_expired_while_idle() {
+    let server = MockServer::builder()
+        .with_websocket()
+        .bearer_token("old")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_config())
+        .connect(server.origin(), Credentials::bearer("old"))
+        .expect("connect");
+    let client = Arc::new(client);
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let mut push = PushRefresh::start_for_client(&client, &server.account_id(), &["Email"], {
+        let (client, refreshes) = (Arc::clone(&client), Arc::clone(&refreshes));
+        move |_types: &[String]| refresh_with_new_token(&client, &refreshes)
+    })
+    .expect("push starts");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(5));
+    assert!(wait_until(Duration::from_secs(5), || {
+        refreshes.load(Ordering::SeqCst) == 1
+    }));
+
+    // The token expires, then the server or the network ends the idle connection.
+    server.set_bearer_token("new");
+    server.drop_websocket_connections();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            client.authorization_header().as_deref() == Some("Bearer new")
+        }),
+        "a refused push starts no refresh"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || push_subscribers(&server) > 0),
+        "push is not up again"
+    );
+    push.stop();
+}
+
+#[test]
+fn push_on_an_event_source_works_again_after_the_token_expired() {
+    let server = MockServer::builder().bearer_token("old").start();
+    let client = Client::connect(server.origin(), Credentials::bearer("old")).expect("connect");
+    let client = Arc::new(client);
+    server.set_bearer_token("new");
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let mut push = PushRefresh::start_for_client(&client, &server.account_id(), &["Email"], {
+        let (client, refreshes) = (Arc::clone(&client), Arc::clone(&refreshes));
+        move |_types: &[String]| refresh_with_new_token(&client, &refreshes)
+    })
+    .expect("push starts");
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            client.authorization_header().as_deref() == Some("Bearer new")
+        }),
+        "a refused push starts no refresh"
+    );
+    push.set_headers(push::authorization_headers(&client));
+    assert!(
+        wait_until(Duration::from_secs(10), || push_subscribers(&server) > 0),
+        "push is not up again"
+    );
+    push.stop();
+}
+
+#[test]
+fn a_refused_push_starts_one_refresh_for_each_token() {
+    let server = MockServer::builder()
+        .with_websocket()
+        .bearer_token("old")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_config())
+        .connect(server.origin(), Credentials::bearer("old"))
+        .expect("connect");
+    server.set_bearer_token("new");
+    let (tx, rx) = channel();
+    let mut push = PushRefresh::start_for_client(
+        &client,
+        &server.account_id(),
+        &["Email"],
+        move |types: &[String]| {
+            let _ = tx.send(types.to_vec());
+        },
+    )
+    .expect("push starts");
+
+    let types = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a refused push starts a refresh");
+    assert_eq!(types, vec!["Email".to_owned()]);
+    let refused = server.unauthorized_responses();
+    assert!(wait_until(Duration::from_secs(5), || {
+        server.unauthorized_responses() > refused + 5
+    }));
+    // Longer than the shortest time between two refreshes of the pump.
+    assert!(
+        rx.recv_timeout(Duration::from_secs(11)).is_err(),
+        "the same token must not start a second refresh"
+    );
+    push.stop();
+}
+
+#[test]
+fn a_fallback_event_source_works_again_after_the_token_expired() {
+    let server = MockServer::builder()
+        .refuse_websocket_upgrade(true)
+        .bearer_token("old")
+        .start();
+    let client = Client::builder()
+        .websocket_config(fast_config())
+        .connect(server.origin(), Credentials::bearer("old"))
+        .expect("connect");
+    let client = Arc::new(client);
+    server.set_bearer_token("new");
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let mut push = PushRefresh::start_for_client(&client, &server.account_id(), &["Email"], {
+        let (client, refreshes) = (Arc::clone(&client), Arc::clone(&refreshes));
+        move |_types: &[String]| refresh_with_new_token(&client, &refreshes)
+    })
+    .expect("push starts");
+
+    assert!(
+        wait_until(Duration::from_secs(10), || push_subscribers(&server) > 0),
+        "push is not up again"
+    );
+    assert_eq!(client.transport_mode(), TransportMode::HttpFallback);
+    push.stop();
 }

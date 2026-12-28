@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use jmap_client::transport::{HttpMethod, HttpRequest, Transport, TransportError, UreqTransport};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, Transport, TransportError, UreqTransport};
 
 const INFLATED: usize = 64 * 1024 * 1024;
 const CEILING: u64 = 512 * 1024;

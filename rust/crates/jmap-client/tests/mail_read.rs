@@ -3,7 +3,7 @@
 
 //! Receiving email: query + fetch, attachments.
 
-use jmap_client::{Client, Credentials, limits};
+use jmap_blocking::{Client, Credentials, limits};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::{EmailQueryFilter, role};
 use jmap_proto::methods::Comparator;
@@ -347,6 +347,20 @@ fn email_query_filters_the_fields_the_mock_used_to_ignore() {
     );
     assert_eq!(
         subjects(EmailQueryFilter::default().max_size(threshold)),
+        vec!["Short note"]
+    );
+
+    // RFC 8621 4.4.1: the size must be at least `minSize` and less than `maxSize`.
+    assert_eq!(
+        subjects(EmailQueryFilter::default().min_size(long_size)),
+        vec!["Longer report"]
+    );
+    assert_eq!(
+        subjects(EmailQueryFilter::default().max_size(short_size)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        subjects(EmailQueryFilter::default().max_size(short_size + 1)),
         vec!["Short note"]
     );
 }

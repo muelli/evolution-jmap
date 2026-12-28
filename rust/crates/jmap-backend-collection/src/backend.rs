@@ -35,7 +35,7 @@ use eds_sys::{
     e_server_side_source_get_exported, e_server_side_source_set_remote_creatable,
     e_server_side_source_set_remote_deletable, e_source_collection_set_allow_sources_rename,
     e_source_get_enabled, e_source_get_extension, e_source_get_uid, e_source_registry_debug_print,
-    e_source_registry_server_add_source, e_source_set_enabled,
+    e_source_registry_server_add_source,
 };
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{
@@ -60,15 +60,15 @@ use jmap_collection_sync::Parts;
 
 use crate::authenticate::{Login, authenticate_with, login_of};
 use crate::child_added::follow_collection;
-use crate::collection_source::{parts_of, user_of};
+use crate::collection_source::{parts_of, server_of, user_of};
 use crate::create_resource::{
     CreateError, adopt_created, create_on_server, kind_noun, requested_of, stored_password_of,
 };
-use crate::deferred_delete::{PendingChild, delete_later, watch};
+use crate::deferred_delete::{self, PendingChild, delete_later, retry, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
-use crate::refresh::{authenticate_again, forget_login, remember_login, watch_refresh};
+use crate::refresh::{authenticate_again, forget_login, login_runs, remember_login, watch_refresh};
 use crate::removal::remove_source;
 use crate::resource_id::resource_id_of;
 use crate::source_changed::{AccountWatch, login_fingerprint};
@@ -289,6 +289,7 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
                 unsafe {
                     connect_account_changed(source, backend);
                     watch_refresh(source, backend.cast());
+                    crate::follow_push::install(backend.cast());
                 }
             }
         }
@@ -301,6 +302,10 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
         // `None` means that a different populate of this account is running.
         // That populate does the work.
         let Some(report) = report else { return };
+        if !report.creatable {
+            // SAFETY: the backend on which EDS dispatched this vfunc.
+            unsafe { crate::follow_push::unfollow(backend.cast()) };
+        }
 
         if report.unidentified > 0 {
             // EDS caches only a source for which `dup_resource_id` gave an id.
@@ -522,6 +527,10 @@ unsafe extern "C" fn authenticate_sync(
     error: *mut *mut GError,
 ) -> ESourceAuthenticationResult {
     let _ = (out_certificate_pem, out_certificate_errors);
+    // The refresh tick and the push timer do not cancel this login.
+    // SAFETY: EDS gives one of its own backends and the cancellable of the
+    // login, both alive for the call.
+    let _running = unsafe { login_runs(backend, cancellable) };
 
     let authenticate = || {
         // Before `authenticate_with` reads the account: a populate after this
@@ -558,6 +567,8 @@ unsafe extern "C" fn authenticate_sync(
                     // `(transfer none)`. (Inside the outer `unsafe` block.)
                     let account_id = read_string(e_source_get_uid(source));
                     report_fan_out(&report, account_id.as_deref());
+                    // The server answers, so send each delete that waits for it.
+                    retry_pending_deletes(&collection, source);
                     Ok(())
                 },
                 |credentials| {
@@ -672,6 +683,9 @@ unsafe extern "C" fn create_resource_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let create = || {
         // Read the kind and the name from the scratch source that EDS built
         // from the keyfile that Evolution sent. For a source with no kind, the
@@ -824,6 +838,9 @@ unsafe extern "C" fn delete_resource_sync(
 ) -> gboolean {
     // Nothing here waits, so there is nothing to cancel.
     let _ = cancellable;
+    // A push during this call must not start a fan-out before the call ends.
+    // SAFETY: EDS gives one of its own backends, alive for the call.
+    let _local_change = unsafe { crate::follow_push::local_change(backend.cast()) };
     let delete = || {
         // The collection of this source, read as `dup_resource_id` reads it.
         // A source with no answer does not belong to this backend, so this
@@ -855,8 +872,13 @@ unsafe extern "C" fn delete_resource_sync(
         // SAFETY: the backend, its account source and a child of this
         // collection, all alive for the call.
         let due = unsafe {
+            let login = server_of(account).map_or_else(|_| String::new(), |at| at.login_name());
             let live = LiveChild::new(backend, account, child_source);
-            delete_later(child_source, live, SystemTime::now())
+            delete_later(child_source, &login, live, SystemTime::now())
+        };
+        let Some(due) = due else {
+            // SAFETY: as above.
+            return unsafe { fail_invalid(error, "the source registry stops") };
         };
 
         debug_print_for_resource(
@@ -951,12 +973,12 @@ impl PendingChild for LiveChild {
 
     fn clear_due(&self) {
         // SAFETY: a live source.
-        unsafe { jmap_config::pending_delete::write(self.child, None) };
+        unsafe { deferred_delete::clear_due(self.child) };
     }
 
-    fn enable(&self) {
+    fn restore(&self) {
         // SAFETY: a live source.
-        unsafe { e_source_set_enabled(self.child, GTRUE) };
+        unsafe { deferred_delete::restore(self.child) };
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -971,6 +993,11 @@ impl PendingChild for LiveChild {
                 "pending delete",
             )
         }?;
+        // SAFETY: a live source.
+        let deleted_on = unsafe { jmap_config::pending_delete_server::read(self.child) };
+        if deleted_on.is_some_and(|at| !at.is_empty() && at != login.server.login_name()) {
+            return Err(DeleteError::OtherLogin);
+        }
         delete_on_server(
             &login.server.target,
             login.server.rebase_urls,
@@ -982,6 +1009,22 @@ impl PendingChild for LiveChild {
     fn remove(&self) -> Result<(), String> {
         // SAFETY: a child source of this collection. No cancellable.
         unsafe { remove_source(self.child, ptr::null_mut()) }
+    }
+}
+
+/// Calls [`retry`] for each address book and calendar of `collection`.
+///
+/// # Safety
+///
+/// `account` must be the account source of the backend of `collection`.
+unsafe fn retry_pending_deletes(collection: &Live, account: *mut ESource) {
+    for child in collection.existing_children() {
+        // SAFETY: `existing_children` gives one reference for each source.
+        let Some(child) = (unsafe { Owned::<ESource>::from_raw(child) }) else {
+            continue;
+        };
+        // SAFETY: the live backend of a login, its account source and a child of it.
+        retry(unsafe { LiveChild::new(collection.0, account, child.as_ptr()) });
     }
 }
 
@@ -1086,6 +1129,12 @@ fn report_fan_out(report: &Populated, account_id: Option<&str>) {
 struct Live(*mut ECollectionBackend);
 
 impl Live {
+    /// The push follower of the backend of the running fan-out.
+    fn push_follow(&self) -> Option<&crate::follow_push::Follow> {
+        // SAFETY: the backend of the running fan-out, alive while `self` is.
+        unsafe { crate::follow_push::follow_of(self.0.cast()) }
+    }
+
     /// `e_source_registry_server_add_source (server, child)`. Both traits call
     /// it `publish`. It is a call on the server, not on the backend.
     ///
@@ -1350,6 +1399,22 @@ unsafe impl Collection for Live {
             )
         };
     }
+
+    fn local_change_mark(&self) -> u64 {
+        self.push_follow()
+            .map_or(0, crate::follow_push::Follow::local_change_mark)
+    }
+
+    fn local_change_since(&self, mark: u64) -> bool {
+        self.push_follow()
+            .is_some_and(|follow| follow.local_change_since(mark))
+    }
+
+    fn follow(&self, client: jmap_client::Client, watch: crate::follow_push::Watch) {
+        // SAFETY: the backend of the running fan-out, alive for the call. A
+        // fan-out runs in `authenticate_sync`, never on the thread of a push.
+        unsafe { crate::follow_push::follow(self.0.cast(), client, watch) };
+    }
 }
 
 /// Writes one line on the debug channel of EDS, which is silent unless
@@ -1524,14 +1589,21 @@ mod live_child_tests {
     use std::ffi::CString;
     use std::path::PathBuf;
 
-    use eds_sys::{e_server_side_source_new, e_source_registry_server_new, g_file_new_for_path};
+    use eds_sys::{
+        e_server_side_source_new, e_source_registry_server_new, e_source_set_enabled,
+        g_file_new_for_path,
+    };
+    use glib_sys::{
+        GMainContext, g_main_context_new, g_main_context_pop_thread_default,
+        g_main_context_push_thread_default, g_main_context_unref,
+    };
     use jmap_backend_core::source::OwnedSource;
     use jmap_collection_sync::pending::Due;
 
     use super::*;
 
     /// A `LiveChild` on a plain `ESource`, with no registry. Enough for the
-    /// methods that touch only `child`: `uid`, `enabled`, `enable`, `due` and
+    /// methods that touch only `child`: `uid`, `enabled`, `restore`, `due` and
     /// `clear_due`. `stub` stands in for `backend` (which `new` only takes its
     /// own reference to; these methods never read it as an
     /// `ECollectionBackend`) and for `account` (which these methods never
@@ -1542,10 +1614,39 @@ mod live_child_tests {
         stub: OwnedSource,
         child: OwnedSource,
         live: LiveChild,
+        /// Dropped last.
+        #[allow(dead_code)]
+        context: OwnContext,
+    }
+
+    /// A main context of this test thread alone. In the default context, a call
+    /// waits while a test in a different thread holds it.
+    struct OwnContext(*mut GMainContext);
+
+    impl OwnContext {
+        fn new() -> Self {
+            // SAFETY: a new context, which this thread pushes and `drop` pops.
+            unsafe {
+                let context = g_main_context_new();
+                g_main_context_push_thread_default(context);
+                Self(context)
+            }
+        }
+    }
+
+    impl Drop for OwnContext {
+        fn drop(&mut self) {
+            // SAFETY: `new` pushed this context on this thread and owns one reference.
+            unsafe {
+                g_main_context_pop_thread_default(self.0);
+                g_main_context_unref(self.0);
+            }
+        }
     }
 
     impl TestChild {
         fn new() -> Self {
+            let context = OwnContext::new();
             let stub = OwnedSource::new("jmap-live-child-test-stub");
             let child = OwnedSource::new("jmap-live-child-test-child");
             // SAFETY: `stub` and `child` are live sources, kept alive by this
@@ -1553,7 +1654,12 @@ mod live_child_tests {
             // `ECollectionBackend` by the methods these tests call.
             let live =
                 unsafe { LiveChild::new(stub.as_ptr().cast(), stub.as_ptr(), child.as_ptr()) };
-            Self { stub, child, live }
+            Self {
+                stub,
+                child,
+                live,
+                context,
+            }
         }
     }
 
@@ -1564,14 +1670,14 @@ mod live_child_tests {
     }
 
     #[test]
-    fn enabled_reads_the_source_and_enable_sets_it() {
+    fn enabled_reads_the_source_and_restore_sets_it() {
         let fixture = TestChild::new();
         // SAFETY: a live source, owned by the fixture for the life of this test.
         unsafe { e_source_set_enabled(fixture.child.as_ptr(), GFALSE) };
         assert!(!fixture.live.enabled(), "expected enabled() to read GFALSE");
 
-        fixture.live.enable();
-        assert!(fixture.live.enabled(), "enable() did not set the property");
+        fixture.live.restore();
+        assert!(fixture.live.enabled(), "restore() did not set the property");
     }
 
     #[test]

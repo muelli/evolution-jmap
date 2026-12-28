@@ -554,22 +554,19 @@ pub const PARTICIPANT_KINDS: [(&str, &str); 4] = [
     ("location", "ROOM"),
 ];
 
-/// The JSCalendar properties this mapping covers, and therefore the only ones
-/// a save may name in a `CalendarEvent/set` update patch.
+/// The JSCalendar properties that this mapping covers. When you save an edited
+/// iCalendar object, change only these properties on the server.
 ///
-/// Five are covered *conditionally*: see [`maps_locations`],
+/// The mapping covers five of them only in part. [`maps_locations`],
 /// [`maps_virtual_locations`], [`maps_alerts`], [`maps_recurrence_rule`] and
-/// [`maps_recurrence_override`], which say when a save may name them.
+/// [`maps_recurrence_override`] say whether the iCalendar object showed the
+/// value.
 ///
-/// `locations`, `virtualLocations` and `links` are also the three properties
-/// named *into* rather than replaced: a save patches `locations/<key>/name`,
-/// `virtualLocations/<key>/uri` and `links/<key>/href`, so the rest of the entry
-/// stays. See `X_JMAP_KEY`, which is how a line says which entry it was drawn
-/// from. `links` is conditional too, per entry rather than per property: see
-/// `jmap_cal_sync::patch`, which is where the condition lives, since it is about
-/// which entry a patch path can reach. `participants` is named into as well, one
-/// guest at a time, under the key the server files each address under.
-pub const MAPPED_PROPERTIES: [&str; 20] = [
+/// For `locations`, `virtualLocations`, `links` and `participants`, patch the
+/// members of an entry (`locations/<key>/name`), not the whole entry. The entry
+/// can have members that iCalendar does not show. An `X-JMAP-KEY` parameter
+/// carries the key of the entry.
+pub const MAPPED_PROPERTIES: &[&str] = &[
     "title",
     "description",
     "start",
@@ -592,35 +589,16 @@ pub const MAPPED_PROPERTIES: [&str; 20] = [
     "organizerCalendarAddress",
 ];
 
-/// The event properties an edited instance may restate, and therefore the only
-/// keys (besides `excluded`) a `recurrenceOverrides` PatchObject may hold for
-/// [`maps_recurrence_override`] to call it covered.
+/// The event properties that one occurrence of a series can restate.
 ///
-/// `timeZone` is here because iCalendar states a zone per property rather than
-/// per document: the instance's own `DTSTART` carries its own `TZID`, so an
-/// occurrence the user moved into another zone has a spelling of its own, and
-/// one with no `TZID` at all is the floating instance a null asks for.
+/// [`maps_recurrence_override`] accepts only these keys, and `excluded`, in a
+/// `recurrenceOverrides` patch. An occurrence has its own `VEVENT`, which states
+/// each of these properties again. `locations` and `participants` count only when
+/// the `LOCATION` and `ATTENDEE` lines state the whole value.
 ///
-/// `keywords` is here because a `CATEGORIES` line is drawn whole and the
-/// instance has one of its own, so the tags an occurrence is filed under are
-/// stated where that occurrence is. `locations` and `participants` are here for
-/// the same reason, but only when the instance's `LOCATION` and `ATTENDEE` lines
-/// state them whole (see [`restated_exactly`]); a pointer into the series entry
-/// is resolved first (see [`override_fields`]).
-///
-/// `alerts` is here for the same reason as `keywords`, one component down: an
-/// instance's `VALARM`s are drawn whole on its own component, so the reminders one
-/// occurrence has are stated where that occurrence is. It is also the only
-/// restated property whose coverage the *series* decides: RFC 8984 §4.5.1's
-/// `useDefaultAlerts` is not itself restatable, so it holds for every instance,
-/// and an occurrence whose reminders nothing reads has none to write; see
-/// [`maps_recurrence_override`], which is asked of the event for that one reason.
-///
-/// `color` is here because the instance has its own `COLOR` line.
-///
-/// `showWithoutTime` is absent, one step further out: see
-/// `shows_without_time`, which is decided once for the whole document.
-pub const OVERRIDE_PROPERTIES: [&str; 14] = [
+/// `useDefaultAlerts` and `showWithoutTime` are not here, because they apply to
+/// the whole series.
+pub const OVERRIDE_PROPERTIES: &[&str] = &[
     "title",
     "description",
     "start",
@@ -637,7 +615,7 @@ pub const OVERRIDE_PROPERTIES: [&str; 14] = [
     "participants",
 ];
 
-/// Whether `locations` can be faithfully updated in place by a save patch.
+/// Whether an iCalendar object can show `locations` well enough to save an edit.
 ///
 /// Returns true if the map has at most one non-empty string-named location entry.
 pub fn maps_locations(locations: &BTreeMap<String, Value>) -> bool {
@@ -651,7 +629,7 @@ pub fn maps_locations(locations: &BTreeMap<String, Value>) -> bool {
         && matches!(location.get("name"), None | Some(Value::String(_)))
 }
 
-/// Whether `virtualLocations` can be faithfully updated in place by a save patch.
+/// Whether an iCalendar object can show `virtualLocations` well enough to save an edit.
 ///
 /// Returns true if all entries have non-empty keys, valid conference URIs, and valid features.
 pub fn maps_virtual_locations(locations: &BTreeMap<String, Value>) -> bool {
@@ -870,14 +848,14 @@ pub fn drawn_alert(key: &str, alert: &Value, summary: Option<&str>) -> Option<Co
     }
     for (name, address) in &lines.attendees {
         let mut line = make_uri_entry("ATTENDEE", address);
-        if let Some(name) = name {
+        if let Some(name) = name.and_then(safe_param_name) {
             line = line.with_named_param("CN", name);
         }
         valarm = valarm.with(line);
     }
     if let Some((media_type, uri)) = lines.attach {
         let mut line = make_uri_entry("ATTACH", uri);
-        if let Some(media_type) = media_type {
+        if let Some(media_type) = media_type.and_then(safe_param_name) {
             line = line.with_named_param("FMTTYPE", media_type);
         }
         valarm = valarm.with(line);
@@ -1114,6 +1092,10 @@ pub fn drawn_alarms(event: &CalendarEvent) -> Vec<Component> {
 /// besides (the usual shape of a meeting somebody called and comes to) gets
 /// both, because iCalendar states the organizer beside the guest list rather
 /// than instead of it.
+///
+/// With no owner, the organizer comes from `organizerCalendarAddress`, if the
+/// event has a guest. Evolution makes the user the organizer of a meeting that
+/// shows none, and it does not save an organizer with no guest.
 pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
     let mut lines = Vec::new();
     let mut organizer_drawn = false;
@@ -1165,6 +1147,28 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
                     ICalendarParameterName::Member,
                     participant_uri_set(participant, "memberOf", event.participants.as_ref()),
                 ),
+        );
+    }
+    if !organizer_drawn
+        && !lines.is_empty()
+        && let Some(address) = event
+            .organizer_calendar_address
+            .as_deref()
+            .filter(|address| names_a_uri(address) && !is_data_uri(address))
+    {
+        let name = event
+            .participants
+            .iter()
+            .flatten()
+            .map(|(_, participant)| participant)
+            .find(|participant| {
+                calendar_address(participant)
+                    .is_some_and(|other| other.eq_ignore_ascii_case(address))
+            })
+            .and_then(stated_name);
+        lines.insert(
+            0,
+            make_uri_entry("ORGANIZER", address).with_named_params("CN", name),
         );
     }
     lines
@@ -1271,7 +1275,7 @@ pub fn drawn_conference(key: &str, location: &Value) -> Option<ICalendarEntry> {
             .with_named_param("VALUE", "URI")
             .with_named_params("FEATURE", joining_features(location))
             .with_named_params("LABEL", stated_name(location))
-            .with_named_param(X_JMAP_KEY, key),
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
     )
 }
 
@@ -1353,14 +1357,14 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
                 .with_named_param("VALUE", "URI")
                 .with_named_params("DISPLAY", link_displays(link))
                 .with_named_params("FMTTYPE", media_type(link))
-                .with_named_param(X_JMAP_KEY, key),
+                .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
         );
     }
     if allow_url && rel == Some(DESCRIBEDBY_REL) {
         // RFC 5545 §3.8.4.6 defines no FMTTYPE, SIZE or DISPLAY parameters on
         // `URL`, and draft-ietf-calext-jscalendar-icalendar §3.4 chooses `URL`
         // only when no `URL` is set in the component yet.
-        return Some(make_uri_entry("URL", href).with_named_param(X_JMAP_KEY, key));
+        return Some(make_uri_entry("URL", href).with_named_params(X_JMAP_KEY, safe_jmap_key(key)));
     }
     // No `VALUE`: RFC 5545 §3.8.1.1 already makes `URI` the default value type
     // of an `ATTACH`, and nothing in its grammar demands the parameter be
@@ -1371,7 +1375,7 @@ fn drawn_link_with_url(key: &str, link: &Value, allow_url: bool) -> Option<ICale
         make_uri_entry("ATTACH", href)
             .with_named_params("FMTTYPE", media_type(link))
             .with_named_params("SIZE", stated_size(link))
-            .with_named_param(X_JMAP_KEY, key),
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key)),
     )
 }
 
@@ -1474,9 +1478,8 @@ fn parse_text_media_type(raw: &str, allow_params: bool) -> Option<String> {
 /// `descriptionContentType` (RFC 8984 §4.2.2), or `None` when omitted,
 /// `"text/plain"`, or invalid.
 ///
-/// Sync code can compare this against `event.extra.get("descriptionContentType")`
-/// to clear stale `"text/html"` when a user edits a description as plain text
-/// while keeping server metadata intact when the description did not change.
+/// Compare it with `event.extra.get("descriptionContentType")` to clear an old
+/// `"text/html"` when an edit made the description plain text.
 pub fn description_content_type(event: &CalendarEvent) -> Option<String> {
     let raw = event.extra.get("descriptionContentType")?.as_str()?;
     parse_text_media_type(raw, true).filter(|ct| ct != "text/plain")
@@ -1501,7 +1504,7 @@ fn read_description(vevent: &ICalendarComponent) -> (Option<String>, Option<Stri
         };
         let is_derived =
             entry_param(entry, "DERIVED").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"));
-        let text = entry_text(entry);
+        let text = entry_whole_text(entry);
         (!text.is_empty()).then_some((text, non_plain_ct, is_derived))
     };
 
@@ -1513,7 +1516,7 @@ fn read_description(vevent: &ICalendarComponent) -> (Option<String>, Option<Stri
         }
         let ct = parse_text_media_type(&entry_param(entry, "FMTTYPE")?, false)?;
         let non_plain_ct = (ct != "text/plain").then_some(ct);
-        let text = entry_text(entry);
+        let text = entry_whole_text(entry);
         (!text.is_empty()).then_some((text, non_plain_ct))
     };
 
@@ -1669,16 +1672,40 @@ pub fn names_a_uri(value: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
 }
 
+/// Trim a text value for an iCalendar parameter (`CN`, `LABEL`, `TZID`, or
+/// `FMTTYPE`) so it never ends in a backslash.
+///
+/// Both `libical` and `calcard` treat a trailing backslash in a parameter value
+/// as an escape of the closing quote or the delimiter that follows it, which
+/// drops the address and parameters of an `ORGANIZER`, `ATTENDEE`, or
+/// `CONFERENCE` line, and `repair_param_backslashes` doubles trailing
+/// backslash runs on import. Stripping trailing backslashes and exposed
+/// whitespace or ASCII controls keeps the line valid through `libical`, keeps
+/// round trips at a fixed point, and keeps an unedited entry unchanged on save
+/// because the baseline is drawn the same way.
+pub fn safe_param_name(name: &str) -> Option<&str> {
+    let name = name
+        .trim()
+        .trim_end_matches(|c: char| c == '\\' || c.is_whitespace() || c.is_ascii_control());
+    (!name.is_empty()).then_some(name)
+}
+
+/// Returns `key` unchanged when it is safe to write on an `X-JMAP-KEY`
+/// parameter without trimming. Trimming an identifier could alias another key.
+fn safe_jmap_key(key: &str) -> Option<&str> {
+    (safe_param_name(key) == Some(key)).then_some(key)
+}
+
 /// The `name` an object states, or `None` where it has none to put in a `CN` or
 /// a `LABEL`.
 ///
 /// A name that is empty counts as none: RFC 8984 §4.2.6 defaults a
 /// VirtualLocation's to the empty string, and a parameter carrying it would say
 /// the place is named nothing, where leaving it off says only that the value
-/// speaks for itself.
+/// speaks for itself. Trailing backslashes are trimmed so `libical` does not
+/// swallow the closing quote or following delimiter.
 pub fn stated_name(value: &Value) -> Option<&str> {
-    let name = value.get("name")?.as_str()?.trim();
-    (!name.is_empty()).then_some(name)
+    safe_param_name(value.get("name")?.as_str()?)
 }
 
 /// Whether a participant states this RFC 8984 §4.4.6 role. The values of a set
@@ -1894,7 +1921,7 @@ pub fn read_alert(
     let summary = component_text(valarm, "SUMMARY").filter(|text| !text.is_empty());
     let attendees: Vec<(Option<String>, String)> = component_entries(valarm, "ATTENDEE")
         .filter_map(|line| {
-            let address = attendee_address(&entry_raw_value(line))?;
+            let address = attendee_address(&entry_address(line))?;
             Some((
                 entry_param(line, "CN").filter(|name| !name.is_empty()),
                 address,
@@ -2259,12 +2286,17 @@ pub fn excluded(patch: &Value) -> bool {
     patch.get("excluded") == Some(&Value::Bool(true))
 }
 
-/// Returns whether an `RRULE` has a non-empty frequency, positive `interval`
-/// and `count` (when set), and a valid `until` DATE-TIME (when set).
-pub fn writable(rule: &RecurrenceRule) -> bool {
+/// Returns whether the parts of a rule other than its end can be written.
+fn repeats(rule: &RecurrenceRule) -> bool {
     !rule.frequency.is_empty()
         && rule.interval.is_none_or(|interval| interval >= 1)
         && rule.count.is_none_or(|count| count >= 1)
+}
+
+/// Returns whether an `RRULE` has a non-empty frequency, positive `interval`
+/// and `count` (when set), and a valid `until` DATE-TIME (when set).
+pub fn writable(rule: &RecurrenceRule) -> bool {
+    repeats(rule)
         && rule
             .until
             .as_deref()
@@ -2272,6 +2304,10 @@ pub fn writable(rule: &RecurrenceRule) -> bool {
 }
 
 /// Renders a [`CalendarEvent`] as an iCalendar `VCALENDAR` string.
+///
+/// The text leaves out data that iCalendar cannot carry. A recurrence rule with
+/// an end date in a named time zone needs the time zone database of the system.
+/// Without the database, the `UNTIL` of a JMAP event is in local time, not UTC.
 pub fn event_to_ical(event: &CalendarEvent) -> String {
     event_calendar(event, None).to_ics()
 }
@@ -2445,7 +2481,11 @@ fn drawn_time_zones(
         )
         .flatten()
     {
-        if names_time_zone(tzid) || is_utc(tzid) || !seen.insert(tzid) {
+        if names_time_zone(tzid)
+            || is_utc(tzid)
+            || safe_param_name(tzid) != Some(tzid)
+            || !seen.insert(tzid)
+        {
             continue;
         }
         if let Some(vtimezone) =
@@ -2486,6 +2526,7 @@ pub fn maps_time_zone(event: &CalendarEvent) -> bool {
 /// Returns whether `event` defines custom timezone `tzid` with valid VTIMEZONE components.
 pub fn defines_time_zone(event: &CalendarEvent, tzid: &str) -> bool {
     tzid.starts_with('/')
+        && safe_param_name(tzid) == Some(tzid)
         && event
             .time_zones
             .as_ref()
@@ -2764,7 +2805,8 @@ fn vevent_of_with_attachments(
 
     // Emit LOCATION with X-JMAP-KEY parameter.
     if let Some((key, name)) = drawn_place(event) {
-        vevent = vevent.with(make_entry("LOCATION", name).with_named_param(X_JMAP_KEY, key));
+        vevent = vevent
+            .with(make_entry("LOCATION", name).with_named_params(X_JMAP_KEY, safe_jmap_key(key)));
     }
 
     // Emit GEO for the main or first place whose coordinates are a `geo:` URI
@@ -2773,7 +2815,7 @@ fn vevent_of_with_attachments(
         let entry = ICalendarEntry::new(ICalendarProperty::Geo)
             .with_value(ICalendarValue::Text(latitude.to_owned()))
             .with_value(ICalendarValue::Text(longitude.to_owned()))
-            .with_named_param(X_JMAP_KEY, key);
+            .with_named_params(X_JMAP_KEY, safe_jmap_key(key));
         vevent = vevent.with(entry);
     }
 
@@ -2888,8 +2930,9 @@ fn inherited_instance(event: &CalendarEvent, id: &str) -> CalendarEvent {
     instance.links = event.links.clone();
     instance.keywords = event.keywords.clone();
     instance.alerts = event.alerts.clone();
-    // Inherit participants from the series.
+    // Inherit participants and the organizer from the series.
     instance.participants = event.participants.clone();
+    instance.organizer_calendar_address = event.organizer_calendar_address.clone();
     // Inherit unmodeled properties and alert settings from the series.
     instance.use_default_alerts = event.use_default_alerts;
     instance.color = event.color.clone();
@@ -3054,6 +3097,7 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
 pub fn dated(name: &str, values: &[String], as_a_date: bool, zone: Option<&str>) -> ICalendarEntry {
     let prop = ICalendarProperty::parse(name.as_bytes())
         .unwrap_or_else(|| ICalendarProperty::Other(name.to_ascii_uppercase()));
+    let zone = zone.and_then(safe_param_name);
     match (as_a_date, zone) {
         // A DATE value, RFC 5545 §3.6.1's other form of an event. The parameter
         // is required: these properties are DATE-TIME by default, and libical
@@ -3234,8 +3278,9 @@ pub const MAX_DEPTH: usize = 32;
 /// envelope boundaries and component nesting depth limits.
 pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
     check_structure(text)?;
+    let prepared = repair_param_backslashes(text);
 
-    let mut parser = Parser::new(text);
+    let mut parser = Parser::new(&prepared);
     let mut calendar = match parser.entry() {
         Entry::ICalendar(calendar) => calendar,
         _ => return Err(ICalError::NotACalendar),
@@ -3256,9 +3301,258 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
         return Err(ICalError::NotACalendar);
     }
     check_depth(components)?;
-    restore_raw_rrules(text, &mut calendar);
+    restore_raw_rrules(&prepared, &mut calendar);
 
     Ok(calendar)
+}
+
+/// Escape trailing backslashes in iCalendar parameter values for `calcard` and
+/// recover `ORGANIZER`/`ATTENDEE` lines whose first `;` was turned into `:` by
+/// `libical` after a quoted parameter ending in `\"`.
+///
+/// RFC 5545 Section 3.1 defines no backslash escape inside parameter values,
+/// so a run of backslashes directly before a closing quote or unquoted
+/// parameter delimiter is literal text. `calcard` reads `\\` as one backslash, so
+/// each backslash of such a run is doubled. This crate never writes such a run.
+fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut pos = 0;
+
+    while pos < bytes.len() {
+        let line_start = pos;
+        let line_end;
+        let eol_end;
+        loop {
+            match bytes[pos..].iter().position(|&b| b == b'\n') {
+                Some(off) => {
+                    let idx = pos + off;
+                    let next = idx + 1;
+                    if bytes.get(next).is_some_and(|&b| b == b' ' || b == b'\t') {
+                        pos = next + 1;
+                        continue;
+                    }
+                    line_end = if idx > line_start && bytes[idx - 1] == b'\r' {
+                        idx - 1
+                    } else {
+                        idx
+                    };
+                    eol_end = next;
+                    pos = next;
+                    break;
+                }
+                None => {
+                    line_end = bytes.len();
+                    eol_end = bytes.len();
+                    pos = bytes.len();
+                    break;
+                }
+            }
+        }
+
+        let raw_line = &text[line_start..line_end];
+        if !raw_line.contains('\\') {
+            if let Some(buf) = &mut out {
+                buf.push_str(&text[line_start..eol_end]);
+            }
+            continue;
+        }
+
+        let unfolded = unfold_logical_line(raw_line);
+        if let Some(repaired) = repair_line_param_backslashes(&unfolded) {
+            let buf = out.get_or_insert_with(|| {
+                let mut s = String::with_capacity(text.len() + 16);
+                s.push_str(&text[..line_start]);
+                s
+            });
+            buf.push_str(&repaired);
+            buf.push_str(&text[line_end..eol_end]);
+        } else if let Some(buf) = &mut out {
+            buf.push_str(&text[line_start..eol_end]);
+        }
+    }
+
+    match out {
+        Some(buf) => Cow::Owned(buf),
+        None => Cow::Borrowed(text),
+    }
+}
+
+fn unfold_logical_line(raw: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if !raw.contains('\n') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut lines = raw.split('\n');
+    if let Some(first) = lines.next() {
+        out.push_str(first.trim_end_matches('\r'));
+    }
+    for cont in lines {
+        let cont = cont.trim_end_matches('\r');
+        out.push_str(cont.strip_prefix([' ', '\t']).unwrap_or(cont));
+    }
+    Cow::Owned(out)
+}
+
+/// Recover an `ORGANIZER` or `ATTENDEE` line that `libical` damaged when a
+/// quoted parameter ended in `\"`, turning the first `;` into `:`.
+fn recover_libical_damaged_guest_line(line: &str) -> Option<String> {
+    let (prop, rest) = line.split_once(':')?;
+    let is_attendee = prop.eq_ignore_ascii_case("ATTENDEE");
+    if !is_attendee && !prop.eq_ignore_ascii_case("ORGANIZER") {
+        return None;
+    }
+    let (params, value) = split_unquoted_colon(rest)?;
+    if !has_valid_params_with_quoted_trailing_backslash(params) {
+        return None;
+    }
+    let addr = value.trim();
+    let valid_addr =
+        (names_a_uri(addr) && !is_data_uri(addr)) || (is_attendee && is_email_address(addr));
+    if !valid_addr {
+        return None;
+    }
+    Some(format!("{prop};{rest}"))
+}
+
+/// Return true if `params` is a valid `;`-separated list of `NAME=VALUE`
+/// parameter assignments containing at least one quoted value that ends in `\`.
+fn has_valid_params_with_quoted_trailing_backslash(params: &str) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let mut saw_quoted_trailing_backslash = false;
+    let mut in_quotes = false;
+    let mut seg_start = 0;
+    let bytes = params.as_bytes();
+    let mut segments = Vec::new();
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b';' if !in_quotes => {
+                segments.push(&params[seg_start..idx]);
+                seg_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_quotes {
+        return false;
+    }
+    segments.push(&params[seg_start..]);
+
+    for seg in segments {
+        let Some((name, val)) = seg.split_once('=') else {
+            return false;
+        };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        let mut quoted = false;
+        let mut prev_bs = false;
+        for b in val.bytes() {
+            if b == b'"' {
+                if quoted && prev_bs {
+                    saw_quoted_trailing_backslash = true;
+                }
+                quoted = !quoted;
+                prev_bs = false;
+            } else {
+                prev_bs = b == b'\\';
+            }
+        }
+        if quoted {
+            return false;
+        }
+    }
+    saw_quoted_trailing_backslash
+}
+
+fn repair_line_param_backslashes(line: &str) -> Option<String> {
+    use std::borrow::Cow;
+
+    let candidate = match recover_libical_damaged_guest_line(line) {
+        Some(fixed) => Cow::Owned(fixed),
+        None => Cow::Borrowed(line),
+    };
+    let Some((header, value)) = split_unquoted_colon(&candidate) else {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    };
+    let Some(semi) = header.find(';') else {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    };
+    let params = &header[semi + 1..];
+    if !params.contains('\\') {
+        return match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        };
+    }
+
+    let mut fixed_header = String::with_capacity(header.len() + 4);
+    fixed_header.push_str(&header[..=semi]);
+    let mut in_quotes = false;
+    let mut bs_run = 0usize;
+    let mut changed = false;
+    for ch in params.chars() {
+        match ch {
+            '"' => {
+                if in_quotes {
+                    changed |= double_run(&mut fixed_header, bs_run);
+                }
+                in_quotes = !in_quotes;
+                bs_run = 0;
+                fixed_header.push('"');
+            }
+            ';' | ',' if !in_quotes => {
+                changed |= double_run(&mut fixed_header, bs_run);
+                bs_run = 0;
+                fixed_header.push(ch);
+            }
+            '\\' => {
+                bs_run += 1;
+                fixed_header.push('\\');
+            }
+            _ => {
+                bs_run = 0;
+                fixed_header.push(ch);
+            }
+        }
+    }
+    if !in_quotes {
+        changed |= double_run(&mut fixed_header, bs_run);
+    }
+
+    if changed {
+        fixed_header.push(':');
+        fixed_header.push_str(value);
+        Some(fixed_header)
+    } else {
+        match candidate {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        }
+    }
+}
+
+/// Add `run` backslashes after a run of `run` literal backslashes, so that
+/// `calcard` reads each of them back. Gives whether it added any.
+fn double_run(out: &mut String, run: usize) -> bool {
+    out.extend(std::iter::repeat_n('\\', run));
+    run > 0
 }
 
 /// Replace `calcard`'s parsed `RRULE` entries with their raw unfolded text so
@@ -3409,6 +3703,12 @@ pub fn entry_text(entry: &ICalendarEntry) -> String {
         .join(",")
 }
 
+/// The text of a line with one value. libical writes an `X-` line without the
+/// escape of `;`, and the parser then splits the value there.
+fn entry_whole_text(entry: &ICalendarEntry) -> String {
+    entry_texts(entry).join(";")
+}
+
 pub fn entry_texts(entry: &ICalendarEntry) -> Vec<String> {
     entry.values.iter().filter_map(value_text_str).collect()
 }
@@ -3504,9 +3804,22 @@ pub fn date_time_text(stamp: &PartialDateTime) -> String {
     }
 }
 
+/// Strip ASCII control characters forbidden in iCalendar parameter values
+/// (RFC 5545 Section 3.1 `CONTROL` except `CR`/`LF`, which RFC 6868 carries as
+/// `^n`, and `HTAB`, which is `WSP`). `calcard`'s parameter writer drops the
+/// same set (`0x00..=0x08`, `0x0B..=0x0C`, `0x0E..=0x1F`, `0x7F`), so removing
+/// them on read keeps import and export at a fixed point.
+fn strip_param_controls(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| !ch.is_ascii_control() || matches!(ch, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 pub fn param_text(value: &ICalendarParameterValue) -> String {
     match value {
-        ICalendarParameterValue::Text(text) => caret_decoded(text).trim().to_owned(),
+        ICalendarParameterValue::Text(text) => {
+            strip_param_controls(&caret_decoded(text)).trim().to_owned()
+        }
         ICalendarParameterValue::Integer(number) => number.to_string(),
         ICalendarParameterValue::Bool(true) => "TRUE".to_owned(),
         ICalendarParameterValue::Bool(false) => "FALSE".to_owned(),
@@ -3528,23 +3841,22 @@ pub fn param_text(value: &ICalendarParameterValue) -> String {
     }
 }
 
-/// Read an iCalendar object into a calendar event.
+/// Reads an iCalendar object into a calendar event.
 ///
-/// The series is the `VEVENT` **without** a `RECURRENCE-ID`, found by that
-/// rather than by position: EDS hands a save every instance of one uid it holds,
-/// in no promised order, and taking the first component would read a single
-/// edited day as if it were the whole series. The rest become
-/// `recurrenceOverrides` entries: see `read_overrides`.
+/// The series is the `VEVENT` without a `RECURRENCE-ID`, at any position. The
+/// other `VEVENT`s become `recurrenceOverrides` entries. If all `VEVENT`s have a
+/// `RECURRENCE-ID`, the first one is read as the event and the others are
+/// dropped: use [`read_occurrences`] for such a document.
 ///
-/// A document holding *nothing but* detached instances has no series to attach
-/// them to, so the first component is read as the event it describes and the
-/// others are dropped. There is nothing better available: JSCalendar says
-/// "this instance differs" only relative to a series.
+/// The `id` of the event is the `UID` of the component. For a component that did
+/// not come from [`event_to_ical`], that is not a JMAP id, and `uid` is `None`.
+/// Move the value from `id` to `uid` before you create the event on a server.
+/// Without its `UID`, an invitation does not match its replies and updates.
 ///
-/// The `id` is whatever the component's `UID` says, which for an event
-/// Evolution has just created is a locally invented string rather than a JMAP
-/// id: the caller knows which case it is in and must drop it before sending
-/// a create.
+/// # Errors
+///
+/// Returns an error if the text is not one complete iCalendar object, nests
+/// components deeper than [`MAX_DEPTH`], or has no `VEVENT`.
 pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
@@ -3569,15 +3881,14 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     Ok(event)
 }
 
-/// Reads the series component's own `CREATED` and `SEQUENCE` (RFC 5545
-/// §3.8.7.1, §3.8.7.4).
+/// Reads the `CREATED` and `SEQUENCE` of the series (RFC 5545 §3.8.7.1, §3.8.7.4).
 ///
-/// `read_vevent` always reads these as `None`: once the server holds the
-/// event, they are its own record and a later save must not send them back.
-/// A create has no server copy yet, so the values the document states (what
-/// the user typed, or what another client last set) are the only values
-/// there are. The caller reads them here and applies them to the event it
-/// sends, only on create.
+/// [`ical_to_event`] leaves both out, because the server owns them once it holds
+/// the event. Use these values only when you create an event on a server.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`].
 pub fn creation_metadata(text: &str) -> Result<(Option<String>, Option<u32>), ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
@@ -3893,27 +4204,31 @@ struct Zone<'a> {
 
 /// Every `VTIMEZONE` the document carries, by the `TZID` that refers to it.
 fn stated_zones<'a>(components: &'a [ICalendarComponent]) -> Zones<'a> {
-    components
-        .iter()
-        .filter(|child| {
-            child
-                .component_type
-                .as_str()
-                .eq_ignore_ascii_case("VTIMEZONE")
-        })
-        .filter_map(|vtimezone| {
-            let tzid = component_text(vtimezone, "TZID")?;
+    let mut zones = BTreeMap::new();
+    for vtimezone in components.iter().filter(|child| {
+        child
+            .component_type
+            .as_str()
+            .eq_ignore_ascii_case("VTIMEZONE")
+    }) {
+        let Some(tzid) = component_text(vtimezone, "TZID") else {
+            continue;
+        };
+        // Keep the first VTIMEZONE for each TZID so stated_zones and
+        // read_time_zones always inspect the same component.
+        zones.entry(tzid).or_insert_with_key(|tzid| {
             let name = component_text(vtimezone, X_LIC_LOCATION)
-                .filter(|location| !names_time_zone(&tzid) && names_time_zone(location))
-                .or_else(|| resolve_canonical_time_zone(&tzid).map(str::to_owned));
+                .filter(|location| !names_time_zone(tzid) && names_time_zone(location))
+                .or_else(|| resolve_canonical_time_zone(tzid).map(str::to_owned));
             let observances: Vec<&'a ICalendarComponent> = vtimezone
                 .component_ids
                 .iter()
                 .filter_map(|id| components.get(*id as usize))
                 .collect();
-            Some((tzid, Zone { name, observances }))
-        })
-        .collect()
+            Zone { name, observances }
+        });
+    }
+    zones
 }
 
 /// The definitions of the zones the event refers to, as the RFC 8984 §4.7.2
@@ -4000,20 +4315,13 @@ pub fn referred_zones(event: &CalendarEvent) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-/// Drop every `timeZones` entry the event no longer refers to.
+/// Drops every `timeZones` entry that the event and its occurrences do not use.
 ///
-/// A §4.7.2 entry nothing names is a claim about a zone the event is not in, so
-/// it is not sent, but "nothing names it" has to be asked of the whole event
-/// rather than of its series alone. A caller that clears an unsendable
-/// [`CalendarEvent::time_zone`] (see [`maps_time_zone`], and `jmap_cal_sync`'s
-/// create path, which is the one caller) used to clear the map with it; that
-/// took the definition of a zone one *occurrence* had been moved into, leaving
-/// the override naming a `TimeZoneId` nothing resolved. RFC 8984 §1.4.8 does not
-/// admit that identifier without its definition, and a server is entitled to
-/// refuse the whole `CalendarEvent/set` over it: costing the user the
-/// appointment rather than the series' zone.
+/// Call it after you clear a [`CalendarEvent::time_zone`] that
+/// [`maps_time_zone`] refuses. An occurrence can use a time zone that the series
+/// does not use, and RFC 8984 §1.4.8 needs the definition of that zone.
 ///
-/// Emptied completely, the map goes away rather than being sent as `{}`.
+/// An empty map becomes `None`.
 pub fn prune_time_zones(event: &mut CalendarEvent) {
     let referred: BTreeSet<String> = referred_zones(event).map(str::to_owned).collect();
     let Some(definitions) = event.time_zones.as_mut() else {
@@ -4137,11 +4445,18 @@ pub fn read_observance(component: &ICalendarComponent) -> Option<Value> {
 
     let rules = component_entries(component, "RRULE")
         .map(|property| {
+            let raw = entry_raw_value(property);
+            // Half a zone is a different zone: refuse any observance RRULE with
+            // malformed, unknown, duplicate, or unemittable parts (such as
+            // RSCALE or SKIP) rather than silently dropping them on write.
+            if !observance_rrule_parts_valid(&raw) {
+                return None;
+            }
             // Not a zone but the offset beside it: an observance dates itself in
             // the zone it is defining rather than in one it refers to, so a UTC
             // `UNTIL` here converts with nothing but arithmetic: see
             // [`Ends::At`].
-            let recurrence = rrule_to_rule(&entry_raw_value(property), Ends::At(&offset_from))?;
+            let recurrence = rrule_to_rule(&raw, Ends::At(&offset_from))?;
             // A rule that survives this but not the trip back: an end this
             // could not restate, a month `month_token` will not write: costs
             // the whole definition, and does so at [`read_time_zones`], which
@@ -4200,6 +4515,39 @@ pub fn read_observance(component: &ICalendarComponent) -> Option<Value> {
     Some(Value::Object(rule))
 }
 
+/// Returns whether every non-empty part in a `VTIMEZONE` observance `RRULE` is
+/// a single, non-duplicate, emittable RFC 5545 rule part.
+fn observance_rrule_parts_valid(raw: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    for part in raw.split(';').filter(|part| !part.is_empty()) {
+        let Some((key, _)) = part.split_once('=') else {
+            return false;
+        };
+        let key = key.to_ascii_uppercase();
+        if !matches!(
+            key.as_str(),
+            "FREQ"
+                | "INTERVAL"
+                | "COUNT"
+                | "UNTIL"
+                | "BYDAY"
+                | "BYMONTHDAY"
+                | "BYYEARDAY"
+                | "BYWEEKNO"
+                | "BYMONTH"
+                | "BYSECOND"
+                | "BYMINUTE"
+                | "BYHOUR"
+                | "BYSETPOS"
+                | "WKST"
+        ) || !seen.insert(key)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Return the `TimeZoneId` for a `TZID`.
 ///
 /// Known zone names take precedence over document `VTIMEZONE` definitions.
@@ -4252,9 +4600,10 @@ fn read_vevent(
         name: time_zone.as_deref(),
         observances: definition.map(|zone| zone.observances.as_slice()),
     });
+    let as_a_date = show_without_time == Some(true);
     // Keep only the first readable RRULE (jscalendarbis §3.3.3).
     let rule: Option<RecurrenceRule> = component_entries(vevent, "RRULE")
-        .filter_map(|property| rrule_to_rule(&entry_raw_value(property), ends))
+        .filter_map(|property| rrule_to_rule_in(&entry_raw_value(property), ends, as_a_date))
         .next();
 
     let mut event = CalendarEvent::default();
@@ -4264,7 +4613,7 @@ fn read_vevent(
     event.event_type = Some("Event".to_owned());
     // Top-level version is set in [`ical_to_event`] (jscalendarbis §3.1.2).
     event.version = None;
-    event.uid = text(X_JMAP_UID);
+    event.uid = component_entry(vevent, X_JMAP_UID).map(entry_whole_text);
     // Server metadata fields are not read from the document.
     event.created = None;
     event.updated = None;
@@ -4321,8 +4670,19 @@ const INVENTED_PARTICIPANT_KEY: &str = "p";
 /// Extract the organizer calendar address from a component (RFC 5545 §3.3.3).
 pub fn read_organizer(vevent: &ICalendarComponent) -> Option<String> {
     component_entry(vevent, "ORGANIZER")
-        .map(entry_raw_value)
+        .map(entry_address)
         .filter(|address| names_a_uri(address) && !is_data_uri(address))
+}
+
+/// The address on an `ORGANIZER` or `ATTENDEE` line, without the spaces that a
+/// paste can leave around it. No URI holds one.
+fn entry_address(line: &ICalendarEntry) -> String {
+    let value = entry_raw_value(line);
+    let value = value.trim();
+    match jmap_proto::text::split_uri(value) {
+        Some((scheme, address)) => format!("{scheme}:{}", address.trim_start()),
+        None => value.to_owned(),
+    }
 }
 
 /// The CAL-ADDRESS an `ATTENDEE` line names, or `None` for a line that names
@@ -4375,7 +4735,7 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
     };
 
     if let Some(line) = component_entry(vevent, "ORGANIZER") {
-        let address = entry_raw_value(line);
+        let address = entry_address(line);
         if names_a_uri(&address) && !is_data_uri(&address) {
             let participant = entry(&mut people, address);
             named(line, participant);
@@ -4386,7 +4746,7 @@ pub fn read_participants(vevent: &ICalendarComponent) -> Option<BTreeMap<String,
         }
     }
     for line in component_entries(vevent, "ATTENDEE") {
-        let address = entry_raw_value(line);
+        let address = entry_address(line);
         let Some(address) = attendee_address(&address) else {
             continue;
         };
@@ -4575,12 +4935,14 @@ pub fn read_virtual_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<St
         if let Some(name) = entry_param(line, "LABEL").filter(|name| !name.is_empty()) {
             place["name"] = Value::String(name);
         }
+        // libical puts two features in one quoted value.
         let features: Map<String, Value> = entry_param_values(line, "FEATURE")
-            .into_iter()
+            .iter()
+            .flat_map(|raw| raw.split(','))
             .filter_map(|feature| {
                 CONFERENCE_FEATURES
                     .iter()
-                    .find(|(_, ical)| ical.eq_ignore_ascii_case(&feature))
+                    .find(|(_, ical)| ical.eq_ignore_ascii_case(feature.trim()))
                     .map(|(jscalendar, _)| ((*jscalendar).to_owned(), Value::Bool(true)))
             })
             .collect();
@@ -5348,6 +5710,100 @@ pub fn stated_duration(value: &str) -> Option<String> {
     Some(out)
 }
 
+/// Tells whether the series in `text` states its end with `DTEND`, `duration`
+/// after its start on the wall clock.
+///
+/// Evolution's editor replaces `DURATION` with `DTEND`. libical adds the length
+/// on the wall clock. Across a change of the clock, [`ical_to_event`] reads that
+/// end in exact time (RFC 5545 §3.8.5.3), so the `duration` differs although the
+/// user changed no time. Compare with this to keep the length of the server.
+pub fn ends_after_on_the_wall_clock(text: &str, duration: &str) -> bool {
+    let Ok(calendar) = parse_ical(text) else {
+        return false;
+    };
+    let vevents: Vec<&ICalendarComponent> = calendar
+        .components
+        .iter()
+        .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect();
+    let Some(series) = vevents
+        .iter()
+        .find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none())
+        .or_else(|| vevents.first())
+    else {
+        return false;
+    };
+    spans_on_the_wall_clock(series, duration)
+}
+
+/// [`ends_after_on_the_wall_clock`] for the occurrence with the
+/// `recurrenceOverrides` key `id`.
+pub fn occurrence_ends_after_on_the_wall_clock(text: &str, id: &str, duration: &str) -> bool {
+    let Ok(calendar) = parse_ical(text) else {
+        return false;
+    };
+    let vevents = || {
+        calendar
+            .components
+            .iter()
+            .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+    };
+    let series = vevents().find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none());
+    vevents()
+        .find(|vevent| {
+            occurrence_key_in(vevent, series, None, &calendar.components).as_deref() == Some(id)
+        })
+        .is_some_and(|vevent| spans_on_the_wall_clock(vevent, duration))
+}
+
+/// Tells whether `vevent` has a `DTEND`, `duration` after its start on the wall clock.
+fn spans_on_the_wall_clock(vevent: &ICalendarComponent, duration: &str) -> bool {
+    if component_entry(vevent, "DURATION").is_some() {
+        return false;
+    }
+    let (Some(start), Some(end)) = (
+        component_entry(vevent, "DTSTART"),
+        component_entry(vevent, "DTEND"),
+    ) else {
+        return false;
+    };
+    let zone = |entry| entry_param(entry, "TZID").map(|tzid| tzid.to_ascii_lowercase());
+    if zone(start) != zone(end) {
+        return false;
+    }
+    let span = instant(&entry_raw_value(end))
+        .zip(instant(&entry_raw_value(start)))
+        .and_then(|(end, start)| end.checked_sub(start));
+    span.is_some() && span == wall_clock_seconds(duration)
+}
+
+/// The seconds of a duration with a day of 24 hours and a week of 7 days.
+fn wall_clock_seconds(duration: &str) -> Option<i64> {
+    let normalized = stated_duration(duration)?;
+    let mut total: i64 = 0;
+    let mut digits = String::new();
+    for c in normalized.chars().skip(1) {
+        let unit = match c {
+            '0'..='9' => {
+                digits.push(c);
+                continue;
+            }
+            'T' => continue,
+            'W' => 604_800,
+            'D' => 86_400,
+            'H' => 3_600,
+            // `stated_duration` puts no `M` before the `T`: RFC 8984 has no months.
+            'M' => 60,
+            'S' => 1,
+            _ => return None,
+        };
+        let count: i64 = digits.parse().ok()?;
+        total = total.checked_add(count.checked_mul(unit)?)?;
+        digits.clear();
+    }
+    Some(total)
+}
+
 /// How long a period lasts, as a JSCalendar Duration, given its two halves.
 ///
 /// RFC 5545 §3.3.9 spells a period either way: `19960403T020000Z/PT3H` or
@@ -5727,7 +6183,18 @@ pub fn days_in_month_of(year: i64, month: i64) -> Option<i64> {
 ///
 /// Returns `None` if the rule cannot be represented in iCalendar format.
 pub fn rule_to_rrule(rule: &RecurrenceRule, ends: Ends, as_a_date: bool) -> Option<String> {
-    if !writable(rule) {
+    // The end that `read_until` could not convert. It is still a correct `UNTIL`.
+    // Any other form is a malformed value that `read_until` kept as it was.
+    let utc_until = rule
+        .until
+        .as_deref()
+        .filter(|_| !as_a_date)
+        .and_then(|until| {
+            let local = until.strip_suffix('Z')?;
+            let stated = to_ical_date_time(local)?;
+            (to_local_date_time(&stated).as_deref() == Some(local)).then_some(stated)
+        });
+    if !writable(rule) && (utc_until.is_none() || !repeats(rule)) {
         return None;
     }
     let mut parts = vec![format!("FREQ={}", rule.frequency.to_ascii_uppercase())];
@@ -5735,7 +6202,9 @@ pub fn rule_to_rrule(rule: &RecurrenceRule, ends: Ends, as_a_date: bool) -> Opti
     if let Some(count) = rule.count {
         parts.push(format!("COUNT={count}"));
     }
-    if let Some(until) = rule.until.as_deref() {
+    if let Some(until) = utc_until {
+        parts.push(format!("UNTIL={until}Z"));
+    } else if let Some(until) = rule.until.as_deref() {
         // Format UNTIL based on event timezone or offset (RFC 5545 §3.3.10).
         let (stated, suffix) = match ends {
             Ends::At(offset) => (from_offset(until, offset), "Z"),
@@ -6016,9 +6485,23 @@ pub fn weekday_token(day: &str) -> Option<&'static str> {
 /// Converts UTC values to local time using the provided zone or offset.
 /// Preserves unparseable values verbatim to prevent unbounded recurrence.
 pub fn read_until(value: &str, ends: Ends) -> String {
+    read_until_in(value, ends, false)
+}
+
+/// Like [`read_until`], keeping only the calendar date at midnight when the
+/// event's `DTSTART` is a `DATE` (all-day).
+///
+/// RFC 5545 §3.3.10 requires `UNTIL` to be a `DATE` beside a `DATE` `DTSTART`,
+/// but some producers (such as Evolution's iTIP writer) emit a UTC `DATE-TIME`.
+/// libical expands such a rule by the date of `UNTIL` alone, so truncating to
+/// midnight keeps the same occurrences and preserves `showWithoutTime` on write.
+fn read_until_in(value: &str, ends: Ends, as_a_date: bool) -> String {
     let Some(local) = to_local_date_time(value) else {
         return value.to_owned();
     };
+    if as_a_date {
+        return format!("{}T00:00:00", &local[..10]);
+    }
     if !value.ends_with(['Z', 'z']) {
         return local;
     }
@@ -6089,6 +6572,10 @@ pub enum Ends<'a> {
 
 /// Parse an `RRULE` string into a JSCalendar `RecurrenceRule`.
 pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
+    rrule_to_rule_in(value, ends, false)
+}
+
+fn rrule_to_rule_in(value: &str, ends: Ends, as_a_date: bool) -> Option<RecurrenceRule> {
     let mut rule = RecurrenceRule::default();
     for part in value.split(';') {
         let Some((key, value)) = part.split_once('=') else {
@@ -6098,7 +6585,7 @@ pub fn rrule_to_rule(value: &str, ends: Ends) -> Option<RecurrenceRule> {
             "FREQ" => rule.frequency = value.to_ascii_lowercase(),
             "INTERVAL" => rule.interval = Some(to_positive_u32(value)),
             "COUNT" => rule.count = Some(to_positive_u32(value)),
-            "UNTIL" => rule.until = Some(read_until(value, ends)),
+            "UNTIL" => rule.until = Some(read_until_in(value, ends, as_a_date)),
             "BYDAY" => rule.by_day = Some(value.split(',').map(to_nday).collect()),
             "BYMONTHDAY" => {
                 rule.by_month_day = Some(value.split(',').map(to_month_day).collect());

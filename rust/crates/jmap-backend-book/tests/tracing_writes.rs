@@ -108,7 +108,9 @@ fn list_existing_traces_structured_fields() {
     let mut error: *mut GError = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let result = unsafe { ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error) };
+        let result = unsafe {
+            ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error)
+        };
         assert_eq!(result, GTRUE);
     });
 
@@ -157,7 +159,9 @@ fn list_existing_traces_entry_at_trace() {
     let mut error: *mut GError = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let _ = unsafe { ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error) };
+        let _ = unsafe {
+            ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error)
+        };
     });
 
     unsafe {
@@ -199,7 +203,7 @@ fn get_changes_traces_structured_fields() {
     let mut objects: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     capture(|| unsafe {
-        ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error);
+        ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error);
         if !objects.is_null() {
             g_slist_free_full(objects, Some(unref_object));
         }
@@ -276,7 +280,7 @@ fn get_changes_traces_entry_at_trace() {
     let mut objects: *mut GSList = ptr::null_mut();
     let mut error: *mut GError = ptr::null_mut();
     capture(|| unsafe {
-        ops::list_existing(&sync, &mut sync_tag, &mut objects, &mut error);
+        ops::list_existing(&sync, &|_| None, &mut sync_tag, &mut objects, &mut error);
         if !objects.is_null() {
             g_slist_free_full(objects, Some(unref_object));
         }
@@ -360,6 +364,7 @@ fn save_load_and_remove_contact_trace_structured_fields() {
                 ptr::null(),
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
@@ -427,7 +432,7 @@ fn save_load_and_remove_contact_trace_structured_fields() {
     );
 
     let (_, captured_remove) = capture(|| {
-        let result = unsafe { ops::remove_contact(&sync, new_uid, &mut error) };
+        let result = unsafe { ops::remove_contact(&sync, new_uid, &mut None, &mut error) };
         assert_eq!(result, GTRUE);
     });
 
@@ -581,6 +586,7 @@ fn save_contact_traces_entry_at_trace() {
                 ptr::null(),
                 &mut new_uid,
                 &mut extra,
+                &mut None,
                 &mut error,
             )
         };
@@ -675,7 +681,7 @@ fn remove_contact_traces_the_uid_at_entry() {
     let mut error = ptr::null_mut();
 
     let (_, captured) = capture(|| {
-        let _ = unsafe { ops::remove_contact(&sync, uid.as_ptr(), &mut error) };
+        let _ = unsafe { ops::remove_contact(&sync, uid.as_ptr(), &mut None, &mut error) };
     });
 
     unsafe {

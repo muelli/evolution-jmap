@@ -3,7 +3,7 @@
 
 //! A save with a base copy compares the entries of a keyed map one at a time.
 //!
-//! A guest, a conference or a link that only a different client changed after
+//! A guest, a conference, a link or an occurrence that only a different client changed after
 //! the base copy keeps the server's value. An edit of one entry does not
 //! revert, delete or block the other entries.
 
@@ -292,4 +292,365 @@ fn a_conference_that_a_different_client_moved_stays_when_the_user_moves_a_differ
     let stored = fixture.event(&id).virtual_locations.unwrap_or_default();
     assert_eq!(stored["v1"]["uri"], "https://meet.example.com/new");
     assert_eq!(stored["v2"]["uri"], "https://meet.example.com/moved");
+}
+
+/// Seeds a daily "Standup" whose occurrence on 2026-01-20 has its own title,
+/// and returns its id and the iCalendar that a load gives.
+fn series_with_one_override(fixture: &Fixture) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "recurrenceOverrides": {"2026-01-20T09:00:00": {"title": "Review"}},
+        }),
+    );
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains("SUMMARY:Review"), "{icalendar}");
+    (id, icalendar)
+}
+
+#[test]
+fn an_occurrence_that_a_different_client_renamed_stays_when_the_user_deletes_a_different_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let (id, loaded) = series_with_one_override(&fixture);
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides/2026-01-20T09:00:00/title": "Retro"}),
+        );
+
+        // The series comes first; the EXDATE goes on it alone.
+        let edited = loaded.replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        assert_eq!(
+            overrides.get("2026-01-16T09:00:00"),
+            Some(&json!({"excluded": true})),
+            "{on_conflict:?}: {overrides:?}"
+        );
+        assert_eq!(
+            overrides["2026-01-20T09:00:00"]["title"], "Retro",
+            "{on_conflict:?}: the title of a different client is lost"
+        );
+    }
+}
+
+#[test]
+fn an_occurrence_that_a_different_client_deleted_stays_deleted_when_the_user_deletes_a_different_one()
+ {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        fixture.patch(
+            &id,
+            json!({"recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"}}),
+        );
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides": {"2026-01-20T09:00:00": {"excluded": true}}}),
+        );
+
+        let edited = loaded.replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        for date in ["2026-01-16T09:00:00", "2026-01-20T09:00:00"] {
+            assert_eq!(
+                overrides.get(date),
+                Some(&json!({"excluded": true})),
+                "{on_conflict:?} {date}: {overrides:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keep_server_keeps_the_occurrence_of_a_different_client_and_still_deletes_the_users_one() {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides/2026-01-20T09:00:00/title": "Retro"}),
+    );
+
+    let edited = loaded
+        .replace("SUMMARY:Review", "SUMMARY:Planning")
+        .replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+            1,
+        );
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepServer).unwrap();
+
+    let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    assert_eq!(overrides["2026-01-20T09:00:00"]["title"], "Retro");
+    assert_eq!(
+        overrides.get("2026-01-16T09:00:00"),
+        Some(&json!({"excluded": true})),
+        "{overrides:?}"
+    );
+}
+
+fn reminder(offset: &str) -> Value {
+    json!({
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": offset},
+        "action": "display",
+    })
+}
+
+#[test]
+fn a_reminder_that_a_different_client_added_stays_when_the_user_changes_a_different_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        fixture.patch(&id, json!({"alerts": {"k1": reminder("-PT15M")}}));
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        fixture.patch(&id, json!({"alerts/k2": reminder("-PT2H")}));
+
+        let edited = loaded.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+        assert_ne!(edited, loaded);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+
+        let alerts = fixture.event(&id).alerts.unwrap_or_default();
+        assert_eq!(
+            alerts["k1"]["trigger"]["offset"], "-PT1H",
+            "{on_conflict:?}"
+        );
+        assert_eq!(
+            alerts.get("k2"),
+            Some(&reminder("-PT2H")),
+            "{on_conflict:?}: the reminder of a different client is lost: {alerts:?}"
+        );
+    }
+}
+
+fn tagged(fixture: &Fixture, tags: Value) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(&id, json!({"keywords": tags}));
+    let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+    (id, loaded.icalendar)
+}
+
+fn tags(fixture: &Fixture, id: &Id) -> Vec<String> {
+    let tags = fixture.event(id).keywords.unwrap_or_default();
+    tags.into_keys().collect()
+}
+
+#[test]
+fn a_tag_that_a_different_client_added_stays_when_the_user_changes_the_tags() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        for (edited, expected) in [
+            ("CATEGORIES:work,home", vec!["a/b", "home", "work"]),
+            ("CATEGORIES:home", vec!["a/b", "home"]),
+            ("X-NONE:", vec!["a/b"]),
+        ] {
+            let fixture = Fixture::start();
+            let (id, loaded) = tagged(&fixture, json!({"work": true}));
+            let edited = loaded.replace("CATEGORIES:work", edited);
+            assert_ne!(edited, loaded);
+            fixture.patch(&id, json!({"keywords/a~1b": true}));
+
+            save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+            assert_eq!(tags(&fixture, &id), expected, "{on_conflict:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tag_that_a_different_client_removed_stays_removed_when_the_user_adds_one() {
+    let fixture = Fixture::start();
+    let (id, loaded) = tagged(&fixture, json!({"old": true, "work": true}));
+    fixture.patch(&id, json!({"keywords/old": null}));
+
+    let edited = loaded.replace("CATEGORIES:old,work", "CATEGORIES:old,work,home");
+    assert_ne!(edited, loaded);
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+    assert_eq!(tags(&fixture, &id), ["home", "work"]);
+}
+
+#[test]
+fn a_guest_that_a_different_client_added_stays_when_the_user_removes_each_guest() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = meeting(&fixture);
+        fixture.patch(&id, json!({"participants/g3": guest(CAROL)}));
+
+        let edited = without_guest(&without_guest(&loaded, ANN), BOB);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        assert_eq!(
+            statuses(&fixture, &id),
+            pairs(&[(CAROL, "needs-action")]),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_guests_of_two_clients_both_stay() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+        fixture.patch(&id, json!({"participants": {"g3": guest(CAROL)}}));
+
+        let edited = with_guest(&loaded.icalendar, DAVE);
+        save(&fixture, &id, &edited, &loaded.icalendar, on_conflict).unwrap();
+        assert_eq!(
+            statuses(&fixture, &id),
+            pairs(&[(CAROL, "needs-action"), (DAVE, "needs-action")]),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+/// The removal of the last entries is one `null` for the map. It is no
+/// conflict with an entry that a different client removed.
+#[test]
+fn both_sides_removing_different_entries_is_no_conflict() {
+    for on_conflict in [OnConflict::KeepServer, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let (id, loaded) = meeting(&fixture);
+        fixture.patch(&id, json!({"participants/g2": null}));
+
+        let edited = without_guest(&without_guest(&loaded, ANN), BOB);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        assert_eq!(statuses(&fixture, &id), [], "{on_conflict:?}");
+    }
+}
+
+/// libical gives one tag with a comma back as two tags. The base copy is the
+/// text that this crate made, so it has one.
+#[test]
+fn a_part_of_a_tag_with_a_comma_can_be_removed() {
+    let fixture = Fixture::start();
+    let (id, loaded) = tagged(&fixture, json!({"red,blue": true, "work": true}));
+    let shown = loaded.replace("red\\,blue", "red,blue");
+    assert_ne!(shown, loaded);
+
+    let edited = shown.replace("red,blue", "red");
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+    assert_eq!(tags(&fixture, &id), ["red", "work"]);
+}
+
+/// Seeds "Standup" of Dave with Ann and Bob. No participant has the `owner` role.
+fn meeting_of_dave(fixture: &Fixture) -> (Id, String) {
+    let (id, _) = meeting(fixture);
+    fixture.patch(&id, json!({"organizerCalendarAddress": DAVE}));
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains("ORGANIZER:mailto:dave@"), "{icalendar}");
+    (id, icalendar)
+}
+
+#[test]
+fn a_rename_since_a_base_keeps_an_organizer_that_is_no_participant() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    let before = fixture.event(&id);
+    let edited = loaded.replace("SUMMARY:Standup", "SUMMARY:Review");
+
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Review"));
+    assert_eq!(after.organizer_calendar_address.as_deref(), Some(DAVE));
+    assert_eq!(after.participants, before.participants);
+}
+
+#[test]
+fn an_organizer_that_joins_since_a_base_replaces_no_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    // The base copy has the invented key `p1` for Dave, and the server has it for Carol.
+    fixture.patch(&id, json!({"participants/p1": guest(CAROL)}));
+
+    let edited = with_guest(&loaded, DAVE);
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let guests: Vec<String> = statuses(&fixture, &id)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(guests, [ANN, BOB, CAROL, DAVE]);
+}
+
+#[test]
+fn a_guest_that_a_different_client_removed_does_not_come_back_with_a_rename() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    fixture.patch(&id, json!({"participants/g2": null}));
+
+    let edited = loaded.replace("SUMMARY:Standup", "SUMMARY:Review");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let guests: Vec<String> = statuses(&fixture, &id)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(guests, [ANN]);
+}
+
+#[test]
+fn a_name_that_a_different_client_gave_the_organizer_stays_when_evolution_adds_its_guest_line() {
+    let fixture = Fixture::start();
+    let (id, _) = meeting_of_dave(&fixture);
+    let owner = json!({
+        "@type": "Participant",
+        "calendarAddress": DAVE,
+        "name": "Dave",
+        "roles": {"owner": true},
+    });
+    fixture.patch(&id, json!({"participants/o": owner}));
+    let loaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    fixture.patch(&id, json!({"participants/o/name": "David"}));
+
+    let edited = with_guest(&loaded, DAVE).replace("SUMMARY:Standup", "SUMMARY:Review");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Review"));
+    assert_eq!(after.participants.unwrap()["o"]["name"], json!("David"));
 }

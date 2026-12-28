@@ -168,7 +168,7 @@ fn message_source_and_keywords_trace_structured_fields() {
 
     let (_, logs) = capture(|| {
         let source = store
-            .message_source(&message_uid, None)
+            .message_source(&message_uid, None, None)
             .expect("message_source");
         assert!(!source.is_empty());
 
@@ -377,7 +377,7 @@ fn store_operations_error_paths_trace_structured_fields() {
     let store = fixture.store();
 
     let (_, logs) = capture(|| {
-        let _ = store.delete_folder(&Id::from("nonexistent_mailbox"), None);
+        let _ = store.set_subscribed(&Id::from("nonexistent_mailbox"), None, true);
     });
 
     assert!(

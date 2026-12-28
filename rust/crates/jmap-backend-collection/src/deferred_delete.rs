@@ -12,32 +12,144 @@
 //! A destroy that the server refuses restores the child. A hidden collection
 //! that stays on the server is the worst result, because the user cannot see
 //! or delete it again.
+//!
+//! A destroy that gets no answer, for example offline, keeps the delete pending.
+//! The backend calls [`retry`] after each login that succeeds.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use eds_sys::{ESource, e_source_set_enabled};
-use glib_sys::GFALSE;
+use eds_sys::{ESource, e_source_get_enabled, e_source_ref_main_context, e_source_set_enabled};
+use glib_sys::{GFALSE, GTRUE, g_main_context_unref};
+use gobject_sys::{g_object_ref, g_signal_emit_by_name};
+use jmap_backend_core::invoke::{call_in, invoke_in};
+use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::log_critical_for_resource;
 use jmap_collection_sync::pending::{Due, Pending, decide};
 
 use crate::delete_resource::DeleteError;
 
-/// Disables `child` and stores the due time of a delete that starts at `now`.
+/// Runs `f`, which changes the properties of `source`, on the thread of the main
+/// context of `source`. Then lets EDS store the source, before that thread does
+/// anything else.
 ///
-/// The due time is written first. A stop between the two writes then leaves an
+/// EDS stores a changed source from an idle callback, and later sets all
+/// properties again from the stored text. Thus a property that a different thread
+/// changes between the two gets its old value back.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`, and it must stay valid during the call.
+unsafe fn change_in_one_step<T, F>(source: *mut ESource, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(*mut ESource) -> T + Send + 'static,
+{
+    struct Shared(*mut ESource);
+    // SAFETY: this function waits for the closure, so the source stays valid,
+    // and only the closure uses it in that time.
+    unsafe impl Send for Shared {}
+
+    let shared = Shared(source);
+    // SAFETY: a valid source. The reference to its context ends after the call.
+    unsafe {
+        let context = e_source_ref_main_context(source);
+        let result = call_in(context, "change_in_one_step", move || {
+            let shared = shared;
+            let result = f(shared.0);
+            // The class handler of the registry copies the properties.
+            g_signal_emit_by_name(shared.0.cast(), c"changed".as_ptr());
+            result
+        });
+        g_main_context_unref(context);
+        result
+    }
+}
+
+/// Enables `child` again and removes its due time.
+///
+/// Do not call this with a lock that the main thread can wait for.
+///
+/// # Safety
+///
+/// `child` must be a valid `ESource`.
+pub unsafe fn restore(child: *mut ESource) {
+    // SAFETY: a valid source by the contract of this function.
+    unsafe {
+        change_in_one_step(child, |child| {
+            // Enable first, for the reason in `defer`.
+            e_source_set_enabled(child, GTRUE);
+            jmap_config::pending_delete::write(child, None);
+        });
+    }
+}
+
+/// Removes the due time of `child` on the thread of its main context, if `child`
+/// did not change before. Does not wait, so a caller can hold a lock.
+///
+/// # Safety
+///
+/// `child` must be a valid `ESource`.
+pub unsafe fn clear_due(child: *mut ESource) {
+    /// The enabled state and the due time.
+    ///
+    /// # Safety
+    ///
+    /// `child` must be a valid `ESource`.
+    unsafe fn state_of(child: *mut ESource) -> (bool, Option<Due>) {
+        // SAFETY: the contract of this function.
+        unsafe {
+            (
+                e_source_get_enabled(child) != GFALSE,
+                jmap_config::pending_delete::read(child),
+            )
+        }
+    }
+
+    struct Held(Owned<ESource>);
+    // SAFETY: the reference count is atomic, and only the closure uses the source.
+    unsafe impl Send for Held {}
+
+    // SAFETY: a valid source. The closure keeps its own reference.
+    unsafe {
+        let seen = state_of(child);
+        let Some(held) = Owned::from_raw(g_object_ref(child.cast()).cast()) else {
+            return;
+        };
+        let held = Held(held);
+        let context = e_source_ref_main_context(child);
+        invoke_in(context, "clear_due", move || {
+            let held = held;
+            let child = held.0.as_ptr();
+            // A new delete can come first. It needs its due time.
+            if state_of(child) == seen {
+                jmap_config::pending_delete::write(child, None);
+                // As in `change_in_one_step`.
+                g_signal_emit_by_name(child.cast(), c"changed".as_ptr());
+            }
+        });
+        g_main_context_unref(context);
+    }
+}
+
+/// Disables `child` and stores the due time of a delete that starts at `now`.
+/// `login` is the [`login_name`](crate::collection_source::Server::login_name) of
+/// the account, or empty if the account names no server.
+///
+/// The due time is written before the disable. A stop between the two writes then leaves an
 /// enabled child with a due time, which the next check undoes. The opposite
 /// order can leave a disabled child with no due time, and nothing shows it again.
 ///
 /// # Safety
 ///
 /// `child` must be a valid `ESource`.
-pub unsafe fn defer(child: *mut ESource, now: SystemTime) -> Due {
+pub unsafe fn defer(child: *mut ESource, login: &str, now: SystemTime) -> Due {
     let due = Due::after_window(now);
     // SAFETY: a valid source by the contract of this function.
     unsafe {
+        jmap_config::pending_delete_server::write(child, login);
         jmap_config::pending_delete::write(child, Some(due));
         e_source_set_enabled(child, GFALSE);
     }
@@ -54,10 +166,11 @@ pub trait PendingChild {
     fn enabled(&self) -> bool;
     /// The stored due time, or `None` for no pending delete.
     fn due(&self) -> Option<Due>;
-    /// Removes the stored due time.
+    /// Removes the stored due time, as [`clear_due`]. Runs with a lock that the main
+    /// thread takes, so it must not wait for that thread.
     fn clear_due(&self);
-    /// Sets the `enabled` property of the source.
-    fn enable(&self);
+    /// Shows the source again: enables it and removes the due time, as [`restore`].
+    fn restore(&self);
     /// Destroys the collection on the server.
     fn destroy_on_server(&self) -> Result<(), DeleteError>;
     /// Removes the source from the registry. The `Err` is the reason from EDS.
@@ -77,8 +190,10 @@ pub enum Settled {
     Wait(Duration),
     /// The collection is destroyed and the source is removed.
     Destroyed,
-    /// The server refused the destroy. The source is enabled again.
+    /// The collection cannot be deleted. The source is enabled again.
     Restored,
+    /// The destroy got no answer. The delete stays pending until a [`retry`].
+    Kept,
     /// The collection is destroyed, but EDS did not remove the source. The source
     /// stays disabled with no due time. The next populate removes it.
     Stale,
@@ -115,15 +230,20 @@ fn check(child: &impl PendingChild, now: SystemTime) -> Checked {
 
 fn destroy(child: &impl PendingChild) -> Settled {
     if let Err(failure) = child.destroy_on_server() {
+        if failure.permits_retry() {
+            tracing::warn!(
+                resource_id = child.uid(),
+                "pending delete: the destroy waits for the next login: {failure}"
+            );
+            return Settled::Kept;
+        }
         log_critical_for_resource(
             &child.uid(),
             &format!(
-                "pending delete: the server refused the destroy, so the source is shown again: {failure}"
+                "pending delete: the collection cannot be deleted, so the source is shown again: {failure}"
             ),
         );
-        // Enable first, for the reason in `defer`.
-        child.enable();
-        child.clear_due();
+        child.restore();
         return Settled::Restored;
     }
     if let Err(reason) = child.remove() {
@@ -140,7 +260,7 @@ fn destroy(child: &impl PendingChild) -> Settled {
 }
 
 /// The uids that a [`watch`] thread watches now, each with a count of the
-/// deletes that a [`delete_later`] started again while that thread ran.
+/// [`delete_later`] and [`retry`] calls while that thread ran.
 ///
 /// The lock also covers each check of a thread and each [`delete_later`].
 /// Without it, a check can clear the due time of a delete that starts after the
@@ -170,24 +290,48 @@ impl Drop for Unwatch {
 /// If a thread already watches `child`, that thread starts its wait again.
 /// Thus a delete after an Undo gets a full window.
 ///
+/// Returns `None` if the main context of `source` ended before the delete.
+///
 /// # Safety
 ///
 /// `source` must be a valid `ESource`, and `child` must stand for it.
 pub unsafe fn delete_later<C: PendingChild + Send + 'static>(
     source: *mut ESource,
+    login: &str,
     child: C,
     now: SystemTime,
-) -> Due {
-    let mut watched = watched();
+) -> Option<Due> {
+    let login = login.to_owned();
+    // The main thread also takes the lock, so take it only on that thread.
     // SAFETY: the contract of this function.
-    let due = unsafe { defer(source, now) };
-    match watched.get_mut(&child.uid()) {
+    unsafe {
+        change_in_one_step(source, move |source| {
+            let mut watched = watched();
+            let due = defer(source, &login, now);
+            start_again(&mut watched, child);
+            due
+        })
+    }
+}
+
+/// Tries the delete of `child` again if its due time is past.
+///
+/// If a thread sends the destroy of `child` now, that thread tries one more time
+/// when its destroy gets no answer. So a login during a slow destroy is not lost.
+pub fn retry<C: PendingChild + Send + 'static>(child: C) {
+    let mut watched = watched();
+    if decide(child.enabled(), child.due(), SystemTime::now()) == Pending::Destroy {
+        start_again(&mut watched, child);
+    }
+}
+
+fn start_again<C: PendingChild + Send + 'static>(uids: &mut BTreeMap<String, u64>, child: C) {
+    match uids.get_mut(&child.uid()) {
         Some(restarts) => *restarts = restarts.wrapping_add(1),
         None => {
-            let _ = start(&mut watched, child);
+            let _ = start(uids, child);
         }
     }
-    due
 }
 
 /// Starts a thread that runs [`settle`] on `child` until the result is not a
@@ -239,16 +383,24 @@ fn start<C: PendingChild + Send + 'static>(
                     }
                     checked = Checked::Due;
                 }
-                // The thread ends here, so remove the uid in the same lock
-                // as the check.
+                let settled = match checked {
+                    Checked::Done(settled) => settled,
+                    Checked::Due => {
+                        drop(watched);
+                        let settled = destroy(&child);
+                        watched = self::watched();
+                        if watched.get(&uid_of_thread) != Some(&restarts) {
+                            continue;
+                        }
+                        settled
+                    }
+                };
+                // The thread ends here, so remove the uid in the same lock as
+                // the last check.
                 if let Some(uid) = unwatch.0.take() {
                     watched.remove(&uid);
                 }
-                drop(watched);
-                return match checked {
-                    Checked::Due => destroy(&child),
-                    Checked::Done(settled) => settled,
-                };
+                return settled;
             }
         });
     match spawned {

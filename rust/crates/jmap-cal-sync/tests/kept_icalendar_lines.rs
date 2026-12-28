@@ -9,6 +9,7 @@
 mod common;
 
 use common::Fixture;
+use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_cal_sync::{Base, Itip, OnConflict};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
@@ -290,4 +291,37 @@ fn earlier_lines_never_reach_a_different_event() {
         .unwrap();
 
     assert!(!info.icalendar.contains("COMMENT"), "{}", info.icalendar);
+}
+
+/// Without the stored member, the save would drop the entries that Evolution does not show.
+#[test]
+fn an_edit_of_the_comment_is_refused_when_the_server_does_not_give_the_member() {
+    let fixture = hiding();
+    let (id, icalendar) = saved(&fixture);
+    let mut member = stored_member(&fixture, &id).unwrap();
+    member["properties"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["comment", {"language": "de"}, "text", "Ausweis"]));
+    fixture.patch(&id, json!({"iCalendar": member}));
+    let edited = icalendar.replacen(COMMENT, "COMMENT:Bring your laptop\r\n", 1);
+    let spoil = Spoil::default();
+    let sync = fixture.sync_with(spoiled_client(fixture.server.origin(), &spoil));
+    for flaw in [
+        Flaw::set("id", Value::Null),
+        Flaw::set("id", json!("other")),
+        Flaw::set("iCalendar", json!(7)),
+        Flaw::leave_out(),
+    ] {
+        spoil.add(id.as_str(), flaw.when_named());
+        let base = Base {
+            icalendar: &icalendar,
+            on_conflict: OnConflict::KeepLocal,
+        };
+
+        let save = sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send);
+
+        assert!(save.is_err(), "{save:?}");
+        assert_eq!(stored_member(&fixture, &id), Some(member.clone()));
+    }
 }

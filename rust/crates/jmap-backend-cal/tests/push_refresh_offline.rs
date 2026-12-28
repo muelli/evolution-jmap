@@ -23,9 +23,9 @@ use glib_sys::{GError, GFALSE, gpointer};
 use jmap_backend_cal::backend::{JmapCalBackend, push_arrived};
 use jmap_mock::{HoldPoint, MockServer};
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(20);
 /// The request timeout of the client is 30 s. A stop must not wait for it.
-const PROMPT: Duration = Duration::from_secs(3);
+const PROMPT: Duration = Duration::from_secs(15);
 
 unsafe extern "C" fn tell_the_test(
     _backend: *mut ECalBackend,

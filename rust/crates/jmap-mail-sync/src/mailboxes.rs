@@ -53,7 +53,7 @@ pub(crate) fn out_of(mailbox: &Id) -> Value {
 
 /// The account of a destination mailbox that is not in the account of the
 /// message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum OtherAccount {
     /// The own account of the store. The message is in a shared account.
     Own,
@@ -83,7 +83,7 @@ impl OtherAccount {
 /// [`KeywordChange`](crate::KeywordChange), it is a difference, not a state.
 /// A write of the full set removes mailboxes that another client added after
 /// the last listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Filing {
     /// The mailbox the message is filed into.
     into: Id,

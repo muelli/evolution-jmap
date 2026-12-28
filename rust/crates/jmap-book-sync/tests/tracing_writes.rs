@@ -7,6 +7,7 @@
 mod common;
 
 use common::Fixture;
+use common::faults::{Fault, Switch, faulty_client};
 use jmap_tracing_capture::{capture, has};
 use tracing::Level;
 
@@ -151,13 +152,18 @@ fn removing_a_contact_traces_the_account_address_book_and_uid_on_success() {
     );
 }
 
+/// A card that is gone already counts as removed, so a server fault makes the failure here.
 #[test]
-fn removing_a_nonexistent_contact_traces_the_failure() {
+fn a_failed_remove_traces_the_failure() {
     let fixture = Fixture::start();
-    let sync = fixture.sync();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let switch = Switch::default();
+    let (client, _cancel) = faulty_client(fixture.server.origin(), &switch);
+    let sync = fixture.sync_with(client);
+    switch.set(Fault::Status(500));
 
     let (_, captured) = capture(|| {
-        let _ = sync.remove_contact("nonexistent");
+        let _ = sync.remove_contact(id.as_str());
     });
 
     assert!(

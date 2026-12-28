@@ -330,3 +330,16 @@ fn description_content_type_helper_normalizes_and_filters() {
     assert_eq!(with_ct(Some("text/html; charset=iso-8859-1")), None);
     assert_eq!(with_ct(Some("text/html; badparam")), None);
 }
+
+/// libical writes an `X-` line without the escape of `;` and `,`.
+#[test]
+fn an_html_description_keeps_a_semicolon_without_an_escape() {
+    let html = "<p style=\"color:red;font-weight:bold;\">Fish &amp; chips, a &lt; b;; c;</p>";
+    let ics = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:u\r\n\
+         DTSTART:20260904T210000Z\r\nX-ALT-DESC;FMTTYPE=text/html:{html}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let event = ical_to_event(&ics).unwrap();
+    assert_eq!(event.description.as_deref(), Some(html));
+}

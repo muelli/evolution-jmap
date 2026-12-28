@@ -81,6 +81,9 @@ fn a_kill_after_a_refresh_keeps_the_state_of_the_refresh_on_disk() {
 /// With `quit_before`, a first session lists and quits, so the child gets a delta.
 fn kill_after_refresh(quit_before: bool) {
     let server = MockServer::builder().start();
+    // The first connect of a push stream refreshes the open folders. A late
+    // one in the last session lists "Third" before the test reads the state.
+    let _no_push = server.hold_event_source();
     let account_id = server.account_id();
     let inbox = {
         let state = server.state();

@@ -1,420 +1,238 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The rule model of the Server Filters page's rules editor.
+//! The script that the rules editor manages.
 //!
-//! A [`Rule`] is Evolution's own model, independent of Sieve. [`crate::filters::script`]
-//! turns a list of rules into Sieve source text and back. This module has no FFI
-//! and is unit-tested directly.
+//! The `sieve-rules` crate has the rules and converts them to Sieve and back.
+//! This module has the format of this plugin, and the messages for the user.
 
 use std::ffi::CStr;
 
 use jmap_backend_core::i18n::N_;
-use serde::{Deserialize, Serialize};
+use sieve_rules::{Error, Format};
 
-/// One filter rule: a test and the actions it runs when the test matches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rule {
-    pub name: String,
-    pub enabled: bool,
-    pub combine: Combine,
-    pub conditions: Vec<Condition>,
-    pub actions: Vec<Action>,
-    pub stop: bool,
-}
+pub use sieve_rules::{Action, Combine, Condition, Field, Folder, Op, Rule};
 
-/// How a rule's conditions combine: all of them, or any one of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Combine {
-    All,
-    Any,
-}
-
-/// One condition: a field, how it compares, and the value to compare against.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Condition {
-    pub field: Field,
-    pub op: Op,
-    pub value: String,
-}
-
-/// The message field a condition tests.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Field {
-    From,
-    To,
-    Cc,
-    ToOrCc,
-    Subject,
-    Header(String),
-    Size,
-}
-
-/// How a condition compares its field to its value.
-///
-/// `Over` and `Under` compare [`Field::Size`] only; the value is a whole
-/// number of kilobytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Op {
-    Contains,
-    NotContains,
-    Is,
-    Matches,
-    Over,
-    Under,
-}
-
-/// What a rule does when its test matches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Action {
-    MoveTo(Folder),
-    CopyTo(Folder),
-    MarkRead,
-    Flag,
-    Redirect { address: String, keep: bool },
-    Discard,
-}
-
-/// A JMAP mailbox: an id for `:mailboxid`, and a display path for plain `fileinto`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Folder {
-    pub id: String,
-    pub name: String,
-}
-
-/// The name of the one script the rules editor manages (decision D5).
+/// The name of the one script the rules editor manages.
 pub const MANAGED_SCRIPT_NAME: &str = "evolution-jmap";
 
-/// The error for a rule with no action.
 pub const NO_ACTION: &CStr = N_(c"Add at least one action.");
-/// The error for a value that holds a newline, a carriage return or a NUL character.
 pub const BAD_VALUE: &CStr =
     N_(c"The value cannot contain a newline, carriage return or NUL character.");
-/// The error for a header name outside RFC 5322's allowed characters.
 pub const BAD_HEADER_NAME: &CStr =
     N_(c"A header name cannot contain a colon, space, control or non-ASCII character.");
-/// The error for a size comparison whose value is not a positive integer.
-pub const BAD_SIZE_VALUE: &CStr =
-    N_(c"Size must be a whole number of kilobytes greater than zero.");
-/// The error for 'More than'/'Less than' on a field other than Size, or Size
-/// compared with anything else.
+pub const BAD_SIZE_VALUE: &CStr = N_(c"Size must be a whole number of kilobytes, up to 2097151.");
 pub const SIZE_OP_MISMATCH: &CStr =
     N_(c"'More than' and 'Less than' compare the message size only.");
-/// The error for a Redirect address without exactly one '@'.
-pub const BAD_ADDRESS: &CStr = N_(c"The address must contain exactly one '@'.");
-/// The error for Discard combined with an action that also delivers the message.
+pub const BAD_ADDRESS: &CStr = N_(c"Enter a complete address, for example name@example.com.");
+pub const INVISIBLE_IN_ADDRESS: &CStr =
+    N_(c"The address contains an invisible character. Delete the address and type it again.");
 pub const DISCARD_WITH_OTHER: &CStr =
     N_(c"Discard cannot be combined with Move to, Copy to or Redirect.");
+pub const BAD_RULE: &CStr = N_(c"This rule is not valid.");
 
-impl Rule {
-    /// Checks the rule against the constraints [`crate::filters::script`] relies on.
-    pub fn validate(&self) -> Result<(), &'static CStr> {
-        if !no_newline_or_nul(&self.name) {
-            return Err(BAD_VALUE);
-        }
-        if self.actions.is_empty() {
-            return Err(NO_ACTION);
-        }
-        for condition in &self.conditions {
-            condition.validate()?;
-        }
-        for action in &self.actions {
-            action.validate()?;
-        }
-        let discard = self.actions.iter().any(|a| matches!(a, Action::Discard));
-        let delivers = self.actions.iter().any(|a| {
-            matches!(
-                a,
-                Action::MoveTo(_) | Action::CopyTo(_) | Action::Redirect { .. }
-            )
-        });
-        if discard && delivers {
-            return Err(DISCARD_WITH_OTHER);
-        }
-        Ok(())
-    }
-}
-
-impl Condition {
-    fn validate(&self) -> Result<(), &'static CStr> {
-        if !no_newline_or_nul(&self.value) {
-            return Err(BAD_VALUE);
-        }
-        if let Field::Header(name) = &self.field
-            && !is_valid_header_name(name)
-        {
-            return Err(BAD_HEADER_NAME);
-        }
-        let is_size = matches!(self.field, Field::Size);
-        let is_size_op = matches!(self.op, Op::Over | Op::Under);
-        if is_size != is_size_op {
-            return Err(SIZE_OP_MISMATCH);
-        }
-        if is_size && !matches!(self.value.parse::<u64>(), Ok(n) if n > 0) {
-            return Err(BAD_SIZE_VALUE);
-        }
-        Ok(())
-    }
-}
-
-impl Action {
-    fn validate(&self) -> Result<(), &'static CStr> {
-        match self {
-            Action::MoveTo(folder) | Action::CopyTo(folder) => folder.validate(),
-            Action::Redirect { address, .. } => {
-                if !no_newline_or_nul(address) {
-                    return Err(BAD_VALUE);
-                }
-                if address.matches('@').count() != 1 {
-                    return Err(BAD_ADDRESS);
-                }
-                Ok(())
-            }
-            Action::MarkRead | Action::Flag | Action::Discard => Ok(()),
-        }
-    }
-}
-
-impl Folder {
-    fn validate(&self) -> Result<(), &'static CStr> {
-        if !no_newline_or_nul(&self.id) || !no_newline_or_nul(&self.name) {
-            return Err(BAD_VALUE);
-        }
-        Ok(())
-    }
-}
-
-/// Whether a value holds none of a newline, a carriage return or a NUL character.
+/// The format of the managed script. Scripts on servers start with these two
+/// lines, so they must not change.
 ///
-/// RFC 5228 Section 2.4.2 permits a carriage return in a quoted Sieve string
-/// only as part of a CRLF pair. A bare CR here would reach that quoted
-/// string unescaped, so it is refused along with the newline and the NUL.
-fn no_newline_or_nul(value: &str) -> bool {
-    !value.contains('\n') && !value.contains('\r') && !value.contains('\0')
+/// `has_mailboxid` is whether the server lists the `mailboxid` extension.
+pub fn format(has_mailboxid: bool) -> Format<'static> {
+    Format::new(
+        "Generated by Evolution (JMAP). Edit it in Evolution's account editor.",
+        "evolution-jmap-rules 1",
+    )
+    .mailboxid(has_mailboxid)
 }
 
-/// Whether a name is a valid RFC 5322 §3.6.8 `field-name`: one or more
-/// printable US-ASCII characters other than ':' (33-57 and 59-126).
-fn is_valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| (33..=57).contains(&b) || (59..=126).contains(&b))
+/// The message for a rule that is not valid.
+pub fn describe(error: Error) -> &'static CStr {
+    match error {
+        Error::NoAction => NO_ACTION,
+        Error::InvalidText => BAD_VALUE,
+        Error::InvalidHeaderName => BAD_HEADER_NAME,
+        Error::InvalidSize => BAD_SIZE_VALUE,
+        Error::SizeOperator => SIZE_OP_MISMATCH,
+        Error::InvalidAddress => BAD_ADDRESS,
+        Error::DiscardAndDeliver => DISCARD_WITH_OTHER,
+        _ => BAD_RULE,
+    }
+}
+
+/// Checks the Redirect addresses that the user typed. [`Rule::validate`] accepts
+/// more, so a stored script with such an address still opens as rules.
+pub fn check_typed_addresses(rule: &Rule) -> Result<(), &'static CStr> {
+    let invisible = rule.actions.iter().any(|action| {
+        matches!(action, Action::Redirect { address, .. } if has_invisible_character(address))
+    });
+    if invisible {
+        Err(INVISIBLE_IN_ADDRESS)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether an address holds a control, format, default-ignorable or separator
+/// character, or a space that is not U+0020.
+fn has_invisible_character(address: &str) -> bool {
+    let mut chars = address.chars().peekable();
+    let mut previous = None;
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let bad = match c {
+            // Persian and Indic words can contain these two joiners inside a word.
+            '\u{200c}' | '\u{200d}' => {
+                !(previous.is_some_and(is_joiner_neighbor) && next.is_some_and(is_joiner_neighbor))
+            }
+            _ => is_always_invisible(c),
+        };
+        if bad {
+            return true;
+        }
+        previous = Some(c);
+    }
+    false
+}
+
+/// Whether `c` is always treated as invisible in a typed redirect address.
+///
+/// Covers controls, non-ASCII whitespace, Unicode's `Default_Ignorable_Code_Point`
+/// (except U+200C and U+200D, handled by context), interlinear annotation controls,
+/// and the blank Braille pattern. ASCII space (U+0020) is left to `sieve-rules`
+/// so a plain space still reports `BAD_ADDRESS`.
+fn is_always_invisible(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Whether `c` can sit directly next to U+200C or U+200D inside a non-ASCII word.
+///
+/// Requires a non-ASCII Unicode letter (`L*`) or combining mark (`M*`) that is
+/// not an always-invisible character (such as a variation selector or U+034F).
+/// Rejects ASCII (including `@`, `.`, and ASCII letters), other joiners,
+/// digits, symbols, separators, and punctuation across all scripts.
+fn is_joiner_neighbor(c: char) -> bool {
+    !c.is_ascii() && !is_always_invisible(c) && is_letter_or_mark(c)
+}
+
+/// Whether `c` has Unicode general category Letter (`L*`) or Mark (`M*`).
+fn is_letter_or_mark(c: char) -> bool {
+    // SAFETY: `char` is a valid Unicode scalar value; `g_unichar_type` is a
+    // pure lookup over GLib's static Unicode tables.
+    let category = unsafe { glib_sys::g_unichar_type(u32::from(c)) };
+    matches!(
+        category,
+        glib_sys::G_UNICODE_LOWERCASE_LETTER
+            | glib_sys::G_UNICODE_MODIFIER_LETTER
+            | glib_sys::G_UNICODE_OTHER_LETTER
+            | glib_sys::G_UNICODE_TITLECASE_LETTER
+            | glib_sys::G_UNICODE_UPPERCASE_LETTER
+            | glib_sys::G_UNICODE_SPACING_MARK
+            | glib_sys::G_UNICODE_ENCLOSING_MARK
+            | glib_sys::G_UNICODE_NON_SPACING_MARK
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rule_with_actions(actions: Vec<Action>) -> Rule {
-        Rule {
-            name: "Test".to_owned(),
-            enabled: true,
-            combine: Combine::All,
-            conditions: Vec::new(),
-            actions,
-            stop: false,
-        }
+    /// A script that version 0.8 wrote. It must open in the rules editor.
+    const EXISTING: &str = "# Generated by Evolution (JMAP). Edit it in Evolution's account editor.\n\
+        # evolution-jmap-rules 1\n\
+        require [\"fileinto\", \"imap4flags\", \"mailboxid\"];\n\
+        \n\
+        # rule {\"name\":\"Invoices\",\"enabled\":true,\"combine\":\"Any\",\"conditions\":\
+        [{\"field\":{\"Header\":\"X-Bill\"},\"op\":\"Contains\",\"value\":\"a\"},\
+        {\"field\":\"Size\",\"op\":\"Over\",\"value\":\"100\"}],\"actions\":\
+        [{\"MoveTo\":{\"id\":\"M1\",\"name\":\"Invoices\"}},\"MarkRead\"],\"stop\":true}\n\
+        if anyof(header :contains \"X-Bill\" \"a\", size :over 100K) {\n\
+        \x20   addflag \"\\\\Seen\";\n\
+        \x20   fileinto :mailboxid \"M1\" \"Invoices\";\n\
+        \x20   stop;\n\
+        }\n\
+        \n\
+        # rule {\"name\":\"Forward\",\"enabled\":false,\"combine\":\"All\",\"conditions\":[],\
+        \"actions\":[{\"Redirect\":{\"address\":\"a@example.com\",\"keep\":true}}],\"stop\":false}\n";
+
+    #[test]
+    fn an_existing_script_opens_and_saves_unchanged() {
+        let rules = format(true).read(EXISTING).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(format(true).write(&rules).unwrap(), EXISTING);
     }
 
     #[test]
-    fn rejects_no_action() {
-        assert_eq!(rule_with_actions(Vec::new()).validate(), Err(NO_ACTION));
+    fn every_error_of_a_rule_has_its_own_message() {
+        use std::collections::BTreeSet;
+        let messages: BTreeSet<&CStr> = [
+            Error::NoAction,
+            Error::InvalidText,
+            Error::InvalidHeaderName,
+            Error::InvalidSize,
+            Error::SizeOperator,
+            Error::InvalidAddress,
+            Error::DiscardAndDeliver,
+            Error::InvalidFormat,
+        ]
+        .map(describe)
+        .into();
+        assert_eq!(messages.len(), 8);
     }
 
     #[test]
-    fn accepts_a_single_action() {
-        assert_eq!(rule_with_actions(vec![Action::MarkRead]).validate(), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_newline_in_the_rule_name() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.name = "line one\nline two".to_owned();
-        assert_eq!(rule.validate(), Err(BAD_VALUE));
-    }
-
-    #[test]
-    fn rejects_a_nul_in_a_condition_value() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Subject,
-            op: Op::Contains,
-            value: "a\0b".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(BAD_VALUE));
-    }
-
-    #[test]
-    fn accepts_a_valid_header_name() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Header("X-Spam-Score".to_owned()),
-            op: Op::Contains,
-            value: "9".to_owned(),
-        });
-        assert_eq!(rule.validate(), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_header_name_with_a_colon() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Header("X-Spam:Score".to_owned()),
-            op: Op::Contains,
-            value: "9".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(BAD_HEADER_NAME));
-    }
-
-    #[test]
-    fn rejects_a_header_name_with_a_space() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Header("X Spam Score".to_owned()),
-            op: Op::Contains,
-            value: "9".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(BAD_HEADER_NAME));
-    }
-
-    #[test]
-    fn rejects_over_on_a_field_other_than_size() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Subject,
-            op: Op::Over,
-            value: "10".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(SIZE_OP_MISMATCH));
-    }
-
-    #[test]
-    fn rejects_contains_on_the_size_field() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Size,
-            op: Op::Contains,
-            value: "10".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(SIZE_OP_MISMATCH));
-    }
-
-    #[test]
-    fn accepts_a_positive_size_value() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Size,
-            op: Op::Over,
-            value: "100".to_owned(),
-        });
-        assert_eq!(rule.validate(), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_zero_size_value() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Size,
-            op: Op::Over,
-            value: "0".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(BAD_SIZE_VALUE));
-    }
-
-    #[test]
-    fn rejects_a_non_numeric_size_value() {
-        let mut rule = rule_with_actions(vec![Action::MarkRead]);
-        rule.conditions.push(Condition {
-            field: Field::Size,
-            op: Op::Under,
-            value: "huge".to_owned(),
-        });
-        assert_eq!(rule.validate(), Err(BAD_SIZE_VALUE));
-    }
-
-    #[test]
-    fn accepts_a_redirect_address_with_one_at_sign() {
-        let rule = rule_with_actions(vec![Action::Redirect {
-            address: "person@example.com".to_owned(),
-            keep: false,
-        }]);
-        assert_eq!(rule.validate(), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_redirect_address_with_no_at_sign() {
-        let rule = rule_with_actions(vec![Action::Redirect {
-            address: "person-example.com".to_owned(),
-            keep: false,
-        }]);
-        assert_eq!(rule.validate(), Err(BAD_ADDRESS));
-    }
-
-    #[test]
-    fn rejects_a_redirect_address_with_two_at_signs() {
-        let rule = rule_with_actions(vec![Action::Redirect {
-            address: "a@b@example.com".to_owned(),
-            keep: false,
-        }]);
-        assert_eq!(rule.validate(), Err(BAD_ADDRESS));
-    }
-
-    #[test]
-    fn rejects_discard_combined_with_move_to() {
-        let rule = rule_with_actions(vec![
-            Action::Discard,
-            Action::MoveTo(Folder {
-                id: "M1".to_owned(),
-                name: "Archive".to_owned(),
-            }),
-        ]);
-        assert_eq!(rule.validate(), Err(DISCARD_WITH_OTHER));
-    }
-
-    #[test]
-    fn accepts_discard_alone() {
-        let rule = rule_with_actions(vec![Action::Discard]);
-        assert_eq!(rule.validate(), Ok(()));
-    }
-
-    #[test]
-    fn accepts_discard_with_mark_read_and_flag() {
-        let rule = rule_with_actions(vec![Action::Discard, Action::MarkRead, Action::Flag]);
-        assert_eq!(rule.validate(), Ok(()));
-    }
-
-    #[test]
-    fn rejects_a_folder_name_with_a_newline() {
-        let rule = rule_with_actions(vec![Action::CopyTo(Folder {
-            id: "M1".to_owned(),
-            name: "In\nbox".to_owned(),
-        })]);
-        assert_eq!(rule.validate(), Err(BAD_VALUE));
-    }
-
-    #[test]
-    fn rejects_a_folder_name_with_a_bare_cr() {
-        let rule = rule_with_actions(vec![Action::CopyTo(Folder {
-            id: "M1".to_owned(),
-            name: "In\rbox".to_owned(),
-        })]);
-        assert_eq!(rule.validate(), Err(BAD_VALUE));
-    }
-
-    #[test]
-    fn validation_errors_are_full_sentences() {
-        for error in [
-            NO_ACTION,
-            BAD_VALUE,
-            BAD_HEADER_NAME,
-            BAD_SIZE_VALUE,
-            SIZE_OP_MISMATCH,
-            BAD_ADDRESS,
-            DISCARD_WITH_OTHER,
+    fn joiner_neighbors_require_non_ascii_letters_or_combining_marks() {
+        for allowed in [
+            'ي',        // Arabic letter (Lo)
+            'é',        // Latin lowercase letter (Ll)
+            'Ö',        // Latin uppercase letter (Lu)
+            'ǅ',        // Latin titlecase letter (Lt)
+            'ـ',        // Arabic tatweel (Lm)
+            '\u{94d}',  // Devanagari virama (Mn)
+            '\u{93e}',  // Devanagari vowel sign aa (Mc)
+            '\u{20dd}', // Combining enclosing circle (Me)
         ] {
-            let text = error.to_str().unwrap();
-            assert!(text.ends_with('.'), "{text:?} should end with a period");
+            assert!(is_joiner_neighbor(allowed), "{allowed:?}");
+        }
+
+        for refused in [
+            'a',        // ASCII letter
+            '@',        // ASCII punctuation
+            '،',        // Arabic comma (Po)
+            '؛',        // Arabic semicolon (Po)
+            '؟',        // Arabic question mark (Po)
+            '।',        // Devanagari danda (Po)
+            '。',       // Ideographic full stop (Po)
+            '«',        // Left guillemet (Pi)
+            '١',        // Arabic-Indic digit one (Nd)
+            '👩',       // Emoji symbol (So)
+            '\u{200c}', // ZWNJ (Cf)
+            '\u{200d}', // ZWJ (Cf)
+            '\u{34f}',  // Combining grapheme joiner (Mn, always invisible)
+            '\u{fe0f}', // Variation selector-16 (Mn, always invisible)
+            '\u{a0}',   // Non-breaking space (Zs)
+        ] {
+            assert!(!is_joiner_neighbor(refused), "{refused:?}");
         }
     }
 }

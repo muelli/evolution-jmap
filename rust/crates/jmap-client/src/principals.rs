@@ -84,12 +84,15 @@ impl Client {
         Ok(fetched)
     }
 
-    /// Fetch a single principal by ID via `Principal/get`.
-    fn fetch_principal(&self, account_id: &Id, id: &Id) -> Option<Principal> {
+    /// Fetch the principal `id` via `Principal/get`, never an object with an other id.
+    fn fetch_principal(&self, account_id: &Id, id: &Id) -> Result<Option<Principal>, Error> {
         let request = GetRequest::ids(account_id.clone(), [id.clone()]);
-        let args = self.single_call(USING, "Principal/get", &request).ok()?;
-        let resp = serde_json::from_value::<GetResponse<Principal>>(args).ok()?;
-        resp.list.into_iter().next()
+        let args = self.single_call(USING, "Principal/get", &request)?;
+        let resp = serde_json::from_value::<GetResponse<Principal>>(args)?;
+        Ok(resp
+            .list
+            .into_iter()
+            .find(|principal| principal.id.as_ref() == Some(id)))
     }
 
     /// Fetch the current user's principal object (RFC 9670 Section 2).
@@ -136,39 +139,43 @@ impl Client {
     /// Resolve the owner principal when `currentUserPrincipalId` is missing or invalid.
     ///
     /// Query filters match by substring, so candidates are verified with [`principal_identifies_username`].
+    /// A server that refuses one way to ask can answer the next one. `None` means that no way
+    /// found the principal. If the server did not answer one of them, the result is that error.
     fn resolve_owner_principal(&self, account_id: &Id) -> Result<Option<Principal>, Error> {
         let username = &self.session().username;
+        let mut unanswered = None;
+        let mut found = |outcome: Result<Option<Principal>, Error>| match outcome {
+            Ok(principal) => principal,
+            Err(Error::Method(_)) => None,
+            Err(error) => {
+                unanswered = Some(error);
+                None
+            }
+        };
         if !username.is_empty() {
-            let filter = if username.contains('@') {
-                PrincipalQueryFilter::email(username)
+            let by_email = PrincipalQueryFilter::email(username);
+            let by_text = PrincipalQueryFilter::default().text(username);
+            let filters = if username.contains('@') {
+                [by_email, by_text]
             } else {
-                PrincipalQueryFilter::default().text(username)
+                [by_text, by_email]
             };
-            if let Some(principal) = self.find_verified_principal(account_id, filter, username) {
-                return Ok(Some(principal));
-            }
-
-            let alt_filter = if username.contains('@') {
-                PrincipalQueryFilter::default().text(username)
-            } else {
-                PrincipalQueryFilter::email(username)
-            };
-            if let Some(principal) = self.find_verified_principal(account_id, alt_filter, username)
-            {
-                return Ok(Some(principal));
+            for filter in filters {
+                let outcome = self.find_verified_principal(account_id, filter, username);
+                if let Some(principal) = found(outcome) {
+                    return Ok(Some(principal));
+                }
             }
         }
 
-        if let Ok(all) = self.principals(account_id) {
-            let matched = all
-                .into_iter()
-                .find(|p| principal_identifies_username(p, username));
-            if let Some(principal) = matched {
-                return Ok(Some(principal));
-            }
+        let listed = self.principals(account_id).map(|all| {
+            all.into_iter()
+                .find(|p| principal_identifies_username(p, username))
+        });
+        if let Some(principal) = found(listed) {
+            return Ok(Some(principal));
         }
-
-        Ok(None)
+        unanswered.map_or(Ok(None), Err)
     }
 
     /// Return the first candidate principal that matches `username` exactly.
@@ -177,11 +184,16 @@ impl Client {
         account_id: &Id,
         filter: PrincipalQueryFilter,
         username: &str,
-    ) -> Option<Principal> {
-        let ids = self.principal_query(account_id, filter).ok()?;
-        ids.into_iter()
-            .filter_map(|id| self.fetch_principal(account_id, &id))
-            .find(|p| principal_identifies_username(p, username))
+    ) -> Result<Option<Principal>, Error> {
+        for id in self.principal_query(account_id, filter)? {
+            let candidate = self.fetch_principal(account_id, &id)?;
+            if let Some(principal) =
+                candidate.filter(|p| principal_identifies_username(p, username))
+            {
+                return Ok(Some(principal));
+            }
+        }
+        Ok(None)
     }
 
     /// Query matching principal identifiers (`Principal/query`).
@@ -191,7 +203,17 @@ impl Client {
         filter: PrincipalQueryFilter,
     ) -> Result<Vec<Id>, Error> {
         let request = QueryRequest::new(account_id.clone()).filter(filter);
-        let arguments = self.single_call_expecting(USING, "Principal/query", &request, |err| {
+        Ok(self.principal_query_page(&request)?.ids)
+    }
+
+    /// As [`Self::principal_query`], with the paging arguments of `request`.
+    ///
+    /// The response has the `total` and `limit` that tell if the server has more matches.
+    pub fn principal_query_page(
+        &self,
+        request: &QueryRequest<PrincipalQueryFilter>,
+    ) -> Result<QueryResponse, Error> {
+        let arguments = self.single_call_expecting(USING, "Principal/query", request, |err| {
             matches!(
                 err,
                 Error::Method(method_error)
@@ -199,8 +221,7 @@ impl Client {
                         || method_error.error_type == jmap_proto::error::method::UNKNOWN_METHOD
             )
         })?;
-        let response: QueryResponse = serde_json::from_value(arguments)?;
-        Ok(response.ids)
+        Ok(serde_json::from_value(arguments)?)
     }
 
     /// Request incremental changes for principals (`Principal/changes`, RFC 9670 §2.2).

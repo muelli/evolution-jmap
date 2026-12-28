@@ -46,6 +46,7 @@ from email.message import EmailMessage
 
 from scenario import (
     ARTIFACTS,
+    EVOLUTION_PROCESS,
     JMAP_URL,
     LIVE_PASSWORD,
     LIVE_USER,
@@ -76,7 +77,7 @@ TAG = f" {int(time.time())}" if LIVE_USER else ""
 PROXY_PORT = int(MOCK_PORT) + 1
 PID_FILE = os.path.join(ARTIFACTS, "new-mail-proxy.pid")
 DROP_FILE = os.path.join(ARTIFACTS, "new-mail-drop")
-PROCESSES = ("evolution", "evolution-source-registry", "evolution-addressbook-factory",
+PROCESSES = (EVOLUTION_PROCESS, "evolution-source-registry", "evolution-addressbook-factory",
              "evolution-calendar-factory")
 CONNECTED = r"WebSocket API transport connected"
 FALLBACK = r"WebSocket upgrade failed; falling back to HTTP"

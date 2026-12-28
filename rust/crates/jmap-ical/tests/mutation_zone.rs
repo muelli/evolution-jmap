@@ -507,3 +507,85 @@ END:VCALENDAR\r\n";
         None
     );
 }
+
+#[test]
+fn vtimezone_rrule_with_the_largest_count_acts_as_a_rule_with_no_count() {
+    // A sender controls COUNT. The largest i64 must not overflow the last year of the rule.
+    let zone = |count: &str| {
+        format!(
+            "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/HugeCount\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:19701025T030000\r\n\
+TZOFFSETFROM:+0200\r\n\
+TZOFFSETTO:+0100\r\n\
+RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10{count}\r\n\
+END:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\n\
+DTSTART:19700329T020000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0200\r\n\
+RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3{count}\r\n\
+END:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n"
+        )
+    };
+    let huge = parse_ical(&zone(";COUNT=9223372036854775807")).expect("parse ics");
+    let plain = parse_ical(&zone("")).expect("parse ics");
+    for utc in ["2026-07-01T12:00:00", "2026-12-01T12:00:00"] {
+        assert_eq!(
+            jmap_ical::event::zone_offset_at(&get_observances(&huge), utc),
+            jmap_ical::event::zone_offset_at(&get_observances(&plain), utc),
+            "at {utc}"
+        );
+    }
+    assert_eq!(
+        jmap_ical::event::zone_offset_at(&get_observances(&huge), "2026-07-01T12:00:00"),
+        Some(7200)
+    );
+}
+
+#[test]
+fn vtimezone_rrule_with_the_largest_byday_ordinal_acts_as_a_day_that_never_falls() {
+    // A sender controls the BYDAY ordinal. An extreme one must not overflow the day.
+    let zone = |ordinal: &str| {
+        format!(
+            "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//Test//EN\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Custom/HugeOrdinal\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:20201025T030000\r\n\
+TZOFFSETFROM:+0200\r\n\
+TZOFFSETTO:+0100\r\n\
+RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n\
+END:STANDARD\r\n\
+BEGIN:DAYLIGHT\r\n\
+DTSTART:20200329T020000\r\n\
+TZOFFSETFROM:+0100\r\n\
+TZOFFSETTO:+0200\r\n\
+RRULE:FREQ=YEARLY;BYDAY={ordinal}SU;BYMONTH=3\r\n\
+END:DAYLIGHT\r\n\
+END:VTIMEZONE\r\n\
+END:VCALENDAR\r\n"
+        )
+    };
+    let never = parse_ical(&zone("6")).expect("parse ics");
+    let expected =
+        jmap_ical::event::zone_offset_at(&get_observances(&never), "2026-07-01T12:00:00");
+    for ordinal in ["9223372036854775807", "-9223372036854775808"] {
+        let huge = parse_ical(&zone(ordinal)).expect("parse ics");
+        assert_eq!(
+            jmap_ical::event::zone_offset_at(&get_observances(&huge), "2026-07-01T12:00:00"),
+            expected,
+            "BYDAY={ordinal}SU"
+        );
+    }
+}

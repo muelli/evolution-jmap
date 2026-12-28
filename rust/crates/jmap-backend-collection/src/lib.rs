@@ -66,9 +66,10 @@
 //!   does not chain up. This module finds the collection of a child `ESource`
 //!   through the same [`resource_id`] string that `dup_resource_id` gives EDS.
 //!   Thus the delete cannot name a different object than the child does.
-//!   [`child_added`] sets the `remote-deletable` flag, which shows the menu
-//!   item, on each child of this collection and on nothing else. [`removal`]
-//!   then removes the source, as in a populate.
+//!   The `child_added` of [`backend`] sets the `remote-deletable` flag, which
+//!   shows the menu item, on each child of this collection that is not shared.
+//!   A fan-out then sets it on all children from the rights of the user.
+//!   [`removal`] removes the source, as in a populate.
 //! - [`deferred_delete`] holds the destroy back for an undo window. The delete
 //!   disables the child at once, and the destroy goes out at the due time.
 //! - [`populate`] is the vfunc through which EDS first reaches all of this,
@@ -138,6 +139,7 @@ pub mod deferred_delete;
 pub mod delete_resource;
 pub mod factory;
 pub mod fan_out;
+pub mod follow_push;
 pub mod mail_child;
 pub mod module;
 pub mod populate;

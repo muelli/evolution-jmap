@@ -18,6 +18,8 @@
 //!   the component reads back as `Etc/UTC`,
 //! - an `RRULE` that dropped `INTERVAL=1` does not send a rule without `interval`,
 //! - a `status` outside the closed vocabulary stays when a save does not change it.
+//! - text that libical trims or cleans, for example a title with a final space,
+//!   stays when the save gives it back in that form.
 //!
 //! Ten properties need more than the baseline, because "no difference" does not
 //! answer the full question for them:
@@ -37,15 +39,15 @@
 //!   space on the line. Thus the save patches only `links/<key>/href`. See
 //!   `diff_links`. The `URL` line has a field in Evolution's editor, so it also
 //!   adds and removes its entry. See `diff_web_page`.
-//! - **`keywords` is a set, and a set has no keys.** The save replaces the property
-//!   whole. A tag that the `CATEGORIES` line cannot carry was not shown, so the save
-//!   copies it into the new set. This keeps the rule "the user does not delete an
-//!   entry that was not shown". See `diff_keywords`.
-//! - **`alerts` is a map that the save replaces whole, and a second property
-//!   controls if clients read it.** A `VALARM` here cannot show a reminder at an
-//!   absolute time or a reminder that sends mail. When RFC 8984 §4.5.1's
-//!   `useDefaultAlerts` is true, clients ignore the property. In both cases the
-//!   reminders were not shown, so the save does not write them. See `diff_alerts`.
+//! - **`keywords` is a set, and the tag is the key of its entry.** The save patches
+//!   `keywords/<tag>`. A tag that the `CATEGORIES` line cannot carry was not shown,
+//!   so the save does not touch it. See `diff_keywords`.
+//! - **`alerts` is a map that the save patches by key, and a second property
+//!   controls if clients read it.** A `VALARM` here cannot show each reminder,
+//!   for example one with a member that this mapping does not draw. When
+//!   RFC 8984 §4.5.1's `useDefaultAlerts` is true, clients ignore the property.
+//!   In both cases the reminders were not shown, so the save does not write them.
+//!   See `diff_alerts`.
 //! - **`recurrenceRule` is one property, not a merge point** (jscalendarbis
 //!   §3.3.3: singular, not RFC 8984's plural `recurrenceRules` array). This crate
 //!   cannot write a rule with `rscale` as an `RRULE`, so a patch would narrow the
@@ -61,9 +63,11 @@
 //!   set of reminders, place or guest list (only when the instance's lines state
 //!   them whole). An override that only a bare `RDATE` can show comes back as the
 //!   empty patch and deletes what was not shown. Thus, if a server override fails
-//!   [`sends_recurrence_override`], the save does not touch the property. The
-//!   same applies when an override from the *save* holds a value that the save
-//!   cannot send, as for the series' `timeZone`.
+//!   [`sends_recurrence_override`], the save writes only the properties that the
+//!   user changed into it. If an override from the *save* holds a value that the
+//!   save cannot send, as for the series' `timeZone`, the save does not touch that
+//!   instance. The save patches each other changed instance under its own key. See
+//!   `diff_overrides`.
 //! - **`timeZones` is not compared: the save only adds to it.** The map defines the
 //!   identifiers that the event uses. A server entry can hold a `url`, a
 //!   `validUntil` or `aliases`, and a `VTIMEZONE` has no space for them. Thus the
@@ -87,14 +91,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
-    drawn_alert, drawn_passthrough, geo_uri_position, known_privacy, uses_default_alerts,
+    drawn_alert, drawn_passthrough, draws_override_field, excluded, geo_uri_position,
+    known_privacy, override_fields, safe_param_name, uses_default_alerts,
 };
 use jmap_ical::{
-    description_content_type, event_to_ical, ical_to_event, maps_alerts, maps_keyword,
+    description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
     maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    sends_recurrence_override, time_zone_definition,
+    occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
-use jmap_proto::calendars::CalendarEvent;
+use jmap_object_sync::{whole_set_for_star, without_unedited_text};
+use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 use serde_json::{Map, Value, json};
 
 /// Returns the patch that changes the server's event into the event that
@@ -102,19 +108,198 @@ use serde_json::{Map, Value, json};
 /// can see.
 pub fn diff(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
     let mut patch = diff_mapped(current, edited);
-    diff_time_zones(&mut patch, current, edited);
+    complete(&mut patch, current, edited);
     patch
 }
 
+/// The edited event with the `duration` of an earlier copy that the text only
+/// restates.
+///
+/// Evolution writes the length as a `DTEND` on the wall clock. Across a change of
+/// the clock, that end reads as another `duration`, and the save would change
+/// the length of each occurrence. Give the copies in order: the base first, then
+/// the server's event.
+pub(crate) fn with_restated_length(
+    edited: &CalendarEvent,
+    icalendar: &str,
+    earlier: [Option<&CalendarEvent>; 2],
+) -> Option<CalendarEvent> {
+    let length = earlier
+        .into_iter()
+        .flatten()
+        .filter_map(|copy| copy.duration.as_deref())
+        .find(|length| ends_after_on_the_wall_clock(icalendar, length))?;
+    (edited.duration.as_deref() != Some(length)).then(|| {
+        let mut restated = edited.clone();
+        restated.duration = Some(length.to_owned());
+        restated
+    })
+}
+
+/// Gives each occurrence of `restated` only the values that the user changed in it.
+///
+/// EDS sends a changed series together with its detached occurrences as they were.
+/// Such an occurrence repeats the old values of the series, for example the old
+/// title or guest list. Those values are no edit: the occurrence keeps the fields
+/// that it has in `earlier`, and the rest comes from the changed series.
+///
+/// `newer` is the server's event as a component shows it, if `earlier` is an
+/// older copy. An unchanged field then has the newer value, for example the
+/// answer of a guest that came after the copy.
+///
+/// `edited` is the event as `icalendar` states it. `restated` is the same event
+/// with the length from [`with_restated_length`].
+pub(crate) fn keep_unedited_occurrences(
+    restated: &mut CalendarEvent,
+    edited: &CalendarEvent,
+    icalendar: &str,
+    earlier: &CalendarEvent,
+    newer: Option<&CalendarEvent>,
+) {
+    // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+    let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
+    let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
+    let empty = Map::new();
+    let Some(overrides) = restated.recurrence_overrides.as_mut() else {
+        return;
+    };
+    for (id, after) in overrides {
+        let before = earlier
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.get(id))
+            .map_or(Some(&empty), Value::as_object);
+        let (Some(before), Some(stated)) = (before, after.as_object()) else {
+            continue;
+        };
+        if before.contains_key(EXCLUDED) || stated.contains_key(EXCLUDED) {
+            continue;
+        }
+        let value = |fields: &Map<String, Value>, series: &Value, name: &str| {
+            let inherited = || match name {
+                START => Value::String(id.clone()),
+                _ => series.get(name).cloned().unwrap_or(Value::Null),
+            };
+            fields.get(name).cloned().unwrap_or_else(inherited)
+        };
+        let own = newer
+            .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
+            .filter(|fields| !fields.contains_key(EXCLUDED))
+            .unwrap_or(before);
+        let mut kept = Map::new();
+        let names: BTreeSet<&str> = before
+            .keys()
+            .chain(stated.keys())
+            .chain(own.keys())
+            .map(String::as_str)
+            .chain([DURATION])
+            .collect();
+        for name in names {
+            let was = value(before, &series_was, name);
+            let now = value(stated, &series_stated, name);
+            let unedited = was == now
+                || (name == DURATION
+                    && was.as_str().is_some_and(|length| {
+                        occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
+                    }));
+            if unedited {
+                if let Some(own) = own.get(name) {
+                    kept.insert(name.to_owned(), own.clone());
+                } else if name == TIME_ZONE
+                    && kept.contains_key(START)
+                    && now != value(&empty, &series_now, name)
+                {
+                    // A start of its own means a time in the old zone of the series.
+                    // The names are in order, so the start is known here.
+                    kept.insert(name.to_owned(), now);
+                }
+            } else if now != value(&empty, &series_now, name) {
+                kept.insert(name.to_owned(), now);
+            }
+        }
+        *after = Value::Object(kept);
+    }
+}
+
+const DURATION: &str = "duration";
+const EXCLUDED: &str = "excluded";
+const START: &str = "start";
+const TIME_ZONE: &str = "timeZone";
+
 /// [`diff`] without the `timeZones` definitions.
 pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
-    let mut patch = Map::new();
-
     // The baseline is what Evolution showed. If the server's event does not parse
     // back, no baseline is reliable, so send nothing.
-    let Ok(baseline) = ical_to_event(&event_to_ical(current)) else {
-        return patch;
+    let drawn = event_to_ical(current);
+    let Ok(baseline) = ical_to_event(&drawn) else {
+        return Map::new();
     };
+    let patch = diff_from(&baseline, current, edited);
+    match ical_to_event(&through_libical(&drawn)) {
+        Ok(shown) if !patch.is_empty() && shown != baseline => {
+            without_unedited_text(patch, &diff_from(&shown, current, edited))
+        }
+        _ => patch,
+    }
+}
+
+/// The document with the text changes that libical makes: it drops CR, BS and
+/// FF, trims each value, and splits a category at a comma. A NUL is U+FFFD there.
+fn through_libical(drawn: &str) -> String {
+    drawn
+        .replace("\r\n ", "")
+        .replace('\0', "\u{fffd}")
+        .split("\r\n")
+        .map(|line| {
+            let mut quoted = false;
+            let colon = line.find(|c| {
+                quoted ^= c == '"';
+                c == ':' && !quoted
+            });
+            let Some((name, value)) = colon.map(|colon| line.split_at(colon + 1)) else {
+                return line.to_owned();
+            };
+            let trimmed = |text: &str| text.trim_matches([' ', '\t', '\u{b}']).to_owned();
+            let value = without_dropped_characters(value);
+            let value = match name {
+                "CATEGORIES:" => {
+                    let tags = value.replace("\\,", ",");
+                    tags.split(',').map(trimmed).collect::<Vec<_>>().join(",")
+                }
+                _ => trimmed(&value),
+            };
+            format!("{name}{value}")
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+/// An escaped TEXT value without its CR (written as `\r`), BS and FF.
+fn without_dropped_characters(value: &str) -> String {
+    let mut kept = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' | '\u{8}' | '\u{c}' => {}
+            '\\' => match chars.next() {
+                Some('r') => {}
+                escaped => {
+                    kept.push(c);
+                    kept.extend(escaped);
+                }
+            },
+            _ => kept.push(c),
+        }
+    }
+    kept
+}
+
+fn diff_from(
+    baseline: &CalendarEvent,
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) -> Map<String, Value> {
+    let mut patch = Map::new();
 
     // `start` is the only property that has no legal way to be absent.
     let baseline_start = baseline.start.as_deref().filter(|s| !s.is_empty());
@@ -159,9 +344,9 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
             set(&mut patch, property, now_norm);
         }
     }
-    diff_description_type(&mut patch, &baseline, edited);
+    diff_description_type(&mut patch, baseline, edited);
 
-    diff_privacy(&mut patch, current, &baseline, edited);
+    diff_privacy(&mut patch, current, baseline, edited);
 
     // `priority` is an integer, but otherwise like `status`. Both sides drop a
     // value outside the range of RFC 8984 §4.4.1 and RFC 5545 §3.8.1.9, so a save
@@ -187,15 +372,15 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
         );
     }
 
-    diff_locations(&mut patch, current, &baseline, edited);
-    diff_virtual_locations(&mut patch, current, &baseline, edited);
-    diff_links(&mut patch, current, &baseline, edited);
-    diff_web_page(&mut patch, current, &baseline, edited);
-    diff_keywords(&mut patch, current, &baseline, edited);
-    diff_alerts(&mut patch, current, &baseline, edited);
-    diff_recurrence(&mut patch, current, &baseline, edited);
-    diff_overrides(&mut patch, current, &baseline, edited);
-    diff_participants(&mut patch, current, &baseline, edited);
+    diff_locations(&mut patch, current, baseline, edited);
+    diff_virtual_locations(&mut patch, current, baseline, edited);
+    diff_links(&mut patch, current, baseline, edited);
+    diff_web_page(&mut patch, current, baseline, edited);
+    diff_keywords(&mut patch, baseline, edited);
+    diff_alerts(&mut patch, current, baseline, edited);
+    diff_recurrence(&mut patch, current, baseline, edited);
+    diff_overrides(&mut patch, current, baseline, edited);
+    diff_participants(&mut patch, current, baseline, edited);
     patch
 }
 
@@ -291,20 +476,35 @@ pub(crate) fn diff_time_zones(
     edited: &CalendarEvent,
 ) {
     let mut wanted: BTreeMap<String, Value> = BTreeMap::new();
-    for property in ["timeZone", "recurrenceOverrides"] {
-        let Some(value) = patch.get(property) else {
-            continue;
-        };
+    for property in ["timeZone", OVERRIDES] {
+        // The entries of the property: the property itself, or one entry for
+        // each instance.
+        let paths: Vec<String> = patch
+            .keys()
+            .filter(|path| {
+                path.as_str() == property
+                    || (property == OVERRIDES && path.starts_with(&format!("{OVERRIDES}/")))
+            })
+            .cloned()
+            .collect();
         // The zone of the series, or the zone of each override. `timeZone` is a
-        // string and `recurrenceOverrides` is a map of patches, so the shape tells
-        // them apart. A `null` removes the property and names no zone.
-        let named: BTreeSet<String> = match value.as_object() {
-            Some(overrides) => overrides
-                .values()
-                .filter_map(|instance| custom_zone(instance.get("timeZone")))
-                .collect(),
-            None => custom_zone(Some(value)).into_iter().collect(),
-        };
+        // string, an instance is a patch object, and `recurrenceOverrides` is a
+        // map of them, so the shape tells them apart. A `null` names no zone.
+        let named: BTreeSet<String> = paths
+            .iter()
+            .filter_map(|path| patch.get(path))
+            .flat_map(|value| match value.as_object() {
+                Some(_) if property == "timeZone" => Vec::new(),
+                Some(object) if object.values().all(Value::is_object) && !object.is_empty() => {
+                    object
+                        .values()
+                        .filter_map(|instance| custom_zone(instance.get("timeZone")))
+                        .collect()
+                }
+                Some(instance) => custom_zone(instance.get("timeZone")).into_iter().collect(),
+                None => custom_zone(Some(value)).into_iter().collect(),
+            })
+            .collect();
         // The document defines each identifier that it lets into the patch, so
         // these lookups succeed. If one fails, remove the property from the
         // patch, as for a zone that the document cannot name. A reference to no
@@ -313,7 +513,9 @@ pub(crate) fn diff_time_zones(
             .iter()
             .any(|tzid| time_zone_definition(edited, tzid).is_none())
         {
-            patch.remove(property);
+            for path in paths {
+                patch.remove(&path);
+            }
             continue;
         }
         for tzid in named {
@@ -757,94 +959,55 @@ fn non_empty_map(map: Option<&BTreeMap<String, Value>>) -> Option<&BTreeMap<Stri
     map.filter(|m| !m.is_empty())
 }
 
-/// Replaces the tags of the event whole. This is the difference from
-/// [`diff_locations`].
+/// Patches the tags one at a time, so a tag that a different client added stays.
 ///
 /// A `CATEGORIES` line holds a list of TEXT values, and a JSCalendar keyword is a
-/// plain string. Thus the full set fits on the component, and no entry has data to
-/// keep. The baseline is what was shown, and the difference from it is the set
-/// that the user wants. To clear the field, the patch sends `"keywords": null`,
-/// which is RFC 8984 §4.2.9's default of no tags. An empty map is a different
-/// stored value.
+/// plain string. The keyword is the key of its entry: the patch sets
+/// `keywords/<tag>` to `true` or to `null`. When the save removes each tag, the
+/// patch sends `"keywords": null`, which is RFC 8984 §4.2.9's default of no tags
+/// (see [`complete`]).
 ///
-/// The function asks [`maps_keyword`] about the server's set. A tag that the
-/// `CATEGORIES` line cannot carry was not shown, so its absence from the edited
-/// component is not a removal. A keyed map leaves such an entry out of the patch,
-/// but a set has no key. Thus the save copies the tag into the new set. This is the
-/// same rule, and the edit around the tag still applies.
-///
-/// The copied tags come from the server's event, not from the baseline: the
-/// baseline is what was *shown*, and it does not hold these tags. The baseline
-/// still tells if the user changed something.
-///
-/// A copied tag keeps the value that the server stated, also a value that RFC 8984
-/// §1.4.3 does not accept. A rewrite here would be a change that the mapping
-/// invents. The set of the user wins when both name the same tag: the user typed
-/// the tag and wants it set.
+/// The baseline is what was shown. A tag that the `CATEGORIES` line cannot carry
+/// (see [`jmap_ical::maps_keyword`]) is not in it, so its absence from the edited component
+/// is not a removal. When the user adds the same tag, the user's value wins.
 ///
 /// The *edited* side needs no check. Each of its tags comes from a content line,
 /// and RFC 8984 accepts any string as a keyword.
 ///
 /// This applies to the series only. An instance that the user edits alone states
 /// its own set on its own component, and the override from [`diff_overrides`]
-/// carries it. There [`sends_recurrence_override`] asks [`maps_keyword`] about
+/// carries it. There [`sends_recurrence_override`] asks [`jmap_ical::maps_keyword`] about
 /// each tag. If an override holds a refused tag, the save does not touch
 /// `recurrenceOverrides` and does not copy the tag.
-fn diff_keywords(
-    patch: &mut Map<String, Value>,
-    current: &CalendarEvent,
-    baseline: &CalendarEvent,
-    edited: &CalendarEvent,
-) {
-    if non_empty_map(baseline.keywords.as_ref()) == non_empty_map(edited.keywords.as_ref()) {
-        return;
-    }
+fn diff_keywords(patch: &mut Map<String, Value>, baseline: &CalendarEvent, edited: &CalendarEvent) {
     let empty = BTreeMap::new();
-    let mut wanted: BTreeMap<String, Value> = current
-        .keywords
-        .as_ref()
-        .unwrap_or(&empty)
-        .iter()
-        .filter(|(tag, set)| !maps_keyword(tag, set))
-        .map(|(tag, set)| (tag.clone(), set.clone()))
-        .collect();
-    wanted.extend(
-        edited
-            .keywords
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(tag, _)| !tag.is_empty()),
-    );
-    patch.insert(
-        "keywords".to_owned(),
-        if wanted.is_empty() {
-            Value::Null
-        } else {
-            // Serialising a set from this crate's reader cannot fail: it holds
-            // strings and values that the server sent.
-            serde_json::to_value(wanted).unwrap_or(Value::Null)
-        },
-    );
+    let was = baseline.keywords.as_ref().unwrap_or(&empty);
+    let now = edited.keywords.as_ref().unwrap_or(&empty);
+    let path = |tag: &str| format!("{KEYWORDS}/{}", escaped(tag));
+    for tag in was.keys().filter(|tag| !now.contains_key(*tag)) {
+        patch.insert(path(tag), Value::Null);
+    }
+    for (tag, set) in now {
+        if !tag.is_empty() && was.get(tag) != Some(set) {
+            patch.insert(path(tag), set.clone());
+        }
+    }
 }
 
-/// Replaces the reminders of the event whole, like [`diff_keywords`], when the
-/// document showed all of them; else patches each shown reminder by its key, like
-/// [`diff_locations`].
+/// Patches each shown reminder by its key, like [`diff_locations`].
 ///
 /// A `VALARM` states all the content of an RFC 8984 Alert that this mapping
 /// carries (its action, its trigger and the lines of its `iCalendar` member). Thus
-/// no entry has data to keep. To clear the reminders, the patch sends
-/// `"alerts": null`, which is RFC 8984 §4.5.2's default of no reminders.
+/// a changed reminder goes whole as `alerts/<key>`. A reminder that only a
+/// different client changed keeps its value. When the save removes each reminder,
+/// the patch sends `"alerts": null`, which is RFC 8984 §4.5.2's default of no
+/// reminders (see [`complete`]).
 ///
-/// The function asks [`maps_alerts`] about the server's event, not only about its
-/// map. Some alerts were not shown (one with a member this mapping does not draw,
-/// one acknowledged at no UTC time), and a replacement would delete them. Then
-/// each shown reminder that changed is sent as `alerts/<key>`, and a reminder that
-/// was not shown is never touched. When `useDefaultAlerts` is true, clients ignore
-/// the property, so nothing is worth writing. The *edited* side needs no check:
-/// each of its alerts comes from a `VALARM` that this crate writes again, key
-/// included.
+/// Some alerts were not shown (one with a member this mapping does not draw, one
+/// acknowledged at no UTC time). A reminder that was not shown is never touched.
+/// When `useDefaultAlerts` is true, clients ignore the property, so nothing is
+/// worth writing. The *edited* side needs no check: each of its alerts comes from
+/// a `VALARM` that this crate writes again, key included.
 ///
 /// This applies to the series only. An instance that the user edits alone states
 /// its own `VALARM`s, and the override from [`diff_overrides`] carries them. The
@@ -864,33 +1027,21 @@ fn diff_alerts(
     if non_empty_map(baseline.alerts.as_ref()) == non_empty_map(edited_alerts.as_ref()) {
         return;
     }
-    if maps_alerts(current) {
-        patch.insert(
-            "alerts".to_owned(),
-            match non_empty_map(edited_alerts.as_ref()) {
-                // Serialising a map from this crate's reader cannot fail: each
-                // alert holds objects of strings.
-                Some(alerts) => serde_json::to_value(alerts).unwrap_or(Value::Null),
-                None => Value::Null,
-            },
-        );
-        return;
-    }
-    // A reminder that was not shown is on the server, so `alerts` is not null and
-    // a patch by key (RFC 8620 §5.3) can reach into it.
-    let Some(server) = current.alerts.as_ref() else {
-        return;
-    };
+    // A reminder that was not shown stays on the server. Each other reminder is
+    // patched by key (RFC 8620 §5.3); [`complete`] joins the entries when the
+    // server's event has no reminders.
+    let server = current.alerts.as_ref();
     let hidden = |key: &str| {
         server
-            .get(key)
+            .and_then(|server| server.get(key))
             .is_some_and(|alert| drawn_alert(key, alert, None).is_none())
     };
     let shown = baseline.alerts.clone().unwrap_or_default();
     let mut wanted = edited_alerts.unwrap_or_default();
     // A new reminder under the key of a hidden one gets a free key of its own.
     let taken: BTreeSet<String> = server
-        .keys()
+        .into_iter()
+        .flat_map(BTreeMap::keys)
         .chain(shown.keys())
         .chain(wanted.keys())
         .cloned()
@@ -911,14 +1062,80 @@ fn diff_alerts(
         match (shown.get(key), wanted.get(key)) {
             (was, now) if was == now => {}
             (_, Some(alert)) => {
-                patch.insert(format!("alerts/{key}"), alert.clone());
+                patch.insert(
+                    format!("{ALERTS}/{}", escaped(key)),
+                    kept_alert(key, alert, current, baseline),
+                );
             }
             (Some(_), None) => {
-                patch.insert(format!("alerts/{key}"), Value::Null);
+                patch.insert(format!("{ALERTS}/{}", escaped(key)), Value::Null);
             }
             (None, None) => {}
         }
     }
+}
+
+/// The edited reminder `key`, with the server's text where the shown text is the same.
+///
+/// A `VALARM` shows a recipient name without its final backslashes, so a reminder
+/// that goes back whole must not use the shown form. An unchanged reminder goes
+/// back as the server has it. A changed reminder keeps each server recipient line
+/// whose address and shown name did not change.
+fn kept_alert(
+    key: &str,
+    edited: &Value,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+) -> Value {
+    let Some(server) = current.alerts.as_ref().and_then(|alerts| alerts.get(key)) else {
+        return edited.clone();
+    };
+    if baseline.alerts.as_ref().and_then(|alerts| alerts.get(key)) == Some(edited) {
+        return server.clone();
+    }
+    let mut kept = edited.clone();
+    let mut unused: Vec<&Value> = alarm_properties(server)
+        .into_iter()
+        .flatten()
+        .filter(|line| recipient(line).is_some())
+        .collect();
+    if let Some(lines) = kept
+        .pointer_mut("/iCalendar/properties")
+        .and_then(Value::as_array_mut)
+    {
+        for line in lines.iter_mut() {
+            let Some((name, address)) = recipient(line) else {
+                continue;
+            };
+            let same = unused.iter().position(|server_line| {
+                recipient(server_line).is_some_and(|(server_name, server_address)| {
+                    server_address == address && server_name.and_then(safe_param_name) == name
+                })
+            });
+            if let Some(index) = same {
+                *line = unused.remove(index).clone();
+            }
+        }
+    }
+    kept
+}
+
+/// The `iCalendar` lines of an Alert.
+fn alarm_properties(alert: &Value) -> Option<&Vec<Value>> {
+    alert.pointer("/iCalendar/properties")?.as_array()
+}
+
+/// The `CN` and the address of an `ATTENDEE` line of an Alert, or `None` for
+/// another line.
+fn recipient(line: &Value) -> Option<(Option<&str>, &str)> {
+    let [name, params, _, value] = line.as_array()?.as_slice() else {
+        return None;
+    };
+    if !name.as_str()?.eq_ignore_ascii_case("attendee") {
+        return None;
+    }
+    let cn = params.get("cn").and_then(Value::as_str);
+    Some((cn, value.as_str()?))
 }
 
 /// The edited reminders without a reminder text that is the title before the edit.
@@ -971,7 +1188,9 @@ fn diff_recurrence(
     }) {
         return;
     }
-    if baseline.recurrence_rule == edited.recurrence_rule {
+    if baseline.recurrence_rule.as_ref().map(sorted_parts)
+        == edited.recurrence_rule.as_ref().map(sorted_parts)
+    {
         return;
     }
     patch.insert(
@@ -987,57 +1206,404 @@ fn diff_recurrence(
     );
 }
 
-/// Replaces the separately named instances whole or not at all. The function
-/// does not touch them when either side holds an override that the component
-/// cannot carry.
+/// The rule with each list in one order. The lists are sets, and libical sorts them.
+fn sorted_parts(rule: &RecurrenceRule) -> RecurrenceRule {
+    let mut rule = rule.clone();
+    if let Some(days) = &mut rule.by_day {
+        days.sort_by(|a, b| (&a.day, a.nth_of_period).cmp(&(&b.day, b.nth_of_period)));
+    }
+    for list in [
+        &mut rule.by_month_day,
+        &mut rule.by_year_day,
+        &mut rule.by_week_no,
+        &mut rule.by_set_position,
+    ] {
+        list.iter_mut().for_each(|list| list.sort_unstable());
+    }
+    for list in [&mut rule.by_second, &mut rule.by_minute, &mut rule.by_hour] {
+        list.iter_mut().for_each(|list| list.sort_unstable());
+    }
+    rule.by_month.iter_mut().for_each(|months| months.sort());
+    rule
+}
+
+/// Patches the separately named instances one instance at a time. The function
+/// does not touch an instance of the save that the server can refuse. Into a
+/// server override that the component shows only in part, it writes only the
+/// properties that the user changed (see [`OccurrenceEdit`]).
 ///
 /// The main use is the deletion of one occurrence of a recurring event. It reaches
 /// EDS as an `EXDATE` on the component and must reach the server as an `excluded`
-/// override. The removal of that line is a restore: `"recurrenceOverrides": null`,
-/// because the removal of a property restores its default (no named instances).
+/// override. Each changed instance gets the entry `recurrenceOverrides/<id>`, so
+/// an instance that only a different client changed keeps its value. The removal
+/// of that line is a restore: the entry is `null`. [`complete`] joins the entries
+/// when the server's event has no instances.
 fn diff_overrides(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
-    // Check the server's overrides as above: the save must not replace an
-    // override that the component shows only in part.
-    //
-    // Check the save's overrides too, for the same reason as the series'
+    // Check the save's overrides, for the same reason as the series'
     // `timeZone`. An instance states its zone with a `TZID`, which RFC 8984 §1.4.8
-    // does not always accept as a name. The save replaces this property whole, so
-    // one entry that the server can refuse costs all edits in the save.
+    // does not always accept as a name. The save skips such an instance, so that
+    // the server does not refuse the whole save.
     //
     // Use [`sends_recurrence_override`], not `maps_recurrence_override`, because
     // this save *can* send a zone definition: [`diff_time_zones`] adds a
     // `timeZones` entry for each custom identifier in the patch. Thus §1.4.8
-    // accepts an instance in a zone that the document defines. Each side uses its
-    // own definitions (the server's for its overrides, the document's for the
-    // save's), so each answer is about the correct event.
-    if [current, edited].iter().any(|event| {
-        event
-            .recurrence_overrides
-            .iter()
-            .flatten()
-            .any(|(id, override_patch)| !sends_recurrence_override(event, id, override_patch))
-    }) {
-        return;
-    }
+    // accepts an instance in a zone that the document defines.
+    let blocked: BTreeSet<&String> = edited
+        .recurrence_overrides
+        .iter()
+        .flatten()
+        .filter(|(id, instance)| !sends_recurrence_override(edited, id, instance))
+        .map(|(id, _)| id)
+        .collect();
     let edited_overrides = overrides_to_send(current, edited);
-    if non_empty_map(baseline.recurrence_overrides.as_ref())
-        == non_empty_map(edited_overrides.as_ref())
-    {
+    let was = non_empty_map(baseline.recurrence_overrides.as_ref());
+    let now = non_empty_map(edited_overrides.as_ref());
+    let keys: BTreeSet<&String> = was
+        .into_iter()
+        .chain(now)
+        .flat_map(BTreeMap::keys)
+        .collect();
+    for key in keys.into_iter().filter(|key| !blocked.contains(key)) {
+        let before = was.and_then(|map| map.get(key));
+        let after = now.and_then(|map| map.get(key));
+        if before == after {
+            continue;
+        }
+        let value = match shown_in_part(current, key) {
+            None => after.cloned().unwrap_or(Value::Null),
+            Some(held) => {
+                let edit = OccurrenceEdit {
+                    current,
+                    baseline,
+                    edited,
+                    before,
+                    after,
+                };
+                match edit.merged_into(held) {
+                    Some(merged) if merged != *held => merged,
+                    _ => continue,
+                }
+            }
+        };
+        patch.insert(format!("{OVERRIDES}/{}", escaped(key)), value);
+    }
+}
+
+/// The server's override `id`, if the component shows it only in part. An
+/// example is an override with the answer of one guest.
+fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
+    let held = current.recurrence_overrides.as_ref()?.get(id)?;
+    (!sends_recurrence_override(current, id, held)).then_some(held)
+}
+
+/// Removes the entries for the overrides that the component shows only in part.
+/// A removed occurrence stays: the organizer cancelled it.
+pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &CalendarEvent) {
+    for id in current.recurrence_overrides.iter().flat_map(BTreeMap::keys) {
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        if shown_in_part(current, id).is_some() && !patch.get(&entry).is_some_and(excluded) {
+            patch.remove(&entry);
+        }
+    }
+    drop_answers_of_removed_guests(patch, current);
+}
+
+/// An edit of an occurrence whose override the component shows only in part.
+struct OccurrenceEdit<'a> {
+    current: &'a CalendarEvent,
+    baseline: &'a CalendarEvent,
+    edited: &'a CalendarEvent,
+    /// The override in `baseline` and in `edited`.
+    before: Option<&'a Value>,
+    after: Option<&'a Value>,
+}
+
+impl OccurrenceEdit<'_> {
+    /// The server's override `held` with only the properties that the user
+    /// changed. `None` if the edit has no safe form.
+    fn merged_into(&self, held: &Value) -> Option<Value> {
+        let after = self.after?;
+        if excluded(after) || excluded(held) {
+            return Some(after.clone());
+        }
+        let (before, after) = (self.before?.as_object()?, after.as_object()?);
+        let mut merged = held.as_object()?.clone();
+        drop_paths_to_missing_guests(&mut merged, self.current.participants.as_ref());
+        // Each property that the override names, as a whole value.
+        let shown = override_fields(self.current, &Value::Object(merged.clone()))?;
+        let names: BTreeSet<&str> = before
+            .keys()
+            .chain(after.keys())
+            .map(String::as_str)
+            .chain([TIME_ZONE])
+            .collect();
+        let moved = before.get(START) != after.get(START);
+        for name in names {
+            // A new start is a time in the zone that the save states.
+            let in_new_zone = name == TIME_ZONE && moved;
+            if before.get(name) == after.get(name) && !in_new_zone {
+                continue;
+            }
+            if name == PARTICIPANTS {
+                self.merge_guests(&mut merged, &shown);
+                continue;
+            }
+            let hidden = shown.get(name).is_some_and(|value| match name {
+                LOCATIONS => serde_json::from_value::<Option<_>>(value.clone())
+                    .map_or(true, |places| {
+                        places.is_some_and(|places| !maps_locations(&places))
+                    }),
+                TIME_ZONE => false,
+                _ => !draws_override_field(self.current, name, value),
+            });
+            if hidden {
+                continue;
+            }
+            let below = format!("{name}/");
+            merged.retain(|key, _| key != name && !key.starts_with(&below));
+            if let Some(value) = after.get(name) {
+                merged.insert(name.to_owned(), value.clone());
+            }
+        }
+        Some(Value::Object(merged))
+    }
+
+    /// Writes the changed guests into `merged`, under the keys of the server.
+    /// `shown` has the properties of the server's override as whole values.
+    fn merge_guests(&self, merged: &mut Map<String, Value>, shown: &Map<String, Value>) {
+        let guests = |fields: Option<&Value>, series: &CalendarEvent| {
+            let own = fields.and_then(|fields| fields.get(PARTICIPANTS));
+            let mut event = CalendarEvent::default();
+            event.participants = match own {
+                Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
+                None => series.participants.clone(),
+            };
+            event
+        };
+        let mut held = CalendarEvent::default();
+        held.participants = match shown.get(PARTICIPANTS) {
+            Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
+            None => self.current.participants.clone(),
+        };
+        let mut changes = Map::new();
+        diff_participants(
+            &mut changes,
+            &held,
+            &guests(self.before, self.baseline),
+            &guests(self.after, self.edited),
+        );
+        // The whole value stays whole, and each other change is a path below
+        // the guests of the series.
+        if let Some(whole) = merged.get_mut(PARTICIPANTS) {
+            let mut now = held.participants.unwrap_or_default();
+            apply_to_guests(&mut now, changes);
+            *whole = match now.is_empty() {
+                true => Value::Null,
+                false => Value::Object(now.into_iter().collect()),
+            };
+            return;
+        }
+        for (path, value) in changes {
+            let below = format!("{path}/");
+            // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
+            merged.retain(|key, _| !key.starts_with(&below));
+            let whole = path
+                .rsplit_once('/')
+                .and_then(|(guest, member)| Some((merged.get_mut(guest)?, member)));
+            match whole {
+                Some((Value::Object(guest), member)) => set_member(guest, member, value),
+                _ => {
+                    merged.insert(path, value);
+                }
+            }
+        }
+    }
+}
+
+/// Applies the paths of [`diff_participants`] to `guests`.
+fn apply_to_guests(guests: &mut BTreeMap<String, Value>, changes: Map<String, Value>) {
+    for (path, value) in changes {
+        let mut segments = path.split('/').skip(1);
+        let Some(key) = segments.next().map(unescaped) else {
+            continue;
+        };
+        match (segments.next(), value) {
+            (None, Value::Null) => {
+                guests.remove(&key);
+            }
+            (None, guest) => {
+                guests.insert(key, guest);
+            }
+            (Some(member), value) => {
+                if let Some(Value::Object(guest)) = guests.get_mut(&key) {
+                    set_member(guest, member, value);
+                }
+            }
+        }
+    }
+}
+
+fn set_member(guest: &mut Map<String, Value>, member: &str, value: Value) {
+    match value {
+        Value::Null => {
+            guest.remove(member);
+        }
+        value => {
+            guest.insert(member.to_owned(), value);
+        }
+    }
+}
+
+/// Removes the paths of an override below a guest that is not in `series`, the
+/// guests of the series. RFC 8984 section 1.4.9 makes such an override invalid.
+///
+/// With no guest in the series, a path cannot name a guest at all. The guests of
+/// the occurrence then become one whole value.
+fn drop_paths_to_missing_guests(
+    fields: &mut Map<String, Value>,
+    series: Option<&BTreeMap<String, Value>>,
+) {
+    fields.retain(|path, _| {
+        guest_segment(path).is_none_or(|segment| {
+            path.len() == PARTICIPANTS.len() + 1 + segment.len()
+                || series.is_some_and(|guests| guests.contains_key(&unescaped(segment)))
+        })
+    });
+    if series.is_none_or(BTreeMap::is_empty) {
+        whole_map(fields, PARTICIPANTS);
+    }
+}
+
+/// The escaped key of the guest that the path names, or is below.
+fn guest_segment(path: &str) -> Option<&str> {
+    path.strip_prefix(PARTICIPANTS)?
+        .strip_prefix('/')?
+        .split('/')
+        .next()
+}
+
+/// The key that [`escaped`] gave the segment for.
+fn unescaped(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+const OVERRIDES: &str = "recurrenceOverrides";
+
+/// Makes the patch of [`diff_mapped`] ready to send: one entry for a keyed map
+/// that the event does not have, and the zone definitions.
+pub(crate) fn complete(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    drop_answers_of_removed_guests(patch, current);
+    for (property, held) in [
+        (OVERRIDES, &current.recurrence_overrides),
+        (ALERTS, &current.alerts),
+        (KEYWORDS, &current.keywords),
+        (PARTICIPANTS, &current.participants),
+    ] {
+        match held {
+            None => whole_map(patch, property),
+            Some(held) => no_entries_left(patch, property, held),
+        }
+    }
+    whole_set_for_star(patch, KEYWORDS, current.keywords.as_ref());
+    diff_time_zones(patch, current, edited);
+}
+
+/// Keeps each override valid when `patch` removes a guest from the series (see
+/// [`drop_paths_to_missing_guests`]).
+fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &CalendarEvent) {
+    let held = current.participants.clone().unwrap_or_default();
+    let mut guests = held.clone();
+    match patch.get(PARTICIPANTS) {
+        Some(whole) => {
+            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
+        }
+        None => {
+            let below = format!("{PARTICIPANTS}/");
+            let changes = patch
+                .iter()
+                .filter(|(path, _)| path.starts_with(&below))
+                .map(|(path, value)| (path.clone(), value.clone()))
+                .collect();
+            apply_to_guests(&mut guests, changes);
+        }
+    }
+    if held.keys().all(|key| guests.contains_key(key)) {
         return;
     }
-    patch.insert(
-        "recurrenceOverrides".to_owned(),
-        match non_empty_map(edited_overrides.as_ref()) {
-            // Serialising a map of JSON objects cannot fail.
-            Some(overrides) => serde_json::to_value(overrides).unwrap_or(Value::Null),
-            None => Value::Null,
-        },
-    );
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let Some(fields) = patch.get(&entry).unwrap_or(held).as_object() else {
+            continue;
+        };
+        let mut kept = fields.clone();
+        drop_paths_to_missing_guests(&mut kept, Some(&guests));
+        if kept != *fields {
+            patch.insert(entry, Value::Object(kept));
+        }
+    }
+}
+
+const ALERTS: &str = "alerts";
+const KEYWORDS: &str = "keywords";
+const PARTICIPANTS: &str = "participants";
+const LOCATIONS: &str = "locations";
+
+/// Replaces the entries that remove each server entry of the map `property`
+/// with one `null` for the property, its default (an empty map).
+fn no_entries_left(patch: &mut Map<String, Value>, property: &str, held: &BTreeMap<String, Value>) {
+    let paths: Vec<String> = held
+        .keys()
+        .map(|key| format!("{property}/{}", escaped(key)))
+        .collect();
+    let prefix = format!("{property}/");
+    let only_removals = patch
+        .iter()
+        .filter(|(path, _)| path.starts_with(&prefix))
+        .all(|(path, value)| value.is_null() && paths.contains(path));
+    if !paths.is_empty()
+        && only_removals
+        && paths
+            .iter()
+            .all(|path| patch.get(path) == Some(&Value::Null))
+    {
+        for path in &paths {
+            patch.remove(path);
+        }
+        patch.insert(property.to_owned(), Value::Null);
+    }
+}
+
+/// Joins the entries for single members of the map `property` into one entry.
+///
+/// RFC 8620 §5.3: the parent of a patch path must exist. A server event with no
+/// map has no member to remove, so a `null` entry is dropped.
+fn whole_map(patch: &mut Map<String, Value>, property: &str) {
+    let prefix = format!("{property}/");
+    let keys: Vec<String> = patch
+        .keys()
+        .filter(|path| path.starts_with(&prefix))
+        .cloned()
+        .collect();
+    let mut members = Map::new();
+    for path in keys {
+        let value = patch.remove(&path).unwrap_or(Value::Null);
+        if !value.is_null() {
+            let key = path[prefix.len()..].replace("~1", "/").replace("~0", "~");
+            members.insert(key, value);
+        }
+    }
+    if !members.is_empty() {
+        patch.insert(property.to_owned(), Value::Object(members));
+    }
 }
 
 /// The overrides of the save, without the `CLASS:PUBLIC` that the editor writes
@@ -1099,8 +1665,7 @@ fn overrides_to_send(
 /// `attendee` has a guest line, and its own answer is patched.
 ///
 /// When the roles change, the patch writes them whole. It keeps each server role
-/// that no `ROLE` parameter can state, as [`diff_keywords`] keeps a tag that the
-/// `CATEGORIES` line cannot carry.
+/// that no `ROLE` parameter can state.
 /// It also keeps the `owner` role of a second owner, which the component shows
 /// only as an `ATTENDEE` line.
 ///
@@ -1118,7 +1683,6 @@ fn diff_participants(
     let now = by_address(edited);
 
     let mut changes = Map::new();
-    let mut removed = BTreeSet::new();
     for (address, before) in &was {
         let Some(key) = servers_key(held, address) else {
             continue;
@@ -1129,44 +1693,39 @@ fn diff_participants(
         {
             Some((_, after)) => diff_participant(&mut changes, key, &held[key], before, after),
             None => {
-                removed.insert(key);
                 changes.insert(format!("participants/{}", escaped(key)), Value::Null);
             }
         }
     }
-    let mut taken: BTreeSet<String> = held.keys().cloned().collect();
+    // An occurrence can have a guest of its own under a key that the series does not use.
+    let own_keys = current
+        .recurrence_overrides
+        .iter()
+        .flat_map(BTreeMap::values)
+        .filter_map(Value::as_object)
+        .flat_map(Map::keys)
+        .filter_map(|path| Some(unescaped(guest_segment(path)?)));
+    let mut taken: BTreeSet<String> = held.keys().cloned().chain(own_keys).collect();
     let added: Vec<&Value> = now
         .iter()
-        .filter(|(address, _)| {
-            !was.iter()
-                .any(|(other, _)| other.eq_ignore_ascii_case(address))
+        .filter(|(address, after)| {
+            let shown = was
+                .iter()
+                .any(|(other, _)| other.eq_ignore_ascii_case(address));
+            // An organizer that is no participant can join the guest list.
+            !shown || on_guest_list(after) && !holds(held, address)
         })
         .map(|(_, participant)| *participant)
         .collect();
 
-    if current.participants.is_none() {
-        // RFC 8620 §5.3 requires each path segment before the last to exist, so
-        // write the full property for the first guests.
-        if !added.is_empty() {
-            patch.insert(
-                "participants".to_owned(),
-                // Serialising a map from this crate's reader cannot fail.
-                serde_json::to_value(&edited.participants).unwrap_or(Value::Null),
-            );
-        }
-    } else if added.is_empty() && !removed.is_empty() && removed.len() == held.len() {
-        // All guests are gone, and the server held no other participant.
-        patch.insert("participants".to_owned(), Value::Null);
-    } else {
-        patch.extend(changes);
-        for participant in added {
-            let key = (1..)
-                .map(|n| format!("p{n}"))
-                .find(|key| !taken.contains(key))
-                .expect("an unbounded range always has a free key");
-            patch.insert(format!("participants/{key}"), participant.clone());
-            taken.insert(key);
-        }
+    patch.extend(changes);
+    for participant in added {
+        let key = (1..)
+            .map(|n| format!("p{n}"))
+            .find(|key| !taken.contains(key))
+            .expect("an unbounded range always has a free key");
+        patch.insert(format!("{PARTICIPANTS}/{key}"), participant.clone());
+        taken.insert(key);
     }
 
     let organizer = |event: &CalendarEvent| event.organizer_calendar_address.clone();
@@ -1178,6 +1737,35 @@ fn diff_participants(
             "organizerCalendarAddress".to_owned(),
             organizer(edited).map_or(Value::Null, Value::String),
         );
+    }
+}
+
+/// Adds an entry to `edits` for each organizer that is on the guest list only
+/// in `edited`.
+///
+/// The `ORGANIZER` line gives `base` a participant that the server can lack, so
+/// [`diff_participants`] alone does not see that the organizer is a new guest.
+pub(crate) fn add_joined_organizer(
+    edits: &mut Map<String, Value>,
+    base: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let now = by_address(edited);
+    for (key, before) in base.participants.iter().flatten() {
+        let joined = calendar_address(before).is_some_and(|address| {
+            now.iter().any(|(other, after)| {
+                other.eq_ignore_ascii_case(address)
+                    && !on_guest_list(before)
+                    && on_guest_list(after)
+            })
+        });
+        if joined {
+            // Only the roles: a different client can change the name.
+            edits.insert(
+                format!("{PARTICIPANTS}/{}/roles", escaped(key)),
+                Value::Null,
+            );
+        }
     }
 }
 
@@ -1236,6 +1824,15 @@ pub(crate) fn changes_a_participation_status(patch: &Map<String, Value>) -> bool
         .any(|path| path.ends_with("/participationStatus"))
 }
 
+/// Removes from `patch` each change of a guest's answer back to "no answer yet".
+pub(crate) fn keep_given_answers(patch: &mut Map<String, Value>) {
+    patch.retain(|path, value| {
+        !(path.starts_with("participants/")
+            && path.ends_with("/participationStatus")
+            && (value.is_null() || value == "needs-action"))
+    });
+}
+
 /// States who actually answered for a guest, when this save changes a guest's
 /// `participationStatus` and the guest's address is not one of `own` (a save on a
 /// shared or delegated account, item 261(a)). `acting` is the address of the
@@ -1271,7 +1868,7 @@ pub(crate) fn mark_delegated_answers(
         let Some(address) = address else {
             continue;
         };
-        if own.iter().any(|mine| mine.eq_ignore_ascii_case(address)) {
+        if own.contains(&crate::address_key(address)) {
             continue;
         }
         patch.insert(sent_by_path, Value::String(acting.to_owned()));
@@ -1283,8 +1880,8 @@ pub(crate) fn mark_delegated_answers(
 ///
 /// The key of a guest differs between the base copy and the server's event,
 /// so a guest is named by its address: `participants/<address>/<member>`. A guest
-/// with no address keeps its key. An entry of `locations`, `virtualLocations` or
-/// `links` keeps its path: the patch names it by the server's key. Every other
+/// with no address keeps its key. An entry of a different keyed map, for example
+/// `locations`, keeps its path: the patch names it by the server's key. Every other
 /// property is one unit.
 pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
     let mut segments = path.splitn(3, '/');
@@ -1310,7 +1907,9 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
             }
             unit
         }
-        "locations" | "virtualLocations" | "links" => path.to_owned(),
+        "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES | KEYWORDS => {
+            path.to_owned()
+        }
         _ => property.to_owned(),
     }
 }
@@ -1335,6 +1934,13 @@ fn servers_key<'a>(held: &'a BTreeMap<String, Value>, address: &str) -> Option<&
         (Some((key, _)), None) => Some(key),
         _ => None,
     }
+}
+
+/// Returns true if the server has at least one key for `address`.
+fn holds(held: &BTreeMap<String, Value>, address: &str) -> bool {
+    held.values().any(|participant| {
+        calendar_address(participant).is_some_and(|other| other.eq_ignore_ascii_case(address))
+    })
 }
 
 /// Returns the roles of a participant in the form that both known servers store:
@@ -1447,4 +2053,107 @@ fn is_drawn(entry: &Value) -> bool {
         json!({"@type": "ICalComponent", "properties": [entry]}),
     );
     !drawn_passthrough(&probe).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stalwart refuses the path `keywords/*`.
+    #[test]
+    fn a_tag_that_is_a_star_goes_out_in_the_whole_set() {
+        let event = |tags: Value| -> CalendarEvent {
+            serde_json::from_value(serde_json::json!({
+                "@type": "Event", "title": "T", "start": "2026-01-15T09:00:00", "keywords": tags
+            }))
+            .unwrap()
+        };
+        let patch = diff(
+            &event(serde_json::json!({"work": true, "old": true})),
+            &event(serde_json::json!({"work": true, "*": true})),
+        );
+        let whole = serde_json::json!({"keywords": {"work": true, "*": true}});
+        assert_eq!(Value::Object(patch), whole);
+    }
+
+    #[test]
+    fn libical_trims_each_value_after_the_first_colon_outside_quotes() {
+        assert_eq!(through_libical("LOCATION: Room 42 "), "LOCATION:Room 42");
+        assert_eq!(
+            through_libical("LOCATION;ALTREP=\"http://x.example/\":  Room 42 "),
+            "LOCATION;ALTREP=\"http://x.example/\":Room 42"
+        );
+    }
+
+    #[test]
+    fn libical_splits_a_category_at_an_escaped_comma_and_trims_each_part() {
+        assert_eq!(through_libical("CATEGORIES:a\\, b, c "), "CATEGORIES:a,b,c");
+    }
+
+    #[test]
+    fn libical_drops_carriage_return_backspace_and_form_feed() {
+        assert_eq!(through_libical("SUMMARY:a\u{8}b\u{c}c\rd"), "SUMMARY:abcd");
+        assert_eq!(through_libical("SUMMARY:a\\rb\\nc"), "SUMMARY:ab\\nc");
+    }
+
+    #[test]
+    fn a_pin_moved_only_in_longitude_is_a_move() {
+        assert!(!same_pin(Some("geo:52.1,13.1"), Some("geo:52.1,13.2")));
+        assert!(!same_pin(Some("geo:52.1,13.1"), Some("geo:52.2,13.1")));
+        assert!(same_pin(
+            Some("geo:52.1234567,13"),
+            Some("geo:52.123457,13.000000")
+        ));
+    }
+
+    #[test]
+    fn a_pin_that_names_no_position_is_compared_as_text() {
+        assert!(same_pin(Some("geo:a,b"), Some("geo:a,b")));
+        assert!(!same_pin(Some("geo:a,b"), Some("geo:a,c")));
+    }
+
+    #[test]
+    fn an_empty_map_of_instances_gets_no_null_from_a_patch_without_instances() {
+        let mut patch = Map::from_iter([("title".to_owned(), json!("a"))]);
+        no_entries_left(&mut patch, OVERRIDES, &BTreeMap::new());
+        assert_eq!(patch, Map::from_iter([("title".to_owned(), json!("a"))]));
+    }
+
+    #[test]
+    fn the_removal_of_each_instance_of_the_server_is_one_null() {
+        let held = BTreeMap::from([
+            ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+            ("2026-01-17T09:00:00".to_owned(), json!({"title": "b"})),
+        ]);
+        let mut both = Map::from_iter([
+            (format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null),
+            (format!("{OVERRIDES}/2026-01-17T09:00:00"), Value::Null),
+        ]);
+        no_entries_left(&mut both, OVERRIDES, &held);
+        assert_eq!(both, Map::from_iter([(OVERRIDES.to_owned(), Value::Null)]));
+        // One instance stays on the server, so each removal stays an entry.
+        let mut one = Map::from_iter([(format!("{OVERRIDES}/2026-01-16T09:00:00"), Value::Null)]);
+        no_entries_left(&mut one, OVERRIDES, &held);
+        assert_eq!(one.len(), 1);
+        assert!(one.contains_key(&format!("{OVERRIDES}/2026-01-16T09:00:00")));
+    }
+
+    #[test]
+    fn instances_of_an_event_with_no_instances_are_one_entry() {
+        let mut patch = Map::from_iter([
+            (
+                format!("{OVERRIDES}/2026-01-16T09:00:00"),
+                json!({"excluded": true}),
+            ),
+            (format!("{OVERRIDES}/a~1b~0c"), Value::Null),
+        ]);
+        whole_map(&mut patch, OVERRIDES);
+        assert_eq!(
+            patch,
+            Map::from_iter([(
+                OVERRIDES.to_owned(),
+                json!({"2026-01-16T09:00:00": {"excluded": true}})
+            )])
+        );
+    }
 }

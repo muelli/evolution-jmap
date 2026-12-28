@@ -127,10 +127,11 @@ impl LiveBookBackend {
         unsafe {
             e_book_meta_backend_set_cache(raw, cache);
             (*raw.cast::<JmapBookBackend>()).store_connection(sync);
-            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
             e_book_backend_set_writable(raw.cast::<EBookBackend>(), GTRUE);
             e_book_meta_backend_set_ever_connected(raw, GTRUE);
             e_book_meta_backend_set_connected_writable(raw, GTRUE);
+            // Last: this starts a refresh on another thread.
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
         }
 
         Self {

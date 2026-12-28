@@ -52,9 +52,12 @@
 //! by *role* (RFC 8621 §2). Only the role identifies a mailbox across servers
 //! and languages.
 
+use std::fmt::Display;
+
+use jmap_client::Client;
 use jmap_proto::Id;
-use jmap_proto::mail::Envelope;
-use serde_json::{Map, Value};
+use jmap_proto::mail::{Envelope, keyword};
+use serde_json::{Map, Value, json};
 
 use crate::folder::{FolderRole, FolderTree};
 use crate::keywords::{KeywordChange, Keywords};
@@ -127,6 +130,42 @@ impl Outgoing {
         }
         (!patch.is_empty()).then_some(Value::Object(patch))
     }
+}
+
+/// Files the sent email `uid` with `patch`, after the server accepted the
+/// submission and did not apply this `onSuccessUpdateEmail` patch. `reason`
+/// tells how the client knows this.
+///
+/// Tells if the server took the patch this time. If not, this removes only
+/// `$draft`: a sent message must not look like an unsent one. It gives no
+/// error, because an error would make the user send the message again.
+pub fn file_sent(
+    client: &Client,
+    account_id: &Id,
+    uid: &Id,
+    patch: Value,
+    reason: impl Display,
+) -> bool {
+    let uid_text = uid.as_str();
+    tracing::warn!(uid = uid_text, %reason, "the sent message was not filed; trying again");
+    let Err(error) = client.email_update(account_id, uid, patch) else {
+        return true;
+    };
+    tracing::warn!(uid = uid_text, %error, "the sent message stays in its mailbox");
+    let not_a_draft = json!({ format!("keywords/{}", keyword::DRAFT): null });
+    if let Err(error) = client.email_update(account_id, uid, not_a_draft) {
+        tracing::warn!(uid = uid_text, %error, "the sent message stays marked as a draft");
+    }
+    false
+}
+
+/// What an earlier send of the same message left in the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlierSend {
+    /// The server sent this email.
+    Submitted(Id),
+    /// This draft has the same bytes, and the server did not send it.
+    Staged(Id),
 }
 
 /// The two mailboxes for a send, found in the account by role (see the module

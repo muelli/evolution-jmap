@@ -17,7 +17,7 @@ use jmap_proto::session::{
 
 use crate::delegates::io as delegates_io;
 use crate::delegation::{
-    self, AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel,
+    self, AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel, WriteError,
 };
 use crate::link::{self, AccountLink};
 use crate::sharing::model::{
@@ -108,7 +108,7 @@ fn mutate_share(
     collection_id: &Id,
     principal_id: &Id,
     access: Option<GrantAccess>,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     let mut missing_capability = false;
     let result = link.call(|client| {
         let account_id = match kind {
@@ -124,7 +124,7 @@ fn mutate_share(
         };
         let Some(account_id) = account_id else {
             missing_capability = true;
-            return read_loaded(client);
+            return Ok(());
         };
         match kind {
             CollectionKind::AddressBook => {
@@ -162,10 +162,10 @@ fn mutate_share(
                 )?;
             }
         }
-        read_loaded(client)
+        Ok(())
     });
     if missing_capability {
-        return Err(match kind {
+        let reason = match kind {
             CollectionKind::AddressBook => {
                 translate(c"This account does not offer address book sharing.")
             }
@@ -173,9 +173,11 @@ fn mutate_share(
             CollectionKind::MailFolder => {
                 translate(c"This account does not offer mail folder sharing.")
             }
-        });
+        };
+        return Err(reason.into());
     }
-    result.map_err(|error| delegation::describe_share_error(&error, principal_id))
+    result.map_err(|error| delegation::describe_share_error(&error, principal_id))?;
+    load(link).map_err(WriteError::ReloadFailed)
 }
 
 /// Sets `principal_id`'s access on one mail folder, address book or calendar and reloads.
@@ -185,7 +187,7 @@ pub fn set_share(
     collection_id: &Id,
     principal_id: &Id,
     access: GrantAccess,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     mutate_share(link, kind, collection_id, principal_id, Some(access))
 }
 
@@ -198,7 +200,7 @@ pub fn add_share(
     collection_id: &Id,
     person_input: &str,
     access: GrantAccess,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     let principal_id = delegates_io::resolve_principal(link, person_input.trim())?;
     set_share(link, kind, collection_id, &principal_id, access)
 }
@@ -210,7 +212,7 @@ pub fn remove_share(
     kind: CollectionKind,
     collection_id: &Id,
     principal_id: &Id,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     mutate_share(link, kind, collection_id, principal_id, None)
 }
 
@@ -232,6 +234,14 @@ mod tests {
         let client = Client::connect(server.origin(), Credentials::none()).unwrap();
         let features = AccountFeatures::from_session(&client.session()).unwrap();
         AccountLink::without_refresh(client, features)
+    }
+
+    /// The reason of a refused write.
+    fn refusal(error: &WriteError<Loaded>) -> &str {
+        match error {
+            WriteError::Refused { reason, .. } => reason,
+            WriteError::ReloadFailed(_) => panic!("not a refusal: {error:?}"),
+        }
     }
 
     #[test]
@@ -292,6 +302,37 @@ mod tests {
             loaded.labels.get(&bob_id).map(String::as_str),
             Some("Bob Jones <bob@example.com>")
         );
+    }
+
+    /// The share is on the server, so a failed read after it is no refusal.
+    #[test]
+    fn a_failed_read_after_a_share_is_not_a_refusal() {
+        let server = MockServer::builder().start();
+        let (calendar, bob) = server.with_account_mut(server.account_id(), |a| {
+            let calendar = a.seed_calendar("Work", false);
+            (calendar, a.seed_principal(Principal::new("Bob")))
+        });
+        let refuse = |call: &mut serde_json::Value| {
+            if call[0] == "AddressBook/get" {
+                call[0] = "Refused/get".into();
+            }
+        };
+
+        let outcome = set_share(
+            &delegates_io::tests::rewritten_link_to(&server, refuse, |_| ()),
+            CollectionKind::Calendar,
+            &calendar,
+            &bob,
+            GrantAccess::ReadOnly,
+        );
+
+        assert!(
+            matches!(outcome, Err(WriteError::ReloadFailed(_))),
+            "{outcome:?}"
+        );
+        let after = load(&link_to(&server)).unwrap();
+        let shared = after.collections.iter().find(|c| c.id == calendar);
+        assert_eq!(shared.unwrap().shares[0].principal_id, bob);
     }
 
     #[test]
@@ -548,7 +589,7 @@ mod tests {
             GrantAccess::ReadOnly,
         )
         .unwrap_err();
-        assert!(err.contains("mail folder sharing"), "{err}");
+        assert!(refusal(&err).contains("mail folder sharing"), "{err:?}");
     }
 
     #[test]
@@ -592,7 +633,7 @@ mod tests {
             GrantAccess::ReadOnly,
         )
         .unwrap_err();
-        assert!(err.contains("calendar sharing"), "{err}");
+        assert!(refusal(&err).contains("calendar sharing"), "{err:?}");
 
         let calendars_only = MockServer::builder()
             .without_capability(CAPABILITY_CONTACTS)
@@ -639,7 +680,7 @@ mod tests {
             GrantAccess::ReadOnly,
         )
         .unwrap_err();
-        assert!(err.contains("Find"), "unexpected error: {err}");
+        assert!(refusal(&err).contains("Find"), "unexpected error: {err:?}");
 
         let loaded = add_share(
             &link,

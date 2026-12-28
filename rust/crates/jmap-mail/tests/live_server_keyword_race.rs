@@ -1,20 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `update_message_info`'s replay-over-an-outstanding-change logic, against a
-//! real `Email/changes` delta rather than a hand-built [`MessageSummary`].
+//! A refresh of a folder with a local change that is not on the server yet,
+//! while another client changed the same message.
 //!
-//! `jmap-mail/tests/message_info.rs` (`a_listing_still_brings_a_queued_row_
-//! what_the_server_changed`, `a_listing_takes_a_keyword_off_a_queued_row_
-//! when_the_server_did`) proves `update_message_info`'s replay against a
-//! synthetic listing built by hand. `jmap-mail/tests/live_server_refresh.rs`
-//! proves the delta branch of `refresh_info_sync` against a real server, but
-//! only for a folder with no local, unsaved change on any row.
-//!
-//! Neither test combines the two cases. This test combines them: a row Camel
-//! still has queued (the user flagged it, not yet synchronised) meets a real
-//! `Email/changes` delta that reports another client changed the same
-//! message's keywords in the meantime.
+//! The refresh sends the queued change first, and then reads the delta. Thus
+//! both changes must be on the row and on the server.
+//! `jmap-mail/tests/message_info.rs` tests the replay of a change that could
+//! not go to the server.
 //!
 //! ## Running it
 //!
@@ -48,7 +41,7 @@ use jmap_test_support::{connect_for_write, unique_suffix};
 
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
-fn a_delta_replays_onto_a_row_still_queued_for_the_server() {
+fn a_refresh_sends_the_queued_change_and_keeps_the_change_of_another_client() {
     let Some(client) = connect_for_write() else {
         eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
         return;
@@ -146,7 +139,7 @@ fn a_delta_replays_onto_a_row_still_queued_for_the_server() {
     // label that is already lowercase round-trips unchanged on any
     // compliant server.
     let mover_client = connect_for_write().expect("the write-test account is still there");
-    let mover_sync = MailSync::new(mover_client, account_id);
+    let mover_sync = MailSync::new(mover_client, account_id.clone());
     let labelled = Keywords::from_iter([String::from("urgent")]);
     let change = KeywordChange::between(&Keywords::default(), &labelled);
     mover_sync
@@ -184,12 +177,26 @@ fn a_delta_replays_onto_a_row_still_queued_for_the_server() {
             GFALSE,
             "the label the other client added over the real server never arrived"
         );
-        assert_ne!(
+        assert_eq!(
             camel_message_info_get_folder_flagged(info),
             GFALSE,
-            "the row's still-unsynced local change should leave it queued"
+            "the refresh sent the local change, but left the row queued"
         );
         g_object_unref(info.cast());
+    }
+
+    let keywords = connect_for_write()
+        .expect("the write-test account is still there")
+        .email_get(&account_id, std::slice::from_ref(&uid), Some(&["keywords"]))
+        .expect("Email/get failed against the real server")
+        .pop()
+        .and_then(|email| email.keywords)
+        .expect("the server has no keywords for the message");
+    for keyword in ["$flagged", "urgent"] {
+        assert!(
+            keywords.contains_key(keyword),
+            "{keyword} is not on the server: {keywords:?}"
+        );
     }
 
     account

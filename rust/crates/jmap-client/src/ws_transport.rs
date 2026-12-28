@@ -21,7 +21,10 @@ use jmap_proto::websocket::WebSocketRequest;
 
 use crate::concurrency::ConcurrencyLimiter;
 use crate::error::Error;
-use crate::eventsource::{EventSourceItem, EventSourceSubscription, SharedHeaders, expand_url};
+use crate::eventsource::{
+    EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
+};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 use crate::websocket::{
     SendRequestError, WebSocketConnectParams, WebSocketConnection, WebSocketKeepalive,
@@ -31,6 +34,7 @@ use crate::websocket::{
 
 /// Active transport mode for a JMAP client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransportMode {
     /// Requests and push use the active RFC 8887 WebSocket connection.
     WebSocket,
@@ -71,6 +75,7 @@ impl Default for WebSocketTransportConfig {
 
 /// An event produced by [`UnifiedPushSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum UnifiedPushItem {
     /// A `StateChange` delivered over either the shared WebSocket or the
     /// fallback EventSource stream.
@@ -87,6 +92,12 @@ pub enum UnifiedPushItem {
     /// The fallback EventSource stream connected, for the first time or after
     /// a drop. The server sends no event for a change from before this item.
     FallbackConnected,
+    /// The server refused the credentials of the client with HTTP 401. The
+    /// next item of this kind comes only after
+    /// [`crate::Client::set_credentials`] or a connection that worked.
+    Unauthorized,
+    /// The closure of [`UnifiedPushSubscription::canceller`] cancelled the subscription.
+    Cancelled,
 }
 
 /// Outcome of attempting one JMAP API request over the managed WebSocket.
@@ -97,13 +108,14 @@ pub(crate) enum ApiCallAttempt {
 }
 
 #[derive(Clone, Default)]
-struct WsSessionInfo {
+pub(crate) struct WsSessionInfo {
     session_url: String,
     rebase_origin: Option<String>,
     ws_url: Option<String>,
     supports_push: bool,
     event_source_url: String,
     is_cyrus: bool,
+    cyrus_push_blocked: bool,
     max_concurrent_requests: Option<u64>,
     session_state: State,
 }
@@ -118,6 +130,7 @@ impl WsSessionInfo {
                 .accounts
                 .values()
                 .any(|acc| acc.account_capabilities.contains_key(CAPABILITY_CYRUS_MAIL));
+        self.cyrus_push_blocked = self.is_cyrus && !cyrus_push_is_safe(session);
 
         let cap = session.capabilities.get(CAPABILITY_WEBSOCKET);
         let raw_url = cap
@@ -134,6 +147,28 @@ impl WsSessionInfo {
             .and_then(|v| v.get("supportsPush"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+    }
+}
+
+/// The non-standard capability where Cyrus names its product and version.
+const CAPABILITY_BACKEND_INFO: &str = "urn:ietf:params:jmap:core:backendInfo";
+
+/// Whether the Cyrus server of `session` releases the lock of the user while
+/// a push connection is open. Cyrus before 3.14 holds it, and every other call
+/// of that user waits (cyrus-imapd `fc9e1b2e9`).
+pub fn cyrus_push_is_safe(session: &Session) -> bool {
+    let Some(version) = session
+        .capabilities
+        .get(CAPABILITY_BACKEND_INFO)
+        .and_then(|info| info.pointer("/product/version"))
+        .and_then(|version| version.as_str())
+    else {
+        return false;
+    };
+    let mut numbers = version.split(['.', '-']).map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (3, 14),
+        _ => false,
     }
 }
 
@@ -157,6 +192,8 @@ struct WsConnState {
     /// HTTP requests that a new connection cancels, so that they go again over it.
     reconnect_waiters: Vec<(u64, CancelFlag)>,
     next_waiter_id: u64,
+    /// The number of calls of [`WsTransportInner::wake`].
+    wakes: u64,
 }
 
 impl WsConnState {
@@ -173,6 +210,8 @@ impl WsConnState {
 struct PushTarget {
     sender: Sender<UnifiedPushItem>,
     data_types: Option<Vec<String>>,
+    /// The flag of the subscription that owns this target.
+    cancel: CancelFlag,
 }
 
 struct WsTransportInner {
@@ -180,6 +219,7 @@ struct WsTransportInner {
     authorization: RwLock<Option<String>>,
     config: RwLock<WebSocketTransportConfig>,
     keepalive: WebSocketKeepalive,
+    roots: RootCertificates,
     request_limiter: Arc<ConcurrencyLimiter>,
     max_size_request: Arc<AtomicU64>,
     connect_lock: Mutex<()>,
@@ -199,7 +239,7 @@ impl WsTransportInner {
             .unwrap_or_else(PoisonError::into_inner)
             .session_url
             .clone();
-        if crate::url::may_carry_credentials(&session_url, target_http_url) {
+        if crate::url::may_carry_push_credentials(&session_url, target_http_url) {
             self.authorization
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -244,6 +284,28 @@ impl WsTransportInner {
             .unwrap_or_else(PoisonError::into_inner)
             .ws_url
             .is_some()
+    }
+
+    /// Make the push supervisor look again. Call this after each change that it must see.
+    fn wake(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.wakes += 1;
+        self.wakeup.notify_all();
+    }
+
+    fn wakes(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wakes
+    }
+
+    /// Sleep until a [`wake`](Self::wake) after `seen`, a cancel, or the end of `limit`.
+    fn wait_for_wake(&self, cancel: &CancelFlag, seen: u64, limit: Duration) {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self.wakeup.wait_timeout_while(guard, limit, |state| {
+            state.wakes == seen && !cancel.is_cancelled()
+        });
     }
 
     fn ws_reconnect_count(&self) -> u64 {
@@ -292,7 +354,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     fn drop_active_connection(&self) {
@@ -324,7 +386,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     /// A server that refuses or breaks the upgrade, even on the first try this
@@ -354,7 +416,7 @@ impl WsTransportInner {
         if let Some(conn) = stale_conn {
             let _ = conn.close();
         }
-        self.wakeup.notify_all();
+        self.wake();
     }
 
     /// Return a live `WebSocketConnection` matching the current `auth_version`,
@@ -493,7 +555,7 @@ impl WsTransportInner {
                     }
                 }
                 if transitioned {
-                    inner.wakeup.notify_all();
+                    inner.wake();
                 }
             });
 
@@ -509,6 +571,7 @@ impl WsTransportInner {
                 on_state_change: Some(on_state_change),
                 on_close: Some(on_close),
                 cancel: cancel.cloned(),
+                roots: self.roots.clone(),
             }) {
                 Ok(conn) => Arc::new(conn),
                 Err(WsConnectFailure::Permanent { reason, error }) => {
@@ -566,7 +629,7 @@ impl WsTransportInner {
             // If push is already active on this transport, enable push immediately
             // on the newly connected socket so no events are missed.
             self.enable_push_if_needed(conn_id, &conn);
-            self.wakeup.notify_all();
+            self.wake();
             return Ok((conn_id, conn));
         }
 
@@ -581,7 +644,7 @@ impl WsTransportInner {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if !info.supports_push || info.is_cyrus {
+        if !info.supports_push || info.cyrus_push_blocked {
             return false;
         }
         let types = {
@@ -662,27 +725,34 @@ pub(crate) struct WsTransportManager {
     inner: Arc<WsTransportInner>,
 }
 
+impl WsSessionInfo {
+    /// The state before the first session document.
+    pub(crate) fn new(session_url: String, rebase_origin: Option<String>) -> Self {
+        Self {
+            session_url,
+            rebase_origin,
+            ..Self::default()
+        }
+    }
+}
+
 impl WsTransportManager {
     pub(crate) fn new(
-        session_url: String,
-        rebase_origin: Option<String>,
+        info: WsSessionInfo,
         authorization: Option<String>,
         config: WebSocketTransportConfig,
         keepalive: WebSocketKeepalive,
+        roots: RootCertificates,
         request_limiter: Arc<ConcurrencyLimiter>,
         max_size_request: Arc<AtomicU64>,
     ) -> Self {
-        let info = WsSessionInfo {
-            session_url,
-            rebase_origin,
-            ..WsSessionInfo::default()
-        };
         Self {
             inner: Arc::new(WsTransportInner {
                 session: RwLock::new(info),
                 authorization: RwLock::new(authorization),
                 config: RwLock::new(config),
                 keepalive,
+                roots,
                 request_limiter,
                 max_size_request,
                 connect_lock: Mutex::new(()),
@@ -697,6 +767,7 @@ impl WsTransportManager {
                     upgrade_fallback_logged: false,
                     reconnect_waiters: Vec::new(),
                     next_waiter_id: 0,
+                    wakes: 0,
                 }),
                 wakeup: Condvar::new(),
                 push_state: Mutex::new(None),
@@ -732,8 +803,8 @@ impl WsTransportManager {
             if let Some(conn) = stale {
                 let _ = conn.close();
             }
-            self.inner.wakeup.notify_all();
         }
+        self.inner.wake();
     }
 
     pub(crate) fn on_credentials_changed(&self, authorization: Option<String>) {
@@ -762,7 +833,7 @@ impl WsTransportManager {
         if let Some(conn) = stale {
             let _ = conn.close();
         }
-        self.inner.wakeup.notify_all();
+        self.inner.wake();
     }
 
     pub(crate) fn transport_mode(&self) -> TransportMode {
@@ -960,6 +1031,7 @@ impl WsTransportManager {
         };
 
         let (tx, rx) = mpsc::channel();
+        let cancel = CancelFlag::new();
         *self
             .inner
             .push_target
@@ -967,18 +1039,21 @@ impl WsTransportManager {
             .unwrap_or_else(PoisonError::into_inner) = Some(PushTarget {
             sender: tx.clone(),
             data_types: data_types.clone(),
+            cancel: cancel.clone(),
         });
 
         // If a live WebSocket is already open (for example from an earlier API
         // call), enable push on that exact same socket immediately.
         let existing = {
-            let guard = self
+            let mut guard = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let current_ver = self.inner.auth_version.load(Ordering::Acquire);
-            guard.active.as_ref().and_then(|active| {
+            guard.active.as_mut().and_then(|active| {
+                // The types of an earlier subscription can be different.
+                active.push_enabled = false;
                 (!active.conn.is_closed() && active.auth_version == current_ver)
                     .then(|| (active.id, Arc::clone(&active.conn)))
             })
@@ -987,9 +1062,9 @@ impl WsTransportManager {
             self.inner.enable_push_if_needed(conn_id, &conn);
         }
 
-        let cancel = CancelFlag::new();
         let inner = Arc::clone(&self.inner);
         let thread_cancel = cancel.clone();
+        let sender = tx.clone();
         let supervisor = thread::spawn(move || {
             run_push_supervisor(inner, data_types, tx, thread_cancel);
         });
@@ -997,6 +1072,7 @@ impl WsTransportManager {
         Ok(UnifiedPushSubscription {
             inner: Arc::clone(&self.inner),
             receiver: rx,
+            sender,
             cancel,
             supervisor: Some(supervisor),
         })
@@ -1020,7 +1096,7 @@ impl WsTransportManager {
             .push_target
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        self.inner.wakeup.notify_all();
+        self.inner.wake();
     }
 }
 
@@ -1029,6 +1105,7 @@ impl WsTransportManager {
 pub struct UnifiedPushSubscription {
     inner: Arc<WsTransportInner>,
     receiver: Receiver<UnifiedPushItem>,
+    sender: Sender<UnifiedPushItem>,
     cancel: CancelFlag,
     supervisor: Option<JoinHandle<()>>,
 }
@@ -1054,9 +1131,10 @@ impl UnifiedPushSubscription {
             }
             match self.receiver.recv_timeout(deadline - now).ok()? {
                 UnifiedPushItem::State(change) => return Some(change),
-                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {
-                    continue;
-                }
+                UnifiedPushItem::Cancelled => return None,
+                UnifiedPushItem::ModeChanged { .. }
+                | UnifiedPushItem::FallbackConnected
+                | UnifiedPushItem::Unauthorized => continue,
             }
         }
     }
@@ -1083,8 +1161,22 @@ impl UnifiedPushSubscription {
     }
 
     /// Return a clone of the subscription cancellation flag.
+    ///
+    /// A cancel of the flag wakes no thread. Use [`canceller`](Self::canceller) for that.
     pub fn cancel_flag(&self) -> CancelFlag {
         self.cancel.clone()
+    }
+
+    /// Return a closure that cancels the subscription and wakes its receiver,
+    /// which then gets [`UnifiedPushItem::Cancelled`].
+    /// [`stop`](Self::stop) or a drop ends the supervisor thread.
+    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
+        let cancel = self.cancel.clone();
+        let sender = self.sender.clone();
+        move || {
+            cancel.cancel();
+            let _ = sender.send(UnifiedPushItem::Cancelled);
+        }
     }
 
     /// Drop the active WebSocket connection without cancelling the subscription,
@@ -1101,16 +1193,27 @@ impl UnifiedPushSubscription {
     }
 
     /// Stop push delivery and join the supervisor thread.
+    ///
+    /// Push stays on if a newer subscription of the same client took over.
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        *self
-            .inner
-            .push_target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-        self.inner.wakeup.notify_all();
+        let owns_push = {
+            let mut target = self
+                .inner
+                .push_target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Each subscription cancels only its own flag.
+            target
+                .take_if(|target| target.cancel.is_cancelled())
+                .is_some()
+        };
+        self.inner.wake();
         if let Some(handle) = self.supervisor.take() {
             let _ = handle.join();
+        }
+        if !owns_push {
+            return;
         }
         let active = {
             let mut guard = self
@@ -1140,6 +1243,12 @@ impl Drop for UnifiedPushSubscription {
     }
 }
 
+/// The longest sleep of the push supervisor. [`WsTransportInner::wake`] ends it before.
+const SUPERVISOR_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the supervisor looks at the transport while it reads from the fallback stream.
+const FALLBACK_POLL: Duration = Duration::from_millis(50);
+
 fn run_push_supervisor(
     inner: Arc<WsTransportInner>,
     data_types: Option<Vec<String>>,
@@ -1148,23 +1257,28 @@ fn run_push_supervisor(
 ) {
     let mut fallback_es: Option<EventSourceSubscription> = None;
     let mut es_auth_version = inner.auth_version.load(Ordering::Acquire);
-    let mut last_reported_mode: Option<TransportMode> = None;
+    let mut last_reported_mode: Option<(TransportMode, u64)> = None;
+    // The credentials of the last reported 401.
+    let mut refused: Option<u64> = None;
 
     let report_mode = |mode: TransportMode,
-                       last: &mut Option<TransportMode>,
+                       last: &mut Option<(TransportMode, u64)>,
                        inner: &WsTransportInner,
                        sender: &Sender<UnifiedPushItem>| {
-        if *last != Some(mode) {
-            *last = Some(mode);
+        let ws_reconnects = inner.ws_reconnect_count();
+        if *last != Some((mode, ws_reconnects)) {
+            *last = Some((mode, ws_reconnects));
             let _ = sender.send(UnifiedPushItem::ModeChanged {
                 mode,
                 push_state: inner.current_push_state(),
-                ws_reconnects: inner.ws_reconnect_count(),
+                ws_reconnects,
             });
         }
     };
 
     while !cancel.is_cancelled() && !inner.shutdown.load(Ordering::Acquire) {
+        // Read this first: a change after it ends the next sleep at once.
+        let seen = inner.wakes();
         let info = inner
             .session
             .read()
@@ -1180,7 +1294,7 @@ fn run_push_supervisor(
             es_auth_version = current_auth_ver;
         }
 
-        if info.ws_url.is_none() || !info.supports_push || info.is_cyrus {
+        if info.ws_url.is_none() || !info.supports_push || info.cyrus_push_blocked {
             if !info.is_cyrus && fallback_es.is_none() {
                 fallback_es = start_fallback_eventsource(&inner, &info, data_types.as_deref());
                 es_auth_version = current_auth_ver;
@@ -1199,9 +1313,12 @@ fn run_push_supervisor(
             );
             poll_fallback_or_wait(
                 &inner,
-                fallback_es.as_ref(),
+                fallback_es.as_ref().map(|es| (es, es_auth_version)),
+                &mut refused,
                 &sender,
-                Duration::from_millis(50),
+                &cancel,
+                seen,
+                SUPERVISOR_MAX_WAIT,
             );
             continue;
         }
@@ -1216,6 +1333,7 @@ fn run_push_supervisor(
         };
 
         if let Some((conn_id, conn)) = live {
+            refused = None;
             if let Some(mut es) = fallback_es.take() {
                 es.stop();
             }
@@ -1229,17 +1347,7 @@ fn run_push_supervisor(
                 &sender,
             );
 
-            let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !cancel.is_cancelled()
-                && !inner.shutdown.load(Ordering::Acquire)
-                && inner.auth_version.load(Ordering::Acquire) == current_auth_ver
-                && guard
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.id == conn_id && !a.conn.is_closed())
-            {
-                let _ = inner.wakeup.wait_timeout(guard, Duration::from_millis(50));
-            }
+            inner.wait_for_wake(&cancel, seen, SUPERVISOR_MAX_WAIT);
             continue;
         }
 
@@ -1262,8 +1370,15 @@ fn run_push_supervisor(
                 &inner,
                 &sender,
             );
-            let wait = remaining.min(Duration::from_millis(25));
-            poll_fallback_or_wait(&inner, fallback_es.as_ref(), &sender, wait);
+            poll_fallback_or_wait(
+                &inner,
+                fallback_es.as_ref().map(|es| (es, es_auth_version)),
+                &mut refused,
+                &sender,
+                &cancel,
+                seen,
+                remaining,
+            );
         } else {
             match inner.ensure_connected(Some(&cancel)) {
                 Ok((conn_id, conn)) => {
@@ -1282,7 +1397,10 @@ fn run_push_supervisor(
                     continue;
                 }
                 Err(WsConnectFailure::Cancelled) => continue,
-                Err(_) => {
+                Err(failure) => {
+                    if matches!(failure, WsConnectFailure::Unauthorized(_)) {
+                        report_refusal(&inner, &sender, current_auth_ver, &mut refused);
+                    }
                     if fallback_es.is_none() {
                         fallback_es =
                             start_fallback_eventsource(&inner, &info, data_types.as_deref());
@@ -1304,6 +1422,21 @@ fn run_push_supervisor(
     }
 }
 
+/// Report that the server refused the credentials of `auth_version`, one time
+/// for each version. Newer credentials make an old refusal meaningless.
+fn report_refusal(
+    inner: &WsTransportInner,
+    sender: &Sender<UnifiedPushItem>,
+    auth_version: u64,
+    refused: &mut Option<u64>,
+) {
+    if *refused != Some(auth_version) && inner.auth_version.load(Ordering::Acquire) == auth_version
+    {
+        *refused = Some(auth_version);
+        let _ = sender.send(UnifiedPushItem::Unauthorized);
+    }
+}
+
 fn auth_headers_for(inner: &WsTransportInner, url: &str) -> Vec<(String, String)> {
     inner
         .auth_header_for_url(url)
@@ -1317,7 +1450,7 @@ fn start_fallback_eventsource(
     data_types: Option<&[String]>,
 ) -> Option<EventSourceSubscription> {
     let template = info.event_source_url.trim();
-    if template.is_empty() {
+    if template.is_empty() || info.is_cyrus {
         return None;
     }
     let ping_seconds = inner
@@ -1330,31 +1463,97 @@ fn start_fallback_eventsource(
         .unwrap_or_default();
     let url = expand_url(template, &type_refs, false, ping_seconds);
     let headers = SharedHeaders::new(auth_headers_for(inner, &url));
-    Some(EventSourceSubscription::start(
+    Some(EventSourceSubscription::start_with_roots(
         url,
         headers,
         CancelFlag::new(),
+        EventSourceTimeouts::default(),
+        inner.roots.clone(),
     ))
 }
 
 fn poll_fallback_or_wait(
     inner: &WsTransportInner,
-    fallback_es: Option<&EventSourceSubscription>,
+    fallback_es: Option<(&EventSourceSubscription, u64)>,
+    refused: &mut Option<u64>,
     sender: &Sender<UnifiedPushItem>,
+    cancel: &CancelFlag,
+    seen: u64,
     wait: Duration,
 ) {
-    if let Some(es) = fallback_es {
-        match es.recv_item_timeout(wait) {
+    if let Some((es, auth_version)) = fallback_es {
+        match es.recv_item_timeout(wait.min(FALLBACK_POLL)) {
             Some(EventSourceItem::State(change)) => {
                 let _ = sender.send(UnifiedPushItem::State(change));
             }
             Some(EventSourceItem::Connected | EventSourceItem::Reconnected { .. }) => {
+                *refused = None;
                 let _ = sender.send(UnifiedPushItem::FallbackConnected);
+            }
+            Some(EventSourceItem::Unauthorized) => {
+                report_refusal(inner, sender, auth_version, refused);
             }
             None => {}
         }
     } else {
-        let guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = inner.wakeup.wait_timeout(guard, wait);
+        inner.wait_for_wake(cancel, seen, wait);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jmap_proto::session::Account;
+    use serde_json::json;
+
+    fn cyrus_session(version: Option<&str>) -> Session {
+        let mut session = Session::new("u", "https://x/api", "https://x/dl", "https://x/up", "s1")
+            .with_capability(CAPABILITY_CYRUS_MAIL, json!({}))
+            .with_account(
+                "u",
+                Account::new("u").with_capability(CAPABILITY_CYRUS_MAIL, json!({})),
+            );
+        if let Some(version) = version {
+            session = session.with_capability(
+                CAPABILITY_BACKEND_INFO,
+                json!({"product": {"name": "Cyrus JMAP", "version": version}}),
+            );
+        }
+        session
+    }
+
+    #[test]
+    fn cyrus_push_is_safe_from_3_14_on() {
+        for (version, safe) in [
+            ("3.14.0", true),
+            ("3.14.0-beta1", true),
+            ("3.15.0-alpha0-124-gf6f8c910d", true),
+            ("4.0", true),
+            ("3.13.8-650-g373ea661b", false),
+            ("3.12.5", false),
+            ("3", false),
+            ("unknown", false),
+        ] {
+            assert_eq!(
+                cyrus_push_is_safe(&cyrus_session(Some(version))),
+                safe,
+                "{version}"
+            );
+        }
+        assert!(!cyrus_push_is_safe(&cyrus_session(None)));
+    }
+
+    #[test]
+    fn push_is_blocked_only_on_a_cyrus_that_holds_its_lock() {
+        let mut info = WsSessionInfo::default();
+        info.update_from_session(&cyrus_session(Some("3.12.5")));
+        assert!(info.is_cyrus && info.cyrus_push_blocked);
+
+        info.update_from_session(&cyrus_session(Some("3.14.0")));
+        assert!(info.is_cyrus && !info.cyrus_push_blocked);
+
+        let plain = Session::new("u", "https://x/api", "https://x/dl", "https://x/up", "s1");
+        info.update_from_session(&plain);
+        assert!(!info.is_cyrus && !info.cyrus_push_blocked);
     }
 }

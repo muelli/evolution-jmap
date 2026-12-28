@@ -108,8 +108,8 @@ Notes on the keys:
 - `BackendName=jmap` selects this backend. A typo here gives no error. The
   account stays in the sidebar with no children.
 - `ContactsEnabled` and `CalendarEnabled` select what the backend creates.
-  In a second run, try to turn one of them off. The backend removes the
-  children of that kind. It does not only hide them.
+  In a second run, try to turn one of them off. The backend keeps the
+  children of that kind, and EDS disables them. Their local data stays.
 - `MailEnabled=false`, because the collection backend does not create mail
   sources. The account assistant of Evolution creates them. The second run
   below writes them by hand.
@@ -151,8 +151,8 @@ view and a calendar in the Calendar view.
 - The children open. If a child opens but reaches the wrong server, look at
   `child_source`.
 - A restart of the registry does not duplicate the children.
-- If you set `ContactsEnabled=false` and restart, the backend removes the
-  address book children and their `.source` files.
+- If you set `ContactsEnabled=false` and restart, the address book children
+  and their `.source` files stay. EDS disables the children.
 - If you change `[Authentication] Host` (or `Port`, `User`, or `[Security]
   Method`) in the file of the account and restart the registry, every child
   file changes too. `child_added` binds these properties from the account onto

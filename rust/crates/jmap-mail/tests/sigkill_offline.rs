@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use common::Account;
 use common::array::StringArray;
 use eds_sys::{
-    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH,
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelOfflineStore, camel_folder_info_free,
-    camel_folder_refresh_info_sync, camel_folder_synchronize_sync,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN,
+    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelOfflineStore,
+    camel_folder_info_free, camel_folder_refresh_info_sync, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_offline_store_set_online_sync,
     camel_store_get_folder_info_sync, camel_store_get_folder_sync,
 };
@@ -62,6 +62,12 @@ enum Work {
     Flag,
     /// A drag from the inbox to Archive.
     Move,
+    /// A drag of a message that the user has read before.
+    MoveRead,
+    /// Copy to Archive.
+    Copy,
+    /// Delete with no freeze of the folder, in an account with a trash.
+    Delete,
 }
 
 impl Work {
@@ -69,6 +75,9 @@ impl Work {
         match self {
             Self::Flag => "flag",
             Self::Move => "move",
+            Self::MoveRead => "move-read",
+            Self::Copy => "copy",
+            Self::Delete => "delete",
         }
     }
 }
@@ -116,7 +125,14 @@ fn child_works_offline_until_killed() {
             let both = CAMEL_MESSAGE_SEEN | CAMEL_MESSAGE_FLAGGED;
             camel_folder_set_message_flags(inbox, c_uid.as_ptr(), both, both);
             synchronize(inbox);
+        } else if work == Work::Delete.name() {
+            // Evolution deletes the old version of a draft this way, with no
+            // freeze of the folder (`e_mail_session_handle_draft_headers_sync`).
+            let both = CAMEL_MESSAGE_SEEN | CAMEL_MESSAGE_DELETED;
+            camel_folder_set_message_flags(inbox, c_uid.as_ptr(), both, both);
+            synchronize(inbox);
         } else {
+            let moves = work != Work::Copy.name();
             // The calls of `mail_transfer_messages` in Evolution.
             camel_folder_freeze(inbox);
             camel_folder_freeze(archive);
@@ -125,18 +141,20 @@ fn child_works_offline_until_killed() {
                 inbox,
                 uids.as_ptr(),
                 archive,
-                GTRUE,
+                gboolean::from(moves),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 &mut error,
             );
             assert!(error.is_null(), "the offline move failed");
-            camel_folder_set_message_flags(
-                inbox,
-                c_uid.as_ptr(),
-                CAMEL_MESSAGE_SEEN,
-                CAMEL_MESSAGE_SEEN,
-            );
+            if moves {
+                camel_folder_set_message_flags(
+                    inbox,
+                    c_uid.as_ptr(),
+                    CAMEL_MESSAGE_SEEN,
+                    CAMEL_MESSAGE_SEEN,
+                );
+            }
             camel_folder_thaw(inbox);
             camel_folder_thaw(archive);
             synchronize(archive);
@@ -170,10 +188,43 @@ fn an_offline_move_killed_before_a_quit_reaches_the_server_after_a_restart() {
     );
 }
 
+#[test]
+fn an_offline_move_of_a_read_message_killed_before_a_quit_reaches_the_server() {
+    let run = Run::killed_after(Work::MoveRead);
+    let (_, mailboxes) = on_server(&run.server, &run.uid);
+    assert_eq!(
+        mailboxes.keys().collect::<Vec<_>>(),
+        vec![&run.archive],
+        "the offline move is lost"
+    );
+}
+
+#[test]
+fn an_offline_copy_killed_before_a_quit_reaches_the_server() {
+    let run = Run::killed_after(Work::Copy);
+    let (_, mailboxes) = on_server(&run.server, &run.uid);
+    assert!(
+        mailboxes.contains_key(&run.archive) && mailboxes.len() == 2,
+        "the offline copy is lost: {mailboxes:?}"
+    );
+}
+
+#[test]
+fn an_offline_delete_killed_before_a_quit_reaches_the_server() {
+    let run = Run::killed_after(Work::Delete);
+    let (_, mailboxes) = on_server(&run.server, &run.uid);
+    assert_eq!(
+        mailboxes.keys().collect::<Vec<_>>(),
+        vec![&run.trash],
+        "the offline delete is lost"
+    );
+}
+
 /// One child killed after its offline work, and one restart that goes online.
 struct Run {
     server: MockServer,
     archive: Id,
+    trash: Id,
     uid: Id,
 }
 
@@ -181,20 +232,24 @@ impl Run {
     fn killed_after(work: Work) -> Self {
         let server = MockServer::builder().start();
         let account_id = server.account_id();
-        let (inbox, archive, uid) = {
+        let (inbox, archive, trash, uid) = {
             let state = server.state();
             let mut state = state.lock().unwrap();
             let account = state.account_mut(&account_id).unwrap();
             let inbox = account.seed_mailbox("Inbox", Some(role::INBOX));
             let archive = account.seed_mailbox("Archive", Some(role::ARCHIVE));
-            let uid = account.seed_email(EmailSeed::new(
+            let trash = account.seed_mailbox("Trash", Some(role::TRASH));
+            let seed = EmailSeed::new(
                 inbox.clone(),
                 ("Bob", "bob@example.com"),
                 "Offline",
                 "Body.",
                 "2026-01-15T09:30:00Z",
-            ));
-            (inbox, archive, uid)
+            );
+            // With no unsaved flag beside it, only the move itself waits.
+            let read = matches!(work, Work::MoveRead | Work::Copy | Work::Delete);
+            let uid = account.seed_email(if read { seed.keyword("$seen") } else { seed });
+            (inbox, archive, trash, uid)
         };
 
         let scratch = std::env::temp_dir().join(format!(
@@ -252,7 +307,7 @@ impl Run {
         child.wait().expect("the killed child");
         let (keywords, mailboxes) = on_server(&server, &uid);
         assert!(
-            keywords.is_empty() && mailboxes.contains_key(&inbox),
+            !keywords.contains_key("$flagged") && mailboxes.keys().eq([&inbox]),
             "the child sent its work, so it was not offline"
         );
 
@@ -271,6 +326,7 @@ impl Run {
         Self {
             server,
             archive,
+            trash,
             uid,
         }
     }

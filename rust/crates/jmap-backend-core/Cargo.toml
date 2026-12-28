@@ -26,13 +26,18 @@ testing = []
 
 [dependencies]
 eds-sys = { workspace = true }
-evolution-jmap-client = { workspace = true, features = ["websocket"] }
+jmap-client = { workspace = true, features = ["websocket"] }
+evolution-jmap-collection-sync = { workspace = true }
 evolution-jmap-object-sync = { workspace = true }
 jmap-proto = { workspace = true }
 glib-sys = { workspace = true }
 gobject-sys = { workspace = true }
 gio-sys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 libc = "0.2.189"
+# Reads the CA certificates that are installed on the system.
+rustls-native-certs = "0.8.3"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-journald = { workspace = true }
@@ -42,9 +47,10 @@ tracing-journald = { workspace = true }
 # a real server. The mock needs no EDS headers of its own.
 jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
-serde_json = { workspace = true }
 base64 = { workspace = true }
 tracing-log = { workspace = true }
+# The TLS server of the CA test.
+rustls = { workspace = true }
 # Self dev-dependency that enables `testing` (and thus `instance::zeroed_box`)
 # only for this crate's own test builds. The five consumer crates use the
 # same method to enable this feature from their own.

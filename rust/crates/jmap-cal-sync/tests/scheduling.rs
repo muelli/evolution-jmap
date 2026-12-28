@@ -8,10 +8,18 @@
 //! With it off, the server gets no request. The mock
 //! records the messages in a scheduling outbox for each account.
 
+#[path = "common/race.rs"]
+mod race;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+
 use jmap_cal_sync::{CalSync, Itip, SyncError, Unscheduled};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
+use serde_json::json;
 
 const OLGA: &str = "mailto:olga@example.com";
 const VERA: &str = "mailto:vera@example.com";
@@ -52,6 +60,10 @@ impl Fixture {
 
     fn sync(&self, server_schedules: bool) -> CalSync {
         let client = Client::connect(self.server.origin(), Credentials::none()).unwrap();
+        self.sync_with(client, server_schedules)
+    }
+
+    fn sync_with(&self, client: Client, server_schedules: bool) -> CalSync {
         CalSync::new(client, self.account_id.clone(), self.calendar_id.clone())
             .with_server_scheduling(server_schedules)
     }
@@ -119,6 +131,85 @@ fn with_the_switch_on_creating_a_meeting_has_the_server_invite_the_guests() {
         .save_component(&meeting(&[VERA, IDA]), None)
         .expect("the meeting is created");
     assert_eq!(fixture.sent(), vec![request(IDA), request(VERA)]);
+}
+
+/// The answer to the create did not arrive, so EDS sends the same new event again.
+#[test]
+fn a_create_that_goes_again_keeps_the_answer_of_a_guest_and_mails_nobody() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let created = sync
+        .save_component(&meeting(&[VERA, IDA]), None)
+        .expect("the meeting is created");
+    let answer = |status: &str| {
+        let client = Client::connect(fixture.server.origin(), Credentials::none()).unwrap();
+        let id = Id::from(created.uid.as_str());
+        let event = client
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .remove(0);
+        let participants = event.participants.expect("the meeting has guests");
+        let (key, _) = participants
+            .iter()
+            .find(|(_, guest)| guest["calendarAddress"] == VERA)
+            .expect("Vera is a guest");
+        let patch = json!({ format!("participants/{key}/participationStatus"): status });
+        client
+            .event_update(&fixture.account_id, &id, patch)
+            .expect("the answer is stored");
+    };
+    for status in ["accepted", "declined", "tentative"] {
+        answer(status);
+        let sent = fixture.sent();
+
+        let again = sync
+            .save_component(&meeting(&[VERA, IDA]), None)
+            .expect("the second upload finds the meeting");
+
+        assert_eq!(again.uid, created.uid);
+        assert_eq!(fixture.stored(), 1);
+        let partstat = format!("PARTSTAT={}", status.to_uppercase());
+        let unfolded = again.icalendar.replace("\r\n ", "");
+        assert!(
+            unfolded
+                .lines()
+                .any(|line| line.contains(VERA) && line.contains(&partstat)),
+            "the answer {status} is lost: {unfolded}"
+        );
+        assert_eq!(fixture.sent(), sent, "{status}");
+    }
+}
+
+/// The user and another client both change the title after an upload with no answer.
+#[test]
+fn a_create_that_goes_again_keeps_the_title_of_the_user() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let sent = meeting(&[VERA]);
+    let created = sync
+        .save_component(&sent, None)
+        .expect("the meeting is created");
+    sync.client()
+        .event_update(
+            &fixture.account_id,
+            &Id::from(created.uid.as_str()),
+            json!({ "title": "Room 2" }),
+        )
+        .unwrap();
+    let mut creates = 0;
+
+    let again = sync
+        .save_new_component(
+            Some(&sent),
+            &sent.replace("Planning", "Review"),
+            Itip::Send,
+            &mut || creates += 1,
+        )
+        .expect("the second upload finds the meeting");
+
+    assert!(again.icalendar.contains("SUMMARY:Review"));
+    assert_eq!((fixture.stored(), creates), (1, 0));
 }
 
 #[test]
@@ -209,6 +300,215 @@ fn deleting_one_occurrence_of_a_meeting_the_user_organises_cancels_it_also_with_
     )
     .expect("the occurrence is deleted");
     assert_eq!(fixture.sent(), vec![cancel(IDA), cancel(VERA)]);
+}
+
+/// An occurrence that the series already excludes is no new deletion, so an edit with the flag mails nobody.
+#[test]
+fn an_edit_with_the_flag_of_a_series_with_an_old_exclusion_mails_nobody() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let series = daily(&meeting(&[VERA, IDA]), &["20260923T110000Z"]);
+    let saved = sync
+        .save_component_with(&series, None, Itip::Suppress)
+        .expect("the series is created");
+    sync.save_component_with(
+        &series.replace("SUMMARY:Planning", "SUMMARY:Planning again"),
+        Some(&saved.uid),
+        Itip::Suppress,
+    )
+    .expect("the edit is saved");
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// Returns [`meeting`] as Vera's invitation to Olga, with Olga's answer `status`.
+fn invitation(status: &str) -> String {
+    meeting(&[]).replace(
+        &format!("ORGANIZER;CN=Olga:{OLGA}\r\nATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:{OLGA}"),
+        &format!("ORGANIZER:{VERA}\r\nATTENDEE;PARTSTAT={status}:{OLGA}"),
+    )
+}
+
+#[test]
+fn an_answer_to_one_occurrence_goes_into_the_override_of_that_occurrence_only() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let saved = sync
+        .save_component_with(
+            &daily(&invitation("NEEDS-ACTION"), &[]),
+            None,
+            Itip::Received { reply: false },
+        )
+        .expect("the guest copy is stored");
+    let occurrence = invitation("DECLINED").replace(
+        "DTSTART:20260922T110000Z\r\n",
+        "RECURRENCE-ID:20260923T110000Z\r\nDTSTART:20260923T110000Z\r\n",
+    );
+    sync.answer_occurrences(&occurrence)
+        .expect("the answer is saved")
+        .expect("the document holds only an occurrence");
+    let stored = sync.load_component(&saved.uid).unwrap().icalendar;
+    let (series_part, occurrence_part) = stored
+        .split_once("RECURRENCE-ID")
+        .unwrap_or_else(|| panic!("no override for the occurrence: {stored}"));
+    assert!(series_part.contains("PARTSTAT=NEEDS-ACTION"), "{stored}");
+    assert!(occurrence_part.contains("PARTSTAT=DECLINED"), "{stored}");
+}
+
+/// Stores the copy of a daily meeting of Vera that Olga received. Returns its
+/// id and the answer of Olga to the second date: she declines it.
+fn received_series(sync: &CalSync) -> (String, String) {
+    let saved = sync
+        .save_component_with(
+            &daily(&invitation("NEEDS-ACTION"), &[]),
+            None,
+            Itip::Received { reply: false },
+        )
+        .expect("the guest copy is stored");
+    let occurrence = invitation("DECLINED").replace(
+        "DTSTART:20260922T110000Z\r\n",
+        "RECURRENCE-ID:20260923T110000Z\r\nDTSTART:20260923T110000Z\r\n",
+    );
+    (saved.uid, occurrence)
+}
+
+/// Whether the stored copy `id` holds the answer of [`received_series`].
+fn holds_the_answer(sync: &CalSync, id: &str) -> bool {
+    let stored = sync.load_component(id).unwrap().icalendar;
+    stored
+        .split_once("RECURRENCE-ID")
+        .is_some_and(|(_, occurrence)| occurrence.contains("PARTSTAT=DECLINED"))
+}
+
+#[test]
+fn an_answer_to_one_occurrence_has_the_server_reply_to_the_organizer() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+
+    sync.answer_occurrences(&occurrence)
+        .expect("the answer is saved")
+        .expect("the document holds only an occurrence");
+
+    assert!(holds_the_answer(&sync, &id));
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
+}
+
+/// EDS gives a received answer with no reply when the calendar backend sent
+/// the answer itself. The server then sends nothing.
+#[test]
+fn a_received_answer_to_one_occurrence_with_no_reply_sends_nothing() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+
+    sync.save_component_with(&occurrence, None, Itip::Received { reply: false })
+        .expect("the answer is saved");
+
+    assert!(holds_the_answer(&sync, &id));
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// Only a changed server state makes the answer go again. A different failure
+/// reaches the user, and the answer is not sent a second time.
+#[test]
+fn a_failed_answer_to_one_occurrence_is_not_sent_again() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+    fixture
+        .server
+        .fail_next_method_with_status("CalendarEvent/set", 500);
+
+    sync.answer_occurrences(&occurrence)
+        .expect_err("the server failed the write");
+
+    assert!(!holds_the_answer(&sync, &id));
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
+}
+
+/// A change by another client between the read and the write of the answer
+/// gives `stateMismatch`. The answer then goes again on the new copy.
+#[test]
+fn an_answer_to_one_occurrence_goes_again_after_a_change_of_another_client() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+    let gate = Arc::new(race::Gate::default());
+    let transport = race::DelayedDeliveryTransport::new(Arc::clone(&gate), "CalendarEvent/get");
+    let gated = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let answering = fixture.sync_with(gated, true);
+    let answer = thread::spawn(move || answering.answer_occurrences(&occurrence));
+
+    gate.wait_for_start();
+    let loaded = sync.load_component(&id).unwrap().icalendar;
+    let moved = loaded.replace("SUMMARY:Planning", "SUMMARY:Planning (moved)");
+    sync.save_component_with(&moved, Some(&id), Itip::Received { reply: false })
+        .expect("the other change is saved");
+    gate.release();
+
+    answer
+        .join()
+        .unwrap()
+        .expect("the answer goes again on the new copy")
+        .expect("the document holds only an occurrence");
+    assert!(holds_the_answer(&sync, &id));
+    let stored = sync.load_component(&id).unwrap().icalendar;
+    assert!(stored.contains("SUMMARY:Planning (moved)"), "{stored}");
+}
+
+/// Each change of another client refuses the answer once. The organizer gets one reply.
+#[test]
+fn an_answer_to_one_occurrence_goes_again_after_each_change_of_another_client() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, occurrence) = received_series(&sync);
+    let (other, other_id) = (fixture.sync(true), id.clone());
+    let reads = AtomicU32::new(0);
+    let transport = race::AfterEachTransport::new("CalendarEvent/get", move || {
+        if reads.fetch_add(1, Ordering::SeqCst) < 4 {
+            let loaded = other.load_component(&other_id).unwrap().icalendar;
+            let edited = loaded.replace("SUMMARY:Planning", "SUMMARY:Planning+");
+            other
+                .save_component_with(&edited, Some(&other_id), Itip::Received { reply: false })
+                .expect("the other change is saved");
+        }
+    });
+    let busy = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+
+    fixture
+        .sync_with(busy, true)
+        .answer_occurrences(&occurrence)
+        .expect("the answer is saved")
+        .expect("the document holds only an occurrence");
+
+    assert!(holds_the_answer(&sync, &id));
+    let stored = sync.load_component(&id).unwrap().icalendar;
+    assert!(stored.contains("SUMMARY:Planning++++"), "{stored}");
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
+}
+
+/// With the switch off, a delete by the organizer with the flag asks the
+/// server for no message. Evolution sends the cancellation then.
+#[test]
+fn with_the_switch_off_the_organizer_deletes_a_meeting_with_the_flag_and_the_server_sends_nothing()
+{
+    let fixture = Fixture::start();
+    let sync = fixture.sync(false);
+    let saved = sync
+        .save_component(&meeting(&[VERA, IDA]), None)
+        .expect("the meeting is created");
+
+    sync.remove_component_with(&saved.uid, Itip::Suppress)
+        .expect("the meeting is deleted");
+
+    assert_eq!(fixture.stored(), 0);
+    assert_eq!(fixture.sent(), Vec::<(String, String)>::new());
 }
 
 /// The server refuses `sendSchedulingMessages`, so the edit fails if it asks the server to send.

@@ -7,18 +7,14 @@
 //! structural decision. Read that file first: it explains the parent
 //! choice, the qdata state box and the asynchronous load.
 //!
-//! This first slice (ROADMAP item 164) lists the delegates
-//! [`crate::delegation::account_delegates`] already finds in the account's
-//! own calendars and address books, one row each, with the calendar and
-//! address book level named in its own column, a Revoke button that clears
-//! both levels for the selected row, and an Add button that opens a dialog
-//! asking for a principal id and the two levels to grant it. `submit` still
-//! always succeeds without a server call: Revoke and Add write at once, on
-//! their own click, the same way the Server Filters page's "Check" button
-//! does. The principal id is manual entry only; the `Principal/query`
-//! picker (`crate::delegation::search_principals`) stays a later claim.
+//! The page lists the delegates that [`crate::delegation::list_delegates`]
+//! finds in the account's own calendars, address books and mail folders. Each
+//! row shows the calendar, address book and mail level in its own column.
+//! Add, Change and Revoke write at once, on their own click. `submit` always
+//! succeeds with no server call. The Add dialog finds a person with
+//! `Principal/query` through the `person_picker` module, or takes a typed id.
 //!
-//! The list is a `GtkTreeView` over a `GtkListStore` of three text columns,
+//! The list is a `GtkTreeView` over a `GtkListStore` of four text columns,
 //! the same construction as [`crate::filters::page`]: rows go in through
 //! `gtk_list_store_insert_with_valuesv`, so this file never allocates a
 //! `GtkTreeIter`. The selection is read back as a `GtkTreePath`, the same
@@ -45,7 +41,7 @@ use evo_sys::{
     gtk_label_new_with_mnemonic, gtk_label_set_mnemonic_widget, gtk_list_store_clear,
     gtk_list_store_newv, gtk_scrolled_window_get_type, gtk_tree_selection_set_mode,
     gtk_tree_view_get_selection, gtk_tree_view_new_with_model, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
+    gtk_widget_get_toplevel, gtk_widget_set_hexpand, gtk_widget_set_sensitive,
     gtk_widget_set_vexpand, gtk_widget_show_all, gtk_window_get_type, gtk_window_set_title,
     gtk_window_set_transient_for,
 };
@@ -67,6 +63,7 @@ use jmap_proto::Id;
 use crate::delegates::io::{self, Loaded};
 use crate::delegation::{
     AddressBookDelegationLevel, CalendarDelegationLevel, Delegate, MailDelegationLevel,
+    WRITTEN_RELOAD_FAILED, WriteError,
 };
 use crate::dispatch;
 use crate::hold::Hold;
@@ -203,6 +200,8 @@ fn combo_index_of<T: Copy + PartialEq>(items: &[T], value: T) -> c_int {
 /// the row's levels.
 struct GrantDraft {
     principal: String,
+    /// The principal that the user picked with Find.
+    picked: Option<Id>,
     principal_editable: bool,
     calendar: CalendarDelegationLevel,
     book: AddressBookDelegationLevel,
@@ -215,6 +214,7 @@ impl GrantDraft {
     fn new_delegate() -> Self {
         GrantDraft {
             principal: String::new(),
+            picked: None,
             principal_editable: true,
             calendar: CalendarDelegationLevel::None,
             book: AddressBookDelegationLevel::None,
@@ -232,6 +232,7 @@ impl GrantDraft {
     ) -> Self {
         GrantDraft {
             principal: principal_display.to_owned(),
+            picked: None,
             principal_editable: false,
             calendar,
             book,
@@ -256,6 +257,11 @@ pub(crate) struct UiState {
     /// back, the same division [`crate::filters::page`]'s own form keeps
     /// between the widgets and the data they show.
     delegates: Vec<Delegate>,
+    /// The kinds of a Change that did not end with a new list: calendars,
+    /// address books, mail. The next Change of the person writes them also
+    /// when the user keeps the shown level, because the row shows the highest
+    /// level of a kind, and a part of its collections can have a different one.
+    unfinished: BTreeMap<Id, [bool; 3]>,
     /// The best-effort name/email labels [`fill_list`] drew the rows from
     /// (item 179(f)), kept so [`act_change`] can show the same text in the
     /// Change dialog's read-only principal field instead of the raw id.
@@ -391,6 +397,23 @@ unsafe fn fill_list(cell: &RefCell<UiState>, loaded: &Loaded) {
     unsafe { update_sensitivity(cell) };
 }
 
+/// `delegates` with the levels of `written`. A person with no access is not in
+/// the list, as after a load.
+fn with_written(mut delegates: Vec<Delegate>, written: Delegate) -> Vec<Delegate> {
+    let no_access = written.calendar_level == CalendarDelegationLevel::None
+        && written.address_book_level == AddressBookDelegationLevel::None
+        && written.mail_level == MailDelegationLevel::None;
+    if no_access {
+        delegates.retain(|delegate| delegate.principal_id != written.principal_id);
+    } else if let Some(shown) = delegates
+        .iter_mut()
+        .find(|delegate| delegate.principal_id == written.principal_id)
+    {
+        *shown = written;
+    }
+    delegates
+}
+
 /// The text a calendar delegation level shows in its column.
 fn calendar_level_label(level: CalendarDelegationLevel) -> String {
     translate(match level {
@@ -502,6 +525,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
                 change,
                 delegates: Vec::new(),
                 labels: BTreeMap::new(),
+                unfinished: BTreeMap::new(),
                 offline: false,
                 load: LoadWait::default(),
                 busy: false,
@@ -577,7 +601,7 @@ unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
         let ui = cell.borrow();
         // SAFETY: the view is a live child of the page.
         let selected = unsafe { selected_row(gtk_tree_view_get_selection(ui.view.cast())) };
-        let usable = ui.link.is_some() && !ui.offline && !ui.busy;
+        let usable = writable(&ui);
         (ui.view, ui.add, ui.revoke, ui.change, selected, usable)
     };
     let row_action = flag(usable && selected.is_some());
@@ -588,6 +612,12 @@ unsafe fn update_sensitivity(cell: &RefCell<UiState>) {
         gtk_widget_set_sensitive(revoke, row_action);
         gtk_widget_set_sensitive(change, row_action);
     }
+}
+
+/// True when the page can start a write: it has a link, it is online, and no
+/// other write is in flight.
+fn writable(ui: &UiState) -> bool {
+    ui.link.is_some() && !ui.offline && !ui.busy
 }
 
 /// Marks the start of a write and makes the page read-only until
@@ -658,7 +688,7 @@ unsafe extern "C" fn on_revoke(_button: *mut GObject, page: gpointer) {
         unsafe { begin_write(cell) };
         tracing::trace!(action = "revoke", "delegates: action started");
         let work = move || io::revoke(&link, &principal_id);
-        let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: `with_strong` gives the live page.
             unsafe { apply_write_outcome(page, outcome, REVOKE_FAILED, "revoke") };
         };
@@ -736,6 +766,7 @@ unsafe fn build_add_dialog(
 
         let find = gtk_button_new_with_mnemonic(translate_static(FIND_LABEL));
         gtk_box_pack_start(principal_row.cast(), find, GFALSE, GFALSE, 0);
+        gtk_box_pack_start(content.cast(), principal_row, GFALSE, GFALSE, 0);
         if !draft.principal_editable {
             // Change (193(a)): the principal is fixed, so the entry neither
             // takes input nor offers Find to replace it.
@@ -747,12 +778,17 @@ unsafe fn build_add_dialog(
             // (`fill_list`), so `None` here only happens in a test building
             // this dialog on a bare page; disable Find rather than wire a
             // click that can never answer.
-            person_picker::connect_find(dialog, find, principal_entry, link, &PICKER_TEXTS);
+            person_picker::connect_find(
+                dialog,
+                find,
+                principal_entry,
+                content,
+                link,
+                &PICKER_TEXTS,
+            );
         } else {
             gtk_widget_set_sensitive(find, GFALSE);
         }
-
-        gtk_box_pack_start(content.cast(), principal_row, GFALSE, GFALSE, 0);
 
         let calendar_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         let calendar_label = gtk_label_new_with_mnemonic(translate_static(CALENDAR_LEVEL_LABEL));
@@ -923,6 +959,7 @@ unsafe fn ask_for_grant(
     unsafe {
         let (dialog, entry, calendar_combo, book_combo, mail_combo, _find) =
             build_add_dialog(page, title, confirm_label, draft);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
@@ -941,13 +978,14 @@ unsafe fn ask_for_grant(
                     .unwrap_or(MailDelegationLevel::None);
                 GrantDraft {
                     principal,
+                    picked: person_picker::picked(entry),
                     principal_editable: draft.principal_editable,
                     calendar,
                     book,
                     mail,
                 }
             });
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         result
     }
 }
@@ -1003,6 +1041,10 @@ unsafe fn act_add(page: *mut GObject) {
         if hold.disposed() {
             return;
         }
+        // The shell can go offline, or a write can start, while the dialog runs.
+        if !writable(&cell.borrow()) {
+            return;
+        }
         let Some(result) = answer else {
             return;
         };
@@ -1010,8 +1052,11 @@ unsafe fn act_add(page: *mut GObject) {
         unsafe { begin_write(cell) };
         tracing::trace!(action = "grant", "delegates: action started");
         let work = move || {
-            let principal_id = io::resolve_principal(&link, &result.principal)?;
-            io::grant(
+            let principal_id = match result.picked {
+                Some(id) => id,
+                None => io::resolve_principal(&link, &result.principal)?,
+            };
+            io::add(
                 &link,
                 &principal_id,
                 result.calendar,
@@ -1019,7 +1064,7 @@ unsafe fn act_add(page: *mut GObject) {
                 result.mail,
             )
         };
-        let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: `with_strong` gives the live page.
             unsafe { apply_write_outcome(page, outcome, GRANT_FAILED, "grant") };
         };
@@ -1030,7 +1075,8 @@ unsafe fn act_add(page: *mut GObject) {
 
 /// Applies the result of [`on_revoke`]'s, [`on_add`]'s or [`act_change`]'s
 /// round trip: the fresh list on success, or `failed` (with the server's
-/// reason) on the status label otherwise. Either way the write is over, and
+/// reason) on the status label otherwise, with the list after the part that
+/// the server took. Either way the write is over, and
 /// [`update_sensitivity`] decides what is usable again. `action` is `"grant"`,
 /// `"revoke"` or `"change"`, for the item 182(c) trace line only; it never
 /// carries the principal id or the server's reason text.
@@ -1040,7 +1086,7 @@ unsafe fn act_add(page: *mut GObject) {
 /// `page` must be the live page of the write.
 unsafe fn apply_write_outcome(
     page: *mut GObject,
-    outcome: Result<Loaded, String>,
+    outcome: Result<Loaded, WriteError<Loaded>>,
     failed: &CStr,
     action: &'static str,
 ) {
@@ -1055,12 +1101,28 @@ unsafe fn apply_write_outcome(
             // SAFETY: no borrow of `cell` is held across this call.
             unsafe { fill_list(cell, &loaded) };
         }
-        Err(message) => {
-            tracing::trace!(action, "delegates: action failed");
-            let text = translate_with(failed, &[&message]);
+        Err(error) => {
+            let (text, kind, loaded) = match error {
+                WriteError::Refused { reason, loaded } => {
+                    tracing::trace!(action, "delegates: action failed");
+                    let text = translate_with(failed, &[&reason]);
+                    (text, StatusKind::Error, loaded)
+                }
+                WriteError::ReloadFailed(reason) => {
+                    tracing::trace!(action, "delegates: action written, reload failed");
+                    let text = translate_with(WRITTEN_RELOAD_FAILED, &[&reason]);
+                    (text, StatusKind::Warning, None)
+                }
+            };
             let status = cell.borrow().status;
-            // SAFETY: the bar is a live child of the page.
-            unsafe { status.set(&text, StatusKind::Error) };
+            // SAFETY: the bar is a live child of the page, and no borrow of
+            // `cell` is held.
+            unsafe {
+                if let Some(loaded) = loaded {
+                    fill_list(cell, &loaded);
+                }
+                status.set(&text, kind);
+            }
         }
     }
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
@@ -1163,22 +1225,64 @@ unsafe fn act_change(page: *mut GObject) {
     if hold.disposed() {
         return;
     }
+    // The shell can go offline, or a write can start, while the dialog runs.
+    if !writable(&cell.borrow()) {
+        return;
+    }
     let Some(result) = answer else {
         return;
     };
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
     unsafe { begin_write(cell) };
     tracing::trace!(action = "change", "delegates: action started");
+    // Write only the kinds that the user changed, and the kinds of a Change
+    // that failed. The levels of the dialog
+    // come from the last load, and another page can have changed the others.
+    let unfinished = cell.borrow().unfinished.get(&principal_id).copied();
+    let [old_calendar, old_book, old_mail] = unfinished.unwrap_or_default();
+    let kinds = [
+        old_calendar || result.calendar != calendar,
+        old_book || result.book != book,
+        old_mail || result.mail != mail,
+    ];
+    let person = principal_id.clone();
     let work = move || {
-        io::grant(
+        io::change(
             &link,
             &principal_id,
-            result.calendar,
-            result.book,
-            result.mail,
+            kinds[0].then_some(result.calendar),
+            kinds[1].then_some(result.book),
+            kinds[2].then_some(result.mail),
         )
     };
-    let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+    let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
+        // SAFETY: `with_strong` gives the live page. The reference ends with this block.
+        if let Some(cell) = unsafe { state(page) } {
+            if let Err(WriteError::Refused { .. }) = &outcome {
+                cell.borrow_mut().unfinished.insert(person, kinds);
+            } else {
+                cell.borrow_mut().unfinished.remove(&person);
+                if outcome.is_err() {
+                    // The server has the levels of the dialog, but gave no new list.
+                    let written = Delegate {
+                        principal_id: person,
+                        calendar_level: result.calendar,
+                        address_book_level: result.book,
+                        mail_level: result.mail,
+                    };
+                    let loaded = {
+                        let ui = cell.borrow();
+                        Loaded {
+                            delegates: with_written(ui.delegates.clone(), written),
+                            offered: true,
+                            labels: ui.labels.clone(),
+                        }
+                    };
+                    // SAFETY: the widgets are live, and no borrow of `cell` is held.
+                    unsafe { fill_list(cell, &loaded) };
+                }
+            }
+        }
         // SAFETY: `with_strong` gives the live page.
         unsafe { apply_write_outcome(page, outcome, CHANGE_FAILED, "change") };
     };
@@ -1249,7 +1353,7 @@ impl LoadedPage for DelegatesPage {
 
     /// Keeps the list and the parallel `delegates` vector. Only the
     /// sensitivity of the list and its buttons, and the status note, change.
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let status = cell.borrow().status;
         let (text, kind) = if offline {
             (translate(OFFLINE), StatusKind::Warning)
@@ -1285,6 +1389,7 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
 
 #[cfg(test)]
 mod tests {
+    use evo_sys::gtk_widget_destroy;
     use std::ffi::{c_char, c_int, c_void};
     use std::time::{Duration, Instant};
 
@@ -2293,7 +2398,12 @@ mod tests {
                 build_widgets(page.cast());
 
                 let (_, captured) = capture(|| {
-                    apply_write_outcome(page.cast(), Err("boom".to_string()), GRANT_FAILED, "grant")
+                    apply_write_outcome(
+                        page.cast(),
+                        Err("boom".to_string().into()),
+                        GRANT_FAILED,
+                        "grant",
+                    )
                 });
                 assert!(
                     has(
@@ -2312,7 +2422,7 @@ mod tests {
                 let (_, captured) = capture(|| {
                     apply_write_outcome(
                         page.cast(),
-                        Err("boom".to_string()),
+                        Err("boom".to_string().into()),
                         REVOKE_FAILED,
                         "revoke",
                     )
@@ -2354,7 +2464,9 @@ mod tests {
 
                 apply_write_outcome(
                     page.cast(),
-                    Err("No user with the id carol@example.com on this server".to_owned()),
+                    Err("No user with the id carol@example.com on this server"
+                        .to_owned()
+                        .into()),
                     GRANT_FAILED,
                     "grant",
                 );
@@ -2727,6 +2839,7 @@ mod tests {
     /// destroys every window on quit: the probes below record the order.
     mod modal {
         use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use glib_sys::{G_SOURCE_REMOVE, GList, g_idle_add, g_list_free};
         use gobject_sys::g_object_set_data_full;
@@ -2883,6 +2996,555 @@ mod tests {
             crate::gtk_test_main::run(|| {
                 if let Some(events) = destroy_during_dialog(act_change) {
                     assert_eq!(events, KEPT_UNTIL_THE_ACTION_ENDS);
+                }
+            });
+        }
+
+        /// Takes the shell offline, then answers the open grant dialog with OK.
+        unsafe extern "C" fn go_offline_then_answer_ok(page: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the test passes the live page. The dialog is live inside its nested loop.
+            unsafe {
+                apply_offline_change(page.cast(), true);
+                answer_ok(ptr::null_mut())
+            }
+        }
+
+        /// Runs `act` on a loaded page, with `idle` in the nested loop of its
+        /// dialog. Returns true when a write started. `None` without a display.
+        fn write_after_dialog(
+            act: unsafe fn(*mut GObject),
+            idle: unsafe extern "C" fn(gpointer) -> glib_sys::gboolean,
+        ) -> Option<bool> {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return None;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: the page is live until the destroy below. The idle runs
+            // inside the dialog's nested loop.
+            unsafe {
+                let page = page_with_bob_selected(&server);
+                g_idle_add(Some(idle), page.cast());
+                act(page.cast());
+                let busy = state(page.cast()).unwrap().borrow().busy;
+                gtk_widget_destroy(page);
+                Some(busy)
+            }
+        }
+
+        /// Picks a person whose id looks like an address, then answers OK.
+        unsafe extern "C" fn pick_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live on this thread, inside the nested
+            // main loop this idle runs in. The list is freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(entry, calendar, ..)) = ADD_FIELDS.get(window) {
+                        person_picker::write_pick(entry, Id::new("bob@example.org"), "Bob");
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        #[test]
+        fn a_picked_person_gets_access_by_an_id_that_looks_like_an_address() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                server.with_account_mut(server.account_id(), |a| a.seed_calendar("Work", false));
+                // SAFETY: the page is live until the destroy below.
+                unsafe {
+                    let page = page_with_bob_selected(&server);
+                    g_idle_add(Some(pick_then_answer_ok), ptr::null_mut());
+                    act_add(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    let shared: Vec<Id> = cell
+                        .borrow()
+                        .delegates
+                        .iter()
+                        .map(|delegate| delegate.principal_id.clone())
+                        .collect();
+                    gtk_widget_destroy(page);
+                    assert_eq!(shared, [Id::new("bob@example.org")]);
+                }
+            });
+        }
+
+        /// The shell goes offline while the Change dialog is open. OK then
+        /// writes nothing: an offline page is read-only.
+        #[test]
+        fn a_change_confirmed_after_the_shell_went_offline_writes_nothing() {
+            crate::gtk_test_main::run(|| {
+                if let Some(busy) = write_after_dialog(act_change, go_offline_then_answer_ok) {
+                    assert!(!busy, "the change went to the server while offline");
+                }
+            });
+        }
+
+        /// As above, for the Add dialog.
+        #[test]
+        fn an_add_confirmed_after_the_shell_went_offline_writes_nothing() {
+            crate::gtk_test_main::run(|| {
+                if let Some(busy) = write_after_dialog(act_add, go_offline_then_answer_ok) {
+                    assert!(!busy, "the grant went to the server while offline");
+                }
+            });
+        }
+
+        /// Something destroys the Change dialog while it runs. The page then makes
+        /// no call on the freed dialog, and writes nothing.
+        #[test]
+        fn a_change_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                let mut busy = None;
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    busy = write_after_dialog(act_change, crate::gtk_test_main::destroy_dialogs);
+                });
+                if let Some(busy) = busy {
+                    assert_eq!(criticals, 0, "a call on the destroyed dialog");
+                    assert!(!busy, "the grant went to the server with no answer");
+                }
+            });
+        }
+
+        /// Picks the person whose boxed id is `data`, gives calendar access
+        /// only, then answers OK.
+        unsafe extern "C" fn pick_for_calendar_then_answer_ok(
+            data: gpointer,
+        ) -> glib_sys::gboolean {
+            // SAFETY: the test boxed the id for this one idle. The dialog is
+            // live inside its nested loop. The list is freed below.
+            unsafe {
+                let picked = Box::from_raw(data.cast::<Id>());
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(entry, calendar, ..)) = ADD_FIELDS.get(window) {
+                        person_picker::write_pick(entry, (*picked).clone(), "Bob");
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The Sharing tab gave Bob one address book. Add of Bob with
+        /// calendar access only must keep that address book share.
+        #[test]
+        fn an_add_with_no_access_for_a_kind_keeps_the_shares_of_that_kind() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let (book_id, bob_id) = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    let book_id = a.seed_address_book("Personal", false);
+                    let bob_id = a.seed_principal(jmap_proto::principals::Principal::new("Bob"));
+                    (book_id, bob_id)
+                });
+                // SAFETY: the page is live until the destroy below.
+                unsafe {
+                    let page = page_with_bob_selected(&server);
+                    let link = state(page.cast()).unwrap().borrow().link.clone().unwrap();
+                    link.call(|client| {
+                        client.address_book_update(
+                            &account_id,
+                            &book_id,
+                            serde_json::json!({
+                                format!("shareWith/{}", bob_id.as_str()): {"mayRead": true}
+                            }),
+                        )
+                    })
+                    .unwrap();
+                    let picked = Box::into_raw(Box::new(bob_id.clone()));
+                    g_idle_add(Some(pick_for_calendar_then_answer_ok), picked.cast());
+                    act_add(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    let label = cell.borrow().status.label();
+                    let status =
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default();
+                    gtk_widget_destroy(page);
+                    let after = io::load(&link).unwrap();
+                    let bob = after
+                        .delegates
+                        .iter()
+                        .find(|delegate| delegate.principal_id == bob_id)
+                        .unwrap_or_else(|| panic!("Bob is gone: {status}"));
+                    assert_eq!(bob.calendar_level, CalendarDelegationLevel::FreeBusyOnly);
+                    assert_eq!(
+                        bob.address_book_level,
+                        AddressBookDelegationLevel::Reviewer,
+                        "the Add removed the address book share"
+                    );
+                }
+            });
+        }
+
+        /// Answers the Change dialog with free/busy calendar access, the
+        /// other two kinds as they are.
+        unsafe extern "C" fn change_calendar_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live inside its nested loop. The list is
+            // freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(_, calendar, ..)) = ADD_FIELDS.get(window) {
+                        gtk_combo_box_set_active(calendar.cast(), 1);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The Sharing tab gave Bob an address book after the page loaded.
+        /// A Change of his calendar access only must keep that share.
+        #[test]
+        fn a_change_of_one_kind_keeps_a_share_of_another_kind_made_after_the_load() {
+            use jmap_client::{Client, Credentials};
+
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let (book_id, bob_id) = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    let book_id = a.seed_address_book("Personal", false);
+                    let bob_id = a.seed_principal(jmap_proto::principals::Principal::new("Bob"));
+                    (book_id, bob_id)
+                });
+                let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+                let features =
+                    crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+                let link = Arc::new(AccountLink::without_refresh(client, features));
+                let loaded = io::add(
+                    &link,
+                    &bob_id,
+                    CalendarDelegationLevel::Reviewer,
+                    AddressBookDelegationLevel::None,
+                    crate::delegation::MailDelegationLevel::None,
+                )
+                .unwrap();
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    apply_outcome(
+                        page.cast(),
+                        LoadOutcome::Loaded((Arc::clone(&link), loaded)),
+                    );
+                    let view = state(page.cast()).unwrap().borrow().view;
+                    let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                    evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                    evo_sys::gtk_tree_path_free(path);
+                    // The Sharing tab, after the load of this page.
+                    link.call(|client| {
+                        client.address_book_update(
+                            &account_id,
+                            &book_id,
+                            serde_json::json!({
+                                format!("shareWith/{}", bob_id.as_str()): {"mayRead": true}
+                            }),
+                        )
+                    })
+                    .unwrap();
+                    g_idle_add(Some(change_calendar_then_answer_ok), ptr::null_mut());
+                    act_change(page.cast());
+                    let cell = state(page.cast()).unwrap();
+                    assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                    gtk_widget_destroy(page);
+                    let after = io::load(&link).unwrap();
+                    let bob = after
+                        .delegates
+                        .iter()
+                        .find(|delegate| delegate.principal_id == bob_id)
+                        .expect("Bob is gone");
+                    assert_eq!(bob.calendar_level, CalendarDelegationLevel::FreeBusyOnly);
+                    assert_eq!(
+                        bob.address_book_level,
+                        AddressBookDelegationLevel::Reviewer,
+                        "the Change removed the address book share"
+                    );
+                }
+            });
+        }
+
+        /// Answers the Change dialog with the calendar access at index `data`,
+        /// the other two kinds as they are.
+        unsafe extern "C" fn change_calendar_to_then_answer_ok(
+            data: gpointer,
+        ) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live inside its nested loop. The list is
+            // freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(_, calendar, ..)) = ADD_FIELDS.get(window) {
+                        gtk_combo_box_set_active(calendar.cast(), data.addr() as c_int);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The number of `Calendar/set` calls that the test link saw.
+        static CALENDAR_SETS: AtomicUsize = AtomicUsize::new(0);
+
+        /// Refuses the fourth `Calendar/set`: the second calendar of the Change.
+        fn refuse_the_fourth_calendar_set(call: &mut serde_json::Value) {
+            if call[0] == "Calendar/set" && CALENDAR_SETS.fetch_add(1, Ordering::SeqCst) == 3 {
+                call[0] = "Refused/set".into();
+            }
+        }
+
+        /// The server takes a new level for the first of two calendars and
+        /// refuses the second. The list then shows the new level, and a second
+        /// Change with that level still writes both calendars.
+        #[test]
+        fn a_change_that_stopped_in_the_middle_shows_it_and_can_be_repeated() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let bob_id = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    a.seed_calendar("Home", false);
+                    a.seed_principal(jmap_proto::principals::Principal::new("Bob"))
+                });
+                let link = Arc::new(io::tests::rewritten_link_to(
+                    &server,
+                    refuse_the_fourth_calendar_set,
+                    |_| (),
+                ));
+                let loaded = io::add(
+                    &link,
+                    &bob_id,
+                    CalendarDelegationLevel::FreeBusyOnly,
+                    AddressBookDelegationLevel::None,
+                    MailDelegationLevel::None,
+                )
+                .unwrap();
+                let reviewer = combo_index_of(&CALENDAR_LEVELS, CalendarDelegationLevel::Reviewer);
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = LoadOutcome::Loaded((Arc::clone(&link), loaded));
+                    apply_outcome(page.cast(), outcome);
+                    let cell = state(page.cast()).unwrap();
+                    let change = || {
+                        let view = cell.borrow().view;
+                        let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                        let no_column = ptr::null_mut();
+                        evo_sys::gtk_tree_view_set_cursor(view.cast(), path, no_column, GFALSE);
+                        evo_sys::gtk_tree_path_free(path);
+                        let data = ptr::without_provenance_mut(reviewer as usize);
+                        g_idle_add(Some(change_calendar_to_then_answer_ok), data);
+                        act_change(page.cast());
+                        assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                        let label = cell.borrow().status.label();
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default()
+                    };
+                    let status = change();
+                    assert!(status.contains("could not be changed"), "{status:?}");
+                    assert_eq!(
+                        cell.borrow().delegates[0].calendar_level,
+                        CalendarDelegationLevel::Reviewer,
+                        "the list hides the calendar that the person can read now"
+                    );
+                    assert_eq!(change(), "", "the second Change failed");
+                    gtk_widget_destroy(page);
+                }
+                let calendars = link.call(|client| client.calendars(&account_id)).unwrap();
+                for calendar in calendars {
+                    let rights = &calendar.share_with.as_ref().unwrap()[&bob_id];
+                    assert_eq!(
+                        CalendarDelegationLevel::from_rights(rights),
+                        CalendarDelegationLevel::Reviewer,
+                        "{} kept the old level",
+                        calendar.name
+                    );
+                }
+            });
+        }
+
+        #[test]
+        fn a_written_level_replaces_one_row_and_no_access_removes_it() {
+            let row = |id: &str, calendar_level| Delegate {
+                principal_id: Id::new(id),
+                calendar_level,
+                address_book_level: AddressBookDelegationLevel::None,
+                mail_level: MailDelegationLevel::None,
+            };
+            let (none, reviewer) = (
+                CalendarDelegationLevel::None,
+                CalendarDelegationLevel::Reviewer,
+            );
+            let editor = CalendarDelegationLevel::Editor;
+            let shown = vec![row("amy", editor), row("bob", editor)];
+            assert_eq!(
+                with_written(shown.clone(), row("bob", reviewer)),
+                [row("amy", editor), row("bob", reviewer)]
+            );
+            assert_eq!(with_written(shown, row("bob", none)), [row("amy", editor)]);
+        }
+
+        /// Refuses the read of the list. The writes to calendars do not use it.
+        fn refuse_the_address_books(call: &mut serde_json::Value) {
+            if call[0] == "AddressBook/get" {
+                call[0] = "Refused/get".into();
+            }
+        }
+
+        /// The first Change takes access away, and the list cannot be read
+        /// again. The next Change must not give the old access back.
+        #[test]
+        fn a_change_after_a_saved_change_with_no_new_list_keeps_the_saved_level() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let bob_id = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    a.seed_principal(jmap_proto::principals::Principal::new("Bob"))
+                });
+                let loaded = io::add(
+                    &io::tests::link_to(&server),
+                    &bob_id,
+                    CalendarDelegationLevel::Editor,
+                    AddressBookDelegationLevel::None,
+                    MailDelegationLevel::None,
+                )
+                .unwrap();
+                let link = io::tests::rewritten_link_to(&server, refuse_the_address_books, |_| ());
+                let link = Arc::new(link);
+                let reviewer = combo_index_of(&CALENDAR_LEVELS, CalendarDelegationLevel::Reviewer);
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = LoadOutcome::Loaded((Arc::clone(&link), loaded));
+                    apply_outcome(page.cast(), outcome);
+                    let cell = state(page.cast()).unwrap();
+                    let change = |answer, data| {
+                        let view = cell.borrow().view;
+                        let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                        let no_column = ptr::null_mut();
+                        evo_sys::gtk_tree_view_set_cursor(view.cast(), path, no_column, GFALSE);
+                        evo_sys::gtk_tree_path_free(path);
+                        g_idle_add(Some(answer), data);
+                        act_change(page.cast());
+                        assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                        let label = cell.borrow().status.label();
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default()
+                    };
+                    let data = ptr::without_provenance_mut(reviewer as usize);
+                    let status = change(change_calendar_to_then_answer_ok, data);
+                    assert!(status.contains("is saved"), "{status:?}");
+                    // The user confirms the dialog with the levels that it shows.
+                    change(answer_ok, ptr::null_mut());
+                    assert_eq!(
+                        cell.borrow().delegates[0].calendar_level,
+                        CalendarDelegationLevel::Reviewer,
+                        "the list shows the old level"
+                    );
+                    gtk_widget_destroy(page);
+                }
+                let calendars = link.call(|client| client.calendars(&account_id)).unwrap();
+                let rights = &calendars[0].share_with.as_ref().unwrap()[&bob_id];
+                assert_eq!(
+                    CalendarDelegationLevel::from_rights(rights),
+                    CalendarDelegationLevel::Reviewer,
+                    "the second Change gave the old access back"
+                );
+            });
+        }
+
+        /// A write whose list cannot be read again is not a failed write.
+        #[test]
+        fn a_saved_change_with_no_new_list_says_so() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                // SAFETY: a plain `GtkScrolledWindow` stands in for the page.
+                let text = unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = Err(WriteError::ReloadFailed("boom".to_owned()));
+                    apply_write_outcome(page.cast(), outcome, CHANGE_FAILED, "change");
+                    let label = state(page.cast()).unwrap().borrow().status.label();
+                    let text =
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default();
+                    gtk_widget_destroy(page);
+                    text
+                };
+                assert!(
+                    text.contains("is saved") && text.contains("boom"),
+                    "{text:?}"
+                );
+            });
+        }
+
+        /// As above, for the Add dialog.
+        #[test]
+        fn an_add_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                let mut busy = None;
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    busy = write_after_dialog(act_add, crate::gtk_test_main::destroy_dialogs);
+                });
+                if let Some(busy) = busy {
+                    assert_eq!(criticals, 0, "a call on the destroyed dialog");
+                    assert!(!busy, "the grant went to the server with no answer");
                 }
             });
         }

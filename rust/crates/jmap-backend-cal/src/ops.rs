@@ -11,12 +11,18 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_bool, fail_invalid, invalid_arg_gerror, out_of_sync_gerror, set_raw_gerror,
+    fail_bool, fail_invalid, invalid_arg_gerror, message_cstring, out_of_sync_gerror,
+    refusal as refused_by_server, set_raw_gerror,
 };
 use jmap_backend_core::i18n::{translate, translate_with};
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_list, set_out_string};
-use jmap_cal_sync::{Base, CalSync, Itip, SyncError, Unscheduled, Unsendable, edit_base};
+use jmap_backend_core::refused_uploads::RefusedSave;
+use jmap_cal_sync::color::hex_color;
+use jmap_cal_sync::{
+    Base, CalSync, ComponentInfo, Itip, SyncError, Unscheduled, Unsendable, edit_base,
+};
+use jmap_client::Error;
 use jmap_proto::State;
 
 use crate::marshal;
@@ -250,7 +256,103 @@ pub unsafe fn load_component(
         }
     };
 
-    let component = marshal::component_from_ical(&marshal::stamped(&info));
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        give_component(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_component,
+            out_extra,
+            error,
+        )
+    }
+}
+
+/// Loads the component that a save just read, for `load_component_sync`.
+///
+/// `extra` is the one that the save returned. Its most recent version is the server copy.
+/// When `reload` is true (a refresh ran since the save), this tries the server first and
+/// falls back to the saved copy on any error other than `NotFound`.
+///
+/// # Safety
+///
+/// As [`load_component`].
+pub unsafe fn load_saved_component(
+    sync: &CalSync,
+    uid: *const gchar,
+    extra: *const gchar,
+    reload: bool,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the caller guarantees valid strings or NULL.
+    let (id, previous) = unsafe { (read_string(uid), read_string(extra)) };
+    let saved = previous
+        .as_deref()
+        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+    let (Some(id), Some(icalendar)) = (id, saved) else {
+        // SAFETY: as this function's own contract.
+        return unsafe { load_component(sync, uid, extra, out_component, out_extra, error) };
+    };
+    let info = if reload {
+        match sync.load_component_with_earlier(&id, Some(&icalendar)) {
+            Ok(info) => Ok(info),
+            Err(failure @ SyncError::NotFound(_)) => Err(failure),
+            Err(failure) => {
+                tracing::warn!(
+                    uid = id.as_str(),
+                    ?failure,
+                    "reloading just-saved component after concurrent refresh failed; using saved copy"
+                );
+                Ok(ComponentInfo {
+                    uid: id,
+                    revision: edit_base::revision_of(&icalendar),
+                    icalendar,
+                })
+            }
+        }
+    } else {
+        Ok(ComponentInfo {
+            uid: id,
+            revision: edit_base::revision_of(&icalendar),
+            icalendar,
+        })
+    };
+    // SAFETY: the out-parameters satisfy the contract by this function's own.
+    unsafe {
+        match info {
+            Ok(info) => give_component(
+                sync,
+                &info,
+                previous.as_deref(),
+                out_component,
+                out_extra,
+                error,
+            ),
+            Err(failure) => fail_bool(error, &failure, to_gerror),
+        }
+    }
+}
+
+/// Gives EDS the component of `info` and its new extra.
+///
+/// # Safety
+///
+/// `out_component`, `out_extra` and `error` must be NULL or valid for one write.
+unsafe fn give_component(
+    sync: &CalSync,
+    info: &ComponentInfo,
+    previous: Option<&str>,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    error: *mut *mut GError,
+) -> gboolean {
+    let account_id = sync.account_id().as_str();
+    let calendar_id = sync.calendar_id().as_str();
+    let uid = &info.uid;
+    let component = marshal::component_from_ical(&marshal::stamped(info));
     if component.is_null() {
         tracing::debug!(
             account_id,
@@ -283,10 +385,7 @@ pub unsafe fn load_component(
             *out_component = component;
         }
         // EDS stores the extra with the component and gives it back as the base of an edit.
-        set_out_string(
-            out_extra,
-            &edit_base::extra(&info.icalendar, previous.as_deref()),
-        );
+        set_out_string(out_extra, &edit_base::extra(&info.icalendar, previous));
     }
     GTRUE
 }
@@ -298,6 +397,10 @@ pub unsafe fn load_component(
 /// user changed since the version that the stamp of the edit names. It resolves a
 /// conflict as `conflict_resolution` asks. A received change has no base: it
 /// replaces the event.
+///
+/// `refused` gets the reason if a later try of the same save gets the same answer.
+/// `sent` gets the text of a new event before its create goes to the server. If the save
+/// then fails, the caller gives this text as the `extra` of the next try.
 ///
 /// # Safety
 ///
@@ -314,6 +417,8 @@ pub unsafe fn save_component(
     itip: Itip,
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
+    refused: &mut Option<RefusedSave>,
+    sent: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -328,13 +433,10 @@ pub unsafe fn save_component(
             calendar_id,
             "component to save has no master instance to send"
         );
+        let reason = "the component to save has no master instance to send";
+        *refused = Some(RefusedSave::Because(reason.to_owned()));
         // SAFETY: `error` satisfies fail_invalid contract.
-        return unsafe {
-            fail_invalid(
-                error,
-                "the component to save has no master instance to send",
-            )
-        };
+        return unsafe { fail_invalid(error, reason) };
     };
 
     // The stamp never goes to the server.
@@ -362,10 +464,11 @@ pub unsafe fn save_component(
     };
 
     // SAFETY: the caller guarantees a valid string or NULL.
-    let extra = unsafe { read_string(extra) };
-    // A create and a received change have no base.
+    let mut extra = unsafe { read_string(extra) };
+    // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
-        (_, Itip::Received { .. }) | (None, _) => None,
+        (None, _) => None,
+        (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
             Ok(base) => base,
             Err(_) => {
@@ -376,8 +479,10 @@ pub unsafe fn save_component(
                     stamp = stamp.as_deref(),
                     "the edited copy names a version that the cache no longer keeps"
                 );
+                let failure = SyncError::OutOfSync(uid.clone());
+                *refused = refused_save(&failure);
                 // SAFETY: `error` satisfies fail_bool contract.
-                return unsafe { fail_bool(error, &SyncError::OutOfSync(uid.clone()), to_gerror) };
+                return unsafe { fail_bool(error, &failure, to_gerror) };
             }
         },
     };
@@ -396,7 +501,20 @@ pub unsafe fn save_component(
         "saving component"
     );
 
-    let info = match sync.save_component_since(base, &icalendar, existing_uid.as_deref(), itip) {
+    let saved = match &existing_uid {
+        Some(uid) => sync.save_component_since(base, &icalendar, Some(uid), itip),
+        None => {
+            // The row of a new event has no server version, only the text of an upload with no answer.
+            let earlier = match itip {
+                Itip::Received { .. } => None,
+                Itip::Send | Itip::Suppress => extra.take(),
+            };
+            sync.save_new_component(earlier.as_deref(), &icalendar, itip, &mut || {
+                *sent = Some(icalendar.clone());
+            })
+        }
+    };
+    let info = match saved {
         Ok(info) => info,
         Err(failure) => {
             tracing::debug!(
@@ -407,6 +525,7 @@ pub unsafe fn save_component(
                 ?failure,
                 "saving component failed"
             );
+            *refused = refused_save(&failure);
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
@@ -433,6 +552,8 @@ pub unsafe fn save_component(
 
 /// Destroys a component for `remove_component_sync`.
 ///
+/// `refused` gets the reason if the server refused the removal and a later try cannot succeed.
+///
 /// # Safety
 ///
 /// Follows safety requirements of [`list_existing`]. `uid` must be null or point to a valid NUL-terminated string.
@@ -440,6 +561,7 @@ pub unsafe fn remove_component(
     sync: &CalSync,
     uid: *const gchar,
     itip: Itip,
+    refused: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -488,6 +610,11 @@ pub unsafe fn remove_component(
                 ?failure,
                 "removing component failed"
             );
+            *refused = match &failure {
+                SyncError::Client(failure) => refused_by_server(failure).map(str::to_owned),
+                SyncError::Unscheduled(reason) => Some(unscheduled(reason)),
+                _ => None,
+            };
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             unsafe { fail_bool(error, &failure, to_gerror) }
         }
@@ -533,12 +660,61 @@ pub unsafe fn answer(
     }
 }
 
+/// The message for a deletion made offline that the server refused with `reason`.
+pub(crate) fn removal_refused(title: &str, reason: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
+        c"The server did not delete the event “%1$s”: %2$s",
+        &[title, reason],
+    )
+}
+
+/// The message for a save made offline that the server refused with `reason`.
+pub(crate) fn save_refused(title: &str, reason: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when the server refuses an event that the user added or changed offline. %1$s is the title of the event and %2$s is the reason.
+        c"The server did not accept the event “%1$s”, so your change is only on this computer: %2$s",
+        &[title, reason],
+    )
+}
+
+/// The message for an offline change of an event that another client deleted.
+pub(crate) fn changed_after_deletion(title: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when the user changed an event offline, and the event is no longer on the server. %1$s is the title of the event.
+        c"The event “%1$s” was deleted on the server, so your change to it was not saved",
+        &[title],
+    )
+}
+
+fn refused_save(failure: &SyncError) -> Option<RefusedSave> {
+    let reason = match failure {
+        SyncError::NotFound(_) => return Some(RefusedSave::Deleted),
+        SyncError::Client(
+            Error::Protocol(_) | Error::TooLarge { .. } | Error::RequestTooLarge { .. },
+        )
+        | SyncError::ICal(_)
+        | SyncError::OutOfSync(_) => failure.to_string(),
+        SyncError::Client(error) => refused_by_server(error)?.to_owned(),
+        SyncError::Unsendable(reason) => refusal(reason),
+        SyncError::Unscheduled(reason) => unscheduled(reason),
+        SyncError::OwnMeeting => own_meeting(),
+        SyncError::AttachmentTooLarge {
+            filename,
+            size,
+            limit,
+        } => attachment_too_large(filename, *size, *limit),
+        SyncError::TooManyParticipants { count, limit } => too_many_participants(*count, *limit),
+    };
+    Some(RefusedSave::Because(reason))
+}
+
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND`.
 pub fn to_gerror(failure: &SyncError) -> *mut GError {
     match failure {
         SyncError::Client(error) => jmap_backend_core::error::to_gerror(error),
         SyncError::NotFound(_) => {
-            let message = cstring_lossy(&failure.to_string());
+            let message = message_cstring(&failure.to_string());
             // SAFETY: code is valid enum value and message is copied.
             unsafe {
                 e_cal_client_error_create(E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, message.as_ptr())
@@ -551,15 +727,12 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
             invalid_arg_gerror(&unscheduled(reason))
         }
         SyncError::Unscheduled(reason @ Unscheduled::NotImplemented) => {
-            let message = cstring_lossy(&unscheduled(reason));
+            let message = message_cstring(&unscheduled(reason));
             // SAFETY: code is valid enum value and message is copied.
             unsafe { e_client_error_create(E_CLIENT_ERROR_NOT_SUPPORTED, message.as_ptr()) }
         }
         SyncError::OwnMeeting => {
-            let message = cstring_lossy(&translate(
-                // TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
-                c"You organize this meeting. A received invitation or an import cannot change its guests or its organizer, or delete it.",
-            ));
+            let message = message_cstring(&own_meeting());
             // SAFETY: code is valid enum value and message is copied.
             unsafe { e_client_error_create(E_CLIENT_ERROR_PERMISSION_DENIED, message.as_ptr()) }
         }
@@ -572,6 +745,14 @@ pub fn to_gerror(failure: &SyncError) -> *mut GError {
             invalid_arg_gerror(&too_many_participants(*count, *limit))
         }
     }
+}
+
+/// The message for a received change of a meeting that the user organizes.
+fn own_meeting() -> String {
+    translate(
+        // TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
+        c"You organize this meeting. A received invitation or an import cannot change its guests or its organizer, or delete it.",
+    )
 }
 
 /// Translates user-facing message when an event has more participants than
@@ -757,6 +938,40 @@ pub enum ColorOutcome {
     Failed,
 }
 
+/// Whether the server has a colour that is not `current`, `baseline` or `shown`,
+/// the server colour of the last fan-out.
+///
+/// Makes no request if `current` is the baseline. A failed read gives false.
+pub fn color_was_replaced(
+    sync: &CalSync,
+    current: Option<&str>,
+    baseline: Option<&str>,
+    shown: Option<&str>,
+) -> bool {
+    let current = current.map(hex_color);
+    let baseline = baseline.map(hex_color);
+    if current == baseline {
+        return false;
+    }
+    let Ok(Some(server)) = sync.server_color() else {
+        return false;
+    };
+    let server = Some(hex_color(&server));
+    let shown = shown.map(hex_color);
+    let replaced =
+        ![current.as_ref(), baseline.as_ref(), shown.as_ref()].contains(&server.as_ref());
+    if replaced {
+        tracing::debug!(
+            account_id = sync.account_id().as_str(),
+            calendar_id = sync.calendar_id().as_str(),
+            ?current,
+            ?server,
+            "another client changed the calendar color; the local change is dropped"
+        );
+    }
+    replaced
+}
+
 /// Evaluates and pushes local calendar color edits for `source_changed`.
 pub fn on_source_changed(
     sync: &CalSync,
@@ -765,6 +980,11 @@ pub fn on_source_changed(
 ) -> ColorOutcome {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
+    // Evolution 3.57.1 and later store `rgb(...)`. Compare and send the `#rrggbb` form.
+    let current = current.map(hex_color);
+    let current = current.as_deref();
+    let baseline = baseline.map(hex_color);
+    let baseline = baseline.as_deref();
     if current == baseline {
         tracing::debug!(
             account_id,
@@ -778,7 +998,7 @@ pub fn on_source_changed(
     // The collection writes a server colour change to the source too.
     // If the read fails, the push below decides.
     if let Ok(server) = sync.server_color()
-        && server.as_deref() == current
+        && server.as_deref().map(hex_color).as_deref() == current
     {
         tracing::debug!(
             account_id,
@@ -815,6 +1035,53 @@ pub fn on_source_changed(
                 "pushing calendar color change failed"
             );
             ColorOutcome::Failed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_error_that_stays_is_a_refused_save() {
+        let because = |failure: SyncError| {
+            let text = failure.to_string();
+            (failure, Some(RefusedSave::Because(text)))
+        };
+        let uid = || "CE1".to_owned();
+        let too_many = SyncError::TooManyParticipants {
+            count: 3,
+            limit: Some(2),
+        };
+        let reason = too_many_participants(3, Some(2));
+        let cases = [
+            (SyncError::NotFound(uid()), Some(RefusedSave::Deleted)),
+            (too_many, Some(RefusedSave::Because(reason))),
+            (
+                SyncError::OwnMeeting,
+                Some(RefusedSave::Because(own_meeting())),
+            ),
+            because(SyncError::OutOfSync(uid())),
+            because(SyncError::Client(Error::Protocol("no event".into()))),
+            because(SyncError::Client(Error::RequestTooLarge {
+                size: 2,
+                limit: 1,
+            })),
+            because(SyncError::Client(Error::TooLarge { size: 2, limit: 1 })),
+            (SyncError::Client(Error::Transport("reset".into())), None),
+            (SyncError::Client(Error::Unreachable("dns".into())), None),
+            (SyncError::Client(Error::Cancelled), None),
+            (
+                SyncError::Client(Error::Http {
+                    status: 503,
+                    problem: None,
+                }),
+                None,
+            ),
+        ];
+        for (failure, expected) in cases {
+            assert_eq!(refused_save(&failure), expected, "{failure:?}");
         }
     }
 }

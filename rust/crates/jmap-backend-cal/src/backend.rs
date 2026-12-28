@@ -4,6 +4,7 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::ptr;
@@ -11,46 +12,69 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use eds_sys::{
-    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
-    ECalBackendSync, ECalComponent, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
-    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, ESourceAuthentication,
-    ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_REQUEST,
-    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent, e_backend_get_source,
-    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_set_writable,
-    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
-    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid_as_string,
-    e_cal_client_error_create, e_cal_component_clone, e_cal_component_get_as_string,
-    e_cal_component_get_icalcomponent, e_cal_component_get_uid, e_cal_component_has_attachments,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
+    E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
+    E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
+    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock,
+    e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
+    e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
+    e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
+    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
+    e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_component_is_instance, e_cal_meta_backend_dup_sync_tag,
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist,
-    i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_next_component, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, time_t,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_summary, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
+    i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
-use gio_sys::GCancellable;
+use gio_sys::{
+    GCancellable, g_settings_get_boolean, g_settings_new_full, g_settings_schema_has_key,
+    g_settings_schema_source_get_default, g_settings_schema_source_lookup, g_settings_schema_unref,
+};
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, g_slist_free_full, g_slist_length,
-    g_slist_prepend, g_slist_reverse, gboolean, gchar, guint16,
+    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_error_matches, g_free,
+    g_propagate_error, g_slist_free_full, g_slist_length, g_slist_prepend, g_slist_reverse,
+    gboolean, gchar, gpointer, guint16,
 };
-use gobject_sys::{GObject, g_object_unref, g_signal_connect_data};
+use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{cstring_lossy, set_raw_gerror};
+use jmap_backend_core::error::{cstring_lossy, message_cstring, set_raw_gerror, visible_text};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
 use jmap_backend_core::marshal::{dup_string, extension_if_present, read_string, take_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
+use jmap_backend_core::origin;
+use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::push::{self, PushRefresh};
+use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
+use jmap_backend_core::saved_answer::{SavedAnswer, SavedMatch};
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
@@ -81,6 +105,8 @@ pub struct JmapCalBackend {
     refresh_generation: AtomicU64,
     /// Whether a push arrived that no `get_changes_sync` call has started after.
     push_pending: AtomicBool,
+    /// The server copy of the last save, for the load that follows it.
+    saved_answer: Slot<SavedAnswer>,
 }
 
 /// Class struct holding vfunc pointers.
@@ -107,6 +133,7 @@ impl JmapCalBackend {
         backend.last_known_color.init(RwLock::new(None));
         backend.cal_email_address.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
+        backend.saved_answer.init(SavedAnswer::default());
         backend
     }
 
@@ -193,6 +220,8 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         // overwritten by a save that loaded an older server version before locking.
         vfuncs.parent_class.create_objects_sync = Some(create_objects_sync);
         vfuncs.parent_class.modify_objects_sync = Some(modify_objects_sync);
+        // Marks the saves of a client, as the three other write vfuncs do.
+        vfuncs.parent_class.remove_objects_sync = Some(remove_objects_sync);
 
         // Installs host reachability callback on EBackendClass.
         vfuncs
@@ -209,6 +238,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).last_known_color.init(RwLock::new(None));
             (*instance).cal_email_address.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
+            (*instance).saved_answer.init(SavedAnswer::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -233,6 +263,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).state.session.clear();
             (*instance).last_known_color.clear();
             (*instance).cal_email_address.clear();
+            (*instance).saved_answer.clear();
         }
     }
 }
@@ -250,7 +281,8 @@ pub fn parent_class() -> Option<&'static ECalMetaBackendClass> {
 // ---------------------------------------------------------------------------
 // the vfunc slots
 
-/// Chains up, then takes the colour of the source as the baseline.
+/// Chains up, then sets the colour baseline: the colour of the last fan-out, or
+/// the colour of the source if none is stored.
 unsafe extern "C" fn constructed(object: *mut GObject) {
     // SAFETY: GObject gives a valid instance of this type, alive for the call.
     unsafe {
@@ -271,7 +303,8 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             };
             let source = e_backend_get_source(object.cast());
             if let Some(slot) = backend.last_known_color() {
-                *write(slot) = Some(marshal::selectable_color(source));
+                let stored = jmap_config::server_color::read(source);
+                *write(slot) = Some(stored.or_else(|| marshal::selectable_color(source)));
             }
         });
     }
@@ -352,7 +385,10 @@ unsafe extern "C" fn connect_sync(
                 |sync| push::authorization_headers(sync.client()),
             );
             // The user can change the colour while there is no connection.
-            reconcile_color(backend, marshal::selectable_color(source));
+            let color = marshal::selectable_color(source);
+            let shown = jmap_config::server_color::read(source);
+            drop_replaced_color(backend, color.as_deref(), shown.as_deref());
+            reconcile_color(backend, color);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
                 meta_backend.cast(),
@@ -419,6 +455,74 @@ unsafe extern "C" fn list_existing_sync(
     }
 }
 
+/// Whose rows the cache has at the start of a refresh.
+enum Rows {
+    OfThisServer,
+    /// They were of another server. The refresh must list everything.
+    Forgotten,
+    /// They are of another server, and some have an offline change. The next upload
+    /// drops these changes, so this refresh must do nothing.
+    Wait,
+}
+
+/// Compares the server of the rows in the cache with the server of `sync`.
+///
+/// The user can change the server of an account, and EDS keeps the cache. The ids
+/// and the sync tag of the old server can also be valid on the new one.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend, and this thread must hold the write lock of its cache.
+unsafe fn settle_origin(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> Rows {
+    guard("settle_origin", Rows::OfThisServer, || {
+        let now = origin::of_client(sync.client(), sync.account_id());
+        // SAFETY: the contract of this function. The cache is a reference that this function owns.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+                return Rows::OfThisServer;
+            };
+            let cache = cache.as_ptr().cast();
+            let known = origin_of_rows(meta_backend);
+            let other = origin::is_other(known.as_deref(), &now);
+            if other && !refused_uploads::not_sent(cache).is_empty() {
+                return Rows::Wait;
+            }
+            if other {
+                tracing::info!(
+                    "the account has a different server now, so the cache is listed again"
+                );
+                e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
+                origin::expect(cache, &now);
+            } else {
+                origin::record(cache, &now);
+            }
+            if other {
+                Rows::Forgotten
+            } else {
+                Rows::OfThisServer
+            }
+        }
+    })
+}
+
+/// The server of the rows in the cache of `meta_backend`, for [`origin::is_other`].
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend.
+unsafe fn origin_of_rows(meta_backend: *mut ECalMetaBackend) -> Option<String> {
+    guard("origin_of_rows", None, || {
+        // SAFETY: the contract of this function. The cache is a reference that this function owns.
+        unsafe {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
+            origin::of_rows(cache.as_ptr().cast(), || {
+                take_string(e_cal_meta_backend_dup_sync_tag(meta_backend))
+                    .is_some_and(|tag| !tag.is_empty())
+            })
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
 unsafe extern "C" fn get_changes_sync(
     meta_backend: *mut ECalMetaBackend,
@@ -432,6 +536,18 @@ unsafe extern "C" fn get_changes_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    guard("mark_pending_again", (), || {
+        // SAFETY: a live backend; the call gives a new reference or NULL.
+        if let Some(cache) = unsafe { Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) }
+        {
+            // SAFETY: a live cache, also for the lookup of the occurrences.
+            unsafe {
+                refused_uploads::mark_pending_again(cache.as_ptr().cast(), |uid| {
+                    occurrence_rows(cache.as_ptr(), uid)
+                });
+            }
+        }
+    });
     let mut list_instead = false;
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
@@ -447,6 +563,14 @@ unsafe extern "C" fn get_changes_sync(
                 // lost before this point must leave a pending push pending.
                 if let Some(backend) = instance(meta_backend) {
                     backend.push_pending.store(false, Ordering::Release);
+                }
+                match settle_origin(meta_backend, sync) {
+                    Rows::OfThisServer => {}
+                    Rows::Forgotten => {
+                        list_instead = true;
+                        return GTRUE;
+                    }
+                    Rows::Wait => return GTRUE,
                 }
                 let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
                     ops::get_changes(
@@ -496,21 +620,140 @@ unsafe extern "C" fn get_changes_sync(
         // The parent lists the calendar when the changes cannot be calculated.
         // It takes the connect lock of EDS. A sign-in holds that lock and waits for
         // the session lock, so chain up only after `with_connection` released it.
-        match parent_class().and_then(|class| class.get_changes_sync) {
-            Some(chain_up) => chain_up(
-                meta_backend,
-                last_sync_tag,
-                is_repeat,
-                out_new_sync_tag,
-                out_repeat,
-                out_created_objects,
-                out_modified_objects,
-                out_removed_objects,
-                cancellable,
-                error,
-            ),
-            None => fail_offline(error),
+        let Some(chain_up) = parent_class().and_then(|class| class.get_changes_sync) else {
+            return fail_offline(error);
+        };
+        let listed = chain_up(
+            meta_backend,
+            last_sync_tag,
+            is_repeat,
+            out_new_sync_tag,
+            out_repeat,
+            out_created_objects,
+            out_modified_objects,
+            out_removed_objects,
+            cancellable,
+            error,
+        );
+        if listed != GFALSE && !out_created_objects.is_null() {
+            guard("keep_pending_edits", (), || {
+                *out_created_objects =
+                    keep_pending_edits(meta_backend, *out_created_objects, cancellable);
+            });
         }
+        listed
+    }
+}
+
+/// Removes the server copies from `created` that would replace a waiting offline edit.
+///
+/// The parent reports each row with an offline change as new on the server. A
+/// copy that the user edited offline stays, unless the server has a newer version.
+///
+/// # Safety
+///
+/// `created` must be NULL or a list of the parent `get_changes_sync`; the other
+/// pointers obey the contract of that vfunc.
+unsafe fn keep_pending_edits(
+    meta_backend: *mut ECalMetaBackend,
+    created: *mut GSList,
+    cancellable: *mut GCancellable,
+) -> *mut GSList {
+    // SAFETY: a live backend, a valid list, and the UID strings of that list.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return created;
+        };
+        with_cached_extra(meta_backend, cancellable, created, |cached| {
+            marshal::drop_cached(created, |uid| {
+                let state = e_cal_cache_get_offline_state(
+                    cache.as_ptr(),
+                    uid,
+                    ptr::null(),
+                    cancellable,
+                    ptr::null_mut(),
+                );
+                (state == E_OFFLINE_STATE_LOCALLY_MODIFIED)
+                    .then(|| cached(uid))
+                    .flatten()
+            })
+        })
+    }
+}
+
+/// The cache rows of the changed occurrences of the series `uid`.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn occurrence_rows(cache: *mut ECalCache, uid: &str) -> Vec<String> {
+    let c_uid = cstring_lossy(uid);
+    let mut components: *mut GSList = ptr::null_mut();
+    let mut rows = Vec::new();
+    // SAFETY: a live cache and a NUL-terminated string. The call gives a list of
+    // live components, which this function frees.
+    unsafe {
+        e_cal_cache_get_components_by_uid(
+            cache,
+            c_uid.as_ptr(),
+            &mut components,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let mut link = components;
+        while !link.is_null() {
+            rows.extend(cache_row((*link).data.cast()).filter(|row| row != uid));
+            link = (*link).next;
+        }
+        e_util_free_nullable_object_slist(components);
+    }
+    rows
+}
+
+/// Keeps `sent`, the text of an upload with no answer, as the extra of the new event `uid`.
+///
+/// The next upload compares with it. EDS keeps the extra when the user edits the event.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn note_sent_create(cache: *mut ECalCache, uid: &str, sent: &str) {
+    let (uid, sent) = (cstring_lossy(uid), cstring_lossy(sent));
+    // SAFETY: a live cache and NUL-terminated strings.
+    let stored = unsafe {
+        e_cal_cache_set_component_extra(
+            cache,
+            uid.as_ptr(),
+            ptr::null(),
+            sent.as_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if stored == GFALSE {
+        tracing::warn!("could not note the upload of a new event");
+    }
+}
+
+/// The key of `component` in the cache: the uid, and the recurrence id of an occurrence.
+///
+/// # Safety
+///
+/// `component` must be a live component.
+unsafe fn cache_row(component: *mut ECalComponent) -> Option<String> {
+    // SAFETY: a live component. The id is freed here.
+    unsafe {
+        let id = e_cal_component_get_id(component);
+        if id.is_null() {
+            return None;
+        }
+        let uid = read_string(e_cal_component_id_get_uid(id));
+        let rid = read_string(e_cal_component_id_get_rid(id)).filter(|rid| !rid.is_empty());
+        e_cal_component_id_free(id.cast());
+        Some(match rid {
+            Some(rid) => format!("{}\n{rid}", uid?),
+            None => uid?,
+        })
     }
 }
 
@@ -531,7 +774,29 @@ unsafe extern "C" fn load_component_sync(
             cancellable,
             error,
             |sync, error| {
-                let loaded = ops::load_component(sync, uid, extra, out_component, out_extra, error);
+                let loaded = match saved_answer_state(meta_backend, uid, extra) {
+                    SavedMatch::Fresh => ops::load_saved_component(
+                        sync,
+                        uid,
+                        extra,
+                        false,
+                        out_component,
+                        out_extra,
+                        error,
+                    ),
+                    SavedMatch::Stale => ops::load_saved_component(
+                        sync,
+                        uid,
+                        extra,
+                        true,
+                        out_component,
+                        out_extra,
+                        error,
+                    ),
+                    SavedMatch::Other => {
+                        ops::load_component(sync, uid, extra, out_component, out_extra, error)
+                    }
+                };
                 if loaded == GFALSE || out_component.is_null() || (*out_component).is_null() {
                     return loaded;
                 }
@@ -606,13 +871,41 @@ unsafe extern "C" fn save_component_sync(
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync, with instances pointing to valid ECalComponent list.
+    // `cache` is a reference that this function owns.
     unsafe {
-        with_connection(
+        let row = guard("cached_row", None, || {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
+            let row = cache_row(master_of(instances)?)?;
+            let pending = refused_uploads::pending(cache.as_ptr().cast(), &row);
+            Some((cache, row, pending))
+        });
+        // The server does not know an event that no upload brought to it.
+        let overwrite_existing = match &row {
+            Some((_, _, Some(Pending::Created))) => GFALSE,
+            _ => overwrite_existing,
+        };
+        // Read it before the connection, because a refresh takes the two locks in this order.
+        let of_rows = origin_of_rows(meta_backend);
+        let mut refused = None;
+        let mut sent = None;
+        let saved = with_connection(
             "save_component_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                // The id can name a different object on the new server.
+                if overwrite_existing != GFALSE
+                    && origin::is_other(
+                        of_rows.as_deref(),
+                        &origin::of_client(sync.client(), sync.account_id()),
+                    )
+                {
+                    let uid = row.as_ref().map_or("", |(_, row, _)| row.as_str());
+                    refused = Some(RefusedSave::Deleted);
+                    set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid.to_owned())));
+                    return GFALSE;
+                }
                 // Inline any local `file:` attachments on a cloned list so direct
                 // callers and ECalMetaBackend both hand inline binary ATTACH lines
                 // to the sync layer without mutating the caller's list.
@@ -664,6 +957,7 @@ unsafe extern "C" fn save_component_sync(
                 };
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
+                let before = refresh_generation(meta_backend);
                 let saved = ops::save_component(
                     sync,
                     overwrite_existing,
@@ -674,15 +968,131 @@ unsafe extern "C" fn save_component_sync(
                     scheduling::itip(opflags),
                     out_new_uid,
                     out_new_extra,
+                    &mut refused,
+                    &mut sent,
                     error,
                 );
                 if !cloned.is_null() {
                     e_util_free_nullable_object_slist(cloned);
                 }
+                if saved != GFALSE {
+                    note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
+                    if !out_new_uid.is_null()
+                        && let Some(uid) = read_string(*out_new_uid)
+                    {
+                        ClientSave::saved(uid);
+                    }
+                }
                 saved
             },
-        )
+        );
+        // A save of a row with no offline change does not wait for the cache here.
+        let Some((cache, row, Some(pending))) = row else {
+            return saved;
+        };
+        let cache = cache.as_ptr().cast();
+        if saved != GFALSE {
+            guard("forget_refused_save", (), || {
+                refused_uploads::forget(cache, &row);
+            });
+            return saved;
+        }
+        // The server can have the event although its answer got lost.
+        if let Some(sent) = sent {
+            guard("note_sent_create", (), || {
+                note_sent_create(cache.cast(), &row, &sent)
+            });
+        }
+        if ClientSave::runs() {
+            return saved;
+        }
+        let title = |row: String| {
+            let icalendar = master_of(instances).map_or(ptr::null_mut(), |master| {
+                e_cal_component_get_icalcomponent(master)
+            });
+            shown_title(icalendar, row)
+        };
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        match refused {
+            Some(RefusedSave::Because(reason)) => {
+                let kept = guard("keep_refused_save", false, || {
+                    let Some(is_new) = refused_uploads::note(cache, &row, pending, &reason) else {
+                        return false;
+                    };
+                    if is_new {
+                        let message = message_cstring(&ops::save_refused(&title(row), &reason));
+                        e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    }
+                    true
+                });
+                if kept {
+                    // With no new uid, EDS leaves the rows of the cache as they are.
+                    g_clear_error(error);
+                    return GTRUE;
+                }
+            }
+            // The deletion of another client wins, as in a refresh.
+            Some(RefusedSave::Deleted) if pending == Pending::Modified => {
+                let message = guard("drop_deleted_event", None, || {
+                    let message = message_cstring(&ops::changed_after_deletion(&title(row)));
+                    e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    Some(message)
+                });
+                if let Some(message) = message {
+                    // At this error, EDS removes the rows and goes on with the upload.
+                    g_clear_error(error);
+                    set_raw_gerror(
+                        error,
+                        e_cal_client_error_create(
+                            E_CAL_CLIENT_ERROR_INVALID_OBJECT,
+                            message.as_ptr(),
+                        ),
+                    );
+                    return GFALSE;
+                }
+            }
+            _ => {}
+        }
+        saved
     }
+}
+
+/// The series in `instances`, or the first occurrence if the series is not there.
+///
+/// # Safety
+///
+/// `instances` must be NULL or a valid list of components.
+unsafe fn master_of(instances: *const GSList) -> Option<*mut ECalComponent> {
+    let mut first = None;
+    let mut link = instances;
+    // SAFETY: the contract of this function.
+    unsafe {
+        while !link.is_null() {
+            let component = (*link).data.cast::<ECalComponent>();
+            if !component.is_null() {
+                if e_cal_component_is_instance(component) == GFALSE {
+                    return Some(component);
+                }
+                first = first.or(Some(component));
+            }
+            link = (*link).next;
+        }
+    }
+    first
+}
+
+/// The title of `component` for a message, or `row` if the user can see no title.
+///
+/// # Safety
+///
+/// `component` must be NULL or a live component.
+unsafe fn shown_title(component: *mut ICalComponent, row: String) -> String {
+    if component.is_null() {
+        return row;
+    }
+    // SAFETY: a live component, which owns the string.
+    let title = unsafe { read_string(i_cal_component_get_summary(component)) };
+    title.and_then(|title| visible_text(&title)).unwrap_or(row)
 }
 
 #[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
@@ -691,20 +1101,110 @@ unsafe extern "C" fn remove_component_sync(
     _conflict_resolution: EConflictResolution,
     uid: *const gchar,
     _extra: *const gchar,
-    _object: *const gchar,
+    object: *const gchar,
     opflags: ECalOperationFlags,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        with_connection(
+        let of_rows = origin_of_rows(meta_backend);
+        let mut refused = None;
+        let removed = with_connection(
             "remove_component_sync",
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::remove_component(sync, uid, scheduling::itip(opflags), error),
-        )
+            |sync, error| {
+                // The id can name a different object on the new server.
+                if origin::is_other(
+                    of_rows.as_deref(),
+                    &origin::of_client(sync.client(), sync.account_id()),
+                ) {
+                    let uid = read_string(uid).unwrap_or_default();
+                    set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
+                    return GFALSE;
+                }
+                ops::remove_component(sync, uid, scheduling::itip(opflags), &mut refused, error)
+            },
+        );
+        // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
+        if let Some(reason) = refused
+            && removed == GFALSE
+            && guard("restore_refused_removal", false, || {
+                restore_refused_removal(meta_backend, uid, object, &reason, cancellable)
+            })
+        {
+            g_clear_error(error);
+            return GTRUE;
+        }
+        removed
+    }
+}
+
+/// Puts the server copy of an event back into the cache after the server
+/// refused to delete it, and tells the user.
+///
+/// Does nothing and returns false unless the deletion waited in the cache for
+/// this upload. Then `object` is the deleted event.
+///
+/// # Safety
+///
+/// All pointers must satisfy the contract of `remove_component_sync`.
+unsafe fn restore_refused_removal(
+    meta_backend: *mut ECalMetaBackend,
+    uid: *const gchar,
+    object: *const gchar,
+    reason: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    // SAFETY: a live backend and valid or NULL strings, by the contract of this
+    // function. `cache` and `component` are references that this function owns.
+    unsafe {
+        let Some(uid_text) = read_string(uid) else {
+            return false;
+        };
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return false;
+        };
+        let state = e_cal_cache_get_offline_state(
+            cache.as_ptr(),
+            uid,
+            ptr::null(),
+            cancellable,
+            ptr::null_mut(),
+        );
+        if state != E_OFFLINE_STATE_LOCALLY_DELETED {
+            return false;
+        }
+        reconcile_components(
+            meta_backend,
+            std::slice::from_ref(&uid_text),
+            ptr::null_mut(),
+            cancellable,
+        );
+        // The server copy replaces an earlier offline edit too.
+        refused_uploads::forget(cache.as_ptr().cast(), &uid_text);
+        // `object` can be a changed occurrence, so take the title of the series from the cache.
+        let mut cached: *mut gchar = ptr::null_mut();
+        e_cal_cache_get_component_as_string(
+            cache.as_ptr(),
+            uid,
+            ptr::null(),
+            &mut cached,
+            cancellable,
+            ptr::null_mut(),
+        );
+        let title = take_string(cached)
+            .or_else(|| read_string(object))
+            .and_then(|ical| Owned::from_raw(marshal::component_from_ical(&ical)));
+        let title = shown_title(
+            title.as_ref().map_or(ptr::null_mut(), Owned::as_ptr),
+            uid_text,
+        );
+        let message = message_cstring(&ops::removal_refused(&title, reason));
+        e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+        true
     }
 }
 
@@ -737,6 +1237,27 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
 
 /// The most colour pushes that one `source_changed` call makes.
 const COLOR_ROUNDS: usize = 4;
+
+/// Gives up `current`, a colour from before this connection, if another client
+/// changed the server colour in the meantime. The next fan-out writes that one.
+///
+/// `shown` is the server colour of the last fan-out. If the server still has it,
+/// the user chose `current` after it, and `current` stays.
+fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>, shown: Option<&str>) {
+    let (Some(session), Some(slot)) = (backend.session(), backend.last_known_color()) else {
+        return;
+    };
+    let guard = read(session);
+    let Some(sync) = guard.as_ref() else {
+        return;
+    };
+    let mut baseline = write(slot);
+    if let Some(known) = baseline.as_ref()
+        && ops::color_was_replaced(sync, current, known.as_deref(), shown)
+    {
+        *baseline = Some(current.map(str::to_owned));
+    }
+}
 
 /// Sends `current`, the colour of the source, to the server if it differs from the baseline.
 ///
@@ -898,30 +1419,76 @@ unsafe extern "C" fn receive_objects_sync(
             else {
                 return;
             };
-            if e_cal_meta_backend_ensure_connected_sync(backend.cast(), cancellable, error)
-                == GFALSE
-            {
-                return;
-            }
-            let text = read_string(calobj).unwrap_or_default();
-            let mut opflags = scheduling::received(opflags, &text);
-            if scheduling::itip(opflags) == (Itip::Received { reply: true })
-                && let Some(uid) = declined_invitation(backend.cast(), calobj)
-            {
-                let cached = cached(backend.cast(), &uid, cancellable);
-                let answered = with_connection(
-                    "receive_objects_sync",
+            with_reconcile(backend.cast(), ptr::null_mut(), cancellable, || {
+                let mut failure = ptr::null_mut();
+                if e_cal_meta_backend_ensure_connected_sync(
                     backend.cast(),
                     cancellable,
-                    error,
-                    |sync, error| ops::answer(sync, &text, cached, error),
-                );
-                if answered == GFALSE {
+                    &mut failure,
+                ) == GFALSE
+                {
+                    // EDS sets no error for a refused login, a server error or a TLS failure.
+                    // It tells the reason to the user in the background.
+                    if failure.is_null() {
+                        failure = e_client_error_create(
+                            E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+                            c"the JMAP calendar cannot connect to the server".as_ptr(),
+                        );
+                    }
+                    g_propagate_error(error, failure);
                     return;
                 }
-                opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
-            }
-            parent(backend, cal, cancellable, calobj, opflags, error);
+                let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = kept.as_ref().map_or(calobj, |text| text.as_ptr());
+                let Ok(Renamed { now, later }) =
+                    with_own_uids(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = now.as_ref().map_or(calobj, |text| text.as_ptr());
+                let text = read_string(calobj).unwrap_or_default();
+                let mut opflags = scheduling::received(opflags, &text);
+                if scheduling::itip(opflags) == (Itip::Received { reply: true })
+                    && let Some(uid) = declined_invitation(backend.cast(), calobj)
+                {
+                    let Ok(found) = cached_texts(backend.cast(), &uid, cancellable, error) else {
+                        return;
+                    };
+                    let cached = !found.is_empty();
+                    let answered = with_connection(
+                        "receive_objects_sync",
+                        backend.cast(),
+                        cancellable,
+                        error,
+                        |sync, error| ops::answer(sync, &text, cached, error),
+                    );
+                    if answered == GFALSE {
+                        return;
+                    }
+                    opflags |= E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
+                }
+                let Some(later) = later else {
+                    parent(backend, cal, cancellable, calobj, opflags, error);
+                    return;
+                };
+                let mut failure = ptr::null_mut();
+                parent(backend, cal, cancellable, calobj, opflags, &mut failure);
+                if !failure.is_null() {
+                    g_propagate_error(error, failure);
+                    return;
+                }
+                // Now the cache holds each new series under its JMAP id.
+                let Ok(Renamed { now, .. }) =
+                    with_own_uids(backend.cast(), later.as_ptr(), cancellable, error)
+                else {
+                    return;
+                };
+                let later = now.as_ref().map_or(later.as_ptr(), |text| text.as_ptr());
+                parent(backend, cal, cancellable, later, opflags, error);
+            });
         })
     }
 }
@@ -963,37 +1530,565 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
     }
 }
 
-/// Whether the cache holds an event or an occurrence with `uid`, as `ecmb_receive_object_sync` asks.
+/// Leaves out the moved dates of each series that `calobj` cancels or declines.
+///
+/// `ecmb_receive_object_sync` deletes a cancelled series with its moved dates, and does not create
+/// a declined series. A moved date after it then fails with "Object not found" or "no series".
+/// Gives `None` when the message keeps all its events.
 ///
 /// # Safety
 ///
-/// `meta_backend` must point to a valid `ECalMetaBackend`.
-unsafe fn cached(
+/// As for [`with_own_uids`].
+unsafe fn without_moved_dates(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<CString>, Failed> {
+    // SAFETY: all pointers are valid by contract; each libical and GSettings object is freed once.
+    unsafe {
+        if calobj.is_null() {
+            return Ok(None);
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return Ok(None);
+        }
+        if i_cal_component_isa(top) != I_CAL_VCALENDAR_COMPONENT {
+            g_object_unref(top.cast());
+            return Ok(None);
+        }
+        // The parent uses `PUBLISH` for a message without `METHOD`.
+        let top_method = match i_cal_component_get_method(top) {
+            I_CAL_METHOD_NONE => I_CAL_METHOD_PUBLISH,
+            method => method,
+        };
+        let registry = e_cal_backend_get_registry(backend.cast());
+        let mut events = Vec::new();
+        let mut event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
+        while !event.is_null() {
+            let uid = read_string(i_cal_component_get_uid(event));
+            let property = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+            let master = property.is_null();
+            if !master {
+                g_object_unref(property.cast());
+            }
+            let method = match i_cal_component_get_method(event) {
+                I_CAL_METHOD_NONE => top_method,
+                method => method,
+            };
+            let declined = master
+                && matches!(
+                    method,
+                    I_CAL_METHOD_PUBLISH | I_CAL_METHOD_REQUEST | I_CAL_METHOD_REPLY
+                )
+                && !registry.is_null()
+                && e_cal_backend_user_declined(registry, event) != GFALSE;
+            let cancelled = master && method == I_CAL_METHOD_CANCEL;
+            events.push((uid, master, cancelled, declined));
+            g_object_unref(event.cast());
+            event = i_cal_component_get_next_component(top, I_CAL_VEVENT_COMPONENT);
+        }
+        let mut removed = BTreeSet::new();
+        let mut failed = false;
+        for (uid, _, cancelled, declined) in &events {
+            let Some(uid) = uid else { continue };
+            // A declined series stays in the cache when the user wants to keep it.
+            let gone = *cancelled
+                || (*declined
+                    && (delete_on_decline() || {
+                        let held =
+                            cached_texts(backend, uid, cancellable, error).and_then(|found| {
+                                if !found.is_empty() {
+                                    return Ok(true);
+                                }
+                                let keys = BTreeSet::from([uid.clone()]);
+                                named_in_cache(backend, &keys, cancellable, error)
+                                    .map(|named| !named.is_empty())
+                            });
+                        failed |= held.is_err();
+                        !held.unwrap_or(true)
+                    }));
+            if gone {
+                removed.insert(uid.clone());
+            }
+        }
+        let keep = events
+            .iter()
+            .map(|(uid, master, _, _)| {
+                *master || uid.as_ref().is_none_or(|uid| !removed.contains(uid))
+            })
+            .collect::<Vec<_>>();
+        let text = (!failed && keep.contains(&false))
+            .then(|| calendar_text(top, |index| keep[index]))
+            .flatten();
+        g_object_unref(top.cast());
+        if failed {
+            return Err(Failed);
+        }
+        Ok(text)
+    }
+}
+
+/// The EDS setting that deletes a declined meeting from the calendar. Its default is on.
+fn delete_on_decline() -> bool {
+    const SCHEMA: &CStr = c"org.gnome.evolution-data-server.calendar";
+    const KEY: &CStr = c"delete-meeting-on-decline";
+    // SAFETY: GLib keeps the source; this function owns the schema and the settings, and frees
+    // each once. `g_settings_new` aborts on a missing schema, so a lookup comes first.
+    unsafe {
+        let source = g_settings_schema_source_get_default();
+        if source.is_null() {
+            return true;
+        }
+        let schema = g_settings_schema_source_lookup(source, SCHEMA.as_ptr(), GTRUE);
+        if schema.is_null() {
+            return true;
+        }
+        let mut delete = true;
+        if g_settings_schema_has_key(schema, KEY.as_ptr()) != GFALSE {
+            let settings = g_settings_new_full(schema, ptr::null_mut(), ptr::null());
+            delete = g_settings_get_boolean(settings, KEY.as_ptr()) != GFALSE;
+            g_object_unref(settings.cast());
+        }
+        g_settings_schema_unref(schema);
+        delete
+    }
+}
+
+/// An error is set in the `GError **` of the caller.
+struct Failed;
+
+/// A received message with its own `UID`s; see [`with_own_uids`].
+struct Renamed {
+    /// The message to give to the parent first. `None` means "no change".
+    now: Option<CString>,
+    /// The moved occurrences of a new series, without new `UID`s. They go to the parent after
+    /// the series, and need [`with_own_uids`] again.
+    later: Option<CString>,
+}
+
+/// What [`with_own_uids`] found out about one event of a message.
+struct Plan {
+    /// The `UID` of the event in the message.
+    uid: String,
+    /// The `X-JMAP-UID` of an import, which names the event in place of `uid`.
+    named: Option<String>,
+    /// The cache holds the event under the `UID` that it has.
+    kept: bool,
+    /// The event has no `RECURRENCE-ID`.
+    master: bool,
+}
+
+impl Plan {
+    /// The uid that the server gives the event.
+    fn key(&self) -> &str {
+        self.named.as_deref().unwrap_or(&self.uid)
+    }
+}
+
+/// Gives the events in `calobj` the `UID` under which the cache holds them, or a `UID` that names
+/// no other event.
+///
+/// The cache uses the JMAP id as `UID`, and a message uses the uid of the event. When both
+/// have the same text, `ecmb_receive_object_sync` changes or deletes the wrong event. It looks
+/// for each event after it saved the one before, so a new id can also match.
+/// The uid of the event stays in `X-JMAP-UID`, which the save reads first.
+///
+/// The cache gives the JMAP id of a new series only after the parent saved it. So the moved
+/// occurrences of a new series go to [`Renamed::later`].
+///
+/// # Safety
+///
+/// `backend` must point to a valid `ECalMetaBackend`; `calobj` must be null or a valid string;
+/// `error` must be null or a valid `GError **`.
+unsafe fn with_own_uids(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Renamed, Failed> {
+    let mut renamed = Renamed {
+        now: None,
+        later: None,
+    };
+    // SAFETY: all pointers are valid by contract; each libical object is freed once.
+    unsafe {
+        if calobj.is_null() {
+            return Ok(renamed);
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return Ok(renamed);
+        }
+        let calendar = i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT;
+        let mut events = Vec::new();
+        if calendar {
+            let mut event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
+            while !event.is_null() {
+                events.push(event);
+                event = i_cal_component_get_next_component(top, I_CAL_VEVENT_COMPONENT);
+            }
+        } else {
+            events.push(g_object_ref(top.cast()).cast());
+        }
+        // The text as the parent will read it, so without a broken end.
+        let text = take_string(i_cal_component_as_ical_string(top)).unwrap_or_default();
+        let import = jmap_cal_sync::is_import(&text);
+        let given = events
+            .iter()
+            .map(|&event| plan_uid(backend, event, import, cancellable, error))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|plans| {
+                let keys = plans
+                    .iter()
+                    .filter(|plan| !plan.kept)
+                    .map(|plan| plan.key().to_owned())
+                    .collect::<BTreeSet<_>>();
+                let held = if keys.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    named_in_cache(backend, &keys, cancellable, error)?
+                };
+                // A key that two events in the cache have names neither of them.
+                let held = |plan: &Plan| {
+                    held.get(plan.key())
+                        .filter(|ids| ids.len() == 1)
+                        .and_then(|ids| ids.first())
+                };
+                let new_series = plans
+                    .iter()
+                    .filter(|plan| plan.master && !plan.kept && held(plan).is_none())
+                    .map(Plan::key)
+                    .collect::<BTreeSet<_>>();
+                let later = plans
+                    .iter()
+                    .map(|plan| {
+                        calendar
+                            && !plan.master
+                            && !plan.kept
+                            && held(plan).is_none()
+                            && new_series.contains(plan.key())
+                    })
+                    .collect::<Vec<_>>();
+                // A series and its moved occurrences keep one `UID`.
+                let mut fresh = BTreeMap::new();
+                for ((&event, plan), &later) in events.iter().zip(&plans).zip(&later) {
+                    if plan.kept || later {
+                        continue;
+                    }
+                    if plan.named.is_none() {
+                        remove_jmap_uids(event);
+                        let value = cstring_lossy(&plan.uid);
+                        e_cal_util_component_set_x_property(
+                            event,
+                            X_JMAP_UID.as_ptr(),
+                            value.as_ptr(),
+                        );
+                    }
+                    let own = match held(plan) {
+                        Some(id) => cstring_lossy(id),
+                        None => fresh
+                            .entry((plan.uid.clone(), plan.named.clone()))
+                            .or_insert_with(|| {
+                                cstring_lossy(
+                                    &take_string(e_util_generate_uid()).unwrap_or_default(),
+                                )
+                            })
+                            .clone(),
+                    };
+                    i_cal_component_set_uid(event, own.as_ptr());
+                }
+                Ok(later)
+            });
+        for event in events {
+            g_object_unref(event.cast());
+        }
+        if let Ok(later) = &given {
+            if later.contains(&true) {
+                renamed.now = calendar_text(top, |index| !later[index]);
+                renamed.later = calendar_text(top, |index| later[index]);
+            } else {
+                renamed.now = take_string(i_cal_component_as_ical_string(top))
+                    .map(|text| cstring_lossy(&text));
+            }
+        }
+        g_object_unref(top.cast());
+        given.map(|_| renamed)
+    }
+}
+
+/// Reads the `UID` of `event`, and whether the cache holds `event` under it.
+///
+/// `X-JMAP-UID` names the event in an `import`, which can be our own export. In a message from
+/// another person only the `UID` does.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`]; `event` must point to a valid `ICalComponent`.
+unsafe fn plan_uid(
+    backend: *mut ECalMetaBackend,
+    event: *mut ICalComponent,
+    import: bool,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Plan, Failed> {
+    // SAFETY: all pointers are valid by contract; each parsed component is freed once.
+    unsafe {
+        // The parent gives a new `UID` to an event without one.
+        let uid = read_string(i_cal_component_get_uid(event))
+            .or_else(|| take_string(e_util_generate_uid()))
+            .unwrap_or_default();
+        let named = jmap_uid(event);
+        let held = cached_texts(backend, &uid, cancellable, error)?;
+        let kept = held.iter().any(|text| {
+            let held = i_cal_component_new_from_string(text.as_ptr());
+            if held.is_null() {
+                return false;
+            }
+            let same = read_string(i_cal_component_get_uid(held)).as_deref() == Some(&uid)
+                && jmap_uid(held).as_ref().unwrap_or(&uid) == named.as_ref().unwrap_or(&uid);
+            g_object_unref(held.cast());
+            same
+        });
+        // The parent uses the `METHOD` of the event before that of the message.
+        let method = i_cal_component_get_method(event);
+        let import = import && matches!(method, I_CAL_METHOD_NONE | I_CAL_METHOD_PUBLISH);
+        let property = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+        let master = property.is_null();
+        if !master {
+            g_object_unref(property.cast());
+        }
+        Ok(Plan {
+            uid,
+            named: named.filter(|_| import),
+            kept,
+            master,
+        })
+    }
+}
+
+/// The text of a copy of `top` with the events whose index `keep` accepts.
+///
+/// # Safety
+///
+/// `top` must point to a valid `VCALENDAR` component.
+unsafe fn calendar_text(top: *mut ICalComponent, keep: impl Fn(usize) -> bool) -> Option<CString> {
+    // SAFETY: `top` is valid by contract; each clone moves into `copy`, which is freed once.
+    unsafe {
+        let copy = i_cal_component_new_vcalendar();
+        if copy.is_null() {
+            return None;
+        }
+        let mut property = i_cal_component_get_first_property(top, I_CAL_ANY_PROPERTY);
+        while !property.is_null() {
+            i_cal_component_take_property(copy, i_cal_property_clone(property));
+            g_object_unref(property.cast());
+            property = i_cal_component_get_next_property(top, I_CAL_ANY_PROPERTY);
+        }
+        let mut index = 0;
+        let mut inner = i_cal_component_get_first_component(top, I_CAL_ANY_COMPONENT);
+        while !inner.is_null() {
+            let event = i_cal_component_isa(inner) == I_CAL_VEVENT_COMPONENT;
+            if !event || keep(index) {
+                i_cal_component_take_component(copy, i_cal_component_clone(inner));
+            }
+            index += usize::from(event);
+            g_object_unref(inner.cast());
+            inner = i_cal_component_get_next_component(top, I_CAL_ANY_COMPONENT);
+        }
+        let text = take_string(i_cal_component_as_ical_string(copy));
+        g_object_unref(copy.cast());
+        text.map(|text| cstring_lossy(&text))
+    }
+}
+
+/// The ids under which the cache holds the events whose `X-JMAP-UID` is one of `keys`.
+///
+/// # Safety
+///
+/// As for [`cached_texts`].
+unsafe fn named_in_cache(
+    meta_backend: *mut ECalMetaBackend,
+    keys: &BTreeSet<String>,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Failed> {
+    let mut scan = Scan {
+        keys,
+        found: Vec::new(),
+    };
+    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    // SAFETY: `meta_backend` is valid by contract; `scan` outlives the search, and each
+    // parsed component is freed once.
+    unsafe {
+        let cache = e_cal_meta_backend_ref_cache(meta_backend);
+        if cache.is_null() {
+            return Ok(named);
+        }
+        let ok = e_cal_cache_search_with_callback(
+            cache,
+            ptr::null(),
+            Some(collect_named),
+            (&raw mut scan).cast(),
+            cancellable,
+            error,
+        );
+        g_object_unref(cache.cast());
+        if ok == GFALSE {
+            return Err(Failed);
+        }
+        for (id, text) in scan.found {
+            let held = i_cal_component_new_from_string(text.as_ptr());
+            if held.is_null() {
+                continue;
+            }
+            if let Some(uid) = jmap_uid(held).filter(|uid| keys.contains(uid)) {
+                named.entry(uid).or_default().insert(id);
+            }
+            g_object_unref(held.cast());
+        }
+    }
+    Ok(named)
+}
+
+/// The state of [`collect_named`].
+struct Scan<'a> {
+    keys: &'a BTreeSet<String>,
+    /// The id and the text of each event that can have one of `keys` in `X-JMAP-UID`.
+    found: Vec<(String, CString)>,
+}
+
+/// An `ECalCacheSearchFunc` that keeps each event whose text can name one of the keys.
+///
+/// # Safety
+///
+/// `uid` and `object` must be null or valid strings; `user_data` must point to a [`Scan`].
+unsafe extern "C" fn collect_named(
+    _cache: *mut ECalCache,
+    uid: *const gchar,
+    _rid: *const gchar,
+    _revision: *const gchar,
+    object: *const gchar,
+    _extra: *const gchar,
+    _custom_flags: u32,
+    _offline_state: EOfflineState,
+    user_data: gpointer,
+) -> gboolean {
+    guard("collect_named", GFALSE, || {
+        // SAFETY: the pointers are valid by contract, and the search holds no other `Scan`.
+        unsafe {
+            let scan = &mut *user_data.cast::<Scan>();
+            if let (Some(uid), false) = (read_string(uid), object.is_null()) {
+                let object = CStr::from_ptr(object);
+                let text = object.to_string_lossy();
+                if jmap_cal_sync::x_jmap_uid_values(&text)
+                    .into_iter()
+                    .any(|value| scan.keys.contains(&value))
+                {
+                    scan.found.push((uid, object.to_owned()));
+                }
+            }
+            GTRUE
+        }
+    })
+}
+
+/// The property that has the uid of an event when `UID` has its JMAP id.
+const X_JMAP_UID: &CStr = c"X-JMAP-UID";
+
+/// The uid of the event itself, when `UID` has its JMAP id.
+///
+/// libical gives an `X-` value with its TEXT escapes, and `UID` without them.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
+    // SAFETY: `event` is valid by contract; `take_string` frees the copy.
+    let value = unsafe {
+        take_string(e_cal_util_component_dup_x_property(
+            event,
+            X_JMAP_UID.as_ptr(),
+        ))
+    };
+    value.map(|value| jmap_cal_sync::unescaped_text(&value))
+}
+
+/// Removes each `X-JMAP-UID` of `event`. The save reads the name in any case.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn remove_jmap_uids(event: *mut ICalComponent) {
+    // SAFETY: `event` is valid by contract; each property is freed once, after the walk.
+    unsafe {
+        let mut found = Vec::new();
+        let mut property = i_cal_component_get_first_property(event, I_CAL_X_PROPERTY);
+        while !property.is_null() {
+            found.push(property);
+            property = i_cal_component_get_next_property(event, I_CAL_X_PROPERTY);
+        }
+        for property in found {
+            let name = read_string(i_cal_property_get_x_name(property)).unwrap_or_default();
+            if name.eq_ignore_ascii_case("X-JMAP-UID") {
+                i_cal_component_remove_property(event, property);
+            }
+            g_object_unref(property.cast());
+        }
+    }
+}
+
+/// The events and occurrences that the cache finds for `uid`, as `ecmb_receive_object_sync` asks.
+///
+/// # Safety
+///
+/// `meta_backend` must point to a valid `ECalMetaBackend`; `error` must be null or a valid `GError **`.
+unsafe fn cached_texts(
     meta_backend: *mut ECalMetaBackend,
     uid: &str,
     cancellable: *mut GCancellable,
-) -> bool {
+    error: *mut *mut GError,
+) -> Result<Vec<CString>, Failed> {
     let Ok(uid) = CString::new(uid) else {
-        return false;
+        return Ok(Vec::new());
     };
     // SAFETY: `meta_backend` is valid by contract; the cache ref and the list are freed here.
     unsafe {
         let cache = e_cal_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
-            return false;
+            return Ok(Vec::new());
         }
         let mut found: *mut GSList = ptr::null_mut();
-        let ok = e_cal_cache_get_components_by_uid_as_string(
+        let mut failure: *mut GError = ptr::null_mut();
+        e_cal_cache_get_components_by_uid_as_string(
             cache,
             uid.as_ptr(),
             &mut found,
             cancellable,
-            ptr::null_mut(),
+            &mut failure,
         );
-        let held = ok != GFALSE && !found.is_null();
-        g_slist_free_full(found, Some(g_free));
         g_object_unref(cache.cast());
-        held
+        let mut texts = Vec::new();
+        let mut link = found;
+        while !link.is_null() {
+            texts.push(CStr::from_ptr((*link).data.cast()).to_owned());
+            link = (*link).next;
+        }
+        g_slist_free_full(found, Some(g_free));
+        if !failure.is_null() {
+            if g_error_matches(
+                failure,
+                e_cache_error_quark(),
+                E_CACHE_ERROR_NOT_FOUND as i32,
+            ) == GFALSE
+            {
+                g_propagate_error(error, failure);
+                return Err(Failed);
+            }
+            g_error_free(failure);
+        }
+        Ok(texts)
     }
 }
 
@@ -1023,33 +2118,18 @@ unsafe extern "C" fn create_objects_sync(
             else {
                 return;
             };
-            let meta_backend = backend.cast::<ECalMetaBackend>();
-            let gen_before =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            parent(
-                backend,
-                cal,
-                cancellable,
-                calobjs,
-                opflags,
-                uids,
-                new_components,
-                error,
-            );
-            if !error.is_null() && !(*error).is_null() {
-                return;
-            }
-            let gen_after =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            if gen_before != gen_after {
-                reconcile_saved_components(
-                    meta_backend,
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
+                    cancellable,
                     calobjs,
+                    opflags,
                     uids,
                     new_components,
-                    cancellable,
+                    error,
                 );
-            }
+            });
         })
     }
 }
@@ -1081,103 +2161,114 @@ unsafe extern "C" fn modify_objects_sync(
             else {
                 return;
             };
-            let meta_backend = backend.cast::<ECalMetaBackend>();
-            let gen_before =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            parent(
-                backend,
-                cal,
-                cancellable,
-                calobjs,
-                mod_type,
-                opflags,
-                old_components,
-                new_components,
-                error,
-            );
-            if !error.is_null() && !(*error).is_null() {
-                return;
-            }
-            let gen_after =
-                instance(meta_backend).map(|this| this.refresh_generation.load(Ordering::Acquire));
-            if gen_before != gen_after {
-                reconcile_saved_components(
-                    meta_backend,
-                    calobjs,
-                    ptr::null_mut(),
-                    new_components,
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
                     cancellable,
+                    calobjs,
+                    mod_type,
+                    opflags,
+                    old_components,
+                    new_components,
+                    error,
                 );
-            }
+            });
         })
     }
 }
 
-/// Reloads each saved event under the cache write lock after a concurrent
-/// refresh so the cache, timezones, and `extra` keep the latest server state.
+/// Wraps `ECalMetaBackend::remove_objects_sync`, which saves the series when the
+/// user deletes one occurrence. A refusal goes to the client, and a refresh that ran
+/// at the same time causes a reconcile.
+#[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
+unsafe extern "C" fn remove_objects_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    ids: *const GSList,
+    mod_type: ECalObjModType,
+    opflags: ECalOperationFlags,
+    old_components: *mut *mut GSList,
+    new_components: *mut *mut GSList,
+    error: *mut *mut GError,
+) {
+    // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
+    unsafe {
+        guard_value("remove_objects_sync", error, (), || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.remove_objects_sync)
+            else {
+                return;
+            };
+            with_reconcile(backend.cast(), new_components, cancellable, || {
+                parent(
+                    backend,
+                    cal,
+                    cancellable,
+                    ids,
+                    mod_type,
+                    opflags,
+                    old_components,
+                    new_components,
+                    error,
+                );
+            });
+        })
+    }
+}
+
+/// Runs `save`, a call of a client that saves events. Then loads each saved event
+/// again if a refresh ran at the same time.
+///
+/// A save reads the event back with no cache lock. A refresh can store a newer copy
+/// and its sync tag before EDS stores the copy of the save. No later refresh corrects
+/// that older copy.
+///
+/// This also applies when `save` gives an error, because the events before it are saved.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance. `new_components` and `cancellable` must be
+/// valid or NULL.
+unsafe fn with_reconcile(
+    meta_backend: *mut ECalMetaBackend,
+    new_components: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    save: impl FnOnce(),
+) {
+    // SAFETY: by this function's contract.
+    unsafe {
+        let before = refresh_generation(meta_backend);
+        let client_save = ClientSave::start();
+        save();
+        let saved = client_save.finish();
+        if refresh_generation(meta_backend) != before {
+            reconcile_components(meta_backend, &saved, new_components, cancellable);
+        }
+    }
+}
+
+/// Puts the server copy of each event in `uids` into the cache, the views and `new_components`.
 ///
 /// Lock order is `e_cache_lock(WRITE)` then `session` read lock, matching
 /// `get_changes_sync` and `list_existing_sync`.
 ///
 /// # Safety
 ///
-/// `meta_backend` must be a live instance, and list and cancellable pointers
-/// must be valid or NULL.
-unsafe fn reconcile_saved_components(
+/// `meta_backend` must be a live instance. `new_components` and `cancellable` must be
+/// valid or NULL.
+unsafe fn reconcile_components(
     meta_backend: *mut ECalMetaBackend,
-    calobjs: *const GSList,
-    out_uids: *mut *mut GSList,
+    uids: &[String],
     new_components: *mut *mut GSList,
     cancellable: *mut GCancellable,
 ) {
+    if uids.is_empty() {
+        return;
+    }
     // SAFETY: All EDS/GLib calls operate on valid pointers checked non-NULL before use.
     unsafe {
-        let mut uids = Vec::new();
-        if !new_components.is_null() {
-            let mut link = *new_components;
-            while !link.is_null() {
-                let comp = (*link).data.cast::<ECalComponent>();
-                if !comp.is_null()
-                    && let Some(uid) = read_string(e_cal_component_get_uid(comp))
-                    && !uids.contains(&uid)
-                {
-                    uids.push(uid);
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() && !out_uids.is_null() {
-            let mut link = *out_uids;
-            while !link.is_null() {
-                if let Some(uid) = read_string((*link).data.cast::<gchar>())
-                    && !uids.contains(&uid)
-                {
-                    uids.push(uid);
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() {
-            let mut link = calobjs;
-            while !link.is_null() {
-                if let Some(ical) = read_string((*link).data.cast::<gchar>()) {
-                    let comp = marshal::component_from_ical(&ical);
-                    if !comp.is_null() {
-                        if let Some(uid) = read_string(i_cal_component_get_uid(comp))
-                            && !uids.contains(&uid)
-                        {
-                            uids.push(uid);
-                        }
-                        marshal::component_unref(comp);
-                    }
-                }
-                link = (*link).next;
-            }
-        }
-        if uids.is_empty() {
-            return;
-        }
-
         let cache = e_cal_meta_backend_ref_cache(meta_backend);
         if cache.is_null() {
             return;
@@ -1185,9 +2276,11 @@ unsafe fn reconcile_saved_components(
 
         let mut modified_infos = Vec::new();
         let mut removed_uids = Vec::new();
+        // The refresh already stored a newer sync tag, so its changes do not name a failed event again.
+        let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        for uid in &uids {
+        for uid in uids {
             match load_component_for_reconcile(meta_backend, uid, cancellable) {
                 Ok(Some(info)) => modified_infos.push(info),
                 Ok(None) => removed_uids.push(uid.clone()),
@@ -1197,6 +2290,7 @@ unsafe fn reconcile_saved_components(
                         error = message.as_str(),
                         "could not reconcile calendar component after concurrent refresh"
                     );
+                    failed = true;
                 }
             }
         }
@@ -1232,10 +2326,16 @@ unsafe fn reconcile_saved_components(
                     error = message.as_str(),
                     "reconciling calendar changes after concurrent refresh failed"
                 );
+                failed = true;
             }
             g_clear_error(&mut reconcile_error);
             g_slist_free_full(modified_list, Some(e_cal_meta_backend_info_free));
             g_slist_free_full(removed_list, Some(e_cal_meta_backend_info_free));
+        }
+        if failed {
+            // No sync tag makes the next refresh list the whole calendar.
+            // Clear it under the lock, so that a refresh in work cannot store a tag after it.
+            e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 
@@ -1643,6 +2743,71 @@ unsafe fn refresh_credentials(
             );
             false
         }
+    }
+}
+
+/// The number of refreshes of this backend up to now.
+///
+/// # Safety
+///
+/// As [`instance`].
+unsafe fn refresh_generation(meta_backend: *mut ECalMetaBackend) -> u64 {
+    // SAFETY: by this function's contract.
+    unsafe { instance(meta_backend) }
+        .map_or(0, |this| this.refresh_generation.load(Ordering::Acquire))
+}
+
+/// Keeps the answer of a save for the load that EDS does right after it.
+///
+/// # Safety
+///
+/// As [`instance`]. `uid` and `extra` must be NULL or point at NULL or a valid string.
+unsafe fn note_saved_answer(
+    meta_backend: *mut ECalMetaBackend,
+    uid: *const *mut gchar,
+    extra: *const *mut gchar,
+    generation: u64,
+) {
+    if uid.is_null() || extra.is_null() {
+        return;
+    }
+    // SAFETY: by this function's contract.
+    let (this, uid, extra) = unsafe {
+        (
+            instance(meta_backend),
+            read_string(*uid),
+            read_string(*extra),
+        )
+    };
+    if let (Some(answer), Some(uid), Some(extra)) =
+        (this.and_then(|this| this.saved_answer.get()), uid, extra)
+    {
+        answer.note(uid, extra, generation);
+    }
+}
+
+/// How `extra` matches the answer of the last save.
+///
+/// # Safety
+///
+/// As [`instance`]. `uid` and `extra` must be NULL or valid strings.
+unsafe fn saved_answer_state(
+    meta_backend: *mut ECalMetaBackend,
+    uid: *const gchar,
+    extra: *const gchar,
+) -> SavedMatch {
+    // SAFETY: by this function's contract.
+    let (this, uid, extra, generation) = unsafe {
+        (
+            instance(meta_backend),
+            read_string(uid),
+            read_string(extra),
+            refresh_generation(meta_backend),
+        )
+    };
+    match (this.and_then(|this| this.saved_answer.get()), uid, extra) {
+        (Some(answer), Some(uid), Some(extra)) => answer.take(&uid, &extra, generation),
+        _ => SavedMatch::Other,
     }
 }
 

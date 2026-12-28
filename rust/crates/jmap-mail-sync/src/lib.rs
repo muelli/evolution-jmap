@@ -32,12 +32,17 @@ pub mod send;
 pub mod shared;
 pub mod transport;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
-use jmap_client::Client;
+use jmap_client::{Client, expect_destroyed, expect_updated};
+use jmap_proto::error::method;
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
-use jmap_proto::methods::{Comparator, Filter, QueryRequest, QueryResponse};
+use jmap_proto::methods::{
+    Comparator, Filter, GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest,
+    SetResponse,
+};
+use jmap_proto::request::{Invocation, Request, ResultReference};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
@@ -49,9 +54,10 @@ pub use folder::{
 pub use keywords::{KeywordChange, Keywords};
 pub use mailboxes::{Filing, OtherAccount};
 pub use message::{
-    MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES, download_ceiling,
+    ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
+    download_ceiling,
 };
-pub use send::{Outgoing, OutgoingMailboxes};
+pub use send::{EarlierSend, Outgoing, OutgoingMailboxes};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
 pub use transport::{
     MAIL_PUSH_TYPES, TransportMode, UnifiedPushItem, UnifiedPushSubscription,
@@ -375,8 +381,8 @@ impl MailSync {
     ///
     /// ## Why the state is read first
     ///
-    /// This costs one more round trip: an `Email/get` with no ids. The `/get`
-    /// calls below also return a state, but that state is from after the
+    /// This costs one more method call: an `Email/get` with no ids. The other
+    /// `/get` calls also return a state, but that state is from after the
     /// query. A message that arrives between the query and the fetch is then
     /// not in the listing. No later delta reports it, because it changed before
     /// that state. The folder does not show it until the next full listing.
@@ -418,8 +424,13 @@ impl MailSync {
         mailbox: &Id,
         mut convert: impl FnMut(MessageSummary) -> T,
     ) -> Result<(State, Vec<T>), SyncError> {
-        let state = self.client.email_state(account)?;
-        let ids = self.message_ids(account, mailbox)?;
+        let filter = Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone()));
+        let FirstPage {
+            state,
+            query,
+            emails,
+        } = self.first_page(account, &filter)?;
+        let ids = self.paged_query(account, filter, query)?;
 
         // `/get` can answer in any order (RFC 8620 §5.1). Each row goes into
         // the slot of the first position of its id in the query. A message that
@@ -432,16 +443,40 @@ impl MailSync {
         }
         let mut slots: Vec<Option<T>> = Vec::new();
         slots.resize_with(ids.len(), || None);
-        // Each chunk becomes summaries before the next chunk arrives. Thus
-        // only one chunk of `Email` objects is in memory at a time.
-        self.fetch_each(account, &ids, SUMMARY_PROPERTIES, |email| {
+        let mut fill = |email| {
             let summary = MessageSummary::from_email(email)?;
             if let Some(&index) = position.get(&summary.uid) {
                 slots[index] = Some(convert(summary));
             }
             Ok(())
-        })?;
+        };
+        // Each chunk becomes summaries before the next chunk arrives. Thus
+        // only one chunk of `Email` objects is in memory at a time.
+        let arrived: HashSet<Id> = emails.iter().filter_map(|email| email.id.clone()).collect();
+        emails.into_iter().try_for_each(&mut fill)?;
+        for chunk in ids.chunks(self.objects_in_get()) {
+            let missing: Vec<Id> = chunk
+                .iter()
+                .filter(|id| !arrived.contains(id))
+                .cloned()
+                .collect();
+            self.fetch_each(account, &missing, SUMMARY_PROPERTIES, &mut fill)?;
+        }
         Ok((state, slots.into_iter().flatten().collect()))
+    }
+
+    /// The messages of `account` that are older than `since` and changed after
+    /// it, or `None` if the server cannot tell. A new message is not in the set.
+    pub fn updated_since(
+        &self,
+        account: &Id,
+        since: &State,
+    ) -> Result<Option<BTreeSet<Id>>, SyncError> {
+        match self.client.all_changes(account, "Email", since) {
+            Ok(changes) => Ok(Some(changes.updated.into_iter().collect())),
+            Err(error) if error.needs_full_resync() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The current contents of one mailbox, compared with the contents at
@@ -636,19 +671,6 @@ impl MailSync {
     /// The RFC 5322 bytes of one message. `get_message_sync` parses them into
     /// a `CamelMimeMessage`.
     ///
-    /// ## Why this function gets the blob id again
-    ///
-    /// [`MessageSummary`] has a blob id, but the caller cannot keep it. A
-    /// `CamelFolderSummary` row has no field for it. The row is a Camel struct,
-    /// and there is one row for each message. Thus the caller can only supply
-    /// a uid, and the blob id costs one `Email/get`.
-    ///
-    /// That is one round trip for each opened message, but it is always
-    /// correct. RFC 8621 §4.1 makes an `Email` immutable, but it does not
-    /// prevent a server from issuing a new blob id. RFC 8620 §6.2 lets a server
-    /// forget a blob id at any time. A cached blob id would then fail without
-    /// warning.
-    ///
     /// ## Failures
     ///
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
@@ -657,7 +679,7 @@ impl MailSync {
     /// no fallback: a message built again from its body parts has different
     /// bytes, and its signature fails.
     pub fn message_source(&self, uid: &Id) -> Result<Vec<u8>, SyncError> {
-        self.message_source_as(&self.account_id, uid)
+        self.message_source_as(&self.account_id, uid, None)
     }
 
     /// [`Self::message_source`], against `account` instead of this sync's own
@@ -672,8 +694,25 @@ impl MailSync {
     /// same way [`Self::messages_as`] already does: a message id, like a
     /// mailbox id, is unique only within its own account (RFC 8621 section
     /// 2).
-    pub fn message_source_as(&self, account: &Id, uid: &Id) -> Result<Vec<u8>, SyncError> {
+    ///
+    /// `listed` is the blob of the last listing. With it, the download is the
+    /// only request. A server can give a message a new blob id, so when it does
+    /// not serve the listed blob, this function asks for the present blob id.
+    pub fn message_source_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        listed: Option<&ListedBlob>,
+    ) -> Result<Vec<u8>, SyncError> {
         tracing::trace!(uid = uid.as_ref(), "get_message_sync entry");
+        if let Some(blob) = listed {
+            match self.download_message(account, uid, blob) {
+                Err(error) if refuses_blob(&error) => {
+                    tracing::debug!(uid = uid.as_ref(), %error, "asking for the present blob id");
+                }
+                outcome => return outcome,
+            }
+        }
         let email = self
             .client
             .email_get(account, std::slice::from_ref(uid), Some(SOURCE_PROPERTIES))?
@@ -683,20 +722,48 @@ impl MailSync {
             .find(|email| email.id.as_ref() == Some(uid))
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
 
-        let blob_id = email.blob_id.ok_or_else(|| {
+        let id = email.blob_id.ok_or_else(|| {
             SyncError::protocol(format!("Email/get returned {uid} without a blobId"))
         })?;
+        let size = email.size;
+        self.download_message(account, uid, &ListedBlob { id, size })
+    }
+
+    /// Downloads the bytes of the message `uid`.
+    fn download_message(
+        &self,
+        account: &Id,
+        uid: &Id,
+        blob: &ListedBlob,
+    ) -> Result<Vec<u8>, SyncError> {
         // The size in the row sets the download limit, not a constant. See
         // [`download_ceiling`] for the margin, and `jmap_client::limits` for
         // why a limit is necessary.
-        let ceiling = download_ceiling(email.size);
+        let ceiling = download_ceiling(blob.size);
 
         // `{name}` in the download template is a filename hint for a browser.
         // Nothing reads it. The uid is safe in a URL: RFC 8620 §1.2 limits an
         // id to URL-safe characters.
-        let source = self
-            .client
-            .download_blob(account, &blob_id, uid.as_str(), ceiling)?;
+        let download = || {
+            self.client
+                .download_blob(account, &blob.id, uid.as_str(), ceiling)
+        };
+        let is_short = |source: &[u8]| blob.size.is_some_and(|size| (source.len() as u64) < size);
+        let mut source = download()?;
+        // A response with no `Content-Length` can end early without an error.
+        // For a move to another store, Camel then deletes the original.
+        if is_short(&source) {
+            let again = download()?;
+            // The same bytes two times: the `size` of the server is wrong.
+            if is_short(&again) && again != source {
+                return Err(SyncError::Client(jmap_client::Error::Transport(format!(
+                    "the download of message {uid} ended after {} of {} bytes",
+                    again.len(),
+                    blob.size.unwrap_or_default()
+                ))));
+            }
+            source = again;
+        }
         tracing::trace!(
             uid = uid.as_ref(),
             size = source.len(),
@@ -749,6 +816,51 @@ impl MailSync {
         })
     }
 
+    /// Writes the keyword changes of many messages with one `Email/set`.
+    ///
+    /// The result has one entry for each change, in the same order, with the
+    /// meaning of [`MailSync::set_keywords`]. An error of the function is about
+    /// the full request: assume that no change landed. To send a change again
+    /// is safe, because a patch only sets or removes the named keywords.
+    ///
+    /// Give at most [`MailSync::changes_per_request`] changes.
+    pub fn set_many_keywords_as(
+        &self,
+        account: &Id,
+        changes: &[(Id, KeywordChange)],
+    ) -> Result<Vec<Result<(), SyncError>>, SyncError> {
+        let mut request = SetRequest::<Email>::new(account.clone());
+        for (uid, change) in changes.iter().filter(|(_, change)| !change.is_empty()) {
+            request = request.update(uid.clone(), change.patch());
+        }
+        if request.update.is_none() {
+            return Ok(changes.iter().map(|_| Ok(())).collect());
+        }
+        let account_id = account.to_string();
+        let count = changes.len();
+        tracing::debug!(account_id, count, "setting the keywords of messages");
+        let response = self.client.email_set(&request).inspect_err(|error| {
+            tracing::warn!(account_id, count, %error, "message keyword changes failed");
+        })?;
+        let outcome = |(uid, change): &(Id, KeywordChange)| {
+            if change.is_empty() {
+                return Ok(());
+            }
+            expect_updated(&response, uid).map_err(|error| {
+                let uid_text = uid.as_str();
+                tracing::warn!(account_id, uid = uid_text, %error, "message keyword change failed");
+                missing_message(uid, error)
+            })
+        };
+        Ok(changes.iter().map(outcome).collect())
+    }
+
+    /// The number of messages to give to one [`MailSync::set_many_keywords_as`],
+    /// [`MailSync::file_messages_as`] or [`MailSync::remove_messages_as`].
+    pub fn changes_per_request(&self) -> usize {
+        changes_in_set(self.client.session().max_objects_in_set()).min(self.objects_in_get())
+    }
+
     /// Files one message into a different mailbox
     /// (`transfer_messages_to_sync`).
     ///
@@ -756,11 +868,8 @@ impl MailSync {
     /// the reasons that [`crate::mailboxes`] gives. A [`Filing`] that does not
     /// move the message sends no request.
     ///
-    /// This function files one message for each call, as
-    /// [`MailSync::set_keywords`] does. Camel gives the vfunc a list of uids.
-    /// One `Email/set` can contain many updates, but a partial failure then
-    /// does not tell which messages moved. One request per message gives one
-    /// answer per message, and the caller must report each result.
+    /// This function files one message. [`MailSync::file_messages_as`] files
+    /// many with one request.
     ///
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
     /// as in all other writes here. A missing destination mailbox is different:
@@ -808,6 +917,42 @@ impl MailSync {
             })
     }
 
+    /// Files many messages of `account` with one `Email/set`.
+    ///
+    /// The result has one entry for each of `uids`, in the same order, with
+    /// the meaning of [`MailSync::file_message`]. An error of the function is
+    /// about the full request: assume that no message moved. To send a filing
+    /// again is safe, because its patch gives the same mailboxes.
+    ///
+    /// Give at most [`MailSync::changes_per_request`] messages, and a filing
+    /// that is not empty and stays in `account`.
+    pub fn file_messages_as(
+        &self,
+        account: &Id,
+        uids: &[Id],
+        filing: &Filing,
+    ) -> Result<Vec<Result<(), SyncError>>, SyncError> {
+        let patch = filing.patch();
+        let updates = uids.iter().map(|uid| (uid.clone(), patch.clone()));
+        let request = SetRequest::<Email>::new(account.clone()).with_update(updates.collect());
+        let account_id = account.to_string();
+        let count = uids.len();
+        for uid in uids {
+            tracing::debug!(account_id, uid = uid.as_str(), "filing message");
+        }
+        let response = self.client.email_set(&request).inspect_err(|error| {
+            tracing::warn!(account_id, count, %error, "filing of messages failed");
+        })?;
+        let outcome = |uid: &Id| {
+            expect_updated(&response, uid).map_err(|error| {
+                let uid_text = uid.as_str();
+                tracing::warn!(account_id, uid = uid_text, %error, "message filing failed");
+                missing_message(uid, error)
+            })
+        };
+        Ok(uids.iter().map(outcome).collect())
+    }
+
     /// Files a message of `account` into a mailbox of a different account,
     /// and gives the id that the message has there.
     ///
@@ -825,19 +970,12 @@ impl MailSync {
     /// connection or of the sign-in ends the transfer.
     ///
     /// The steps are not one transaction. A failure after the copy leaves
-    /// the message in the two accounts.
+    /// the message in the two accounts. After a failure, call
+    /// [`Self::resume_transfer_as`], which makes no second copy.
     ///
     /// Call this only for a filing with [`Filing::other_account`].
     pub fn transfer_as(&self, account: &Id, uid: &Id, filing: &Filing) -> Result<Id, SyncError> {
-        let into_account = match filing.other_account() {
-            Some(OtherAccount::Shared(id)) => id.clone(),
-            Some(OtherAccount::Own) => self.account_id.clone(),
-            None => {
-                return Err(SyncError::protocol(
-                    "a transfer between accounts needs a filing into a different account",
-                ));
-            }
-        };
+        let into_account = self.account_into(filing)?;
         let from_account = account.to_string();
         let to_account = into_account.to_string();
         let message_uid = uid.to_string();
@@ -902,6 +1040,176 @@ impl MailSync {
         }
     }
 
+    /// The account that `filing` goes into, when it is a different one.
+    fn account_into(&self, filing: &Filing) -> Result<Id, SyncError> {
+        match filing.other_account() {
+            Some(OtherAccount::Shared(id)) => Ok(id.clone()),
+            Some(OtherAccount::Own) => Ok(self.account_id.clone()),
+            None => Err(SyncError::protocol(
+                "a transfer between accounts needs a filing into a different account",
+            )),
+        }
+    }
+
+    /// [`Self::transfer_as`] after an earlier try that failed.
+    ///
+    /// The server can copy the message and lose the answer, or refuse the
+    /// sign-in after the copy. This first looks for that copy in the
+    /// destination mailbox. If it is there, a move only removes the original.
+    /// Otherwise the transfer starts again.
+    pub fn resume_transfer_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        filing: &Filing,
+    ) -> Result<Id, SyncError> {
+        let into_account = self.account_into(filing)?;
+        let (original, state) = self.email_with_state_as(
+            account,
+            uid,
+            &["id", "blobId", "size", "receivedAt", "mailboxIds"],
+        )?;
+        let Some(arrived) =
+            self.earlier_transfer(account, &original, &into_account, filing.into_mailbox())?
+        else {
+            return self.transfer_as(account, uid, filing);
+        };
+        tracing::debug!(
+            uid = uid.as_str(),
+            arrived = arrived.as_str(),
+            "an earlier try made the copy already"
+        );
+        if let Some(out_of) = filing.out_of_mailbox() {
+            if original.mailbox_ids.is_none() {
+                return Err(SyncError::protocol(format!(
+                    "Email/get returned {uid} without mailboxIds"
+                )));
+            }
+            let filed = filed_mailboxes(uid, &original)?;
+            self.remove_original_as(account, uid, out_of, filed, state)?;
+        }
+        Ok(arrived)
+    }
+
+    /// The copy of `original` that an earlier transfer made in `mailbox` of
+    /// `into_account`, or `None`.
+    ///
+    /// A match has the same `receivedAt` second and the same bytes. The size
+    /// and the `Message-ID` are not sufficient: two versions of a draft can
+    /// share both, and a move then destroys the only copy of a text.
+    fn earlier_transfer(
+        &self,
+        account: &Id,
+        original: &Email,
+        into_account: &Id,
+        mailbox: &Id,
+    ) -> Result<Option<Id>, SyncError> {
+        let received = original
+            .received_at
+            .as_ref()
+            .and_then(|date| date::epoch_seconds(date.as_str()));
+        let (Some(blob), Some(size), Some(received)) = (&original.blob_id, original.size, received)
+        else {
+            return Ok(None);
+        };
+        let (Some(after), Some(before)) = (date::utc_date(received), date::utc_date(received + 1))
+        else {
+            return Ok(None);
+        };
+        let condition = EmailQueryFilter::in_mailbox(mailbox.clone())
+            .min_size(size)
+            .max_size(size.saturating_add(1))
+            .after(UtcDate::new(after))
+            .before(UtcDate::new(before));
+        let candidates = match self.client.email_query_then_get(
+            into_account,
+            Filter::condition(condition),
+            None,
+            Some(&["id", "blobId", "size", "keywords"]),
+        ) {
+            Ok(candidates) => candidates,
+            // Each later search gets the same refusal, and the message would
+            // never move. Other failures are for a later try.
+            Err(jmap_client::Error::Method(refusal))
+                if matches!(
+                    refusal.error_type.as_str(),
+                    method::UNSUPPORTED_FILTER
+                        | method::INVALID_ARGUMENTS
+                        | method::FORBIDDEN
+                        | method::UNKNOWN_METHOD
+                        | method::ACCOUNT_NOT_SUPPORTED_BY_METHOD
+                ) =>
+            {
+                tracing::debug!(?refusal, "cannot search for the copy of an earlier try");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut wanted = None;
+        for candidate in candidates {
+            // The next expunge of an IMAP client removes such a message.
+            if candidate
+                .keywords
+                .as_ref()
+                .is_some_and(|keywords| keywords.contains_key("$deleted"))
+            {
+                continue;
+            }
+            let (Some(id), Some(copy), true) = (
+                candidate.id,
+                candidate.blob_id,
+                candidate.size == Some(size),
+            ) else {
+                continue;
+            };
+            if wanted.is_none() {
+                wanted = self.blob_if_readable(account, blob, size)?;
+            }
+            let Some(wanted) = &wanted else {
+                return Ok(None);
+            };
+            if self.blob_if_readable(into_account, &copy, size)?.as_ref() == Some(wanted) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The bytes of a message, or `None` when the server does not give them.
+    /// Each other failure is an error, because a later try can read them.
+    fn blob_if_readable(
+        &self,
+        account: &Id,
+        blob: &Id,
+        size: u64,
+    ) -> Result<Option<Vec<u8>>, SyncError> {
+        match self.client.download_blob(account, blob, "message", size) {
+            Ok(bytes) if bytes.len() as u64 == size => Ok(Some(bytes)),
+            // A part of a message proves nothing about the rest.
+            Ok(bytes) => {
+                let received = bytes.len();
+                tracing::debug!(
+                    blob = blob.as_str(),
+                    received,
+                    size,
+                    "a download has the wrong size"
+                );
+                Ok(None)
+            }
+            Err(
+                error @ (jmap_client::Error::Http {
+                    status: 403 | 404 | 410,
+                    ..
+                }
+                | jmap_client::Error::ResponseTooLarge { .. }),
+            ) => {
+                tracing::debug!(blob = blob.as_str(), %error, "cannot compare a message");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The `Email/copy` path of [`Self::transfer_as`]. `Ok(None)` tells that
     /// the server refused the copy and changed nothing, so that the caller
     /// uses the next path.
@@ -932,15 +1240,22 @@ impl MailSync {
             )
         };
 
-        let original = self
-            .client
-            .email_get(
-                account,
-                std::slice::from_ref(uid),
-                Some(&["id", "keywords", "receivedAt", "mailboxIds"]),
-            )?
-            .pop()
-            .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
+        let (original, state) = self.email_with_state_as(
+            account,
+            uid,
+            &["id", "keywords", "receivedAt", "mailboxIds"],
+        )?;
+        // A move destroys an original that is in no other mailbox. Without
+        // `mailboxIds`, that choice cannot be made, so nothing is changed.
+        if filing.out_of_mailbox().is_some() && original.mailbox_ids.is_none() {
+            return Err(SyncError::protocol(format!(
+                "Email/get returned {uid} without mailboxIds"
+            )));
+        }
+        let filed = filing
+            .out_of_mailbox()
+            .map(|_| filed_mailboxes(uid, &original))
+            .transpose()?;
 
         let mut copy = Email::new()
             .with_id(uid.clone())
@@ -967,7 +1282,7 @@ impl MailSync {
                 let refusal = response
                     .not_created
                     .and_then(|mut refusals| refusals.remove(COPY));
-                match self.file_existing_copy(into_account, filing, refusal.as_ref()) {
+                match self.file_existing_copy(into_account, filing, refusal.as_ref())? {
                     Some(existing) => existing,
                     None => {
                         tracing::debug!(
@@ -981,53 +1296,118 @@ impl MailSync {
             }
         };
 
-        if let Some(out_of) = filing.out_of_mailbox() {
-            let elsewhere = original
-                .mailbox_ids
-                .as_ref()
-                .is_some_and(|ids| ids.keys().any(|id| id != out_of));
-            let removed = match elsewhere {
-                true => self
-                    .client
-                    .email_update(account, uid, mailboxes::out_of(out_of)),
-                false => self.client.email_destroy(account, uid),
+        if let (Some(out_of), Some(filed)) = (filing.out_of_mailbox(), filed) {
+            self.remove_original_as(account, uid, out_of, filed, state)?;
+        }
+        Ok(Some(arrived))
+    }
+
+    /// Takes the original of a move out of `out_of`. `filed` and `state` are
+    /// the mailboxes of the original and the `Email` state of one read.
+    ///
+    /// An original in no other mailbox is destroyed with `ifInState` of the
+    /// read (RFC 8620 5.3). Thus a mailbox that another client adds after the
+    /// read keeps the message. On `stateMismatch` this reads again, at most
+    /// [`DESTROY_TRIES`] reads in total; after the last one, it gives the
+    /// error and destroys nothing.
+    ///
+    /// An original in a second mailbox only leaves `out_of`. When the server
+    /// refuses that update, this reads again, and gives the refusal if the
+    /// mailboxes are the same.
+    fn remove_original_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        out_of: &Id,
+        mut filed: BTreeSet<Id>,
+        mut state: State,
+    ) -> Result<(), SyncError> {
+        let mut reads = 1;
+        loop {
+            // Another client took the original out of the mailbox first.
+            if !filed.contains(out_of) {
+                return Ok(());
+            }
+            let patched = filed.iter().any(|id| id != out_of);
+            let removed = if patched {
+                self.client
+                    .email_update(account, uid, mailboxes::out_of(out_of))
+            } else {
+                let request = SetRequest::<Email>::new(account.clone())
+                    .destroy(uid.clone())
+                    .if_in_state(state.clone());
+                self.client
+                    .email_set(&request)
+                    .and_then(|response| expect_destroyed(&response, uid))
             };
             match removed {
-                Ok(()) => {}
+                Ok(()) => return Ok(()),
                 // Another client removed the original first: the move is done.
                 Err(jmap_client::Error::Set(error))
-                    if error.error_type == jmap_proto::error::set::NOT_FOUND => {}
+                    if error.error_type == jmap_proto::error::set::NOT_FOUND =>
+                {
+                    return Ok(());
+                }
+                // A message changed after the read. The original can be in a
+                // second mailbox now, so read again.
+                Err(error) if error.is_state_mismatch() && reads < DESTROY_TRIES => {
+                    reads += 1;
+                    (filed, state) = match self.message_mailboxes_with_state_as(account, uid) {
+                        Ok(read) => read,
+                        Err(SyncError::NoSuchMessage(_)) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                }
+                // The server refuses an update that leaves the original in no
+                // mailbox (RFC 8621 4.6). Another client can have taken it out
+                // of the other mailbox, so read again.
+                Err(jmap_client::Error::Set(refusal)) if patched && reads < DESTROY_TRIES => {
+                    reads += 1;
+                    let (now, read_state) = match self.message_mailboxes_with_state_as(account, uid)
+                    {
+                        Ok(read) => read,
+                        Err(SyncError::NoSuchMessage(_)) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    // The same mailboxes: the refusal has a different cause.
+                    if now == filed {
+                        return Err(jmap_client::Error::Set(refusal).into());
+                    }
+                    (filed, state) = (now, read_state);
+                }
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(Some(arrived))
     }
 
     /// The answer to an `alreadyExists` refusal of `Email/copy`: the account
     /// has the message already (RFC 8621 §4.7), so this files that message
     /// into the destination mailbox and gives its id.
     ///
-    /// `None` for each other refusal, and when the server does not have the
+    /// `None` for each other refusal, and when the server refuses to file the
     /// message that it names. Stalwart 1.2 names a message that it has
-    /// destroyed.
+    /// destroyed. A failure that is no refusal of the message is an error: the
+    /// next path would make a second copy.
     fn file_existing_copy(
         &self,
         into_account: &Id,
         filing: &Filing,
         refusal: Option<&jmap_proto::error::SetError>,
-    ) -> Option<Id> {
-        let refusal = refusal?;
-        if refusal.error_type != jmap_proto::error::set::ALREADY_EXISTS {
-            return None;
-        }
-        let existing = Id::new(refusal.extra.get("existingId")?.as_str()?);
+    ) -> Result<Option<Id>, SyncError> {
+        let existing = refusal
+            .filter(|refusal| refusal.error_type == jmap_proto::error::set::ALREADY_EXISTS)
+            .and_then(|refusal| refusal.extra.get("existingId")?.as_str());
+        let Some(existing) = existing.map(Id::new) else {
+            return Ok(None);
+        };
         let patch = Filing::copied_into(filing.into_mailbox().clone()).patch();
         match self.client.email_update(into_account, &existing, patch) {
-            Ok(()) => Some(existing),
-            Err(error) => {
-                tracing::debug!(existing = existing.as_str(), %error, "the message that Email/copy names is not there");
-                None
+            Ok(()) => Ok(Some(existing)),
+            Err(error @ jmap_client::Error::Set(_)) => {
+                tracing::debug!(existing = existing.as_str(), %error, "the server does not file the message that Email/copy names");
+                Ok(None)
             }
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -1062,14 +1442,14 @@ impl MailSync {
     /// A uid that the account does not hold gives [`SyncError::NoSuchMessage`],
     /// as in all other writes here.
     ///
-    /// This function does not use `ifInState`, for the reason that
-    /// [`MailSync::set_keywords`] gives. Also, the relevant state is the
-    /// membership of the message, and no JMAP condition can express it. The
-    /// read makes the race window smaller, but does not remove it. If a
-    /// different client files this message into a second mailbox between the
-    /// read and the destroy, the message is lost. All unconditional `Email/set`
-    /// writes have this window. To close it, the server must supply a "destroy
-    /// if in no other mailbox" operation, and JMAP has none.
+    /// The destroy carries `ifInState` with the `Email` state of the read (RFC
+    /// 8620 §5.3). If a different client files this message into a second
+    /// mailbox after the read, the server refuses the destroy with
+    /// `stateMismatch` and changes nothing. The expunge then reads again and
+    /// selects the write again. A change to any other message also causes a
+    /// mismatch, so a busy account can need more than one read. After three
+    /// reads the expunge gives the mismatch as its error, and the message
+    /// stays.
     pub fn expunge_message(&self, uid: &Id, mailbox: &Id) -> Result<(), SyncError> {
         self.expunge_message_as(&self.account_id, uid, mailbox)
     }
@@ -1090,53 +1470,17 @@ impl MailSync {
         uid: &Id,
         mailbox: &Id,
     ) -> Result<(), SyncError> {
-        let account_id = account.to_string();
-        let message_uid = uid.to_string();
-        let mailbox_id = mailbox.to_string();
-        let filed_in = self.message_mailboxes_as(account, uid).map_err(|error| {
-            tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-            error
-        })?;
-        if !filed_in.contains(mailbox) {
-            return Ok(());
-        }
-        tracing::debug!(
-            account_id,
-            uid = message_uid,
-            mailbox_id,
-            "expunging message"
-        );
-        if filed_in.len() > 1 {
-            return self
-                .update_email_as(account, uid, mailboxes::out_of(mailbox))
-                .map_err(|error| {
-                    tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                    error
-                });
-        }
-        self.client
-            .email_destroy(account, uid)
-            .map_err(|error| match &error {
-                jmap_client::Error::Set(set_error)
-                    if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                {
-                    SyncError::NoSuchMessage(uid.clone())
-                }
-                _ => SyncError::Client(error),
-            })
-            .map_err(|error| {
-                tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message expunge failed");
-                error
-            })
+        self.remove_message_as(account, uid, mailbox, None)
     }
 
     /// Removes one message from a mailbox and keeps it in `trash` if no other
     /// mailbox holds it (a delete outside the trash).
     ///
     /// IMAPX with a real trash folder does the same: a deleted message moves to
-    /// the trash, and only an expunge of the trash destroys it. The read and
-    /// the race window are the same as in [`MailSync::expunge_message`]. A
-    /// message that is not in `mailbox` is left as it is.
+    /// the trash, and only an expunge of the trash destroys it. The read is the
+    /// same as in [`MailSync::expunge_message`]. The write is a patch and not a
+    /// destroy, so a mailbox that a different client adds after the read stays.
+    /// A message that is not in `mailbox` is left as it is.
     pub fn trash_message(&self, uid: &Id, mailbox: &Id, trash: &Id) -> Result<(), SyncError> {
         self.trash_message_as(&self.account_id, uid, mailbox, trash)
     }
@@ -1158,34 +1502,151 @@ impl MailSync {
         mailbox: &Id,
         trash: &Id,
     ) -> Result<(), SyncError> {
-        let account_id = account.to_string();
-        let message_uid = uid.to_string();
-        let mailbox_id = mailbox.to_string();
-        let result = self
-            .message_mailboxes_as(account, uid)
-            .and_then(|filed_in| {
-                if !filed_in.contains(mailbox) {
-                    return Ok(());
-                }
-                tracing::debug!(
-                    account_id,
-                    uid = message_uid,
-                    mailbox_id,
-                    "trashing message"
-                );
-                let patch = if filed_in.len() > 1 {
-                    mailboxes::out_of(mailbox)
-                } else {
-                    Filing::moved(mailbox.clone(), trash.clone()).patch()
-                };
-                self.update_email_as(account, uid, patch)
-            });
-        result.inspect_err(|error| {
-            tracing::warn!(account_id, uid = message_uid, mailbox_id, %error, "message trash failed");
-        })
+        self.remove_message_as(account, uid, mailbox, Some(trash))
     }
 
-    /// The mailboxes that hold one message, under `account`.
+    /// [`MailSync::remove_messages_as`] for one message.
+    fn remove_message_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        mailbox: &Id,
+        trash: Option<&Id>,
+    ) -> Result<(), SyncError> {
+        self.remove_messages_as(account, std::slice::from_ref(uid), mailbox, trash, |_| true)?
+            .pop()
+            .flatten()
+            .unwrap_or(Ok(()))
+    }
+
+    /// Removes many messages from `mailbox` with one `Email/get` and one
+    /// `Email/set`.
+    ///
+    /// Each message gets the write of [`MailSync::trash_message`], or with no
+    /// `trash` that of [`MailSync::expunge_message`]. A request with a destroy
+    /// carries `ifInState`. After a mismatch, this function reads all messages
+    /// again, at most three times in total.
+    ///
+    /// `wanted` is called for each message between the read and the write. A
+    /// `false` leaves the message as it is.
+    ///
+    /// The result has one entry for each of `uids`, in the same order: `None`
+    /// for a message that is not wanted any more. An error of the function is
+    /// about the full request. To send the removal again is safe, because it
+    /// starts with a new read.
+    ///
+    /// Give at most [`MailSync::changes_per_request`] messages. More need a
+    /// second read, and a change between the two reads costs a new try.
+    pub fn remove_messages_as(
+        &self,
+        account: &Id,
+        uids: &[Id],
+        mailbox: &Id,
+        trash: Option<&Id>,
+        wanted: impl Fn(&Id) -> bool,
+    ) -> Result<Vec<Option<Result<(), SyncError>>>, SyncError> {
+        let account_id = account.to_string();
+        let mailbox_id = mailbox.to_string();
+        let count = uids.len();
+        let failed = |error: SyncError| {
+            tracing::warn!(account_id, mailbox_id, count, %error, "removal of messages failed");
+            error
+        };
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let read = self
+                .client
+                .get_chunked(
+                    &[CAPABILITY_CORE, CAPABILITY_MAIL],
+                    "Email/get",
+                    account,
+                    uids,
+                    Some(&[mailboxes::MAILBOX_IDS]),
+                    |email: &Email| email.id.as_ref(),
+                )
+                .map_err(|error| failed(error.into()))?;
+            let emails: HashMap<_, _> = read
+                .list
+                .iter()
+                .filter_map(|email| Some((email.id.as_ref()?, email)))
+                .collect();
+
+            let mut request = SetRequest::<Email>::new(account.clone());
+            let mut plan = Vec::with_capacity(count);
+            for uid in uids {
+                if !wanted(uid) {
+                    plan.push(Removal::Unwanted);
+                    continue;
+                }
+                let filed_in = match emails.get(uid) {
+                    Some(email) => filed_mailboxes(uid, email),
+                    None => Err(SyncError::NoSuchMessage(uid.clone())),
+                };
+                plan.push(match filed_in {
+                    Err(error) => Removal::Known(Err(error)),
+                    Ok(filed_in) if !filed_in.contains(mailbox) => Removal::Known(Ok(())),
+                    Ok(filed_in) => {
+                        let uid_text = uid.as_str();
+                        tracing::debug!(account_id, uid = uid_text, mailbox_id, "removing message");
+                        match trash {
+                            None if filed_in.len() == 1 => {
+                                request = request.destroy(uid.clone());
+                                Removal::Destroy
+                            }
+                            Some(trash) if filed_in.len() == 1 => {
+                                let patch = Filing::moved(mailbox.clone(), trash.clone()).patch();
+                                request = request.update(uid.clone(), patch);
+                                Removal::Update
+                            }
+                            _ => {
+                                request = request.update(uid.clone(), mailboxes::out_of(mailbox));
+                                Removal::Update
+                            }
+                        }
+                    }
+                });
+            }
+            if request.destroy.is_some() {
+                request = request.if_in_state(read.state.clone());
+            }
+            let written = request.destroy.is_some() || request.update.is_some();
+            let response = match written {
+                true => self.client.email_set(&request),
+                false => Ok(SetResponse::new(account.clone(), read.state)),
+            };
+            let response = match response {
+                Err(error) if error.is_state_mismatch() && tries < DESTROY_TRIES => {
+                    tracing::debug!(
+                        account_id,
+                        mailbox_id,
+                        "an email changed after the read, reading the messages again"
+                    );
+                    continue;
+                }
+                response => response.map_err(|error| failed(error.into()))?,
+            };
+            let outcome = |(uid, removal): (&Id, Removal)| {
+                let written = match removal {
+                    Removal::Unwanted => return None,
+                    Removal::Known(outcome) => outcome,
+                    Removal::Update => {
+                        expect_updated(&response, uid).map_err(|error| missing_message(uid, error))
+                    }
+                    Removal::Destroy => expect_destroyed(&response, uid)
+                        .map_err(|error| missing_message(uid, error)),
+                };
+                Some(written.inspect_err(|error| {
+                    let uid_text = uid.as_str();
+                    tracing::warn!(account_id, uid = uid_text, mailbox_id, %error, "message removal failed");
+                }))
+            };
+            return Ok(std::iter::zip(uids, plan).map(outcome).collect());
+        }
+    }
+
+    /// The mailboxes that hold one message, under `account`, and the `Email`
+    /// state of the read.
     ///
     /// The request names one property. The default property set of `Email/get`
     /// is large and includes body parts (RFC 8621 §4.2).
@@ -1197,30 +1658,37 @@ impl MailSync {
     /// is a protocol violation, and no write is safe to select from it. Thus
     /// this function refuses it, as `identity_for` refuses an identity without
     /// an id. It does not count the value as membership or as absence.
-    fn message_mailboxes_as(&self, account: &Id, uid: &Id) -> Result<BTreeSet<Id>, SyncError> {
-        let found = self.client.email_get(
+    fn message_mailboxes_with_state_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+    ) -> Result<(BTreeSet<Id>, State), SyncError> {
+        let (email, state) = self.email_with_state_as(account, uid, &[mailboxes::MAILBOX_IDS])?;
+        Ok((filed_mailboxes(uid, &email)?, state))
+    }
+
+    /// Reads the message `uid` with `properties`, and the `Email` state of
+    /// the read. One id is one request, so the state is that of this read.
+    fn email_with_state_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        properties: &[&str],
+    ) -> Result<(Email, State), SyncError> {
+        let response = self.client.get_chunked(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Email/get",
             account,
             std::slice::from_ref(uid),
-            Some(&[mailboxes::MAILBOX_IDS]),
+            Some(properties),
+            |email: &Email| email.id.as_ref(),
         )?;
-        let email = found
+        let email = response
+            .list
             .into_iter()
             .find(|email| email.id.as_ref() == Some(uid))
             .ok_or_else(|| SyncError::NoSuchMessage(uid.clone()))?;
-        email
-            .mailbox_ids
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, filed)| {
-                if filed {
-                    Ok(id)
-                } else {
-                    Err(SyncError::protocol(format!(
-                        "Email/get returned {uid} with a false-valued mailboxIds entry for {id}"
-                    )))
-                }
-            })
-            .collect()
+        Ok((email, response.state))
     }
 
     /// Puts a message that the caller holds into a mailbox
@@ -1350,53 +1818,119 @@ impl MailSync {
         source: &[u8],
         received_at: Option<i64>,
     ) -> Result<Option<Id>, SyncError> {
-        if message_id_of(source).is_none() && received_at.is_none() {
+        let found = self.imports_of(account, mailbox, source, received_at)?;
+        Ok(found.into_iter().next())
+    }
+
+    /// [`Self::find_import_as`], for an email with the exact bytes of `source`.
+    ///
+    /// Call this after an import that got no answer. The caller then reports
+    /// the message as saved, so an older text with the same `Message-ID` must
+    /// not match.
+    pub fn find_exact_import_as(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        source: &[u8],
+        received_at: Option<i64>,
+    ) -> Result<Option<Id>, SyncError> {
+        let copies = self.imports_of(account, mailbox, source, received_at)?;
+        if copies.is_empty() {
             return Ok(None);
         }
-        let Some(mut condition) = Self::same_size_in(mailbox, source) else {
-            return Ok(None);
+        let found = self
+            .client
+            .email_get(account, &copies, Some(&["id", "blobId"]))?;
+        for email in found {
+            if let (Some(id), Some(blob)) = (email.id, email.blob_id)
+                && self.blob_is(account, &blob, &id, source)?
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The emails that [`Self::find_import_as`] matches.
+    fn imports_of(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        source: &[u8],
+        received_at: Option<i64>,
+    ) -> Result<Vec<Id>, SyncError> {
+        if message_id_of(source).is_none() && received_at.is_none() {
+            return Ok(Vec::new());
+        }
+        let Some(mut condition) =
+            Self::same_size(EmailQueryFilter::in_mailbox(mailbox.clone()), source)
+        else {
+            return Ok(Vec::new());
         };
         if let Some(seconds) = received_at {
             let (Some(after), Some(before)) =
                 (date::utc_date(seconds), date::utc_date(seconds + 1))
             else {
-                return Ok(None);
+                return Ok(Vec::new());
             };
             condition = condition
                 .after(UtcDate::new(after))
                 .before(UtcDate::new(before));
         }
-        let found = self.copies_of(account, Filter::condition(condition), source)?;
-        Ok(found.into_iter().next())
+        self.copies_of(account, Filter::condition(condition), source)
     }
 
-    /// The id of the email that an earlier send of `outgoing` submitted, or
-    /// `None`.
+    /// What an earlier send of `outgoing` left in the account, or `None`.
     ///
-    /// The server can run a submission and lose the answer. Evolution then
-    /// keeps the message in the Outbox and sends it again. Call this before
-    /// the import of a send, so the message does not go out two times.
+    /// The connection can drop during a send. Evolution then keeps the message
+    /// in the Outbox and sends it again. Call this before the import of a send,
+    /// so the message does not go out two times and leaves no second draft.
     ///
-    /// A match is in the staging or destination mailbox, has the same size
-    /// and `Message-ID`, and has a submission that is not canceled (RFC 8621
-    /// Section 7.3). With no `Message-ID`, the answer is `None`.
-    pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<Id>, SyncError> {
+    /// A match has the same `Message-ID`, headers and body. With no `Message-ID`,
+    /// the answer is `None`. A sent match can be in any mailbox: the user can
+    /// move or delete it before the next try. A draft must be in the staging
+    /// mailbox.
+    pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<EarlierSend>, SyncError> {
         let source = &outgoing.source;
         if message_id_of(source).is_none() {
             return Ok(None);
         }
-        let conditions: Vec<_> = std::iter::once(&outgoing.staging)
-            .chain(outgoing.destination.as_ref())
-            .filter_map(|mailbox| Self::same_size_in(mailbox, source))
-            .map(Filter::condition)
-            .collect();
-        if conditions.is_empty() {
+        let Some(filter) = Self::same_size(EmailQueryFilter::default(), source) else {
+            return Ok(None);
+        };
+        // Many emails can have this size. The one of an earlier try is new.
+        let newest = self.client.email_query(
+            &self.account_id,
+            filter,
+            Some(vec![Comparator::descending("receivedAt")]),
+            Some(EARLIER_SEND_CANDIDATES),
+            0,
+        )?;
+        if newest.ids.is_empty() {
             return Ok(None);
         }
-        let copies = self.copies_of(&self.account_id, Filter::or(conditions), source)?;
+        let found = self
+            .client
+            .email_get(&self.account_id, &newest.ids, Some(COPY_PROPERTIES))?;
+        let copies = copies_among(found, source);
         if copies.is_empty() {
             return Ok(None);
         }
+        if let Some(submitted) = self.submitted_copy(source, &copies)? {
+            return Ok(Some(EarlierSend::Submitted(submitted)));
+        }
+        Ok(self
+            .staged_copy(outgoing, &copies)?
+            .map(EarlierSend::Staged))
+    }
+
+    /// The first of `copies` that is the message `source` ([`is_same_message`])
+    /// and has a submission that is not canceled (RFC 8621 Section 7.3).
+    ///
+    /// The size and the `Message-ID` are not sufficient here: Evolution keeps
+    /// the `Message-ID` in a redirect, and a second redirect would not go out.
+    /// An error of the download is an error of the send, so no message is lost.
+    fn submitted_copy(&self, source: &[u8], copies: &[Id]) -> Result<Option<Id>, SyncError> {
         let submissions = self.client.email_submission_query(
             &self.account_id,
             EmailSubmissionQueryFilter::new().with_email_ids(copies.iter().cloned()),
@@ -1407,55 +1941,99 @@ impl MailSync {
         let submissions = self
             .client
             .email_submission_get(&self.account_id, submissions)?;
-        Ok(submissions
+        let submitted: BTreeSet<Id> = submissions
             .into_iter()
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
             .map(|submission| submission.email_id)
-            .find(|email| copies.contains(email)))
+            .filter(|email| copies.contains(email))
+            .collect();
+        if submitted.is_empty() {
+            return Ok(None);
+        }
+        let submitted = Vec::from_iter(submitted);
+        let found = self
+            .client
+            .email_get(&self.account_id, &submitted, Some(&["id", "blobId"]))?;
+        for email in found {
+            let (Some(id), Some(blob)) = (email.id, email.blob_id) else {
+                continue;
+            };
+            let limit = source.len() as u64;
+            let bytes = self
+                .client
+                .download_blob(&self.account_id, &blob, id.as_str(), limit)?;
+            if is_same_message(&bytes, source) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
-    /// A query condition for the emails in `mailbox` with the size of `source`.
-    fn same_size_in(mailbox: &Id, source: &[u8]) -> Option<EmailQueryFilter> {
-        let size = u64::try_from(source.len()).ok()?;
-        Some(
-            EmailQueryFilter::in_mailbox(mailbox.clone())
-                .min_size(size)
-                .max_size(size + 1),
-        )
-    }
-
-    /// The ids of the emails that `filter` finds and that have the exact size
-    /// and the `Message-ID` of `source`, in the order of the server.
+    /// The first of `copies` that is a draft in the staging mailbox with the
+    /// exact bytes of `outgoing`.
     ///
-    /// Stalwart 1.2.1 does not match `Message-ID` with the `header` filter, so
-    /// this function compares `messageId` from `Email/get`.
+    /// The size and the `Message-ID` are not sufficient here: a saved draft
+    /// with an older text can have both, and the old text would go out.
+    fn staged_copy(&self, outgoing: &Outgoing, copies: &[Id]) -> Result<Option<Id>, SyncError> {
+        let found = self.client.email_get(
+            &self.account_id,
+            copies,
+            Some(&["id", "blobId", "mailboxIds", "keywords"]),
+        )?;
+        for email in found {
+            let staged = email
+                .mailbox_ids
+                .as_ref()
+                .is_some_and(|ids| ids.get(&outgoing.staging) == Some(&true))
+                && email
+                    .keywords
+                    .as_ref()
+                    .is_some_and(|keywords| keywords.get("$draft") == Some(&true));
+            let (true, Some(id), Some(blob)) = (staged, email.id, email.blob_id) else {
+                continue;
+            };
+            if self.blob_is(&self.account_id, &blob, &id, &outgoing.source)? {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the blob of the email `id` has the bytes of `source`. A blob that
+    /// the server does not give counts as different.
+    fn blob_is(&self, account: &Id, blob: &Id, id: &Id, source: &[u8]) -> Result<bool, SyncError> {
+        let limit = source.len() as u64;
+        match self.client.download_blob(account, blob, id.as_str(), limit) {
+            Ok(bytes) => Ok(bytes == source),
+            Err(
+                error @ (jmap_client::Error::Http { .. }
+                | jmap_client::Error::ResponseTooLarge { .. }),
+            ) if !error.is_unauthorized() => {
+                tracing::debug!(uid = id.as_str(), %error, "an earlier copy did not read");
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// `condition`, only for the emails with the size of `source`.
+    fn same_size(condition: EmailQueryFilter, source: &[u8]) -> Option<EmailQueryFilter> {
+        let size = u64::try_from(source.len()).ok()?;
+        Some(condition.min_size(size).max_size(size + 1))
+    }
+
+    /// The [`copies_among`] the emails that `filter` finds, in the order of the
+    /// server.
     fn copies_of(
         &self,
         account: &Id,
         filter: Filter<EmailQueryFilter>,
         source: &[u8],
     ) -> Result<Vec<Id>, SyncError> {
-        let size = source.len() as u64;
-        let message_id = message_id_of(source);
-        let found = self.client.email_query_then_get(
-            account,
-            filter,
-            None,
-            Some(&["id", "size", "messageId"]),
-        )?;
-        Ok(found
-            .into_iter()
-            .filter(|email| {
-                email.size == Some(size)
-                    && message_id.as_ref().is_none_or(|wanted| {
-                        email
-                            .message_id
-                            .as_ref()
-                            .is_some_and(|ids| ids.iter().any(|id| id == wanted))
-                    })
-            })
-            .filter_map(|email| email.id)
-            .collect())
+        let found =
+            self.client
+                .email_query_then_get(account, filter, None, Some(COPY_PROPERTIES))?;
+        Ok(copies_among(found, source))
     }
 
     /// Sends one message (the `send_to_sync` of a `CamelTransport`).
@@ -1511,25 +2089,72 @@ impl MailSync {
     /// The second request of [`MailSync::send_message`]: gives `uid` to the
     /// submission function of the server. [`MailSync::stage_outgoing_message`]
     /// must import `uid` first.
-    pub fn submit_staged_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<(), SyncError> {
+    ///
+    /// Tells if the message is in the mailbox where `outgoing` puts it. If the
+    /// server sends the message but does not file it, see [`send::file_sent`].
+    pub fn submit_staged_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
         let account_id = self.account_id().to_string();
         let identity_id = outgoing.identity.to_string();
         let message_uid = uid.to_string();
         tracing::debug!(account_id, identity_id, message_uid, "submitting message");
 
-        self.client
-            .submit_email(
+        let patch = outgoing.accepted_patch();
+        let submitted = self
+            .client
+            .submit_email_and_update(
                 &self.account_id,
                 uid,
                 &outgoing.identity,
                 outgoing.envelope.clone(),
-                outgoing.accepted_patch(),
+                patch.clone(),
             )
             .map_err(|error| {
                 tracing::warn!(account_id, identity_id, uid = message_uid, %error, "message submission failed");
                 error
             })?;
-        Ok(())
+        let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
+            return Ok(true);
+        };
+        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, refusal);
+        // With no destination, the message is already in its last mailbox.
+        Ok(filed || outgoing.destination.is_none())
+    }
+
+    /// Files `uid`, which an earlier send submitted ([`EarlierSend::Submitted`]).
+    ///
+    /// The server can stop between the submission and the move, and then the
+    /// sent message is still a draft. The result is that of
+    /// [`MailSync::submit_staged_message`].
+    pub fn file_submitted_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
+        let found = self.client.email_get(
+            &self.account_id,
+            std::slice::from_ref(uid),
+            Some(&["id", "mailboxIds", "keywords"]),
+        )?;
+        // With no copy, there is nothing to file.
+        let Some(email) = found.into_iter().next() else {
+            return Ok(false);
+        };
+        let is_draft = email
+            .keywords
+            .is_some_and(|keywords| keywords.get(jmap_proto::mail::keyword::DRAFT) == Some(&true));
+        let is_in = |mailbox: &Id| {
+            let ids = email.mailbox_ids.as_ref();
+            ids.is_some_and(|ids| ids.get(mailbox) == Some(&true))
+        };
+        let last = outgoing.destination.as_ref().unwrap_or(&outgoing.staging);
+        let is_filed = is_in(last);
+        if !is_filed && !is_in(&outgoing.staging) {
+            // The user moved or deleted the message. Leave it there.
+            return Ok(false);
+        }
+        let patch = outgoing.accepted_patch();
+        let (true, Some(patch)) = (is_draft || !is_filed, patch) else {
+            return Ok(is_filed);
+        };
+        let reason = "an earlier send lost its answer";
+        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, reason);
+        Ok(filed || is_filed)
     }
 
     /// The identity for a message sent from `address`. A `CamelTransport`
@@ -1906,23 +2531,84 @@ impl MailSync {
     ) -> Result<(), SyncError> {
         self.client
             .email_update(account, uid, patch)
-            .map_err(|error| match &error {
-                jmap_client::Error::Set(set_error)
-                    if set_error.error_type == jmap_proto::error::set::NOT_FOUND =>
-                {
-                    SyncError::NoSuchMessage(uid.clone())
-                }
-                _ => SyncError::Client(error),
-            })
+            .map_err(|error| missing_message(uid, error))
     }
 
-    /// The message ids of a mailbox under `account`, oldest first, from all
-    /// pages of the server answer.
-    fn message_ids(&self, account: &Id, mailbox: &Id) -> Result<Vec<Id>, SyncError> {
-        self.paged_query(
-            account,
-            Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone())),
-        )
+    /// The start of the listing for `filter`: the state, the ids and the first messages.
+    ///
+    /// This is one request. A second query with a limit gives the ids for its
+    /// `Email/get`, because one `Email/get` cannot take the ids of a large
+    /// mailbox. The first query alone decides what the listing has.
+    ///
+    /// A server that takes fewer calls in one request, or that limits the rate of
+    /// these calls, gives only the state here.
+    fn first_page(
+        &self,
+        account: &Id,
+        filter: &Filter<EmailQueryFilter>,
+    ) -> Result<FirstPage, SyncError> {
+        if !self.client.takes_calls_in_one_request(4) {
+            return self.state_alone(account);
+        }
+
+        let mut state = GetRequest::ids(account.clone(), std::iter::empty::<Id>());
+        state.properties = Some(vec!["id".to_owned()]);
+        let every_id = first_query(account, filter);
+        let mut first_ids = first_query(account, filter);
+        first_ids.limit = Some(self.objects_in_get() as u64);
+        first_ids.calculate_total = false;
+        let calls: [String; 4] = std::array::from_fn(|_| self.client.next_call_id());
+        let mut emails = GetRequest::all(account.clone()).ids_ref(ResultReference::new(
+            calls[2].clone(),
+            "Email/query",
+            "/ids",
+        ));
+        emails.properties = Some(SUMMARY_PROPERTIES.iter().map(|&p| p.to_owned()).collect());
+
+        let request = Request::new([CAPABILITY_CORE, CAPABILITY_MAIL])
+            .call("Email/get", &state, &calls[0])
+            .and_then(|request| request.call("Email/query", &every_id, &calls[1]))
+            .and_then(|request| request.call("Email/query", &first_ids, &calls[2]))
+            .and_then(|request| request.call("Email/get", &emails, &calls[3]))
+            .map_err(jmap_client::Error::from)?;
+        let mut answers = self
+            .client
+            .api_call(&request)?
+            .method_responses
+            .into_iter()
+            .map(|answer| (answer.call_id.clone(), answer))
+            .collect();
+
+        let state = answer_to::<GetResponse<Email>>(&mut answers, &calls[0], "Email/get");
+        let query = answer_to(&mut answers, &calls[1], "Email/query");
+        let (state, query) = match (state, query) {
+            (Err(error), _) | (_, Err(error)) if is_rate_limit(&error) => {
+                return self.state_alone(account);
+            }
+            (state, query) => (state?, query?),
+        };
+        let emails = answer_to(&mut answers, &calls[3], "Email/get")
+            .map(|response: GetResponse<Email>| response.list)
+            .unwrap_or_else(|error| {
+                // The caller gets each message that is not here with its own request.
+                tracing::debug!(%error, "no first page together with the query");
+                Vec::new()
+            });
+        Ok(FirstPage {
+            state: state.state,
+            query: Some(query),
+            emails,
+        })
+    }
+
+    /// A [`FirstPage`] with only the state. The client waits and tries a single
+    /// call again when the server limits the rate.
+    fn state_alone(&self, account: &Id) -> Result<FirstPage, SyncError> {
+        Ok(FirstPage {
+            state: self.client.email_state(account)?,
+            query: None,
+            emails: Vec::new(),
+        })
     }
 
     /// The message ids of a mailbox that agree with `filter`, for a search on
@@ -1960,58 +2646,29 @@ impl MailSync {
                 Filter::condition(EmailQueryFilter::in_mailbox(mailbox.clone())),
                 filter,
             ]),
+            None,
         )
     }
 
-    /// Gets all pages of `Email/query` for `filter` under `account`, oldest
-    /// first. It stops when the server does not report a limit, or returns
-    /// an empty page. It fails when the ids go past the id budget of the
-    /// client, or do not agree with the `total` of the server. EDS removes
-    /// each cached message that a partial list does not have.
+    /// Gets the ids of all pages of `Email/query` for `filter` under `account`,
+    /// oldest first. EDS removes each cached message that a partial list does
+    /// not have, so a partial list is an error.
+    ///
+    /// `first` is the answer for the first page, if the caller has it.
     fn paged_query(
         &self,
         account: &Id,
         filter: Filter<EmailQueryFilter>,
+        first: Option<QueryResponse>,
     ) -> Result<Vec<Id>, SyncError> {
-        let mut ids: Vec<Id> = Vec::new();
-        let mut budget = self.client.id_budget();
-
-        for _ in 0..MAX_QUERY_PAGES {
-            let mut request = QueryRequest::new(account.clone()).filter(filter.clone());
-            request.sort = Some(vec![Comparator::ascending("receivedAt")]);
-            request.position = ids.len() as i64;
-            request.calculate_total = true;
-            let arguments = self.client.single_call(
-                &[CAPABILITY_CORE, CAPABILITY_MAIL],
-                "Email/query",
-                &request,
-            )?;
-            let response: QueryResponse =
-                serde_json::from_value(arguments).map_err(jmap_client::Error::from)?;
-            let capped = response.limit.is_some();
-            let answered = !response.ids.is_empty();
-            // Each id costs memory, also when a page repeats it.
-            if !response.ids.iter().all(|id| budget.charge(id.as_str())) {
-                return Err(SyncError::protocol(
-                    "Email/query reports more ids than the budget for one sync",
-                ));
-            }
-            ids.extend(response.ids);
-            // No limit: all remaining ids are in this page. A limited empty
-            // page: no ids remain.
-            if !capped || !answered {
-                return match response.total {
-                    Some(total) if total != ids.len() as u64 => Err(SyncError::protocol(format!(
-                        "Email/query gave {} ids, but reports a total of {total}",
-                        ids.len()
-                    ))),
-                    _ => Ok(ids),
-                };
-            }
-        }
-        Err(SyncError::protocol(
-            "Email/query never stopped reporting a limited answer",
-        ))
+        Ok(self.client.query_every_id_after(
+            &[CAPABILITY_CORE, CAPABILITY_MAIL],
+            "Email/query",
+            account,
+            filter,
+            Some(oldest_first()),
+            first,
+        )?)
     }
 
     /// The maximum number of ids in one `Email/get` for this account.
@@ -2035,6 +2692,50 @@ impl MailSync {
             .unwrap_or(FALLBACK_OBJECTS_IN_GET);
         advertised.min(MAX_OBJECTS_PER_GET)
     }
+}
+
+/// What [`MailSync::first_page`] gives.
+struct FirstPage {
+    /// The state from before the query.
+    state: State,
+    /// The first page of all ids, if the server was asked for it.
+    query: Option<QueryResponse>,
+    /// The first messages. Some or all can be missing.
+    emails: Vec<Email>,
+}
+
+/// The query for the messages of `filter` from the start, oldest first.
+fn first_query(
+    account: &Id,
+    filter: &Filter<EmailQueryFilter>,
+) -> QueryRequest<Filter<EmailQueryFilter>> {
+    let mut request = QueryRequest::new(account.clone()).filter(filter.clone());
+    request.sort = Some(oldest_first());
+    request.calculate_total = true;
+    request
+}
+
+/// The order of the messages in a listing.
+fn oldest_first() -> Vec<Comparator> {
+    vec![Comparator::ascending("receivedAt")]
+}
+
+/// Whether the server refused a call because of too many calls (RFC 8620 §3.6.1).
+fn is_rate_limit(error: &jmap_client::Error) -> bool {
+    matches!(error, jmap_client::Error::Method(error) if error.error_type == "limit")
+}
+
+/// Takes the answer to `call_id` out of `answers` and parses it.
+fn answer_to<T: serde::de::DeserializeOwned>(
+    answers: &mut HashMap<String, Invocation>,
+    call_id: &str,
+    method: &str,
+) -> Result<T, jmap_client::Error> {
+    let answer = answers
+        .remove(call_id)
+        .ok_or_else(|| jmap_client::Error::Protocol(format!("no answer to {method}")))?;
+    let arguments = Client::unwrap_invocation(answer, method)?;
+    Ok(serde_json::from_value(arguments)?)
 }
 
 /// The properties that a delta requests: the summary row properties, plus
@@ -2102,15 +2803,40 @@ fn catch_up_limit(held: usize, objects_in_get: usize) -> usize {
 /// encapsulated RFC 5322 message.
 const MESSAGE_MEDIA_TYPE: &str = "message/rfc822";
 
-/// The maximum number of `Email/query` pages. Without it, a server that always
-/// returns a limited page would block the thread. No real mailbox gets near
-/// this number, so a server that reaches it is broken.
-const MAX_QUERY_PAGES: usize = 1024;
-
 /// The value to use when the server does not publish `maxObjectsInGet`. It is
 /// small, so all servers accept it. The cost is more round trips for a server
 /// that does not obey the RFC.
 const FALLBACK_OBJECTS_IN_GET: usize = 50;
+
+/// How many of the newest emails with the size of an outgoing message
+/// [`MailSync::find_earlier_send`] reads.
+const EARLIER_SEND_CANDIDATES: u64 = 100;
+
+/// The properties that [`copies_among`] compares.
+const COPY_PROPERTIES: &[&str] = &["id", "size", "messageId"];
+
+/// The ids of the emails in `found` that have the exact size and the
+/// `Message-ID` of `source`, in the same order.
+///
+/// Stalwart 1.2.1 does not match `Message-ID` with the `header` filter, so
+/// this function compares `messageId` from `Email/get`.
+fn copies_among(found: Vec<Email>, source: &[u8]) -> Vec<Id> {
+    let size = source.len() as u64;
+    let message_id = message_id_of(source);
+    found
+        .into_iter()
+        .filter(|email| {
+            email.size == Some(size)
+                && message_id.as_ref().is_none_or(|wanted| {
+                    email
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == wanted))
+                })
+        })
+        .filter_map(|email| email.id)
+        .collect()
+}
 
 /// The `Message-ID` of an RFC 5322 message, without angle brackets.
 ///
@@ -2145,19 +2871,166 @@ fn message_id_of(source: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// Whether two RFC 5322 messages have the same headers and the same body.
+///
+/// The order and the folding of the headers do not count. Camel changes both
+/// when a message goes from the composer to the Outbox after a failed send.
+fn is_same_message(one: &[u8], other: &[u8]) -> bool {
+    let (one_headers, one_body) = headers_and_body(one);
+    let (other_headers, other_body) = headers_and_body(other);
+    one_body == other_body && one_headers == other_headers
+}
+
+/// The headers of a message, sorted and without white space, and its body.
+fn headers_and_body(source: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
+    let mut headers: Vec<Vec<u8>> = Vec::new();
+    let mut rest = source;
+    while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+        let (line, after) = rest.split_at(end + 1);
+        rest = after;
+        if matches!(line, b"\n" | b"\r\n") {
+            break;
+        }
+        let text = line.iter().copied().filter(|b| !b.is_ascii_whitespace());
+        match headers.last_mut() {
+            Some(header) if line.starts_with(b" ") || line.starts_with(b"\t") => {
+                header.extend(text);
+            }
+            _ => headers.push(text.collect()),
+        }
+    }
+    headers.sort_unstable();
+    (headers, rest)
+}
+
+/// Whether the server does not serve this blob, but can serve another one of the
+/// same message: an HTTP 4xx answer, or more bytes than the listing promised.
+///
+/// 401 and a rate limit are about the client, so another blob id does not help.
+fn refuses_blob(error: &SyncError) -> bool {
+    let SyncError::Client(error) = error else {
+        return false;
+    };
+    match error {
+        jmap_client::Error::ResponseTooLarge { .. } => true,
+        jmap_client::Error::Http { status, .. } => {
+            (400..500).contains(status) && !error.is_unauthorized() && !error.is_rate_limited()
+        }
+        _ => false,
+    }
+}
+
+/// `error` about the message `uid`: a `notFound` is [`SyncError::NoSuchMessage`].
+fn missing_message(uid: &Id, error: jmap_client::Error) -> SyncError {
+    match &error {
+        jmap_client::Error::Set(refusal)
+            if refusal.error_type == jmap_proto::error::set::NOT_FOUND =>
+        {
+            SyncError::NoSuchMessage(uid.clone())
+        }
+        _ => SyncError::Client(error),
+    }
+}
+
+/// What [`MailSync::remove_messages_as`] does with one message.
+enum Removal {
+    /// The caller does not want the removal any more.
+    Unwanted,
+    /// The read gave the result, and there is nothing to write.
+    Known(Result<(), SyncError>),
+    /// The request has a patch for the message.
+    Update,
+    /// The request destroys the message.
+    Destroy,
+}
+
+/// The number of changes for one `Email/set` when the server publishes
+/// `advertised` as its `maxObjectsInSet`.
+fn changes_in_set(advertised: Option<u64>) -> usize {
+    advertised
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| *limit > 0)
+        .map_or(FALLBACK_OBJECTS_IN_SET, |limit| {
+            limit.min(MAX_CHANGES_PER_SET)
+        })
+}
+
+/// The value to use when the server does not publish `maxObjectsInSet`.
+const FALLBACK_OBJECTS_IN_SET: usize = 50;
+
+/// The maximum number of changes in one `Email/set` from this client. A stop
+/// by the user takes effect between two requests, so a request stays short.
+const MAX_CHANGES_PER_SET: usize = 100;
+
 /// The maximum number of ids in one `Email/get` from this client, for all
 /// server limits.
 const MAX_OBJECTS_PER_GET: usize = 500;
 
+/// The reads of a move or an expunge for the message: at most this many
+/// `Email/get` calls before a destroy that keeps failing on `stateMismatch`
+/// gives its error. The `Email` state changes with each new message in the
+/// account, so a busy account can miss more than once.
+const DESTROY_TRIES: u32 = 3;
+
+/// The mailboxes of `email` (`uid`). A false-valued `mailboxIds` entry is a
+/// protocol violation (RFC 8621 4.1.1), and no write is safe to select from it.
+fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
+    email
+        .mailbox_ids
+        .iter()
+        .flatten()
+        .map(|(id, filed)| {
+            if *filed {
+                Ok(id.clone())
+            } else {
+                Err(SyncError::protocol(format!(
+                    "Email/get returned {uid} with a false-valued mailboxIds entry for {id}"
+                )))
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Keywords, ListingUpdate, MailSync, SharedStates, created_folder_name, message_id_of,
+        Keywords, ListingUpdate, MailSync, SharedStates, changes_in_set, created_folder_name,
+        is_same_message, message_id_of,
     };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::{Id, State};
     use std::collections::BTreeMap;
+
+    /// Only an answer about the blob makes the client ask for another blob id.
+    #[test]
+    fn a_blob_is_refused_by_a_client_error_that_is_not_about_the_login() {
+        use super::{SyncError, refuses_blob};
+        let http = |status| {
+            SyncError::Client(jmap_client::Error::Http {
+                status,
+                problem: None,
+            })
+        };
+        for status in [400, 403, 404, 410] {
+            assert!(refuses_blob(&http(status)), "{status}");
+        }
+        for status in [302, 401, 429, 500, 503] {
+            assert!(!refuses_blob(&http(status)), "{status}");
+        }
+        assert!(!refuses_blob(&SyncError::Client(
+            jmap_client::Error::Cancelled
+        )));
+    }
+
+    #[test]
+    fn one_request_holds_no_more_changes_than_the_server_allows() {
+        assert_eq!(changes_in_set(Some(7)), 7);
+        assert_eq!(changes_in_set(Some(100)), 100);
+        assert_eq!(changes_in_set(Some(5000)), 100);
+        assert_eq!(changes_in_set(Some(0)), 50);
+        assert_eq!(changes_in_set(None), 50);
+    }
 
     /// `SharedStates` has no public constructor: a caller only ever gets one
     /// back from a listing. These tests build one directly, the only way to
@@ -2448,6 +3321,26 @@ mod tests {
             Some(imported),
             "a message received at exactly the given second is the earlier import"
         );
+    }
+
+    #[test]
+    fn the_same_message_can_have_another_header_order_and_folding() {
+        let message = b"To: a,\r\n b\r\nX: 1\r\n\r\nbody 1\r\n";
+        for same in [
+            &b"X: 1\r\nTo: a, b\r\n\r\nbody 1\r\n"[..],
+            b"To:\r\n\ta, b\r\nX: 1\r\n\r\nbody 1\r\n",
+        ] {
+            assert!(is_same_message(message, same));
+        }
+        for different in [
+            &b"To: a,\r\n c\r\nX: 1\r\n\r\nbody 1\r\n"[..],
+            b"To: a,\r\n b\r\nX: 1\r\n\r\nbody 2\r\n",
+            b"To: a,\r\n b\r\nX: 1\r\n\r\nbody  1\r\n",
+            b"To: a,\r\n b\r\n\r\nX: 1\r\nbody 1\r\n",
+            b"To: a,\r\n b\r\nX: 1\r\nX: 1\r\n\r\nbody 1\r\n",
+        ] {
+            assert!(!is_same_message(message, different));
+        }
     }
 
     #[test]

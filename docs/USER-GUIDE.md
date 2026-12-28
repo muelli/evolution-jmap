@@ -99,6 +99,19 @@ EDS authentication flow. It is not a duplicate-account bug.
 
 If the prompts repeat and sign-in never succeeds, treat this as an error. Capture the debug logs.
 
+## Certificates of a private CA
+
+A company or home server can have a certificate from its own certificate authority (CA). The module trusts the CAs that are installed on the computer, as the IMAP and CalDAV accounts of Evolution do.
+
+To install a CA:
+
+1. Get the CA certificate in PEM format from the server administrator.
+2. On Debian or Ubuntu, copy it to `/usr/local/share/ca-certificates/` with a name that ends in `.crt`. Then run `sudo update-ca-certificates`.
+3. On Fedora, copy it to `/etc/pki/ca-trust/source/anchors/`. Then run `sudo update-ca-trust`.
+4. Log out and log in again. Evolution reads the CAs one time, when it starts, and its background services continue to run when you close the window.
+
+The module does not offer to trust a single certificate that it cannot verify. Install the CA instead.
+
 ## Trailing-dot server names
 
 The module removes one trailing dot from a server name. For example, it treats `api.fastmail.com.` as `api.fastmail.com`.
@@ -149,7 +162,7 @@ The menu is enabled only if both conditions are true:
 
 ### Snooze
 
-In the context menu of a message list, use the `Snooze` presets.
+In the context menu of a message list, use the `Snooze` presets. While you are offline, the menu has no `Snooze` item.
 
 Snooze needs the Cyrus snooze capability. Stalwart and Fastmail do not offer it. The menu therefore stays disabled for their accounts. This is the expected behavior.
 
@@ -158,6 +171,14 @@ Snooze needs the Cyrus snooze capability. Stalwart and Fastmail do not offer it.
 A contact can keep its photo on a web server instead of in the contact. The address book preview then shows the text `Externally hosted image` and the full address of the image. The preview does not download the image.
 
 This keeps the owner of that web server from learning when you look at the contact.
+
+Evolution 3.59.1 and later have a new contact editor that removes such a photo each time you save the contact, for each type of account. The photo is then also gone from the server. Evolution 3.56 does not have this problem. To keep the photos, use the old contact editor:
+
+```bash
+gsettings set org.gnome.evolution.addressbook use-old-contact-editor true
+```
+
+To go back to the new editor, run `gsettings reset org.gnome.evolution.addressbook use-old-contact-editor`.
 
 ### Shared mailboxes
 
@@ -217,7 +238,7 @@ The server stores a star, a label and a category as a keyword on the message, ev
 
 Other JMAP and IMAP clients write some keywords under their own names. Evolution keeps every keyword it does not recognize, so nothing is lost when you change one flag or label on a message:
 
-- Thunderbird writes a label as `$label1` to `$label5`. Evolution shows each as a label with that literal name, not as one of its own five.
+- Thunderbird writes a label as `$label1` to `$label5`. Evolution shows them as its own five labels: Important, Work, Personal, To Do, and Later. Evolution writes the same names.
 - Apple Mail writes a colored flag as `$flagged` plus one of `$mailflagbit0` to `$mailflagbit2`. Evolution shows the star and keeps the color bits as labels.
 - Fastmail writes a pinned message as `$pinned`. Evolution keeps it as a label.
 - Fastmail can also show a label as a folder. A message with such a label then appears in more than one folder. Evolution does not change this when you flag or label the message differently.
@@ -254,9 +275,12 @@ These actions work offline. Evolution queues each one and sends it to the server
 
 - Mark a message read or unread. Flag it. Mark it junk or not junk. Add or remove a label.
 - Move or copy a message to another folder.
-- Delete a message, or empty the trash.
+- Delete a message.
+- Empty the trash: right-click the trash folder, then select `Empty Trash`. `File` > `Empty Trash` needs a connection. If another program changes a message in the trash before Evolution sends this, the message stays and shows again.
 - Save a draft.
 - Create, edit or delete a contact or a calendar event.
+- Change the color of a calendar. If the color also changed on the server, the calendar takes the color of the server.
+- Delete an address book or a calendar. If you then change the server or the user name of the account, Evolution shows it again and deletes nothing.
 
 A move, a copy and a delete show in the message list right away. You do not need to wait for the next sync to see them.
 
@@ -264,24 +288,29 @@ A move, a copy and a delete show in the message list right away. You do not need
 
 Most servers accept a queued change once you go back online. A few refusals are final: for example, you lost the right to change that folder, or the folder no longer exists.
 
-For a final refusal, Evolution undoes the change in the message list and reports the server's reason as a mail error, the same way it reports any other folder error. A move or a copy then shows the message back where it was before you moved or copied it.
+For a final refusal, Evolution undoes the change in the message list and reports the server's reason as a mail error, the same way it reports any other folder error. A move or a copy then shows the message back where it was before you moved or copied it. A flag or a label goes back to what the server has. A deleted message shows again.
 
 A refusal that is not final, such as a full quota or a server that is briefly unreachable, keeps the change queued. Evolution tries again at the next sync.
+
+A message that you saved while offline can be too large for the server. Evolution then shows a warning with the size limit, and the message stays in the folder on this computer only. Copy it to a folder under `On This Computer`, or delete it.
 
 ### What needs a connection right away
 
 A few actions need the server at once. Evolution shows an "offline" message or an error instead of queuing these:
 
 - Accepting or declining a meeting invitation.
-- Saving the `Server Filters`, `Vacation Responder`, `Delegates` or `Sharing` page. Each page shows "You are offline" when you open it offline, instead of failing only when you save. The page loads its data when Evolution is online again.
-- Scheduling a message with `Send Later`. The menu shows "You are offline" and stays disabled.
+- Saving the `Server Filters`, `Vacation Responder`, `Delegates` or `Sharing` page. Each page shows "You are offline" when you open it offline, instead of failing only when you save. The page loads its data when Evolution is online again. A page that is already open when Evolution goes offline keeps your changes, and does not save them. Save again when Evolution is online. `Server Filters` saves the text of a script itself then.
+- Scheduling a message with `Send Later`. The menu shows "You are offline" and stays disabled until Evolution is online again.
 
 ## Known limits
 
 - Snooze works only on servers that offer the Cyrus snooze capability.
+- The contact editor of Evolution 3.59.1 and later removes a photo that is stored on a web server; see [Externally hosted contact photos](#externally-hosted-contact-photos).
+- Evolution does not show the tasks and memos of the server. The task lists and memo lists in Evolution stay on this computer.
 - If the server advertises an `eventSourceUrl`, mail uses JMAP Push.
   If it does not, new mail arrives at the refresh interval of the account.
-- Checking another person's free or busy time does not yet fall back to locally cached calendar data. It can show no information, online or offline.
+- On Cyrus, push works only with Cyrus 3.14 or newer, and only over the WebSocket. An older Cyrus blocks all other requests while push is on. Cyrus sends a change up to 60 seconds after it occurs (`jmap_pushpoll`).
+- Evolution keeps no local copy of the calendars of other persons. Offline, the `Schedule` page shows `No Information` for each other person. For your own free or busy time, Evolution uses the copy of your calendar on this computer when the server gives no answer.
 - To show the free or busy time of another person, the server must find that person by email address. Stalwart turns off these directory lookups by default (`allowDirectoryQueries`). Then the `Schedule` page shows `No Information` for each other person. Ask the server administrator to turn on directory lookups.
 - The Delegates page shows a delegate's raw account id instead of its name and email when the server has directory lookups turned off. The server refuses a lookup of another user's principal in that mode.
 - A revoked shared mailbox stays in the folder list until the next push notice or refresh of the account. Without JMAP Push, a manual check for new mail does not force this refresh.
@@ -307,7 +336,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
   ```
 
   When you are done, run `systemctl --user unset-environment EVOLUTION_JMAP_LOG`, then do the `--quit` and `restart` steps again.
-- To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_client=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
+- To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
 - To find out why a window freezes, start Evolution with `EVOLUTION_JMAP_STALL_MS=200 evolution`. Each time the main loop is blocked for more than 200 ms, the log gets a warning with the duration and the stack of the blocked thread. Use it only to find a problem.
 - To watch the live user-session logs, run `journalctl --user -f`.
 - A JMAP account sends every request, not only push notifications, over the RFC 8887 WebSocket channel when the server offers it. At the `debug` level, the log has a line "subscribing to JMAP push over WebSocket, on the socket of the requests" when this starts. Push and requests use one socket. If the server refuses a WebSocket connection, for example during a server restart or before one ever worked this session, the log has an `info` line "WebSocket upgrade failed; falling back to HTTP until WebSocket works again". Evolution then uses HTTP and tries the WebSocket again after a short time, waiting longer after each failed retry. When the WebSocket works again, the log has an `info` line "WebSocket works again; requests leave HTTP". A read that waits for an answer over HTTP at that time goes again over the WebSocket at once. Set `EVOLUTION_JMAP_WEBSOCKET=0` (also `false`, `no` or `off`) before you start Evolution to turn WebSocket off and use HTTP requests and EventSource push only, for example to rule it out while you troubleshoot a connection problem.

@@ -6,8 +6,8 @@
 //! endpoints discovery and registration found, and what a token request got
 //! back, without ever risking a code, token, verifier or secret in the log.
 
-use jmap_client::oauth::{self, ClientRegistrationRequest, PkceVerifier};
-use jmap_client::transport::UreqTransport;
+use jmap_blocking::oauth::{self, ClientRegistrationRequest, PkceVerifier};
+use jmap_blocking::transport::UreqTransport;
 use jmap_mock::MockServer;
 use jmap_tracing_capture::capture;
 use serde_json::json;

@@ -16,7 +16,7 @@ fn sieve_create_with_omitted_name_assigns_server_chosen_name() {
     let account_id = server.account_id();
 
     let uploaded = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap();
 
     let script1 = SieveScript::new("", uploaded.blob_id.clone());
@@ -53,7 +53,7 @@ fn sieve_set_rejects_both_activate_and_deactivate_arguments() {
     let account_id = server.account_id();
 
     let uploaded = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap();
 
     let script = SieveScript::new("my-script", uploaded.blob_id);
@@ -95,7 +95,7 @@ fn sieve_destroy_active_script_fails_with_sieve_is_active() {
     let account_id = server.account_id();
 
     let uploaded = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap();
 
     let script = SieveScript::new("test", uploaded.blob_id);
@@ -159,7 +159,7 @@ fn sieve_query_filter_name_is_case_insensitive() {
     let account_id = server.account_id();
 
     let uploaded = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap();
 
     let script = SieveScript::new("MyFilter", uploaded.blob_id);
@@ -185,7 +185,7 @@ fn sieve_query_sorts_by_name_and_is_active() {
     let account_id = server.account_id();
 
     let blob = client
-        .upload_blob(&account_id, "application/sieve", b"keep;\n".to_vec())
+        .upload_blob(&account_id, "application/sieve", b"keep;\n")
         .unwrap();
 
     let s1 = client

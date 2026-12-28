@@ -4,10 +4,11 @@
 //! Principal lookup against the mock server (RFC 9670): the shared floor
 //! for scheduling and per-source sharing.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
+use jmap_proto::methods::QueryRequest;
 use jmap_proto::principals::{Principal, PrincipalQueryFilter};
 use serde_json::json;
 
@@ -58,6 +59,29 @@ fn principal_query_resolves_an_attendee_by_email() {
         .unwrap();
 
     assert_eq!(ids, vec![attendee]);
+}
+
+#[test]
+fn principal_query_page_tells_that_the_server_has_more_matches() {
+    let server = MockServer::builder().query_page_size(2).start();
+    let account_id = server.account_id();
+    let ids = server.with_account_mut(account_id.clone(), |account| {
+        ["a", "b", "c"].map(|name| account.seed_principal(Principal::new(name)))
+    });
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    let request = |position| {
+        QueryRequest::new(account_id.clone())
+            .filter(PrincipalQueryFilter::default())
+            .position(position)
+            .calculate_total()
+    };
+
+    let first = client.principal_query_page(&request(0)).unwrap();
+    assert_eq!(first.ids, ids[..2]);
+    assert_eq!((first.total, first.limit), (Some(3), Some(2)));
+
+    let second = client.principal_query_page(&request(2)).unwrap();
+    assert_eq!(second.ids, ids[2..]);
 }
 
 #[test]
@@ -184,7 +208,7 @@ fn get_availability_is_not_found_when_the_principal_denies_it() {
         .unwrap_err();
 
     match error {
-        jmap_client::Error::Method(method_error) => {
+        jmap_blocking::Error::Method(method_error) => {
             assert_eq!(method_error.error_type, "notFound");
         }
         other => panic!("expected a notFound method error, got {other:?}"),
@@ -334,5 +358,53 @@ fn current_user_principal_does_not_accept_an_unverified_decoy_candidate() {
         principal.id.as_ref(),
         Some(&real_principal_id),
         "must not resolve to a principal that merely shares a substring with the account's own name"
+    );
+}
+
+/// "The server has no such principal" and "the server did not answer" need
+/// different results: a caller can keep the first and must ask again after the second.
+#[test]
+fn a_lookup_that_gets_no_answer_is_an_error_and_not_a_missing_principal() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let state = server.state();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    assert!(
+        client
+            .current_user_principal(&account_id)
+            .unwrap()
+            .is_none()
+    );
+
+    for method in ["Principal/query", "Principal/query", "Principal/get"] {
+        let mut state = state.lock().unwrap();
+        let failure = (method.to_owned(), 503);
+        state.fail_next_method_with_status.push_back(failure);
+    }
+
+    let outcome = client.current_user_principal(&account_id);
+    assert!(
+        matches!(outcome, Err(Error::Http { status: 503, .. })),
+        "{outcome:?}"
+    );
+}
+
+/// A server that advertises principals and refuses each lookup has no
+/// principal to give. That is an answer, not a failure of the connection.
+#[test]
+fn a_lookup_that_the_server_refuses_finds_no_principal() {
+    let server = MockServer::builder()
+        .failing_capability("Principal/")
+        .start();
+    let account_id = server.account_id();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let refused = client.principals(&account_id);
+    assert!(matches!(refused, Err(Error::Method(_))), "{refused:?}");
+    assert!(
+        client
+            .current_user_principal(&account_id)
+            .unwrap()
+            .is_none()
     );
 }

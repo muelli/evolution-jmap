@@ -8,7 +8,7 @@
 //! and a 500-card address book, well within reach for `jmap-book-sync`'s own
 //! `list_existing`, came back `requestTooLarge` instead of a listing.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::contacts::ContactCard;

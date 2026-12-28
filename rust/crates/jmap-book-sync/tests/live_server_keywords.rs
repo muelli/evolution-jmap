@@ -1,22 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests the whole-object patch path of `BookSync::save_contact` for `keywords`
+//! Tests the patch path of `BookSync::save_contact` for `keywords`
 //! against a real JMAP server.
 //!
-//! `patch::diff_keywords` (`src/patch.rs`) writes the whole `keywords` set as
-//! one value: a full map, or `Value::Null` when the set is empty. The set holds
-//! the tags of the edited `CATEGORIES` line. It also keeps each server-side tag
+//! `patch::diff_keywords` (`src/patch.rs`) sends `keywords/<tag>` for each tag
+//! that the edited `CATEGORIES` line adds or removes. It does not touch a tag
 //! that a `CATEGORIES` line cannot draw, per `states_keyword`. Such a tag is
-//! not `true`, is empty, holds a `\r`, or has whitespace at an edge. This shape
-//! replaces the whole property at once. It differs from the
+//! not `true`, is empty, holds a `\r`, or has whitespace at an edge. The value
+//! of an entry is a plain `true`. This differs from the
 //! `organizations/<key>: null` removal in `live_server_organization.rs` and the
 //! triply-nested scalar merge in `live_server_related_to.rs`. `tests/save.rs`
 //! proves this patch against `jmap-mockd` in
 //! `a_set_holding_a_tag_with_no_line_is_not_an_edit_waiting_to_happen`, with a
 //! `" quiet"` tag. EDS trims leading and trailing whitespace, so a vCard cannot
 //! draw that tag. This test confirms that a real server accepts the
-//! whole-object replace and keeps the exact key of a tag with whitespace at an
+//! patch and keeps the exact key of a tag with whitespace at an
 //! edge.
 //!
 //! ## Running it
@@ -38,10 +37,10 @@ use serde_json::json;
 
 /// Seeds a tag that no `CATEGORIES` line can state (`" quiet"`, with whitespace
 /// that EDS trims). Then adds a tag through the only path that a vCard has:
-/// `CATEGORIES:hiking`. Confirms that the real server accepts the whole-object
-/// replace from `diff_keywords` and keeps the exact key of the unstatable tag
+/// `CATEGORIES:hiking`. Confirms that the real server accepts the
+/// patch from `diff_keywords` and keeps the exact key of the unstatable tag
 /// beside the new tag. The server does not reject the shape, trim the key, or
-/// drop the kept member.
+/// drop the other tag.
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn adding_a_tag_beside_one_the_vcard_cannot_show_merges_on_the_real_server() {
@@ -126,10 +125,21 @@ fn adding_a_tag_beside_one_the_vcard_cannot_show_merges_on_the_real_server() {
             ("hiking".to_owned(), json!(true)),
         ]
         .into(),
-        "the real server should have merged the new tag into the whole-object \
-         replace, keeping the unstatable tag's exact key, not rejecting the \
-         shape or trimming/dropping the carried-forward member: {keywords:?}"
+        "the real server should have added the new tag and kept the exact \
+         key of the tag that the vCard cannot show: {keywords:?}"
     );
+
+    // The path `keywords/*` is a wildcard for Stalwart, which refuses it.
+    let starred = updated
+        .vcard
+        .replace("CATEGORIES:hiking", "CATEGORIES:hiking,*");
+    sync.save_contact(&starred, Some(&saved.uid))
+        .expect("the server refused a tag that is a star");
+    let fetched = verify
+        .contact_get(&account_id, &[Id::from(saved.uid.clone())])
+        .expect("ContactCard/get failed against the real server");
+    let tags = fetched.list[0].keywords.clone().unwrap_or_default();
+    assert_eq!(tags.keys().collect::<Vec<_>>(), [" quiet", "*", "hiking"]);
 
     sync.remove_contact(&saved.uid)
         .expect("ContactCard/set destroy failed against the real server");

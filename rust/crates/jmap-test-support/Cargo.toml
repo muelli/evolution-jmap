@@ -3,7 +3,7 @@
 
 [package]
 name = "evolution-jmap-test-support"
-description = "Test-only helpers for the live-server tests: test accounts from the environment, unique names, error checks"
+description = "Test-only helpers: live-server accounts, unique names, error checks, and fault-injecting transports"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,7 +17,8 @@ workspace = true
 name = "jmap_test_support"
 
 [dependencies]
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 jmap-mock = { workspace = true }

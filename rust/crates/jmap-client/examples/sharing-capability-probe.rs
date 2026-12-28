@@ -15,10 +15,10 @@
 // server, e.g. via the server's own admin tooling; set
 // JMAP_LIVE_SERVER_REBASE_URLS=1 if reaching the server through an address
 // it does not itself advertise):
-//   cargo run -p evolution-jmap-client --example sharing-capability-probe -- \
+//   cargo run -p jmap-blocking --example sharing-capability-probe -- \
 //       <origin> <alice-user> <alice-password> <bob-user> <bob-password>
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::methods::{GetRequest, SetRequest};
@@ -49,9 +49,14 @@ fn main() {
         std::process::exit(2);
     };
 
-    let alice = Client::connect(&origin, Credentials::basic(alice_user.clone(), alice_pass))
+    let rebase = std::env::var("JMAP_LIVE_SERVER_REBASE_URLS").is_ok_and(|value| value != "0");
+    let alice = Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .connect(&origin, Credentials::basic(alice_user.clone(), alice_pass))
         .expect("connect as alice");
-    let bob = Client::connect(&origin, Credentials::basic(bob_user.clone(), bob_pass))
+    let bob = Client::builder()
+        .rebase_urls_to_origin(rebase)
+        .connect(&origin, Credentials::basic(bob_user.clone(), bob_pass))
         .expect("connect as bob");
 
     println!(

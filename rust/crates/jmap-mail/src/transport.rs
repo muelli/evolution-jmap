@@ -72,9 +72,7 @@ use jmap_backend_core::poison::{read, write};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
 use jmap_client::Credentials;
-use jmap_mail_sync::{MailSync, SyncError};
-
-use jmap_mail_sync::Outgoing;
+use jmap_mail_sync::{EarlierSend, MailSync, Outgoing, SyncError};
 use jmap_proto::Id;
 use jmap_proto::mail::Envelope;
 
@@ -91,8 +89,8 @@ pub struct Sent {
     /// Whether that copy is in the mailbox for sent mail: Camel's
     /// `out_sent_message_saved`. If `false`, the caller saves its own copy.
     ///
-    /// It is [`OutgoingMailboxes::saves_sent_copy`] unchanged. It does not mean
-    /// "the server filed the message in a mailbox": see there.
+    /// It is [`OutgoingMailboxes::saves_sent_copy`], or `false` if the server
+    /// sent the message and refused to put it into that mailbox.
     ///
     /// [`OutgoingMailboxes::saves_sent_copy`]: jmap_mail_sync::OutgoingMailboxes::saves_sent_copy
     pub saved: bool,
@@ -237,27 +235,35 @@ impl JmapTransport {
 
         // A lost answer of an earlier submission makes Evolution send again.
         // Do not submit a message that the server already sent.
-        match retry_once_after(
+        let staged = match retry_once_after(
             || sync.find_earlier_send(&outgoing),
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(Some(uid)) => {
+            Ok(Some(EarlierSend::Submitted(uid))) => {
                 tracing::info!(
                     uid = uid.as_str(),
                     "message was sent before; not sending again"
                 );
+                // The message is out, so a failure here must not fail the send.
+                let filed = sync
+                    .file_submitted_message(&uid, &outgoing)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(uid = uid.as_str(), %error, "the place of the sent message is not known");
+                        true
+                    });
                 return Ok(Sent {
                     uid,
-                    saved: mailboxes.saves_sent_copy,
+                    saved: mailboxes.saves_sent_copy && filed,
                 });
             }
-            Ok(None) => {}
+            Ok(Some(EarlierSend::Staged(uid))) => Some(uid),
+            Ok(None) => None,
             Err(failure) => {
                 tracing::debug!(?failure, "looking for an earlier send failed");
                 return Err(failure.into());
             }
-        }
+        };
 
         // Retry staging and submitting separately, not as one attempt.
         // `sync.stage_outgoing_message` commits a visible draft on success.
@@ -269,7 +275,11 @@ impl JmapTransport {
         // Both take `outgoing` by reference. Thus, when `retry_once_after` runs
         // an `attempt` twice, it stages or submits the same message again.
         let uid = match retry_once_after(
-            || sync.stage_outgoing_message(&outgoing),
+            || match &staged {
+                // An earlier send imported the message and then failed.
+                Some(uid) => Ok(uid.clone()),
+                None => sync.stage_outgoing_message(&outgoing),
+            },
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
@@ -279,21 +289,21 @@ impl JmapTransport {
                 return Err(failure.into());
             }
         };
-        match retry_once_after(
+        let filed = match retry_once_after(
             || sync.submit_staged_message(&uid, &outgoing),
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(()) => {}
+            Ok(filed) => filed,
             Err(failure) => {
                 tracing::debug!(?failure, "submitting staged message failed");
                 return Err(failure.into());
             }
-        }
+        };
 
         let sent = Sent {
             uid,
-            saved: mailboxes.saves_sent_copy,
+            saved: mailboxes.saves_sent_copy && filed,
         };
         tracing::debug!(uid = sent.uid.as_str(), saved = sent.saved, "sent message");
         Ok(sent)

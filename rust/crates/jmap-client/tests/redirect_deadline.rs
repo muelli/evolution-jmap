@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::transport::{HttpMethod, HttpRequest, Transport, TransportError, UreqTransport};
+use jmap_blocking::transport::{HttpMethod, HttpRequest, Transport, TransportError, UreqTransport};
 
 const HOP_DELAY: Duration = Duration::from_millis(200);
 const HOPS: u32 = 8;

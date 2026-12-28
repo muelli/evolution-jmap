@@ -10,7 +10,7 @@
 //! proves the document reaches the log on connect and on a later refresh,
 //! and that a password never does.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_tracing_capture::capture;
 use tracing::Level;

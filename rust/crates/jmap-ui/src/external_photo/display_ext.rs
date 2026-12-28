@@ -57,6 +57,7 @@ use jmap_backend_core::trampoline::guard;
 
 use crate::dispatch;
 use crate::external_photo::{fetch, script};
+use crate::link;
 
 /// The type name of the address book preview, the one `EWebView` subclass
 /// this extension works on.
@@ -68,6 +69,9 @@ const LABEL: &CStr = N_(c"Externally hosted image");
 
 /// The text of the button that fetches the photo.
 const LOAD_ACTION: &CStr = N_(c"Load image");
+
+const OFFLINE: &CStr = N_(c"You are offline. The image cannot be loaded until you reconnect.");
+const NOT_LOADED: &CStr = N_(c"The image could not be loaded.");
 
 /// The placeholder for an externally hosted contact photo.
 pub struct ExternalPhoto;
@@ -185,6 +189,22 @@ unsafe extern "C" fn on_content_loaded(
     });
 }
 
+/// Runs `script` in `web_view`. A script with a NUL does not run.
+///
+/// # Safety
+///
+/// `web_view` must be a live `EWebView`, on the main loop.
+unsafe fn run_script(web_view: *mut EWebView, script: String) {
+    let Ok(script) = CString::new(script) else {
+        return;
+    };
+    // SAFETY: an `EWebView` starts with a `WebKitWebView`. The callee frees
+    // the script with `g_free`.
+    unsafe {
+        e_web_view_jsc_run_script_take(web_view.cast(), g_strdup(script.as_ptr()), ptr::null_mut());
+    }
+}
+
 /// `EWebViewElementClickedFunc`: called when the "Load image" button is
 /// clicked. `element_value` is the button's `value` attribute, the photo URL
 /// copied verbatim from the document by the placeholder script. This still
@@ -222,36 +242,34 @@ unsafe extern "C" fn on_load_clicked(
             // URL. A mismatch here means the document changed under it.
             return;
         }
+        // SAFETY: a click comes on the main loop, and `web_view` is live.
+        unsafe {
+            if link::shell_is_offline() {
+                run_script(web_view, script::failed_script(url, &translate(OFFLINE)));
+                return;
+            }
+        }
         let url = url.to_owned();
         let fetched = url.clone();
         let work = move || fetch::fetch_external_photo(&fetched);
         let finish = move |owner: *mut GObject, outcome: Result<fetch::Photo, String>| {
-            let photo = match outcome {
-                Ok(photo) => photo,
+            let script = match outcome {
+                Ok(photo) => {
+                    let data_uri = format!(
+                        "data:{};base64,{}",
+                        photo.media_type,
+                        BASE64.encode(photo.bytes)
+                    );
+                    script::loaded_script(&url, &data_uri)
+                }
                 Err(message) => {
                     tracing::debug!(%message, "external photo: the fetch did not produce one");
-                    return;
+                    script::failed_script(&url, &translate(NOT_LOADED))
                 }
             };
-            let data_uri = format!(
-                "data:{};base64,{}",
-                photo.media_type,
-                BASE64.encode(photo.bytes)
-            );
-            let Ok(script) = CString::new(script::loaded_script(&url, &data_uri)) else {
-                return;
-            };
-            // SAFETY: `owner` is the live `EWebView` that `spawn_for`'s weak
-            // reference resolved, and an `EWebView` starts with a
-            // `WebKitWebView`, as above. The callee frees the script with
-            // `g_free`.
-            unsafe {
-                e_web_view_jsc_run_script_take(
-                    owner.cast(),
-                    g_strdup(script.as_ptr()),
-                    ptr::null_mut(),
-                );
-            }
+            // SAFETY: `owner` is the live `EWebView` that the weak reference
+            // of `spawn_for` resolved.
+            unsafe { run_script(owner.cast(), script) };
         };
         // SAFETY: `web_view` is live for the duration of this call, per the
         // contract of this function.

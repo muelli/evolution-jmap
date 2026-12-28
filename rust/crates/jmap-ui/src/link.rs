@@ -33,13 +33,16 @@ use std::time::Duration;
 
 use eds_sys::{ESource, e_source_lookup_password_sync};
 use evo_sys::{e_shell_get_default, e_shell_get_network_available, e_shell_get_online};
-use glib_sys::{GError, GFALSE, g_error_free, g_free};
+use glib_sys::{GError, GFALSE, g_error_free, g_free, gpointer};
+use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::deadline::DeadlineCancellable;
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::oauth2::TOKEN_FETCH_TOTAL;
 use jmap_backend_core::{connect, oauth2, retry, source};
 use jmap_client::{Client, Credentials};
+
+use jmap_collection_sync::resources::visible_text;
 
 use crate::session_cache::AccountFeatures;
 
@@ -69,8 +72,10 @@ pub fn describe(error: &jmap_client::Error) -> String {
         jmap_client::Error::Set(set_error) => {
             let detail = set_error
                 .description
-                .clone()
-                .unwrap_or_else(|| set_error.error_type.clone());
+                .as_deref()
+                .and_then(visible_text)
+                .or_else(|| visible_text(&set_error.error_type))
+                .unwrap_or_else(no_reason);
             // TRANSLATORS: %1$s is the reason the mail server gave.
             translate_with(c"the server rejected the change: %1$s", &[&detail])
         }
@@ -83,8 +88,14 @@ pub fn describe(error: &jmap_client::Error) -> String {
             c"the server at %1$s redirected to %2$s, a different host, so its credentials were not sent there: check the account's host setting",
             &[requested, followed],
         ),
-        other => other.to_string(),
+        other => visible_text(&other.to_string()).unwrap_or_else(no_reason),
     }
+}
+
+/// The reason to show when the server sent no visible text.
+pub(crate) fn no_reason() -> String {
+    // TRANSLATORS: the reason of a refused request when the server sent no readable reason.
+    translate(c"the server gave no reason.")
 }
 
 /// The sentence for a rate-limited request: the wait time first, as a
@@ -93,7 +104,7 @@ pub fn describe(error: &jmap_client::Error) -> String {
 /// keeps the whole text rather than trying to strip that out, so no detail
 /// of a server's reason is ever cut.
 fn describe_rate_limit(error: &jmap_client::Error) -> String {
-    let detail = error.to_string();
+    let detail = visible_text(&error.to_string()).unwrap_or_else(no_reason);
     match error.rate_limit_retry_after() {
         Some(wait) => translate_with(
             // TRANSLATORS: %1$s is the number of seconds to wait; %2$s is what the mail server said.
@@ -153,6 +164,37 @@ pub(crate) unsafe fn default_shell() -> *mut gobject_sys::GObject {
     }
     // SAFETY: no arguments; the shell singleton is NULL or lives for the process.
     unsafe { e_shell_get_default().cast() }
+}
+
+/// Connects `handler` to `notify::online` and `notify::network-available` of
+/// the shell, with `object` as its data. The dispose of `object` removes both
+/// connections. A NULL shell connects nothing.
+///
+/// # Safety
+///
+/// `object` must be live, and `shell` NULL or a live shell. `handler` must
+/// accept `object` as its last argument. Call on the main loop.
+pub(crate) unsafe fn watch_shell(
+    shell: *mut gobject_sys::GObject,
+    object: *mut gobject_sys::GObject,
+    handler: unsafe extern "C" fn(*mut gobject_sys::GObject, gpointer, gpointer),
+) {
+    if shell.is_null() {
+        return;
+    }
+    for signal in [c"notify::online", c"notify::network-available"] {
+        // SAFETY: both objects are live, per the contract. The connection
+        // ends when either object is disposed.
+        unsafe {
+            gobject_sys::g_signal_connect_object(
+                shell.cast(),
+                signal.as_ptr(),
+                gcallback(handler),
+                object,
+                gobject_sys::G_CONNECT_DEFAULT,
+            )
+        };
+    }
 }
 
 #[cfg(test)]
@@ -354,7 +396,7 @@ impl AccountLink {
     ) -> Result<T, jmap_client::Error> {
         retry::retry_once_after(
             || op(&self.client),
-            |error| matches!(error, jmap_client::Error::Http { status: 401, .. }),
+            jmap_client::Error::is_unauthorized,
             || self.refresh_token(),
         )
     }
@@ -640,6 +682,26 @@ mod describe_tests {
     fn an_error_with_no_dedicated_sentence_falls_back_to_its_display_text() {
         let text = describe(&Error::Cancelled);
         assert_eq!(text, "operation cancelled");
+    }
+
+    /// A reason from the server must not turn the order of the sentence
+    /// around it, for example with U+202E.
+    #[test]
+    fn a_reason_from_the_server_cannot_turn_the_text_around() {
+        use jmap_proto::error::{MethodError, SetError};
+
+        let turned = "\u{202e}txt.exe\u{2066} done";
+        for error in [
+            Error::Set(SetError::new("forbidden").with_description(turned)),
+            Error::Method(MethodError::new("serverFail").with_description(turned)),
+        ] {
+            let text = describe(&error);
+            assert!(
+                !text.contains(['\u{202e}', '\u{2066}']),
+                "a control of the text direction reached the user: {text:?}"
+            );
+            assert!(text.contains("txt.exe"), "the reason is gone: {text:?}");
+        }
     }
 
     #[test]
@@ -1010,6 +1072,33 @@ mod refresh_token_tests {
             "the second attempt should have run and won"
         );
         assert_eq!(attempts, 2);
+    }
+
+    /// A large save goes out in parts, and the token can expire between them.
+    #[test]
+    fn a_401_in_a_later_part_of_a_save_is_retried_after_a_refresh() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "token:a");
+
+        let mut attempts = 0;
+        let answer = link.call(|_| {
+            attempts += 1;
+            if attempts > 1 {
+                return Ok(attempts);
+            }
+            Err(jmap_client::Error::SetPartiallyApplied {
+                committed: Box::new(jmap_proto::methods::SetResponse::new(
+                    server.account_id(),
+                    jmap_proto::State::new("s1"),
+                )),
+                cause: Box::new(jmap_client::Error::Http {
+                    status: 401,
+                    problem: None,
+                }),
+            })
+        });
+
+        assert_eq!(answer.ok(), Some(2));
     }
 
     #[test]

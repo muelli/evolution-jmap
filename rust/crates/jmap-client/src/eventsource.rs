@@ -18,16 +18,19 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "rustls")]
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+#[cfg(feature = "rustls")]
+use rustls::{ClientConnection, StreamOwned};
 
 use jmap_proto::push::StateChange;
 
 use crate::host_lookup::{self, LookupError};
+use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
@@ -36,8 +39,11 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The longest line the reader accepts, line terminator included.
 const MAX_LINE_BYTES: usize = 1 << 20;
 
+/// The default time limit for the TCP and TLS connect.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit for the request and the response head.
 pub const DEFAULT_READ_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default time limit between two reads of the event stream.
 pub const DEFAULT_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeouts configured for an [`EventSourceSubscription`].
@@ -100,6 +106,7 @@ impl std::fmt::Debug for SharedHeaders {
 
 /// An item received over an [`EventSourceSubscription`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum EventSourceItem {
     /// A parsed state change event pushed by the server.
     State(StateChange),
@@ -113,7 +120,22 @@ pub enum EventSourceItem {
     /// The first connection attempt gave a stream. The server sends no event
     /// for a change from before this item.
     Connected,
+    /// The server refused the connection with HTTP 401. The next item of this
+    /// kind comes only after new headers or a connection that worked.
+    Unauthorized,
 }
+
+/// The server answered a subscription request with HTTP 401.
+#[derive(Debug)]
+struct Unauthorized(String);
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "eventsource request failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unauthorized {}
 
 /// A live subscription to one account's `eventSourceUrl`, kept alive on its
 /// own thread; see the module doc.
@@ -145,6 +167,18 @@ impl EventSourceSubscription {
         cancel: CancelFlag,
         timeouts: EventSourceTimeouts,
     ) -> Self {
+        Self::start_with_roots(url, headers, cancel, timeouts, RootCertificates::default())
+    }
+
+    /// Like [`start_with_timeouts`](Self::start_with_timeouts), and trust
+    /// the certificate authorities in `roots`.
+    pub fn start_with_roots(
+        url: String,
+        headers: SharedHeaders,
+        cancel: CancelFlag,
+        timeouts: EventSourceTimeouts,
+        roots: RootCertificates,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let socket = Arc::new(Mutex::new(None));
         let drop_pending = Arc::new(AtomicBool::new(false));
@@ -158,6 +192,7 @@ impl EventSourceSubscription {
                 drop_pending: Arc::clone(&drop_pending),
                 last_id_slot: Arc::clone(&last_event_id),
                 reconnect_count: Arc::clone(&reconnect_count),
+                roots,
             };
             thread::spawn(move || run(url, headers, cancel, sender, ctx, timeouts))
         };
@@ -198,7 +233,9 @@ impl EventSourceSubscription {
             let remaining = deadline - now;
             match self.receiver.recv_timeout(remaining).ok()? {
                 EventSourceItem::State(change) => return Some(change),
-                EventSourceItem::Reconnected { .. } | EventSourceItem::Connected => continue,
+                EventSourceItem::Reconnected { .. }
+                | EventSourceItem::Connected
+                | EventSourceItem::Unauthorized => continue,
             }
         }
     }
@@ -283,6 +320,8 @@ struct ConnectionContext {
     drop_pending: Arc<AtomicBool>,
     last_id_slot: Arc<Mutex<Option<String>>>,
     reconnect_count: Arc<AtomicU64>,
+    #[cfg_attr(not(feature = "rustls"), allow(dead_code))]
+    roots: RootCertificates,
 }
 
 /// Reconnect loop: keep opening `url` until `cancel` fires. Reads `headers`
@@ -298,25 +337,27 @@ fn run(
 ) {
     let mut backoff = INITIAL_BACKOFF;
     let mut connection_attempts: u64 = 0;
+    // The headers of the last reported 401, and the reconnect count at that time.
+    let mut refused = None;
     while !cancel.is_cancelled() {
         let is_reconnect = connection_attempts > 0;
         let started = Instant::now();
-        match connect_and_stream(
-            &url,
-            &headers.snapshot(),
-            &cancel,
-            &sender,
-            &ctx,
-            is_reconnect,
-            timeouts,
-        ) {
+        let sent = headers.snapshot();
+        match connect_and_stream(&url, &sent, &cancel, &sender, &ctx, is_reconnect, timeouts) {
             // Only a connection that lived for the longest backoff resets it.
             Ok(()) if started.elapsed() >= MAX_BACKOFF => backoff = INITIAL_BACKOFF,
             Ok(()) => {
                 tracing::debug!(url = %crate::url::redact_url(&url), "eventsource stream ended at once")
             }
             Err(error) => {
-                tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended")
+                tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended");
+                if error.get_ref().is_some_and(|e| e.is::<Unauthorized>()) {
+                    let refusal = Some((sent, ctx.reconnect_count.load(Ordering::SeqCst)));
+                    if refused != refusal {
+                        refused = refusal;
+                        let _ = sender.send(EventSourceItem::Unauthorized);
+                    }
+                }
             }
         }
         connection_attempts += 1;
@@ -418,15 +459,24 @@ fn connect_and_stream(
     }
 
     let conn = if parts.tls {
-        let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
-            io::Error::other(format!(
-                "not a valid TLS server name: {:?}: {error}",
-                parts.host
-            ))
-        })?;
-        let client = ClientConnection::new(Arc::clone(tls_config()), server_name)
-            .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
-        Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        #[cfg(feature = "rustls")]
+        {
+            let server_name = ServerName::try_from(parts.host.clone()).map_err(|error| {
+                io::Error::other(format!(
+                    "not a valid TLS server name: {:?}: {error}",
+                    parts.host
+                ))
+            })?;
+            let client = ClientConnection::new(ctx.roots.client_config(), server_name)
+                .map_err(|error| io::Error::other(format!("tls setup failed: {error}")))?;
+            Conn::Tls(Box::new(StreamOwned::new(client, stream)))
+        }
+        #[cfg(not(feature = "rustls"))]
+        {
+            return Err(io::Error::other(
+                "an https event source needs the rustls feature",
+            ));
+        }
     } else {
         Conn::Plain(stream)
     };
@@ -495,6 +545,7 @@ fn connect_and_stream(
 /// Dispatches `Read` and `Write` calls to the underlying stream type.
 enum Conn {
     Plain(TcpStream),
+    #[cfg(feature = "rustls")]
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
@@ -502,6 +553,7 @@ impl Read for Conn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.read(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.read(buf),
         }
     }
@@ -511,6 +563,7 @@ impl Write for Conn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Conn::Plain(stream) => stream.write(buf),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.write(buf),
         }
     }
@@ -518,6 +571,7 @@ impl Write for Conn {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Conn::Plain(stream) => stream.flush(),
+            #[cfg(feature = "rustls")]
             Conn::Tls(stream) => stream.flush(),
         }
     }
@@ -572,36 +626,11 @@ impl<S: Write> Write for HeadDeadline<S> {
     }
 }
 
-/// Shared process-wide TLS client configuration.
-///
-/// Loads system CA trust anchors via `webpki-roots`.
-/// Test builds include an additional self-signed certificate fixture.
-/// Provider installation errors are ignored if already initialized.
-fn tls_config() -> &'static Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        #[cfg(test)]
-        {
-            let fixture = include_bytes!("../tests/fixtures/tls-test-cert.der");
-            roots
-                .add(rustls::pki_types::CertificateDer::from(fixture.as_slice()).into_owned())
-                .expect("test fixture cert parses as a valid trust anchor");
-        }
-        Arc::new(
-            ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        )
-    })
-}
-
 /// Parsed URL components for opening an event source connection.
 ///
 /// Includes scheme, dial target, authority, host name, and request path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct UrlParts {
     pub tls: bool,
     pub authority: String,
@@ -615,6 +644,7 @@ pub struct UrlParts {
 /// RFC 9110 Section 5.5 allows a visible character, a space or a horizontal
 /// tab. A control character could end the header and add request lines that
 /// carry the credentials, as a control character in the URL could.
+#[doc(hidden)]
 pub fn safe_header_value(value: &str) -> bool {
     value
         .bytes()
@@ -622,6 +652,7 @@ pub fn safe_header_value(value: &str) -> bool {
 }
 
 /// Whether `name` is a header name, that is a token of RFC 9110 Section 5.6.2.
+#[doc(hidden)]
 pub fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -634,6 +665,7 @@ pub fn safe_header_name(name: &str) -> bool {
 /// Returns `None` for another scheme, for a control character or a space anywhere in the URL, and for an authority that is not a plain host and port.
 /// A refused character in the request line could add request lines that carry the credentials.
 /// A refused character in the authority could make the dialed host differ from the host that `url::is_loopback` reads.
+#[doc(hidden)]
 pub fn parse_url(url: &str) -> Option<UrlParts> {
     if url.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
         return None;
@@ -775,6 +807,12 @@ fn read_bounded_line(reader: &mut impl BufRead, line: &mut String) -> io::Result
 fn read_response_head(reader: &mut impl BufRead) -> io::Result<()> {
     let mut status_line = String::new();
     read_bounded_line(reader, &mut status_line)?;
+    if status_line.split_whitespace().nth(1) == Some("401") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            Unauthorized(status_line.trim_end().to_owned()),
+        ));
+    }
     if !status_line.contains(" 200 ") {
         return Err(io::Error::other(format!(
             "eventsource request failed: {}",
@@ -847,7 +885,18 @@ fn stream_events(
         if let Some(value) = trimmed.strip_prefix("event:") {
             event = value.trim().to_owned();
         } else if let Some(value) = trimmed.strip_prefix("data:") {
-            data = value.trim().to_owned();
+            // The data lines of one frame join with LF (HTML Living Standard, 9.2.6).
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            if data.len() + value.len() + 1 > MAX_LINE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("eventsource frame data longer than {MAX_LINE_BYTES} bytes"),
+                ));
+            }
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value);
         } else if let Some(value) = trimmed.strip_prefix("id:") {
             let val = value.trim();
             if val.is_empty() {
@@ -936,6 +985,7 @@ impl<R: BufRead> Read for ChunkedBody<R> {
 /// Parse an HTTP response head for an EventSource endpoint.
 ///
 /// Verifies HTTP 200 status and chunked transfer encoding.
+#[doc(hidden)]
 pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
     read_response_head(&mut reader)
 }
@@ -943,6 +993,7 @@ pub fn parse_response_head(mut reader: impl BufRead) -> io::Result<()> {
 /// Parse a stream of EventSource frames.
 ///
 /// Sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_stream(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -953,6 +1004,7 @@ pub fn parse_stream(
 }
 
 /// Parse a stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_stream_with_last_id(
     mut reader: impl BufRead,
     cancel: &CancelFlag,
@@ -965,6 +1017,7 @@ pub fn parse_stream_with_last_id(
 /// Parse a chunked-transfer stream of EventSource frames.
 ///
 /// Decodes chunked encoding and sends parsed state changes to `sender`.
+#[doc(hidden)]
 pub fn parse_chunked_stream(
     reader: impl BufRead,
     cancel: &CancelFlag,
@@ -976,6 +1029,7 @@ pub fn parse_chunked_stream(
 }
 
 /// Parse a chunked-transfer stream of EventSource frames with a tracking slot for the latest event ID.
+#[doc(hidden)]
 pub fn parse_chunked_stream_with_last_id(
     reader: impl BufRead,
     cancel: &CancelFlag,
@@ -993,7 +1047,6 @@ mod tests {
     use std::time::Duration;
 
     use jmap_proto::{Id, State};
-    use tracing::Level;
 
     use super::*;
 
@@ -1124,6 +1177,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            roots: RootCertificates::default(),
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let error = connect_and_stream(
@@ -1148,6 +1202,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            roots: RootCertificates::default(),
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let url = format!("http://{}/es", crate::host_lookup::tests::STALLED_HOST);
@@ -1480,32 +1535,6 @@ mod tests {
     }
 
     #[test]
-    fn stream_events_traces_the_raw_event_and_data_of_every_frame() {
-        let raw = b"event: ping\ndata: {\"interval\":60}\n\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";
-        let mut reader = BufReader::new(Cursor::new(&raw[..]));
-        let (sender, _receiver) = mpsc::channel();
-        let last_id_slot = Arc::new(Mutex::new(None));
-        let ((), captured) = jmap_tracing_capture::capture(|| {
-            stream_events(&mut reader, &CancelFlag::new(), &sender, &last_id_slot)
-                .expect("no I/O error")
-        });
-
-        assert!(
-            jmap_tracing_capture::has(&captured, Level::TRACE, "data", "{\"interval\":60}"),
-            "expected the ping frame's data traced, got {captured:?}"
-        );
-        assert!(
-            jmap_tracing_capture::has(
-                &captured,
-                Level::TRACE,
-                "data",
-                "{\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}"
-            ),
-            "expected the state frame's data traced, got {captured:?}"
-        );
-    }
-
-    #[test]
     fn stream_events_tracks_and_resets_event_id() {
         let raw = b"id: 42\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n\
                     id:\nevent: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"2\"}}}\n\n";
@@ -1658,6 +1687,7 @@ mod tests {
         server.wait_for_event_source_subscriber(Duration::from_secs(5));
     }
 
+    #[cfg(feature = "rustls")]
     /// Minimal one-shot TLS server for testing.
     ///
     /// Accepts a connection, sends a chunked `event: state` frame, and closes.
@@ -1723,14 +1753,22 @@ mod tests {
         addr
     }
 
+    #[cfg(feature = "rustls")]
     #[test]
     fn subscribing_over_https_completes_a_real_tls_handshake() {
         let frame = "event: state\ndata: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Mailbox\":\"1\"}}}\n\n";
         let addr = start_tls_test_server(frame);
         let url = format!("https://{addr}/eventsource?types=*");
 
-        let subscription =
-            EventSourceSubscription::start(url, SharedHeaders::new(Vec::new()), CancelFlag::new());
+        let subscription = EventSourceSubscription::start_with_roots(
+            url,
+            SharedHeaders::new(Vec::new()),
+            CancelFlag::new(),
+            EventSourceTimeouts::default(),
+            RootCertificates::from_der([
+                include_bytes!("../tests/fixtures/tls-test-cert.der").as_slice()
+            ]),
+        );
         let received = subscription
             .recv_timeout(Duration::from_secs(5))
             .expect("the pushed StateChange arrives over TLS");
@@ -1763,6 +1801,13 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("eventsource request failed: HTTP/1.1 500")
+        );
+
+        let mut refused = Cursor::new(b"HTTP/1.1 401 Unauthorized\r\n\r\n");
+        let err = read_response_head(&mut refused).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "eventsource request failed: HTTP/1.1 401 Unauthorized"
         );
 
         let mut not_chunked = Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n");
@@ -2062,6 +2107,26 @@ mod tests {
         let (sender_err, _) = mpsc::channel();
         let err = parse_stream(Cursor::new(&overlong[..]), &CancelFlag::new(), &sender_err)
             .expect_err("overlong stream line is rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_state_change_over_two_data_lines_is_delivered_whole() {
+        let raw = b"event: state\r\ndata: {\"@type\":\"StateChange\",\r\ndata: \"changed\":{\"a1\":{\"Mailbox\":\"3\"}}}\r\n\r\n";
+        let (sender, receiver) = mpsc::channel();
+        parse_stream(Cursor::new(&raw[..]), &CancelFlag::new(), &sender)
+            .expect("parse_stream parses the frame");
+        let item = receiver.try_recv().expect("received state change item");
+        assert_eq!(item, EventSourceItem::State(changed("a1", "Mailbox", "3")));
+    }
+
+    #[test]
+    fn the_data_lines_of_one_frame_have_the_line_limit_together() {
+        let half = format!("data: {}\n", "x".repeat(MAX_LINE_BYTES / 2));
+        let raw = format!("event: state\n{half}{half}{half}\n");
+        let (sender, _receiver) = mpsc::channel();
+        let err = parse_stream(Cursor::new(raw.as_bytes()), &CancelFlag::new(), &sender)
+            .expect_err("a frame past the limit is refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 

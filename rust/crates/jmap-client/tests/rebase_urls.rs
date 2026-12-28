@@ -14,7 +14,7 @@
 //! trusts the advertised `apiUrl` cannot make a single method call against
 //! that deployment even though session discovery itself succeeded.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use serde_json::json;
 

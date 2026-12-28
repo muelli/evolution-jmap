@@ -13,7 +13,7 @@ use std::ffi::CStr;
 
 use jmap_backend_core::i18n::N_;
 
-use crate::filters::rules::{Action, Combine, Condition, Rule};
+use crate::filters::rules::{self, Action, Combine, Condition, Rule};
 
 pub const NO_RULE_SELECTED: &CStr = N_(c"Select a rule first.");
 pub const ALREADY_FIRST: &CStr = N_(c"This rule is already first.");
@@ -30,7 +30,7 @@ pub struct RulesEditor {
 }
 
 impl RulesEditor {
-    /// Builds the editor from the rules `script::load` returned for the
+    /// Builds the editor from the rules `Format::read` returned for the
     /// managed script. Selects the first row, if there is one.
     pub fn from_rules(rules: Vec<Rule>) -> Self {
         let selected = (!rules.is_empty()).then_some(0);
@@ -41,7 +41,7 @@ impl RulesEditor {
         &self.rules
     }
 
-    /// Takes the rules back out, in order, for `script::generate_script`.
+    /// Takes the rules back out, in order, for `Format::write`.
     pub fn into_rules(self) -> Vec<Rule> {
         self.rules
     }
@@ -209,7 +209,7 @@ impl RuleDraft {
         Ok(())
     }
 
-    /// The rule this draft describes, or the first `Rule::validate` error.
+    /// The rule this draft describes, or the first error in it.
     /// The dialog's OK button calls this; a `RulesEditor` never holds an
     /// invalid rule.
     pub fn build(&self) -> Result<Rule, &'static CStr> {
@@ -221,7 +221,8 @@ impl RuleDraft {
             actions: self.actions.clone(),
             stop: self.stop,
         };
-        rule.validate()?;
+        rules::check_typed_addresses(&rule)?;
+        rule.validate().map_err(rules::describe)?;
         Ok(rule)
     }
 }
@@ -235,7 +236,7 @@ impl Default for RuleDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filters::rules::Field;
+    use crate::filters::rules::{BAD_ADDRESS, Field, INVISIBLE_IN_ADDRESS};
 
     fn rule(name: &str) -> Rule {
         Rule {
@@ -503,5 +504,126 @@ mod tests {
     #[test]
     fn default_draft_matches_new() {
         assert_eq!(RuleDraft::default(), RuleDraft::new());
+    }
+
+    fn redirect_to(address: &str) -> RuleDraft {
+        let mut draft = RuleDraft::new();
+        draft.add_action(Action::Redirect {
+            address: address.to_owned(),
+            keep: false,
+        });
+        draft
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_an_invisible_character() {
+        for address in [
+            "bob@example.com\u{200b}",
+            "\u{feff}bob@example.com",
+            "bob@example.com\u{a0}",
+            "bob@exam\u{ad}ple.com",
+            "bob@example.com\t",
+            "\u{202a}bob@example.com\u{202c}",
+            "bob@example.com\u{200d}",
+            "bob@example.com\u{2028}",
+            "bob\u{e0041}@example.com",
+            "bob@example.com\u{3164}",
+            "bob\u{34f}@example.com",
+            "bob@example.com\u{fe0f}",
+            "bob\u{2800}@example.com",
+            "bob\u{115f}@example.com",
+            "bob\u{ffa0}@example.com",
+            "bob\u{180b}@example.com",
+            "bob\u{e0100}@example.com",
+        ] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(INVISIBLE_IN_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_a_joiner_outside_a_word() {
+        for address in [
+            "josé\u{200d}@example.org",
+            "josé\u{200c}@example.org",
+            "josé@\u{200d}bücher.example",
+            "josé@\u{200c}bücher.example",
+            "\u{200d}علی@example.com",
+            "\u{200c}علی@example.com",
+            "bob@café\u{200d}",
+            "علی@نامه‌ای\u{200c}",
+            "علی@نامه\u{200c}.example",
+            "علی@.\u{200c}example",
+            "علی@نامه\u{200c}\u{200c}ای.example",
+            "علی@نامه\u{200c}\u{200d}ای.example",
+            "علی\u{200d}bob@example.com",
+            "علی@نامه\u{200c}\u{3002}example",
+            "علي\u{200d}،محمد@example.org",
+            "علي،\u{200d}محمد@example.org",
+            "علي\u{200c}،محمد@example.org",
+            "علي\u{200d}؛محمد@example.org",
+            "علي\u{200d}؟محمد@example.org",
+            "क\u{200d}।ख@example.org",
+            "علی\u{200d}١@example.org",
+            "👩\u{200d}💻@example.org",
+            "علی\u{200d}«محمد»@example.org",
+        ] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(INVISIBLE_IN_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_refuses_a_redirect_address_with_an_empty_side() {
+        for address in ["@", " @ ", "bob@", "@example.com"] {
+            assert_eq!(
+                redirect_to(address).build(),
+                Err(BAD_ADDRESS),
+                "{address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_accepts_internationalised_redirect_addresses() {
+        for address in [
+            "jörg@bücher.example",
+            "jo\u{308}rg@example.com",
+            "用户@例え.jp",
+            "علی@نامه\u{200c}ای.example",
+            "می\u{200c}خواهم@example.com",
+            "क\u{94d}\u{200d}ष@example.com",
+            "র\u{200d}\u{9cd}য@example.com",
+            "س\u{64e}\u{200c}لام@example.com",
+            "क\u{93e}\u{200c}क@example.com",
+            "ആന\u{d4d}\u{200d}റണി@example.com",
+        ] {
+            assert!(redirect_to(address).build().is_ok(), "{address:?}");
+        }
+    }
+
+    /// Without this, the page shows the whole script as text.
+    #[test]
+    fn a_stored_script_with_a_bad_redirect_address_still_opens_as_rules() {
+        let format = rules::format(false);
+        for address in [
+            "bob@example.com\u{200b}",
+            "josé\u{200d}@example.org",
+            "علي\u{200d}،محمد@example.org",
+            "bob@example.com\u{3164}",
+            "bob\u{34f}@example.com",
+            "bob@example.com\u{fe0f}",
+        ] {
+            let mut stored = rule("a");
+            stored.actions = redirect_to(address).actions;
+            let text = format.write(std::slice::from_ref(&stored)).unwrap();
+            assert_eq!(format.read(&text).unwrap(), [stored], "{address:?}");
+        }
     }
 }

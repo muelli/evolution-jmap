@@ -6,8 +6,9 @@
 //! `onSuccessUpdateEmail` moves it from Drafts to Sent. Other tests cover a
 //! server without Drafts and a server that does not offer the hold.
 
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
-use jmap_mock::MockServer;
+use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::mail::{Envelope, EnvelopeAddress, keyword, role};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_ui::link::AccountLink;
@@ -33,6 +34,19 @@ fn link_to(server: &MockServer) -> AccountLink {
 
 #[test]
 fn a_scheduled_message_is_staged_held_and_filed_as_sent() {
+    schedule_and_check(None);
+}
+
+/// The server holds the message but refuses the first move to Sent. An error
+/// would make the user send the message again.
+#[test]
+fn a_held_message_that_the_server_did_not_file_is_filed_by_a_second_request() {
+    let error = || "serverFail".to_owned();
+    schedule_and_check(Some(SubmissionUpdateFault::NotUpdated(error())));
+    schedule_and_check(Some(SubmissionUpdateFault::Method(error())));
+}
+
+fn schedule_and_check(fault: Option<SubmissionUpdateFault>) {
     let server = MockServer::builder().max_delayed_send(86_400).start();
     let account_id = server.account_id();
     {
@@ -42,12 +56,13 @@ fn a_scheduled_message_is_staged_held_and_filed_as_sent() {
         account.seed_identity("Alice", "alice@example.com");
         account.seed_mailbox("Drafts", Some(role::DRAFTS));
         account.seed_mailbox("Sent", Some(role::SENT));
+        state.fail_next_submission_update = fault;
     }
     let link = link_to(&server);
 
     let send_at = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600).unwrap();
     // The clock of the mock is at 2026-01-01T00:00:00Z.
-    assert_eq!(send_at, "2026-01-01T00:10:00Z");
+    assert_eq!(send_at.as_deref(), Some("2026-01-01T00:10:00Z"));
 
     // The server holds the message and does not deliver it. The on-success
     // patch already moved it to Sent (RFC 8621 §7.5 applies it on acceptance).
@@ -240,4 +255,38 @@ fn a_scheduled_send_uses_the_domain_wildcard_identity() {
     let account = state.account(&account_id).unwrap();
     let (_, submission) = account.submissions.iter().next().expect("the submission");
     assert_eq!(submission.identity_id, wildcard);
+}
+
+/// The network to a server that leaves `sendAt` out of its answers.
+struct NoSendAt(UreqTransport);
+
+impl Transport for NoSendAt {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let mut response = self.0.execute(request)?;
+        if let Ok(body) = std::str::from_utf8(&response.body) {
+            response.body = body.replace("\"sendAt\"", "\"xSendAt\"").into_bytes();
+        }
+        Ok(response)
+    }
+}
+
+/// The server took the message. A refusal here makes the user send it again,
+/// and the recipients get it two times.
+#[test]
+fn an_accepted_message_with_no_release_time_is_not_a_refusal() {
+    let server = server_with_identities(&[("Alice", "alice@example.com")]);
+    let client = Client::builder()
+        .transport(NoSendAt(UreqTransport::default()))
+        .connect(server.origin(), Credentials::none())
+        .unwrap();
+    let features = AccountFeatures::from_session(&client.session()).expect("a mail account");
+    let link = AccountLink::without_refresh(client, features);
+
+    let outcome = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600);
+
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    assert_eq!(account.submissions.iter().count(), 1);
+    assert!(outcome.is_ok(), "{outcome:?}");
 }

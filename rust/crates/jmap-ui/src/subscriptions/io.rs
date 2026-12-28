@@ -55,6 +55,15 @@ pub fn load(link: &AccountLink) -> Result<Loaded, String> {
         .map_err(|error| link::describe(&error))
 }
 
+/// The answer of a write that reached the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    /// The list after the write.
+    Reloaded(Loaded),
+    /// The write is done, but the read of the list after it failed.
+    ReloadFailed(String),
+}
+
 /// Sets `isSubscribed` of one own address book or calendar to `shown`, then
 /// reads the list again.
 pub fn set_shown(
@@ -62,27 +71,30 @@ pub fn set_shown(
     kind: CollectionKind,
     id: &Id,
     shown: bool,
-) -> Result<Loaded, String> {
+) -> Result<Written, String> {
     let mut missing_capability = false;
-    let result = link.call(|client| {
+    link.call(|client| {
         let Some(account_id) = own_account(client, kind) else {
             missing_capability = true;
-            return read_loaded(client);
+            return Ok(());
         };
         let patch = json!({ "isSubscribed": shown });
         match kind {
-            CollectionKind::AddressBook => client.address_book_update(&account_id, id, patch)?,
-            CollectionKind::Calendar => client.calendar_update(&account_id, id, patch)?,
+            CollectionKind::AddressBook => client.address_book_update(&account_id, id, patch),
+            CollectionKind::Calendar => client.calendar_update(&account_id, id, patch),
         }
-        read_loaded(client)
-    });
+    })
+    .map_err(|error| link::describe(&error))?;
     if missing_capability {
         return Err(match kind {
             CollectionKind::AddressBook => translate(c"This account does not offer address books."),
             CollectionKind::Calendar => translate(c"This account does not offer calendars."),
         });
     }
-    result.map_err(|error| link::describe(&error))
+    Ok(match link.call(read_loaded) {
+        Ok(loaded) => Written::Reloaded(loaded),
+        Err(error) => Written::ReloadFailed(link::describe(&error)),
+    })
 }
 
 #[cfg(test)]
@@ -97,6 +109,13 @@ mod tests {
         let client = Client::connect(server.origin(), Credentials::none()).unwrap();
         let features = AccountFeatures::from_session(&client.session()).unwrap();
         AccountLink::without_refresh(client, features)
+    }
+
+    fn reloaded(written: Written) -> Loaded {
+        match written {
+            Written::Reloaded(loaded) => loaded,
+            Written::ReloadFailed(message) => panic!("the read after the write failed: {message}"),
+        }
     }
 
     fn shown_of(loaded: &Loaded, kind: CollectionKind, id: &Id) -> bool {
@@ -159,17 +178,18 @@ mod tests {
                 .and_then(|(_, subscribed)| subscribed)
         };
 
-        let loaded = set_shown(&link, CollectionKind::AddressBook, &book, false).unwrap();
+        let loaded = reloaded(set_shown(&link, CollectionKind::AddressBook, &book, false).unwrap());
         assert!(!shown_of(&loaded, CollectionKind::AddressBook, &book));
         assert!(shown_of(&loaded, CollectionKind::AddressBook, &other_book));
         assert_eq!(subscribed_on_server(&book), Some(false));
         assert_eq!(subscribed_on_server(&other_book), Some(true));
 
-        let loaded = set_shown(&link, CollectionKind::Calendar, &calendar, false).unwrap();
+        let loaded =
+            reloaded(set_shown(&link, CollectionKind::Calendar, &calendar, false).unwrap());
         assert!(!shown_of(&loaded, CollectionKind::Calendar, &calendar));
         assert_eq!(subscribed_on_server(&calendar), Some(false));
 
-        let loaded = set_shown(&link, CollectionKind::AddressBook, &book, true).unwrap();
+        let loaded = reloaded(set_shown(&link, CollectionKind::AddressBook, &book, true).unwrap());
         assert!(shown_of(&loaded, CollectionKind::AddressBook, &book));
         assert_eq!(subscribed_on_server(&book), Some(true));
     }

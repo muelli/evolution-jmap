@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 //! Blocking JMAP client.
 //!
@@ -19,8 +20,8 @@
 //!
 //! ```rust
 //! use std::time::Duration;
-//! use jmap_client::{Client, Credentials};
-//! use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+//! use jmap_blocking::{Client, Credentials};
+//! use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 //!
 //! struct MockTransport;
 //!
@@ -89,19 +90,23 @@ mod changes;
 mod client;
 mod concurrency;
 mod contacts;
+mod each;
 mod error;
 pub mod eventsource;
 mod host_lookup;
 pub mod limits;
+mod listing;
 mod mail;
 pub mod oauth;
 mod principals;
 mod query;
 mod quota;
+mod read_back;
 pub mod resolver;
 pub(crate) mod set;
 pub mod sieve;
 mod snooze;
+pub mod tls;
 mod transfer;
 pub mod transport;
 pub mod url;
@@ -123,12 +128,11 @@ pub use websocket::{
 #[cfg(feature = "websocket")]
 pub use ws_transport::{
     TransportMode, UnifiedPushItem, UnifiedPushSubscription, WebSocketTransportConfig,
+    cyrus_push_is_safe,
 };
 
 pub use changes::ChangeSet;
-pub use client::{
-    Client, ClientBuilder, Credentials, rebase_urls_from_env, websocket_enabled_from_env,
-};
+pub use client::{Client, ClientBuilder, Credentials};
 pub use error::Error;
 pub use eventsource::{
     EventSourceItem, EventSourceSubscription, EventSourceTimeouts, SharedHeaders, expand_url,
@@ -137,11 +141,31 @@ pub use jmap_proto as proto;
 pub use jmap_proto;
 pub use jmap_proto::methods::Comparator;
 pub use jmap_proto::{Id, State};
+pub use listing::Listing;
+pub use mail::SubmittedEmail;
 pub use set::{expect_created, expect_destroyed, expect_updated};
 pub use sieve::{Activation, SieveSetErrorKind, set_error_kind};
+pub use tls::RootCertificates;
 pub use transfer::{BlobTransferPath, CrossAccountEmailTransfer, CrossAccountTransferOutcome};
 pub use transport::CancelFlag;
 pub use url::{origin, origin_of, split_http_scheme};
+
+/// Compiles and runs the examples of the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
+/// Starts a rustls client configuration with the `ring` provider. The
+/// provider is passed in, so the process-wide default does not matter.
+#[cfg(feature = "rustls")]
+pub(crate) fn tls_client_config_builder()
+-> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the ring provider supports the default TLS versions")
+}
 
 /// Compute the next exponential backoff delay, doubling `current` and capping
 /// the result at `max`.

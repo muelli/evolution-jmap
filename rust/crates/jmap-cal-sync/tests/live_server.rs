@@ -33,6 +33,7 @@
 
 use jmap_cal_sync::CalSync;
 use jmap_proto::calendars::CalendarEvent;
+use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_test_support::{connect_owner, unique_suffix};
 
@@ -77,6 +78,15 @@ fn free_busy_of_the_calendar_owner_reflects_a_real_event_against_the_real_server
         .expect("the write-test account needs a default calendar")
         .id
         .expect("the server named the calendar");
+
+    // Stalwart refuses directory queries by default. `free_busy` then has no answer.
+    let query = client.principal_query(&account_id, PrincipalQueryFilter::email(&address));
+    if let Err(jmap_client::Error::Method(refusal)) = &query
+        && refusal.error_type == "forbidden"
+    {
+        eprintln!("the server refuses directory queries; skipping the free/busy test");
+        return;
+    }
 
     let title = format!("agent-freebusy-{}", unique_suffix());
     let event = CalendarEvent::simple(calendar_id.clone(), &title, "2026-09-20T09:00:00", "PT1H");

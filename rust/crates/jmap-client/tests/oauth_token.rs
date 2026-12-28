@@ -11,8 +11,8 @@
 //! would have carried.
 
 use base64::Engine as _;
-use jmap_client::oauth::{self, PkceVerifier};
-use jmap_client::transport::UreqTransport;
+use jmap_blocking::oauth::{self, PkceVerifier};
+use jmap_blocking::transport::UreqTransport;
 use jmap_mock::MockServer;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -166,7 +166,7 @@ fn a_deployment_that_refuses_the_grant_reports_its_error_code() {
     .expect_err("the refresh token is dead");
 
     assert!(
-        matches!(&error, jmap_client::Error::OAuthTokenRefused { error, .. }
+        matches!(&error, jmap_blocking::Error::OAuthTokenRefused { error, .. }
             if error == "invalid_grant"),
         "expected invalid_grant, got {error:?}"
     );
@@ -186,7 +186,7 @@ fn a_deployment_offering_no_token_endpoint_says_so() {
     .expect_err("no token endpoint is configured");
 
     assert!(
-        matches!(error, jmap_client::Error::Http { status: 404, .. }),
+        matches!(error, jmap_blocking::Error::Http { status: 404, .. }),
         "expected HTTP 404, got {error:?}"
     );
 }

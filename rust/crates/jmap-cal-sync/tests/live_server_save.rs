@@ -35,7 +35,8 @@
 //! The tests skip when `JMAP_LIVE_SERVER_WRITE_USER` is unset. When that
 //! variable is set, a missing `_WRITE_PASSWORD` or `JMAP_LIVE_SERVER_URL` causes a panic.
 
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{CalSync, Itip};
+use jmap_proto::Id;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -358,9 +359,8 @@ fn an_unrelated_edit_leaves_an_events_categories_unchanged() {
 
 /// Saves a `VEVENT` with one `CATEGORIES` tag, then saves an edit that adds a
 /// second tag to the same line. The reloaded `CATEGORIES` must have the two
-/// tags. On each change, `patch::diff_keywords` sends the full `keywords` map,
-/// never a per-tag patch. `diff_alerts` uses the same shape, and live tests
-/// confirm it. `adding_a_tag_to_a_tagged_event_sends_the_whole_set` in
+/// tags. `patch::diff_keywords` sends `keywords/<tag>` for the new tag only.
+/// `adding_a_tag_to_a_tagged_event_keeps_the_other_tag` in
 /// `tests/save.rs` proves this against `jmap-mockd`. This test checks the edit
 /// itself with a real Stalwart round trip. The test above checks only the
 /// guard.
@@ -1017,6 +1017,129 @@ fn an_unrelated_edit_leaves_a_deleted_occurrences_exdate_in_place() {
         "an edit that never touched recurrence overrides must not drop the server's own EXDATE: {}",
         reloaded.icalendar
     );
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// Deletes two occurrences of a series one after the other, then restores them.
+/// The first deletion writes the whole `recurrenceOverrides` map, the second one
+/// writes the entry of its occurrence. The first restore removes one entry, and
+/// the last restore removes the map.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn occurrences_are_deleted_and_restored_one_at_a_time_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let local_uid = format!("agent-calsync-two-exdates-{}@localhost", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:{local_uid}\r\n\
+         SUMMARY:agent-calsync-two-exdates\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync
+        .save_component(&icalendar, None)
+        .expect("CalendarEvent/set create failed against the real server");
+    let exdates = |icalendar: &str| -> Vec<String> {
+        let mut dates: Vec<String> = icalendar
+            .replace("\r\n ", "")
+            .split("\r\n")
+            .filter(|line| line.starts_with("EXDATE"))
+            .flat_map(|line| line.rsplit(':').next().unwrap_or("").split(','))
+            .map(str::to_owned)
+            .collect();
+        dates.sort();
+        dates
+    };
+    let with_exdate = |icalendar: &str, date: &str| {
+        icalendar.replacen(
+            "END:VEVENT\r\n",
+            &format!("EXDATE;TZID=Europe/Berlin:{date}\r\nEND:VEVENT\r\n"),
+            1,
+        )
+    };
+    // A line can name more than one date: keep the others.
+    let without_exdate = |icalendar: &str, date: &str| {
+        icalendar
+            .replace("\r\n ", "")
+            .split("\r\n")
+            .filter_map(|line| {
+                if !line.starts_with("EXDATE") {
+                    return Some(line.to_owned());
+                }
+                let (head, dates) = line.rsplit_once(':')?;
+                let kept: Vec<&str> = dates.split(',').filter(|d| *d != date).collect();
+                (!kept.is_empty()).then(|| format!("{head}:{}", kept.join(",")))
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    };
+
+    let first = sync
+        .save_component(
+            &with_exdate(&saved.icalendar, "20260923T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the first deletion failed against the real server");
+    assert_eq!(
+        exdates(&first.icalendar),
+        ["20260923T130000"],
+        "{}",
+        first.icalendar
+    );
+    let second = sync
+        .save_component(
+            &with_exdate(&first.icalendar, "20260925T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the second deletion failed against the real server");
+    assert_eq!(
+        exdates(&second.icalendar),
+        ["20260923T130000", "20260925T130000"],
+        "{}",
+        second.icalendar
+    );
+    let restored = sync
+        .save_component(
+            &without_exdate(&second.icalendar, "20260923T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the first restore failed against the real server");
+    assert_eq!(
+        exdates(&restored.icalendar),
+        ["20260925T130000"],
+        "{}",
+        restored.icalendar
+    );
+    let none = sync
+        .save_component(
+            &without_exdate(&restored.icalendar, "20260925T130000"),
+            Some(&saved.uid),
+        )
+        .expect("the last restore failed against the real server");
+    assert!(exdates(&none.icalendar).is_empty(), "{}", none.icalendar);
 
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
@@ -1823,5 +1946,231 @@ fn the_real_server_makes_the_account_organizer_of_a_meeting_imported_with_none()
     assert!(unfolded.contains(&organizer), "{}", reloaded.icalendar);
 
     sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// Stores the answer of a guest for one occurrence, then renames and deletes
+/// that occurrence as Evolution does. The server must take both changes, and the
+/// rename must keep the answer.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_occurrence_with_an_answer_is_renamed_and_deleted_on_the_real_server() {
+    const OCCURRENCE: &str = "2026-09-24T13:00:00";
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id);
+    let suffix = unique_suffix();
+    let vera = format!("mailto:vera-{suffix}@agent-guests.test");
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:agent-answer-{suffix}@localhost\r\n\
+         SUMMARY:agent-answer-{suffix}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=5\r\n\
+         ORGANIZER:mailto:olga-{suffix}@agent-guests.test\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:{vera}\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync.save_component(&icalendar, None).expect("created");
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    let held = || {
+        let mut found = sync
+            .client()
+            .event_get(&account_id, std::slice::from_ref(&id))
+            .unwrap();
+        found.list.remove(0)
+    };
+    let guests = held().participants.expect("the guest list");
+    let (key, _) = guests
+        .iter()
+        .find(|(_, guest)| guest["calendarAddress"].as_str() == Some(vera.as_str()))
+        .expect("Vera was invited");
+    let answer = format!("participants/{key}/participationStatus");
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        "recurrenceOverrides".to_owned(),
+        serde_json::json!({ OCCURRENCE: { answer: "declined" } }),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the answer");
+    let own = || held().recurrence_overrides.expect("overrides")[OCCURRENCE].clone();
+    eprintln!("the answer: {}", own());
+
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let at = shown.rfind("BEGIN:VEVENT").expect("the occurrence");
+    let (series, occurrence) = shown.split_at(at);
+    assert!(occurrence.contains("PARTSTAT=DECLINED"), "{shown}");
+    let renamed = occurrence.replacen("SUMMARY:", "SUMMARY:Renamed ", 1);
+    sync.save_component(&format!("{series}{renamed}"), Some(&saved.uid))
+        .expect("renamed");
+    eprintln!("after the rename: {}", own());
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let (series, occurrence) = shown.split_at(shown.rfind("BEGIN:VEVENT").unwrap());
+    assert!(occurrence.contains("SUMMARY:Renamed "), "{shown}");
+    assert!(occurrence.contains("PARTSTAT=DECLINED"), "{shown}");
+
+    let deleted = series.replacen(
+        "END:VEVENT\r\n",
+        "EXDATE;TZID=Europe/Berlin:20260924T130000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        1,
+    );
+    sync.save_component(&deleted, Some(&saved.uid))
+        .expect("deleted");
+    assert_eq!(own()["excluded"], true, "{}", own());
+
+    // The guest leaves the series, and an answer for a second occurrence goes too.
+    const SECOND: &str = "2026-09-25T13:00:00";
+    let mut patch = serde_json::Map::new();
+    let answer = format!("participants/{key}/participationStatus");
+    patch.insert(
+        format!("recurrenceOverrides/{SECOND}"),
+        serde_json::json!({ answer: "declined", "title": "Own" }),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the second answer");
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let shown = shown.replace("\r\n ", "");
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with("ATTENDEE") && line.ends_with(&vera))
+        .expect("the guest");
+    let left = shown.replacen(&format!("{line}\r\n"), "", 1);
+    sync.save_component(&left, Some(&saved.uid)).expect("left");
+    let second = held().recurrence_overrides.expect("overrides")[SECOND].clone();
+    eprintln!("after the guest left: {second}");
+    assert_eq!(second["title"], "Own", "{second}");
+    assert!(!second.to_string().contains("participants/"), "{second}");
+
+    // The series loses its last guest, and an occurrence has a guest of its own.
+    const THIRD: &str = "2026-09-26T13:00:00";
+    let carol = format!("mailto:carol-{suffix}@agent-guests.test");
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        format!("recurrenceOverrides/{THIRD}"),
+        serde_json::json!({ "title": "Third", "participants/own": {
+            "@type": "Participant",
+            "calendarAddress": carol,
+            "roles": { "attendee": true },
+        }}),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the guest of one occurrence");
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let shown = shown.replace("\r\n ", "");
+    let end = shown.find("END:VEVENT").expect("the series");
+    let series: String = shown[..end]
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    sync.save_component(&(series + &shown[end..]), Some(&saved.uid))
+        .expect("no guests");
+    let third = held().recurrence_overrides.expect("overrides")[THIRD].clone();
+    eprintln!(
+        "after the last guest left: {:?} {third}",
+        held().participants
+    );
+    assert!(third.to_string().contains(&carol), "{third}");
+
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    assert!(shown.contains("SUMMARY:Third"), "{shown}");
+    let renamed = shown.replacen("SUMMARY:Third", "SUMMARY:Renamed third", 1);
+    sync.save_component(&renamed, Some(&saved.uid))
+        .expect("renamed again");
+    let third = held().recurrence_overrides.expect("overrides")[THIRD].clone();
+    assert_eq!(third["title"], "Renamed third", "{third}");
+    assert!(third.to_string().contains(&carol), "{third}");
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// The answer to a create gets lost, a guest accepts, and another client renames
+/// the event. The second upload of the same event leaves both on the server, and
+/// adds only the place that the user typed in the meantime.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_second_upload_of_a_new_event_sends_only_the_edit_to_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client.calendars(&account_id).unwrap()[0]
+        .id
+        .clone()
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id);
+    let suffix = unique_suffix();
+    let vera = format!("mailto:vera-{suffix}@agent-guests.test");
+    let sent = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+         UID:agent-calsync-{suffix}@localhost\r\nSUMMARY:Planning\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=5\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:{vera}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let save = |earlier: Option<&str>, text: &str| {
+        let mut creates = 0;
+        let saved = sync
+            .save_new_component(earlier, text, Itip::Suppress, &mut || creates += 1)
+            .expect("the event is saved");
+        (saved.uid, creates)
+    };
+    let (uid, creates) = save(None, &sent);
+    assert_eq!(creates, 1);
+    let id = Id::from(uid.as_str());
+    let held = || {
+        let ids = std::slice::from_ref(&id);
+        let mut found = sync.client().event_get(&account_id, ids).unwrap().list;
+        serde_json::to_value(found.remove(0)).unwrap()
+    };
+    let guests = held()["participants"].clone();
+    let (key, _) = guests
+        .as_object()
+        .expect("guests")
+        .iter()
+        .find(|(_, guest)| guest["calendarAddress"] == vera)
+        .expect("the guest");
+    let answer = format!("participants/{key}/participationStatus");
+    let change = serde_json::json!({ answer: "accepted", "title": "Room 2" });
+    sync.client()
+        .event_update(&account_id, &id, change)
+        .expect("the change of another client");
+    let before = held();
+
+    assert_eq!(save(Some(&sent), &sent), (uid.clone(), 0));
+    assert_eq!(held(), before, "an upload with no edit changed the event");
+
+    let edited = sent.replacen("SUMMARY", "LOCATION:Roma\r\nSUMMARY", 1);
+    assert_eq!(save(Some(&sent), &edited), (uid.clone(), 0));
+    let after = held();
+    assert!(after.to_string().contains("Roma"), "{after}");
+    for name in ["title", "participants", "recurrenceRule"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+
+    sync.remove_component(&uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }

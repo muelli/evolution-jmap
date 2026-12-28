@@ -93,6 +93,36 @@ Use `ci/gui-scenario-fedora.sh --host SCENARIO...` in a job that already runs
 in that image. The artifacts go to `build-gui-scenario-fedora/gui-scenario`,
 or to `GUI_SCENARIO_ARTIFACTS` if you set it.
 
+### On the Flatpak
+
+`run.sh --flatpak` uses the Evolution of a Flatpak installation. It tests the
+extension that is installed there, not your build tree. Use it only in a
+throwaway container. The container needs these items:
+
+- `flatpak`, `bubblewrap`, `gnome-keyring`, `Xvfb`, `openbox`, `ffmpeg`,
+  `xdotool`, ImageMagick and `python3-pyatspi`.
+- `org.gnome.Evolution` and the extension in a user installation.
+  `FLATPAK_USER_DIR` names it.
+- `jmap-mockd`. `JMAP_MOCKD` names it.
+- The permission to make namespaces and mounts. For rootless podman:
+  `--security-opt seccomp=unconfined --security-opt apparmor=unconfined
+  --security-opt unmask=ALL --cap-add SYS_ADMIN --cap-add NET_ADMIN
+  --device /dev/fuse`.
+
+The EDS services run in the sandbox of Evolution, so `dbus.log` is the same
+file as `evolution.log`. Evolution runs without gdb, and a crash writes no
+backtrace. The scenarios that install packages (`upgrade-downgrade`) do not
+work there.
+
+The text of a message and the preview of a contact are not in the AT-SPI tree
+there, because WebKit does not give them to AT-SPI in the sandbox. So the
+scenarios that read or click that content fail: `a11y-audit-load-image`,
+`contact-photo-fetch`, `contact-photo-fetch-switch`,
+`mail-forged-native-click-targets`, `mail-vcard-logo-fetch`,
+`mail-vcard-photo-fetch`, `mail-vcard-photo-fetch-remote-content`,
+`offline-sync-all-folders`, `offline-sync-folder-option` and `snooze-preview`.
+Look at their screenshots.
+
 ### Against a real server
 
 `--live` runs a scenario against a real JMAP server instead of `jmap-mockd`.
@@ -197,9 +227,12 @@ SOAK_LOAD_PY=/path/to/soak-load.py \
 
 At each interval, the scenario records the RSS and the open descriptors of
 each Evolution process, and the stalls from the log. At the end, it stops the
-load, quits Evolution and compares the cached folders of the special roles
-with the server. It fails when Evolution ends early, when a stall in jmap
-code is longer than 1 second, or when the cache does not match. The results
+load and opens three folders without a role, the address book and the
+calendars. It compares the ids of the contacts and events in the caches with
+the server. Then it quits Evolution and compares the cached folders of the
+special roles and the three other folders with the server. It fails when
+Evolution ends early, when a stall in jmap code is longer than 1 second, or
+when a cache does not match. The results
 are `soak-samples.csv` and `soak-summary.json` in the `soak` output
 directory. The header of `ci/soak.sh` lists all settings.
 
@@ -447,6 +480,19 @@ A right-click does not open the context menu of a message: the AT-SPI
 extents of an ETable cell point at the column header. The scenario uses the
 Menu key instead (`popup_menu()`).
 
+### `snooze-offline`
+
+One standalone mail account. The mock offers the snooze extension of Cyrus.
+The scenario does these steps and checks:
+
+1. Open the context menu of a message. It must have a **Snooze** submenu.
+2. Do **File > Work Offline**. The context menu must have no **Snooze**
+   submenu.
+3. Do **File > Work Online**. The submenu must come back, and
+   **Snooze > For One Hour** must move the message to the snoozed mailbox.
+
+The log must show no error of evolution-jmap.
+
 ### `contact-photos` and `contact-photo-file`
 
 One collection account with an address book. The server has contacts with a
@@ -508,6 +554,21 @@ contact. The scenario does these steps and checks:
    preview must still show the URL of the second contact and its
    **Load image** button. The photo of the first contact must not replace
    it. The photo server must log no request for the second photo.
+
+The log must show no error of evolution-jmap.
+
+### `contact-photo-offline`
+
+One collection account with an address book. A contact has a photo at an
+`http:` URI on port 8091 of the local host. The scenario does these steps
+and checks:
+
+1. Do **File > Work Offline** and click **Load image**. The preview must
+   tell the user to reconnect. The photo server must log no request.
+2. Do **File > Work Online**, let the photo server answer 404, and click
+   again. The preview must tell that the image did not load.
+3. Let the photo server give the photo, and click again. The placeholder
+   must go.
 
 The log must show no error of evolution-jmap.
 
@@ -611,9 +672,28 @@ calendar "Team" with a colour. The scenario does these steps and checks:
    server must still have the new colour: Evolution must not send its old
    colour back.
 
-The registry reads the calendars of an account only when it starts, when it
-goes online, after an edit of the account, and on this refresh. Thus step 3
-needs the refresh, as for a CalDAV account.
+The refresh reads the list of calendars at once. Push also brings the new
+colour after a few seconds: `collection-list-push` checks that path.
+
+The log must show no error of evolution-jmap.
+
+### `collection-list-push`
+
+One collection account with contacts and calendars. The server has the
+calendar "Team" with a colour. Nobody clicks a refresh. The scenario does
+these steps and checks:
+
+1. The source of "Team" has the colour of the server.
+2. Another client renames "Team" to "Team Berlin" and then sets a new
+   colour, in two calls. Within 10 seconds, the source of "Team Berlin"
+   must have the new colour, and the source selector must show "Team
+   Berlin" and not "Team".
+3. Another client creates the address book "Suppliers". Within 10 seconds,
+   it must have a source.
+
+The collection backend follows the `Calendar` and `AddressBook` changes of
+the account. A burst of pushes gives one new listing after 2 seconds of
+quiet, at most 8 seconds after the first push.
 
 The log must show no error of evolution-jmap.
 
@@ -770,8 +850,8 @@ meetings of `answers`.
 
 The scenario also runs with Cyrus as bob's server
 (`ci/two-server-lab-cyrus.sh`, JMAP at `http://127.0.0.1:18580/jmap/`).
-Push is off for a Cyrus account, so bob refreshes the Inbox while he waits
-for a mail.
+Push is off for a Cyrus account before 3.14, so bob refreshes the Inbox
+while he waits for a mail.
 
 ### `two-server-sharing`
 

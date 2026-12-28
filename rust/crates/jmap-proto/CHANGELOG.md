@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `GetResponse::invalid` and `InvalidObject`: a client can keep the good objects
+  of a `Foo/get` answer when one object does not parse or has no `id`. Serde
+  skips the field.
+- `GetResponse<T>` deserializes for each `T: Deserialize`; `T: Default` is
+  no longer needed.
+
 ### Changed
 - The crate description, the README, and the crate documentation say what the
   crate is for. The example reads emails from a server answer.

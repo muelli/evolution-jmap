@@ -95,10 +95,12 @@ use jmap_backend_core::error::{invalid_arg_gerror, to_gerror};
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::source::{self, ConnectTarget};
-use jmap_client::Credentials;
+use jmap_client::{Credentials, Error};
 use jmap_collection_sync::{
     DeleteFailure, Doomed, delete_collection, parse_resource_id, split_shared_identity,
 };
+
+use jmap_proto::error::{method, set};
 
 use crate::create_resource::collection_of;
 use crate::resource_id::resource_id_of;
@@ -118,6 +120,10 @@ pub enum DeleteError {
     /// The connection or the destroy failed, or the server of the account has no
     /// account for this kind of collection.
     Server(DeleteFailure),
+    /// The account changed to a different server or user after the delete. The id
+    /// of the collection can be the id of a different collection there. Only a
+    /// pending delete gives this error, and only the log shows it.
+    OtherLogin,
     /// The server no longer has the collection, and EDS did not remove the source
     /// of the collection. Contains the reason from EDS.
     Stale(String),
@@ -170,6 +176,9 @@ impl fmt::Display for DeleteError {
                 &[collection_of(*kind).noun().as_str()],
             )),
             Self::Server(failure) => failure.fmt(f),
+            Self::OtherLogin => {
+                f.write_str("the account has a different server or user since the delete")
+            }
             // The msgid below is intentionally one long line. For a `\`
             // continuation, Rust removes the newline *and* the leading spaces of
             // the next line, but xgettext removes neither. Thus no translation
@@ -188,6 +197,27 @@ impl fmt::Display for DeleteError {
 impl std::error::Error for DeleteError {}
 
 impl DeleteError {
+    /// Whether a later try of the same delete can succeed.
+    ///
+    /// True if no JMAP answer to the destroy arrived, or if the answer asks for a
+    /// later try. False for each other answer of the server: a collection that the
+    /// server keeps must not stay hidden.
+    pub fn permits_retry(&self) -> bool {
+        match self {
+            Self::Login(_) => true,
+            Self::Server(DeleteFailure::Client(error)) => match error {
+                Error::Set(refusal) => refusal.error_type == set::RATE_LIMIT,
+                Error::Method(refusal) => refusal.error_type == method::SERVER_UNAVAILABLE,
+                Error::Http { status, problem } => {
+                    problem.is_none() || *status == 401 || *status >= 500
+                }
+                Error::Protocol(_) | Error::RequestTooLarge { .. } => false,
+                _ => true,
+            },
+            Self::NotOurs | Self::Server(_) | Self::OtherLogin | Self::Stale(_) => false,
+        }
+    }
+
     /// Returns the `GError` that the vfunc uses to report this error.
     ///
     /// The split is the same as in [`CreateError::to_gerror`], for the same
@@ -334,8 +364,60 @@ mod delete_error_display_tests {
         )));
         assert!(!client.to_string().is_empty());
 
+        assert!(!DeleteError::OtherLogin.to_string().is_empty());
+
         let stale = DeleteError::Stale("gvfs mount busy".to_owned());
         assert!(stale.to_string().contains("gvfs mount busy"));
+    }
+}
+
+#[cfg(test)]
+mod permits_retry_tests {
+    use jmap_backend_core::source::SourceError;
+    use jmap_collection_sync::ChildKind;
+    use jmap_proto::error::{MethodError, RequestError, SetError};
+
+    use super::*;
+    use crate::authenticate::LoginError;
+
+    fn client(error: Error) -> bool {
+        DeleteError::from(error).permits_retry()
+    }
+
+    fn http(status: u16, problem: Option<RequestError>) -> bool {
+        client(Error::Http { status, problem })
+    }
+
+    fn problem() -> Option<RequestError> {
+        Some(serde_json::from_str(r#"{"type":"about:blank"}"#).expect("problem details"))
+    }
+
+    #[test]
+    fn no_answer_to_the_destroy_permits_a_retry() {
+        assert!(DeleteError::Login(LoginError::Account(SourceError::MissingHost)).permits_retry());
+        assert!(client(Error::Unreachable("no route to host".to_owned())));
+        assert!(client(Error::Transport("connection reset".to_owned())));
+        assert!(client(Error::Method(MethodError::new(
+            method::SERVER_UNAVAILABLE
+        ))));
+        assert!(client(Error::Set(SetError::new(set::RATE_LIMIT))));
+        // A proxy or a captive portal gives no problem details.
+        assert!(http(403, None));
+        assert!(http(503, problem()));
+        assert!(http(401, problem()));
+    }
+
+    #[test]
+    fn a_refusal_of_the_server_does_not_permit_a_retry() {
+        assert!(!DeleteError::NotOurs.permits_retry());
+        assert!(!DeleteError::OtherLogin.permits_retry());
+        assert!(!DeleteError::from(DeleteFailure::Unshared(ChildKind::Calendar)).permits_retry());
+        assert!(!client(Error::Set(SetError::new(set::FORBIDDEN))));
+        assert!(!client(Error::Method(MethodError::new(
+            method::SERVER_FAIL
+        ))));
+        assert!(!client(Error::Protocol("no answer for the id".to_owned())));
+        assert!(!http(400, problem()));
     }
 }
 

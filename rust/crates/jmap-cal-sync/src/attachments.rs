@@ -12,14 +12,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::Client;
 use jmap_ical::{
-    DEFAULT_FILENAME, InlineAttachment, ResolvedAttachment, read_inline_attachments,
-    sanitize_filename, valid_media_type,
+    InlineAttachment, ResolvedAttachment, read_inline_attachments, sanitize_filename,
+    valid_media_type,
 };
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
+use crate::file_merge::{Plan, plan};
 use crate::{Base, OnConflict, SyncError};
 
 /// Link relation for file attachments (RFC 8984 section 4.2.7 / IANA Link Relations).
@@ -49,45 +50,54 @@ pub fn has_blob_id(link: &Value) -> bool {
 /// [`jmap_client::Error::Cancelled`] so an interrupted sync does not cache an
 /// event missing its attachments. Other per-blob download failures are logged
 /// and skipped so one broken blob does not prevent loading the calendar.
+///
+/// The second value is the first of those failures that can pass, so that a
+/// later download can succeed.
 pub fn download_attachments(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
-) -> Result<Vec<ResolvedAttachment>, SyncError> {
+) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
     let max_bytes = client
         .session()
         .max_size_upload()
         .unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES)
         .clamp(MIN_DOWNLOAD_BYTES, HARD_MAX_DOWNLOAD_BYTES);
 
+    let links: Vec<(&str, &Value)> = event
+        .links
+        .iter()
+        .flatten()
+        .filter(|(_, link)| has_blob_id(link))
+        .map(|(key, link)| (key.as_str(), link))
+        .collect();
+    let titles: Vec<(&str, String)> = links
+        .iter()
+        .map(|(key, link)| {
+            let title = link.get("title").and_then(Value::as_str);
+            (*key, sanitize_filename(title.unwrap_or_default()))
+        })
+        .collect();
+
+    let uid = event.id.as_ref().map_or("", |id| id.as_str());
     let mut resolved = Vec::new();
-    for (key, link) in event.links.iter().flatten() {
-        let Some(blob_id) = link
-            .get("blobId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        else {
-            continue;
-        };
-        let filename = link
-            .get("title")
-            .and_then(Value::as_str)
-            .map(sanitize_filename)
-            .unwrap_or_else(|| DEFAULT_FILENAME.to_owned());
+    let mut later = None;
+    for (((key, link), (_, title)), filename) in links
+        .into_iter()
+        .zip(&titles)
+        .zip(local_names(uid, &titles))
+    {
+        let blob_id = link["blobId"].as_str().unwrap_or_default();
         let content_type = link
             .get("contentType")
             .and_then(Value::as_str)
             .map(str::to_owned);
         match client.download_blob(account_id, &Id::from(blob_id), &filename, max_bytes) {
             Ok(data) => {
-                let size = data.len() as u64;
-                resolved.push(ResolvedAttachment {
-                    key: key.clone(),
-                    filename,
-                    content_type,
-                    size,
-                    data,
-                });
+                let mut attachment = ResolvedAttachment::new(key, filename, data);
+                attachment.content_type = content_type;
+                attachment.title = (*title != attachment.filename).then(|| title.clone());
+                resolved.push(attachment);
             }
             Err(jmap_client::Error::Cancelled) => {
                 return Err(SyncError::Client(jmap_client::Error::Cancelled));
@@ -95,15 +105,163 @@ pub fn download_attachments(
             Err(error) => {
                 tracing::warn!(
                     account_id = account_id.as_str(),
-                    key = key.as_str(),
+                    key,
                     blob_id,
                     %error,
                     "failed to download calendar attachment blob"
                 );
+                if jmap_object_sync::can_download_later(&error) {
+                    later.get_or_insert(error);
+                }
             }
         }
     }
-    Ok(resolved)
+    Ok((resolved, later))
+}
+
+/// The longest part of a link key that a file name shows.
+const MAX_KEY_TAG: usize = 8;
+
+/// The longest extension, with its dot, that stays when a name is cut.
+const MAX_EXTENSION: usize = 16;
+
+/// The longest file name on Linux, in bytes.
+const MAX_FILE_NAME: usize = 255;
+
+/// The random suffix (`.XXXXXX`) of the temporary file that GLib writes first.
+const TEMPORARY_SUFFIX: usize = 7;
+
+/// The local file name for each `(key, title)`: the title, plus the link key if
+/// EDS would write two files of the event to one path.
+///
+/// The key, and not the position, keeps a name on its file when another client
+/// adds or removes a file. EDS puts `uid` and `-` before each name.
+fn local_names(uid: &str, files: &[(&str, String)]) -> Vec<String> {
+    let room = MAX_FILE_NAME.saturating_sub(uid.len() + "-".len() + TEMPORARY_SUFFIX);
+    let names: Vec<String> = files
+        .iter()
+        .map(|(_, title)| local_name(title, "", room))
+        .collect();
+    let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+    for name in &names {
+        *uses.entry(cache_name(name)).or_default() += 1;
+    }
+    let mut taken: BTreeSet<String> = uses.keys().cloned().collect();
+    files
+        .iter()
+        .zip(names)
+        .map(|((key, title), name)| {
+            if uses[&cache_name(&name)] == 1 {
+                return name;
+            }
+            let tag: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+            let tag = &tag[tag.len().saturating_sub(MAX_KEY_TAG)..];
+            let mut name = local_name(title, &format!(" ({tag})"), room);
+            let mut count = 1;
+            while !taken.insert(cache_name(&name)) {
+                count += 1;
+                name = local_name(title, &format!(" ({tag}-{count})"), room);
+            }
+            name
+        })
+        .collect()
+}
+
+/// `title` with `suffix` before the extension, cut to `room` bytes.
+///
+/// Evolution shows this name, so it has no character that changes the text
+/// direction. With one, `invoice<U+202E>fdp.exe` looks like `invoiceexe.pdf`.
+fn local_name(title: &str, suffix: &str, room: usize) -> String {
+    let title = title.replace(changes_direction, "");
+    let title = title.as_str();
+    let (stem, extension) = match title.rfind('.') {
+        Some(dot) if dot > 0 && title.len() - dot <= MAX_EXTENSION => title.split_at(dot),
+        _ => (title, ""),
+    };
+    let end = stem.floor_char_boundary(room.saturating_sub(suffix.len() + extension.len()));
+    sanitize_filename(&format!("{}{suffix}{extension}", &stem[..end]))
+}
+
+/// The name as EDS writes it to its cache: `e_filename_make_safe` puts `_` for
+/// each byte of an unsafe or unprintable character.
+///
+/// This also replaces printable symbols that are not ASCII. That can only make
+/// two names equal that EDS keeps apart. Use it to choose new names.
+fn cache_name(name: &str) -> String {
+    replace_unsafe(name, |c| c.is_alphanumeric())
+}
+
+/// The name as EDS surely writes it to its cache. Use it to find files that EDS overwrote.
+///
+/// This replaces only the characters that `g_unichar_isprint` surely refuses:
+/// controls and format characters. Two names that are equal here are equal in EDS.
+fn surely_cache_name(name: &str) -> String {
+    replace_unsafe(name, |c| !c.is_control() && !is_format(c))
+}
+
+/// `name` with `_` for each byte of a character that EDS replaces.
+///
+/// `keep` tells if EDS keeps a character that is not ASCII.
+fn replace_unsafe(name: &str, keep: impl Fn(char) -> bool) -> String {
+    name.chars()
+        .map(|c| {
+            let safe = match c.is_ascii() {
+                true => !c.is_ascii_control() && !" /'\"`&();|<>$%{}!#".contains(c),
+                false => keep(c),
+            };
+            match safe {
+                true => c.to_string(),
+                false => "_".repeat(c.len_utf8()),
+            }
+        })
+        .collect()
+}
+
+/// True for the characters with the Unicode property `Bidi_Control`.
+fn changes_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// True for a format character (Unicode category Cf) or an unassigned character
+/// between two format characters.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61C}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// One attachment that [`upload_for_create_keeping`] uploaded for a new event.
+///
+/// Kept so a create whose follow-up read fails can still render its inline
+/// `ATTACH` lines locally without downloading the blobs back.
+pub(crate) struct UploadedAttachment {
+    key: String,
+    title: String,
+    content_type: String,
+    data: Vec<u8>,
 }
 
 /// Uploads inline binary attachments from `icalendar` and adds them to `event.links`
@@ -114,25 +272,146 @@ pub fn upload_for_create(
     icalendar: &str,
     event: &mut CalendarEvent,
 ) -> Result<(), SyncError> {
+    upload_for_create_keeping(client, account_id, icalendar, event).map(|_| ())
+}
+
+/// As [`upload_for_create`], returning the uploaded bytes and metadata for local fallback rendering.
+pub(crate) fn upload_for_create_keeping(
+    client: &Client,
+    account_id: &Id,
+    icalendar: &str,
+    event: &mut CalendarEvent,
+) -> Result<Vec<UploadedAttachment>, SyncError> {
     let inline = read_inline_attachments(icalendar)?;
     if inline.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let links = event.links.get_or_insert_with(BTreeMap::new);
     let mut used_keys: BTreeSet<String> = links.keys().cloned().collect();
-    for attachment in &inline {
-        let link = upload_one(client, account_id, attachment)?;
+    let mut uploaded = Vec::with_capacity(inline.len());
+    for attachment in inline {
+        let title = attachment.effective_filename();
+        let content_type = content_type_for(&attachment);
+        let link = upload_one(client, account_id, &attachment)?;
         let key = alloc_link_key(attachment.key.as_deref(), &mut used_keys);
-        links.insert(key, link);
+        links.insert(key.clone(), link);
+        uploaded.push(UploadedAttachment {
+            key,
+            title,
+            content_type,
+            data: attachment.data,
+        });
     }
-    Ok(())
+    Ok(uploaded)
+}
+
+/// Builds [`ResolvedAttachment`] entries for `uploaded` using the same local
+/// filename rules as [`download_attachments`].
+pub(crate) fn resolved_from_uploaded(
+    uid: &str,
+    uploaded: &[UploadedAttachment],
+) -> Vec<ResolvedAttachment> {
+    if uploaded.is_empty() {
+        return Vec::new();
+    }
+    let titles: Vec<(&str, String)> = uploaded
+        .iter()
+        .map(|item| (item.key.as_str(), sanitize_filename(&item.title)))
+        .collect();
+    let names = local_names(uid, &titles);
+    uploaded
+        .iter()
+        .zip(&titles)
+        .zip(names)
+        .map(|((item, (_, title)), filename)| {
+            let mut attachment =
+                ResolvedAttachment::new(item.key.clone(), filename, item.data.clone());
+            attachment.content_type = Some(item.content_type.clone());
+            attachment.title = (*title != attachment.filename).then(|| title.clone());
+            attachment
+        })
+        .collect()
+}
+
+/// Gives each unchanged file the link key and the title that EDS dropped, and
+/// a file with new content its title.
+fn restore_links(
+    edited: &mut [InlineAttachment],
+    base: &[InlineAttachment],
+    server: &[ResolvedAttachment],
+) {
+    let changed: Vec<&InlineAttachment> = base
+        .iter()
+        .filter(|shown| {
+            !edited
+                .iter()
+                .any(|file| shown.data == file.data && shown.filename == file.filename)
+        })
+        .collect();
+    for file in edited
+        .iter_mut()
+        .filter(|file| file.key.is_none() && file.title.is_none())
+    {
+        let mut same = base
+            .iter()
+            .filter(|shown| shown.data == file.data && shown.filename == file.filename);
+        if let Some(shown) = same.next() {
+            // With two such files, nobody can tell which one this is.
+            file.key = shown.key.clone().filter(|_| same.next().is_none());
+            file.title = shown.title.clone();
+        } else if let Some(stored) = server.iter().find(|stored| {
+            stored.data == file.data && Some(&stored.filename) == file.filename.as_ref()
+        }) {
+            file.key = Some(stored.key.clone());
+            file.title = stored.title.clone();
+        } else {
+            // The user opened the file and saved it in the cache of EDS.
+            // The cache name tells which file it was, so it keeps that key.
+            let mut same = changed
+                .iter()
+                .filter(|shown| shown.filename == file.filename);
+            if let Some(shown) = same.next() {
+                file.key = shown.key.clone().filter(|_| same.next().is_none());
+                file.title = shown.title.clone();
+            }
+        }
+    }
+}
+
+/// Gives back the content of files that EDS overwrote in its cache.
+///
+/// Up to 0.8.2-rc3, a component could have two files with one cache file.
+/// EDS then kept only the content of the last one, for both.
+fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment]) {
+    let cached = |file: &InlineAttachment| file.filename.as_deref().map(surely_cache_name);
+    let mut unpaired: Vec<&InlineAttachment> = base.iter().collect();
+    let mut changed = Vec::new();
+    for file in edited {
+        let same =
+            |shown: &&InlineAttachment| shown.data == file.data && shown.filename == file.filename;
+        match unpaired.iter().position(same) {
+            Some(at) => drop(unpaired.remove(at)),
+            None => changed.push(file),
+        }
+    }
+    for file in changed {
+        let overwritten = base
+            .iter()
+            .any(|last| last.data == file.data && cached(last) == cached(file));
+        let lost = unpaired
+            .iter()
+            .position(|shown| shown.filename == file.filename);
+        if let (true, Some(at)) = (overwritten, lost) {
+            file.data = unpaired.remove(at).data.clone();
+        }
+    }
 }
 
 /// Computes `links` patch entries for added and removed file attachments on an edit.
 ///
-/// Matches unchanged attachments by `(key, data, filename)` first, then by
-/// `(data, filename)` because EDS strips `X-JMAP-KEY` and `FMTTYPE` when
-/// converting inline attachments to local cache files and back.
+/// The `file_merge` module has the rule. The base gives the key and the title, because EDS
+/// strips `X-JMAP-KEY` and `FMTTYPE` when it converts inline attachments to
+/// local cache files and back.
 ///
 /// With no base, a server file that `edited_icalendar` does not hold goes only
 /// when `received` is true. A received copy is the whole event of the
@@ -141,6 +420,10 @@ pub fn upload_for_create(
 /// A file that the user removed and a different client replaced or renamed
 /// after the base (the same link key) is a conflict. The `on_conflict` of the
 /// base decides it.
+///
+/// If a file of the server does not download now, it looks like a file that is
+/// gone, and its removal by the user would have no effect. That is an error.
+/// The removal of a different file does not wait for it.
 #[allow(clippy::too_many_arguments)]
 pub fn patch_attachments(
     client: &Client,
@@ -152,7 +435,7 @@ pub fn patch_attachments(
     received: bool,
     patch: &mut Map<String, Value>,
 ) -> Result<(), SyncError> {
-    let edited_inline = read_inline_attachments(edited_icalendar)?;
+    let mut edited_inline = read_inline_attachments(edited_icalendar)?;
     let has_server_blobs = current
         .links
         .iter()
@@ -162,112 +445,33 @@ pub fn patch_attachments(
         return Ok(());
     }
 
-    let server_blobs = download_attachments(client, account_id, current)?;
+    let (server_blobs, missing) = download_attachments(client, account_id, current)?;
     let base_inline = base
         .map(|base| read_inline_attachments(base.icalendar))
         .transpose()?;
+    let shown = base_inline.as_deref().unwrap_or_default();
+    restore_overwritten(&mut edited_inline, shown);
+    restore_links(&mut edited_inline, shown, &server_blobs);
 
-    let mut matched_server = vec![false; server_blobs.len()];
-    let mut matched_edited = vec![false; edited_inline.len()];
-
-    // Pass 1: exact key + data + effective filename.
-    for (ei, att) in edited_inline.iter().enumerate() {
-        let Some(key) = att.key.as_deref() else {
-            continue;
-        };
-        let att_name = att.effective_filename();
-        if let Some((si, _)) = server_blobs.iter().enumerate().find(|(si, sb)| {
-            !matched_server[*si] && sb.key == key && sb.data == att.data && sb.filename == att_name
-        }) {
-            matched_server[si] = true;
-            matched_edited[ei] = true;
-        }
+    let has_link = |key: &str| current.links.iter().flatten().any(|(own, _)| own == key);
+    let Plan {
+        remove: mut to_remove,
+        conflicts: changed_elsewhere,
+        add,
+        not_found,
+    } = plan(
+        base_inline.as_deref(),
+        &edited_inline,
+        &server_blobs,
+        has_link,
+        received,
+    );
+    if let Some(error) = missing
+        && not_found
+    {
+        return Err(SyncError::Client(error));
     }
-
-    // Pass 2: data + effective filename (handles EDS stripping X-JMAP-KEY).
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
-            continue;
-        }
-        let att_name = att.effective_filename();
-        if let Some((si, _)) = server_blobs
-            .iter()
-            .enumerate()
-            .find(|(si, sb)| !matched_server[*si] && sb.data == att.data && sb.filename == att_name)
-        {
-            matched_server[si] = true;
-            matched_edited[ei] = true;
-        }
-    }
-
-    // Each base file pairs with at most one server file. The matched pairs
-    // take their base file first.
-    let mut consumed_base = vec![false; base_inline.as_ref().map_or(0, Vec::len)];
-    let mut take_base = |data: &[u8], name: &str| -> bool {
-        let Some(base_list) = &base_inline else {
-            return false;
-        };
-        let found = base_list.iter().enumerate().position(|(bi, b)| {
-            !consumed_base[bi] && b.data == data && b.effective_filename() == name
-        });
-        if let Some(bi) = found {
-            consumed_base[bi] = true;
-        }
-        found.is_some()
-    };
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
-            take_base(&att.data, &att.effective_filename());
-        }
-    }
-
-    // Removals: unmatched server files that a base file of their own shows the
-    // user. A file that another client added, replaced or renamed after base stays.
-    let mut to_remove: Vec<String> = Vec::new();
-    for (si, sb) in server_blobs.iter().enumerate() {
-        if matched_server[si] {
-            continue;
-        }
-        let shown = match &base_inline {
-            None => received,
-            Some(_) => take_base(&sb.data, &sb.filename),
-        };
-        if shown {
-            to_remove.push(sb.key.clone());
-        }
-    }
-
-    let mut to_add: Vec<&InlineAttachment> = Vec::new();
-    for (ei, att) in edited_inline.iter().enumerate() {
-        if matched_edited[ei] {
-            continue;
-        }
-        // A file in base that the server no longer holds: another client removed it.
-        if !take_base(&att.data, &att.effective_filename()) {
-            to_add.push(att);
-        }
-    }
-
-    // A base file that is not in the edited copy and not unchanged on the
-    // server: the user removed it. A server file under its key that the loops
-    // above kept is a replacement or a rename by a different client.
-    let removed_keys: BTreeSet<&str> = base_inline
-        .iter()
-        .flatten()
-        .zip(&consumed_base)
-        .filter(|(_, consumed)| !**consumed)
-        .filter_map(|(file, _)| file.key.as_deref())
-        .collect();
-    let changed_elsewhere: Vec<String> = server_blobs
-        .iter()
-        .enumerate()
-        .filter(|(si, sb)| {
-            !matched_server[*si]
-                && !to_remove.contains(&sb.key)
-                && removed_keys.contains(sb.key.as_str())
-        })
-        .map(|(_, sb)| sb.key.clone())
-        .collect();
+    let to_add: Vec<&InlineAttachment> = add.iter().map(|&at| &edited_inline[at]).collect();
     if !changed_elsewhere.is_empty() {
         let on_conflict = base.map(|base| base.on_conflict).unwrap_or_default();
         tracing::info!(uid, ?changed_elsewhere, ?on_conflict, "event file conflict");
@@ -356,7 +560,7 @@ fn upload_one(
     let size = attachment.data.len() as u64;
 
     let uploaded = client
-        .upload_blob_slice(account_id, &content_type, &attachment.data)
+        .upload_blob(account_id, &content_type, &attachment.data)
         .map_err(|error| map_upload_error(error, &filename, size, client))?;
 
     Ok(json!({
@@ -482,5 +686,232 @@ pub fn content_type_for(attachment: &InlineAttachment) -> String {
         "application/zip".to_owned()
     } else {
         "application/octet-stream".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[track_caller]
+    fn assert_names(files: &[(&str, &str, &str)]) {
+        let titles: Vec<_> = files
+            .iter()
+            .map(|(key, title, _)| (*key, (*title).to_owned()))
+            .collect();
+        let expected: Vec<_> = files.iter().map(|(_, _, name)| *name).collect();
+        assert_eq!(local_names("CE1", &titles), expected);
+    }
+
+    #[test]
+    fn a_name_gets_the_link_key_only_if_eds_would_write_two_files_to_one_path() {
+        assert_names(&[
+            ("a1", "one.pdf", "one.pdf"),
+            ("a2", "\u{fc}ber.pdf", "\u{fc}ber.pdf"),
+            ("a3", "\u{f6}ber.pdf", "\u{f6}ber.pdf"),
+        ]);
+        assert_names(&[
+            ("a1", "a b.pdf", "a b (a1).pdf"),
+            ("a2", "a_b.pdf", "a_b (a2).pdf"),
+            ("a3", "c", "c"),
+        ]);
+        assert_names(&[
+            ("a1", "notes", "notes (a1)"),
+            ("a/2", "notes", "notes (a2)"),
+            ("0123456789", "notes", "notes (23456789)"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_has_no_characters_that_change_the_direction_of_the_text() {
+        assert_names(&[
+            // Drawn as `invoiceexe.pdf`.
+            ("a1", "invoice\u{202e}fdp.exe", "invoicefdp.exe"),
+            ("a2", "\u{2067}a\u{2069}\u{200f}\u{61c}.pdf", "a.pdf"),
+            ("a3", "\u{202e}", "attachment.dat"),
+            // A joiner is part of the text.
+            (
+                "a4",
+                "\u{645}\u{6cc}\u{200c}\u{62e}.pdf",
+                "\u{645}\u{6cc}\u{200c}\u{62e}.pdf",
+            ),
+        ]);
+        assert_names(&[
+            ("a1", "one\u{202e}.pdf", "one (a1).pdf"),
+            ("a2", "one.pdf", "one (a2).pdf"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_with_a_link_key_is_not_the_name_of_a_different_file() {
+        assert_names(&[
+            ("a1", "scan.pdf", "scan (a1).pdf"),
+            ("a2", "scan.pdf", "scan (a2-2).pdf"),
+            ("a3", "scan (a2).pdf", "scan (a2).pdf"),
+            ("a-1", "scan.pdf", "scan (a1-2).pdf"),
+        ]);
+    }
+
+    #[test]
+    fn a_long_name_leaves_space_for_the_uid_and_the_temporary_suffix() {
+        for (uid, title) in [
+            ("CE1", format!("{}.pdf", "\u{5831}".repeat(90))),
+            (&*"i".repeat(200), format!("{}.pdf", "x".repeat(300))),
+            ("CE1", format!("a.{}", "\u{1f600}".repeat(100))),
+        ] {
+            let names = local_names(uid, &[("a1", title.clone()), ("a2", title)]);
+            for name in &names {
+                let bytes = uid.len() + 1 + name.len() + 7;
+                assert!((250..=255).contains(&bytes), "{bytes}: {name}");
+            }
+            assert_ne!(cache_name(&names[0]), cache_name(&names[1]));
+        }
+        assert_eq!(
+            local_names(
+                &"i".repeat(231),
+                &[("a1", "long name of a file.pdf".into())]
+            ),
+            ["long name of.pdf"]
+        );
+    }
+
+    #[test]
+    fn only_names_that_eds_surely_writes_to_one_file_are_equal() {
+        let same = |a: &str, b: &str| surely_cache_name(a) == surely_cache_name(b);
+        assert!(same("a b.txt", "a_b.txt"));
+        assert!(same("a\u{200B}.txt", "a\u{2066}.txt"));
+        assert!(same("a\u{85}.txt", "a__.txt"));
+        assert!(!same("\u{2605}.txt", "\u{2600}.txt"));
+        assert!(!same("\u{E9}.txt", "\u{E8}.txt"));
+        assert!(!same("a\u{2028}.txt", "a___.txt"));
+    }
+
+    fn file(key: Option<&str>, name: &str, title: Option<&str>, data: &str) -> InlineAttachment {
+        let mut file = InlineAttachment::new(data.as_bytes().to_vec());
+        file.key = key.map(str::to_owned);
+        file.filename = Some(name.to_owned());
+        file.title = title.map(str::to_owned);
+        file
+    }
+
+    fn stored(key: &str, name: &str, data: &str) -> ResolvedAttachment {
+        let mut file = ResolvedAttachment::new(key, name, data.as_bytes().to_vec());
+        file.title = Some(format!("title of {key}"));
+        file
+    }
+
+    fn keys(files: &[InlineAttachment]) -> Vec<Option<&str>> {
+        files.iter().map(|file| file.key.as_deref()).collect()
+    }
+
+    #[test]
+    fn an_unchanged_file_gets_back_the_key_and_the_title_of_its_base_file() {
+        let base = [
+            file(Some("a1"), "x.pdf", Some("Report"), "A"),
+            file(Some("a2"), "x.pdf", None, "B"),
+            file(Some("a3"), "y.pdf", None, "A"),
+        ];
+        let mut edited = [
+            file(None, "x.pdf", None, "A"),
+            file(Some("k9"), "x.pdf", None, "B"),
+        ];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1"), Some("k9")]);
+        assert_eq!(edited[0].title.as_deref(), Some("Report"));
+    }
+
+    #[test]
+    fn a_file_with_new_content_keeps_the_key_of_the_base_file_of_its_name() {
+        // `x.pdf` has new content. `y.pdf` holds the old content under an other name.
+        let base = [
+            file(Some("a1"), "x.pdf", Some("Report"), "A"),
+            file(Some("a2"), "y.pdf", None, "B"),
+        ];
+        let mut edited = [file(None, "x.pdf", None, "B")];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1")]);
+        assert_eq!(edited[0].title.as_deref(), Some("Report"));
+
+        let base = [file(Some("a1"), "x.pdf", None, "A")];
+        let mut edited = [
+            file(None, "x.pdf", None, "B"),
+            file(None, "z.pdf", None, "A"),
+        ];
+        restore_links(&mut edited, &base, &[]);
+        assert_eq!(keys(&edited), [Some("a1"), None]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_in_the_base_gets_the_key_of_the_same_server_file() {
+        let server = [stored("s1", "y.pdf", "A"), stored("s2", "x.pdf", "A")];
+        let mut edited = [
+            file(None, "x.pdf", None, "A"),
+            file(None, "x.pdf", None, "C"),
+        ];
+        restore_links(&mut edited, &[], &server);
+        assert_eq!(keys(&edited), [Some("s2"), None]);
+        assert_eq!(edited[0].title.as_deref(), Some("title of s2"));
+    }
+
+    #[test]
+    fn a_file_that_eds_overwrote_with_a_file_of_the_same_cache_name_gets_its_content_back() {
+        let base = [
+            file(None, "a b.txt", None, "X"),
+            file(None, "a_b.txt", None, "Y"),
+        ];
+        let mut edited = [
+            file(None, "a b.txt", None, "Y"),
+            file(None, "a_b.txt", None, "Y"),
+        ];
+        restore_overwritten(&mut edited, &base);
+        assert_eq!(edited[0].data, b"X");
+        assert_eq!(edited[1].data, b"Y");
+    }
+
+    #[test]
+    fn a_name_starting_with_a_dot_or_with_a_long_last_part_has_no_extension() {
+        assert_eq!(local_name(".bashrc", " (a1)", 100), ".bashrc (a1)");
+        assert_eq!(local_name("notes.pdf", " (a1)", 100), "notes (a1).pdf");
+        let long = format!("{}.{}", "s".repeat(10), "e".repeat(29));
+        assert_eq!(local_name(&long, " (a1)", 100), format!("{long} (a1)"));
+    }
+
+    #[test]
+    fn only_an_upload_refused_for_its_size_is_too_large() {
+        use jmap_client::{Credentials, Error};
+        use jmap_proto::error::RequestError;
+
+        let server = jmap_mock::MockServer::builder().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let problem = |error_type: &str, limit: &str| -> RequestError {
+            serde_json::from_value(json!({ "type": error_type, "status": 400, "limit": limit }))
+                .unwrap()
+        };
+        let too_large = |error: Error| {
+            matches!(
+                map_upload_error(error, "f.pdf", 7, &client),
+                SyncError::AttachmentTooLarge { size: 7, .. }
+            )
+        };
+        let limit = "urn:ietf:params:jmap:error:limit";
+        assert!(too_large(Error::Http {
+            status: 413,
+            problem: None
+        }));
+        assert!(too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(limit, "maxSizeUpload")),
+        }));
+        assert!(!too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(limit, "maxCallsInRequest")),
+        }));
+        assert!(!too_large(Error::Http {
+            status: 400,
+            problem: Some(problem(
+                "urn:ietf:params:jmap:error:notJSON",
+                "maxSizeUpload"
+            )),
+        }));
     }
 }

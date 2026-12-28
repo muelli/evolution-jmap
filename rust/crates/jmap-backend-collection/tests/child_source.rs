@@ -19,6 +19,7 @@ use eds_sys::{
     E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
     ESourceSecurity, ESourceSelectable, e_source_get_display_name, e_source_get_extension,
     e_source_has_extension, e_source_security_get_secure, e_source_selectable_get_color,
+    e_source_selectable_set_color,
 };
 use glib_sys::GFALSE;
 use jmap_backend_collection::child_source::{EXTENSIONS, UnwritableSetting, apply};
@@ -97,6 +98,17 @@ impl TestSource {
                 e_source_get_extension(self.0.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr())
                     .cast();
             read_string(e_source_selectable_get_color(selectable))
+        }
+    }
+
+    /// Changes the color as the color picker of Evolution does.
+    fn set_color(&self, color: &CStr) {
+        // SAFETY: as in `color`. The setter copies the string.
+        unsafe {
+            let selectable: *mut ESourceSelectable =
+                e_source_get_extension(self.0.as_ptr(), E_SOURCE_EXTENSION_CALENDAR.as_ptr())
+                    .cast();
+            e_source_selectable_set_color(selectable, color.as_ptr());
         }
     }
 
@@ -417,6 +429,46 @@ fn a_calendars_color_reaches_the_child_and_reads_back_as_the_one_written() {
         let source = TestSource::new().written(&colored, &connection());
 
         assert_eq!(source.color(), Some("#ff8800".to_owned()));
+    });
+}
+
+#[test]
+fn a_fan_out_keeps_a_color_of_the_user_that_the_server_does_not_have_yet() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let mut colored = child(ChildKind::Calendar, "Cal1", "Work");
+        colored.color = Some("#ff8800".to_owned());
+        let source = TestSource::new().written(&colored, &connection());
+        source.set_color(c"#33d17a");
+
+        let source = source.written(&colored, &connection());
+        assert_eq!(
+            source.color(),
+            Some("#33d17a".to_owned()),
+            "the fan-out put the old server color back"
+        );
+
+        // The calendar backend sent the color, and then another client changed it.
+        colored.color = Some("#33d17a".to_owned());
+        let source = source.written(&colored, &connection());
+        colored.color = Some("#ff8800".to_owned());
+        let source = source.written(&colored, &connection());
+        assert_eq!(source.color(), Some("#ff8800".to_owned()));
+    });
+}
+
+#[test]
+fn a_new_server_color_replaces_a_color_of_the_user() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        let mut colored = child(ChildKind::Calendar, "Cal1", "Work");
+        colored.color = Some("#ff8800".to_owned());
+        let source = TestSource::new().written(&colored, &connection());
+        source.set_color(c"#33d17a");
+
+        colored.color = Some("#e01b24".to_owned());
+        let source = source.written(&colored, &connection());
+        assert_eq!(source.color(), Some("#e01b24".to_owned()));
     });
 }
 

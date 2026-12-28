@@ -8,6 +8,7 @@
 mod common;
 
 use common::Fixture;
+use common::spoil::{Flaw, Spoil, spoiled_client};
 use jmap_cal_sync::{Base, Itip, OnConflict, SyncError, Unsendable};
 use jmap_mock::MockServer;
 use jmap_proto::calendars::NDay;
@@ -85,6 +86,85 @@ fn a_new_event_that_states_its_end_rather_than_its_length_still_has_one() {
         saved.icalendar.contains("\r\nDURATION:PT1H30M\r\n"),
         "{saved:?}"
     );
+}
+
+#[test]
+fn a_rename_keeps_a_nominal_day_that_evolution_rewrites_as_an_end_across_a_clock_change() {
+    // Evolution's editor replaces DURATION with DTEND on each save. Across the start of
+    // summer time, one nominal day ends 23 hours later. A rename sent `PT23H`, so every
+    // later weekly occurrence lost an hour.
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = as_evolution_writes_it(&icalendar, "20260329T120000", "Retreat in the hills");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Retreat in the hills"));
+    assert_eq!(stored.duration.as_deref(), Some("P1D"));
+}
+
+/// A weekly event of one nominal day that starts on the day before summer time.
+fn seed_day_before_the_clock_change(fixture: &Fixture) -> jmap_proto::Id {
+    let id = fixture.seed(&fixture.ours, "Retreat", "2026-03-28T12:00:00");
+    fixture.patch(
+        &id,
+        json!({"timeZone": "Europe/Berlin", "duration": "P1D", "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "weekly", "count": 4}}),
+    );
+    id
+}
+
+/// The text as Evolution's editor saves it: a `DTEND` for the `DURATION`, the given
+/// title, and the definition of the zone that the backend adds.
+fn as_evolution_writes_it(icalendar: &str, end: &str, title: &str) -> String {
+    assert!(icalendar.contains("\r\nDURATION:P1D\r\n"), "{icalendar}");
+    icalendar
+        .replace(
+            "\r\nDURATION:P1D\r\n",
+            &format!("\r\nDTEND;TZID=Europe/Berlin:{end}\r\n"),
+        )
+        .replace("SUMMARY:Retreat", &format!("SUMMARY:{title}"))
+        .replacen("BEGIN:VEVENT", &format!("{BERLIN}BEGIN:VEVENT"), 1)
+}
+
+#[test]
+fn a_new_end_across_a_clock_change_still_reaches_the_server() {
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = as_evolution_writes_it(&icalendar, "20260329T140000", "Retreat");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(fixture.event(&id).duration.as_deref(), Some("PT25H"));
+}
+
+#[test]
+fn a_rename_since_a_base_keeps_a_length_that_a_different_client_changed() {
+    let fixture = Fixture::start();
+    let id = seed_day_before_the_clock_change(&fixture);
+    let sync = fixture.sync();
+    let base = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"duration": "P2D"}));
+
+    let edited = as_evolution_writes_it(&base, "20260329T120000", "Retreat in the hills");
+    sync.save_component_since(
+        Some(Base {
+            icalendar: &base,
+            on_conflict: OnConflict::KeepLocal,
+        }),
+        &edited,
+        Some(id.as_str()),
+        Itip::Send,
+    )
+    .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Retreat in the hills"));
+    assert_eq!(stored.duration.as_deref(), Some("P2D"));
 }
 
 #[test]
@@ -1101,10 +1181,9 @@ fn a_length_the_component_could_not_state_survives_a_save() {
 
 #[test]
 fn an_occurrence_whose_length_the_component_could_not_state_is_left_alone() {
-    // The same rule one level down, where the save replaces the property whole and does
-    // not patch it key by key. An override that the component cannot describe reads back
-    // as the empty patch. So to write the map deletes the server's length. For the same
-    // reason, a rule with a `byDay` leaves `recurrenceRule` unchanged.
+    // The same rule one level down. An override that the component cannot describe reads
+    // back as the empty patch, so to write it deletes the server's length. The save patches
+    // each other occurrence on its own key.
     let fixture = Fixture::start();
     let id = seed_daily(&fixture);
     fixture.patch(
@@ -1123,10 +1202,13 @@ fn an_occurrence_whose_length_the_component_could_not_state_is_left_alone() {
     assert_eq!(
         fixture.event(&id).recurrence_overrides,
         Some(
-            [(
-                "2026-01-20T09:00:00".to_owned(),
-                json!({"duration": "-PT1H"})
-            )]
+            [
+                ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+                (
+                    "2026-01-20T09:00:00".to_owned(),
+                    json!({"duration": "-PT1H"})
+                )
+            ]
             .into()
         ),
         "the occurrence the mapping saw in part must not be rewritten from that view",
@@ -2410,9 +2492,10 @@ fn an_occurrence_in_another_room_survives_an_edit_to_another_occurrence() {
         Some(
             [
                 ("2026-01-16T09:00:00".to_owned(), json!({"excluded": true})),
+                // The save does not send an instance that it did not change.
                 (
                     "2026-01-20T09:00:00".to_owned(),
-                    json!({"locations": {"l1": {"@type": "Location", "name": "Room B"}}}),
+                    json!({"locations/l1/name": "Room B"}),
                 )
             ]
             .into()
@@ -3461,8 +3544,7 @@ fn tagged(fixture: &Fixture, keywords: serde_json::Value) -> (jmap_proto::Id, St
 
 #[test]
 fn tagging_an_event_reaches_the_server_as_keywords() {
-    // Evolution's "Categories…" button writes this. Unlike a place, the set shows whole,
-    // so the save replaces it whole, with no key to patch.
+    // Evolution's "Categories…" button writes this.
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
     let sync = fixture.sync();
@@ -3487,7 +3569,7 @@ fn tagging_an_event_reaches_the_server_as_keywords() {
 }
 
 #[test]
-fn adding_a_tag_to_a_tagged_event_sends_the_whole_set() {
+fn adding_a_tag_to_a_tagged_event_keeps_the_other_tag() {
     let fixture = Fixture::start();
     let (id, icalendar) = tagged(&fixture, json!({"offsite": true}));
     assert!(icalendar.contains("CATEGORIES:offsite"), "{icalendar}");
@@ -3549,11 +3631,8 @@ fn clearing_every_tag_removes_the_property() {
 #[test]
 fn a_tag_the_component_could_not_show_survives_the_set_being_rewritten() {
     // RFC 8984 §1.4.3 requires each value of a Set to be `true`. This server sent another
-    // value, so the tag never reached the CATEGORIES line. The save replaces the property
-    // whole. To write only the line deletes the unseen tag, and to write nothing drops
-    // the user's edit. So the save copies the tag into the set exactly as the server
-    // stated it. An unseen tag is not the user's to delete, and its odd value is the
-    // server's to keep.
+    // value, so the tag never reached the CATEGORIES line. An unseen tag is not the user's to
+    // delete, and its odd value is the server's to keep.
     let fixture = Fixture::start();
     let (id, icalendar) = tagged(&fixture, json!({"offsite": true, "odd": "yes"}));
     assert_eq!(
@@ -3999,6 +4078,33 @@ fn a_reminder_text_that_the_server_sends_only_on_request_is_shown() {
 }
 
 #[test]
+fn moving_a_reminder_is_refused_when_the_server_does_not_give_its_text() {
+    // The text comes in a second get. Without it, the save replaces the whole alert, and
+    // the text of the reminder is lost.
+    let fixture = Fixture::start_with(MockServer::builder().alert_ical_only_when_named());
+    let (id, icalendar) = reminded(&fixture, json!({"k1": bring_the_cake()}));
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    let spoil = Spoil::default();
+    let sync = fixture.sync_with(spoiled_client(fixture.server.origin(), &spoil));
+    spoil.add(id.as_str(), Flaw::set("alerts", json!(7)).when_named());
+
+    let load = sync.load_component(id.as_str());
+    assert!(load.is_err(), "{load:?}");
+    for base in [None, Some(OnConflict::KeepLocal)] {
+        let base = base.map(|on_conflict| Base {
+            icalendar: &icalendar,
+            on_conflict,
+        });
+        let save = sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Send);
+        assert!(save.is_err(), "{save:?}");
+        assert_eq!(
+            fixture.event(&id).alerts,
+            Some([("k1".to_owned(), bring_the_cake())].into())
+        );
+    }
+}
+
+#[test]
 fn a_comment_and_an_x_property_from_the_server_are_shown_in_evolution() {
     // Item 257(g): COMMENT and an unmodeled X- property are kept in the Event's own
     // iCalendar member, which another client (or a CalDAV import on the server) can
@@ -4143,6 +4249,40 @@ fn a_reminder_removed_beside_one_the_component_could_not_show_is_removed_alone()
     assert_eq!(
         fixture.event(&id).alerts,
         Some([("k2".to_owned(), by_text_message())].into())
+    );
+}
+
+#[test]
+fn an_unchanged_reminder_beside_one_the_component_could_not_show_is_not_sent() {
+    // The shown form of a dismissed reminder has no fraction of a second, so to
+    // send it back unchanged would cut the instant that the server holds.
+    let fixture = Fixture::start();
+    let mut dismissed = quarter_of_an_hour_before();
+    dismissed["trigger"]["offset"] = json!("-PT30M");
+    dismissed["acknowledged"] = json!("2026-01-15T08:30:00.250Z");
+    let (id, icalendar) = reminded(
+        &fixture,
+        json!({"k1": quarter_of_an_hour_before(), "k2": by_text_message(), "k3": dismissed}),
+    );
+
+    let edited = icalendar.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let mut moved = quarter_of_an_hour_before();
+    moved["trigger"]["offset"] = json!("-PT1H");
+    assert_eq!(
+        fixture.event(&id).alerts,
+        Some(
+            [
+                ("k1".to_owned(), moved),
+                ("k2".to_owned(), by_text_message()),
+                ("k3".to_owned(), dismissed),
+            ]
+            .into()
+        )
     );
 }
 
@@ -4429,9 +4569,8 @@ fn an_occurrence_of_an_event_that_takes_the_default_reminders_keeps_its_own() {
     let fixture = Fixture::start();
     let (id, _) = reminded(&fixture, json!({"k1": quarter_of_an_hour_before()}));
     // The override renames the occurrence *and* states reminders for it, so the instance
-    // is drawn. The user then edits that title, so the save replaces
-    // `recurrenceOverrides` whole. If the reminders counted as covered, that replacement
-    // deletes them.
+    // is drawn. The user then edits that title, so the save writes the override again.
+    // If the reminders counted as covered, that write deletes them.
     let overrides = json!({
         "2026-01-22T09:00:00": {
             "title": "Standup (demo)",
@@ -4457,14 +4596,13 @@ fn an_occurrence_of_an_event_that_takes_the_default_reminders_keeps_its_own() {
     let edited = icalendar.replace("SUMMARY:Standup (demo)", "SUMMARY:Standup (demo, short)");
     sync.save_component(&edited, Some(id.as_str())).unwrap();
 
-    // No part of the override reaches the server, also not the user's rename. That is the
-    // cost of a property that goes whole or not at all: one entry that cannot be stated
-    // stops all others.
+    let mut renamed = overrides;
+    renamed["2026-01-22T09:00:00"]["title"] = json!("Standup (demo, short)");
     let stored = fixture.event(&id);
     assert_eq!(
         stored.recurrence_overrides,
-        Some(serde_json::from_value(overrides).unwrap()),
-        "a property nothing reads must not be written"
+        Some(serde_json::from_value(renamed).unwrap()),
+        "the reminders that nothing reads must stay"
     );
 }
 
@@ -5314,6 +5452,44 @@ fn a_delegated_save_states_who_actually_answered_for_the_guest() {
     let carol = &stored.participants.expect("participants")["carol"];
     assert_eq!(carol["participationStatus"], json!("accepted"));
     assert_eq!(carol["sentBy"], json!("bob@example.org"));
+}
+
+/// The delegate named as `sentBy` is the default identity, also when another
+/// identity comes first.
+#[test]
+fn a_delegated_save_names_the_default_identity_as_sent_by() {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&fixture.account_id).unwrap();
+        account.seed_participant_identity("Bob", "mailto:bob@example.org", false);
+        account.seed_participant_identity("Dave", "mailto:dave@example.org", true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "carol": {
+                    "@type": "Participant",
+                    "name": "Carol Example",
+                    "sendTo": {"imip": "mailto:carol@example.org"},
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action"
+                }
+            }
+        }),
+    );
+
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let stored = fixture.event(&id);
+    let carol = &stored.participants.expect("participants")["carol"];
+    assert_eq!(carol["sentBy"], json!("dave@example.org"));
 }
 
 #[test]
@@ -6830,4 +7006,249 @@ fn the_reminder_text_of_a_moved_instance_is_kept() {
         .icalendar;
     assert!(reloaded.contains("SUMMARY:Choir practice"), "{reloaded}");
     assert!(reloaded.contains(instance_text), "{reloaded}");
+}
+
+/// Accepts an invitation of `guest` in an account that has `identity`, and
+/// returns the stored guest.
+fn accept_as(identity: &str, guest: &str) -> Value {
+    let fixture = Fixture::start();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state
+            .account_mut(&fixture.account_id)
+            .unwrap()
+            .seed_participant_identity("Me", identity, true);
+    }
+    let id = fixture.seed(&fixture.ours, "Offsite", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({"participants": {"me": {
+            "@type": "Participant",
+            "calendarAddress": guest,
+            "roles": {"attendee": true},
+            "participationStatus": "needs-action"
+        }}}),
+    );
+    let sync = fixture.sync();
+    let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = loaded.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+    fixture.event(&id).participants.unwrap()["me"].clone()
+}
+
+#[test]
+fn an_identity_without_a_scheme_and_with_a_wide_character_across_byte_seven_is_read() {
+    let me = accept_as("андрей@example.org", "mailto:carol@example.org");
+    assert_eq!(me["participationStatus"], "accepted");
+    assert_eq!(me["sentBy"], "андрей@example.org");
+}
+
+#[test]
+fn the_own_address_in_another_percent_encoding_is_not_a_delegate() {
+    for (identity, guest) in [
+        (
+            "mailto:jürgen@example.org",
+            "mailto:j%C3%BCrgen@example.org",
+        ),
+        (
+            "mailto:j%c3%bcrgen@example.org",
+            "mailto:jürgen@example.org",
+        ),
+        ("mailto:%6Flga@example.org", "mailto:olga@example.org"),
+    ] {
+        let me = accept_as(identity, guest);
+        assert_eq!(me["participationStatus"], "accepted");
+        assert_eq!(me.get("sentBy"), None, "{identity} {guest}");
+        assert_eq!(me["calendarAddress"], guest);
+    }
+}
+
+#[test]
+fn an_encoded_separator_does_not_make_a_foreign_address_the_own_one() {
+    let me = accept_as("mailto:vera@example.org", "mailto:vera%40example.org");
+    assert_eq!(me["sentBy"], "vera@example.org");
+}
+
+#[test]
+fn a_new_trigger_keeps_the_name_of_the_mail_reminder_recipient() {
+    let f = Fixture::start();
+    let mail = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Bob\\"}, "cal-address", "mailto:bob@example.org"],
+            ["summary", {}, "text", "Soon"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": mail}));
+    let edited = base.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(alerts["k1"]["trigger"]["offset"], "-PT1H");
+    assert_eq!(
+        alerts["k1"]["iCalendar"]["properties"][0],
+        mail["iCalendar"]["properties"][0]
+    );
+}
+
+#[test]
+fn a_new_trigger_on_one_reminder_keeps_the_other_reminder_as_the_server_has_it() {
+    let f = Fixture::start();
+    let other = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT30M"},
+        "acknowledged": "2026-01-15T08:30:00.250Z",
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Ann\\\\"}, "cal-address", "mailto:ann@example.org"],
+            ["summary", {}, "text", "Later"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": quarter_of_an_hour_before(), "k2": other}));
+    let edited = base.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(alerts["k1"]["trigger"]["offset"], "-PT1H");
+    assert_eq!(alerts["k2"], other);
+}
+
+#[test]
+fn a_new_name_of_the_mail_reminder_recipient_is_saved() {
+    let f = Fixture::start();
+    let mail = json!({
+        "@type": "Alert", "action": "email",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "iCalendar": {"@type": "ICalComponent", "name": "valarm", "properties": [
+            ["attendee", {"cn": "Bob\\"}, "cal-address", "mailto:bob@example.org"],
+            ["summary", {}, "text", "Soon"]
+        ]}
+    });
+    let (id, base) = reminded(&f, json!({"k1": mail}));
+    let edited = base.replace("CN=Bob", "CN=Robert");
+    assert_ne!(edited, base);
+    f.sync().save_component(&edited, Some(id.as_str())).unwrap();
+    let alerts = f.event(&id).alerts.unwrap();
+    assert_eq!(
+        alerts["k1"]["iCalendar"]["properties"][0],
+        json!(["attendee", {"cn": "Robert"}, "cal-address", "mailto:bob@example.org"])
+    );
+}
+
+#[test]
+fn deleting_an_occurrence_works_beside_an_answer_for_one_occurrence() {
+    let fixture = Fixture::start();
+    let id = seed_daily(&fixture);
+    fixture.patch(
+        &id,
+        json!({
+            "participants": {
+                "g1": {
+                    "@type": "Participant",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"owner": true, "attendee": true},
+                    "participationStatus": "needs-action",
+                },
+            },
+            "recurrenceOverrides": {
+                "2026-01-20T09:00:00": {"participants/g1/participationStatus": "accepted"},
+            },
+        }),
+    );
+    let sync = fixture.sync();
+
+    let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = icalendar.replacen(
+        "END:VEVENT\r\n",
+        "EXDATE:20260116T090000Z\r\nEND:VEVENT\r\n",
+        1,
+    );
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    assert_eq!(
+        overrides.get("2026-01-16T09:00:00"),
+        Some(&json!({"excluded": true})),
+        "the deletion is lost: {overrides:?}"
+    );
+    assert_eq!(
+        overrides.get("2026-01-20T09:00:00"),
+        Some(&json!({"participants/g1/participationStatus": "accepted"})),
+    );
+}
+
+#[test]
+fn the_first_deleted_occurrence_is_sent_as_a_map_and_the_second_as_an_entry() {
+    let fixture = Fixture::start();
+    let id = seed_daily(&fixture);
+    let current = fixture.event(&id);
+    assert_eq!(current.recurrence_overrides, None);
+    let mut edited = current.clone();
+    edited.recurrence_overrides =
+        Some([("2026-01-16T09:00:00".to_owned(), json!({"excluded": true}))].into());
+
+    // RFC 8620 section 5.3: the parent of a patch path must exist.
+    let first = jmap_cal_sync::patch::diff(&current, &edited);
+    assert_eq!(
+        first.get("recurrenceOverrides"),
+        Some(&json!({"2026-01-16T09:00:00": {"excluded": true}})),
+        "{first:?}"
+    );
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    let mut twice = edited.clone();
+    twice
+        .recurrence_overrides
+        .as_mut()
+        .unwrap()
+        .insert("2026-01-17T09:00:00".to_owned(), json!({"excluded": true}));
+    let second = jmap_cal_sync::patch::diff(&edited, &twice);
+    assert_eq!(
+        second,
+        serde_json::Map::from_iter([(
+            "recurrenceOverrides/2026-01-17T09:00:00".to_owned(),
+            json!({"excluded": true})
+        )])
+    );
+}
+
+#[test]
+fn reminders_are_sent_as_a_map_to_an_event_with_none_and_by_key_to_one_with_some() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let current = fixture.event(&id);
+    assert_eq!(current.alerts, None);
+    let mut edited = current.clone();
+    edited.alerts = Some([("k1".to_owned(), quarter_of_an_hour_before())].into());
+
+    // RFC 8620 section 5.3: the parent of a patch path must exist.
+    let first = jmap_cal_sync::patch::diff(&current, &edited);
+    assert_eq!(
+        first,
+        serde_json::Map::from_iter([(
+            "alerts".to_owned(),
+            json!({"k1": quarter_of_an_hour_before()})
+        )])
+    );
+
+    let mut two = edited.clone();
+    two.alerts
+        .as_mut()
+        .unwrap()
+        .insert("k2".to_owned(), by_mail());
+    let second = jmap_cal_sync::patch::diff(&edited, &two);
+    assert_eq!(
+        second,
+        serde_json::Map::from_iter([("alerts/k2".to_owned(), by_mail())])
+    );
+
+    // The removal of each reminder is the default, no reminders.
+    let mut none = two.clone();
+    none.alerts = None;
+    let cleared = jmap_cal_sync::patch::diff(&two, &none);
+    assert_eq!(
+        cleared,
+        serde_json::Map::from_iter([("alerts".to_owned(), serde_json::Value::Null)])
+    );
 }

@@ -3,7 +3,7 @@
 
 //! Targeted mutation test coverage suite for jmap-client/src/client.rs.
 //!
-//! Pins Credentials authorization header generation, rebase_urls_from_env parsing,
+//! Pins Credentials authorization header generation,
 //! ClientBuilder configuration and Debug formatting, Client lifecycle, session caching,
 //! URL rebasing notes, is_anonymous evaluation, primary account resolution, call id
 //! generation, request size boundaries, takes_calls_in_one_request limits, invocation
@@ -12,16 +12,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jmap_client::resolver::{Resolver, SrvTarget};
-use jmap_client::transport::{
+use jmap_blocking::resolver::{Resolver, SrvTarget};
+use jmap_blocking::transport::{
     CancelFlag, CancelScope, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use jmap_client::{Client, Credentials, Error, rebase_urls_from_env};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::request::{Invocation, Request};
 use serde_json::{Value, json};
-
-static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
 type TransportHandler =
     Box<dyn Fn(HttpRequest<'_>) -> Result<HttpResponse, TransportError> + Send + Sync>;
@@ -199,50 +197,6 @@ fn credentials_authorization_headers_and_client_updates() {
 }
 
 #[test]
-fn rebase_urls_from_env_evaluation() {
-    let _lock = ENV_MUTEX.lock().unwrap();
-
-    unsafe {
-        std::env::remove_var("JMAP_LIVE_SERVER_REBASE_URLS");
-    }
-    assert!(!rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "1");
-    }
-    assert!(rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "true");
-    }
-    assert!(rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "TRUE");
-    }
-    assert!(rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "0");
-    }
-    assert!(!rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "false");
-    }
-    assert!(!rebase_urls_from_env());
-
-    unsafe {
-        std::env::set_var("JMAP_LIVE_SERVER_REBASE_URLS", "xyzzy");
-    }
-    assert!(!rebase_urls_from_env());
-
-    unsafe {
-        std::env::remove_var("JMAP_LIVE_SERVER_REBASE_URLS");
-    }
-}
-
-#[test]
 fn client_builder_configuration_and_debug_formatting() {
     let builder = Client::builder()
         .timeout(Duration::from_secs(45))
@@ -412,7 +366,7 @@ fn client_rebase_note_presence_and_absence() {
     assert_eq!(
         client_rebased.rebase_note(),
         Some(
-            "note: JMAP_LIVE_SERVER_REBASE_URLS is active and rewrote http://internal.cluster.local:8080 to http://public.proxy:9000"
+            "note: URL rebasing rewrote http://internal.cluster.local:8080 to http://public.proxy:9000"
         )
     );
 

@@ -25,6 +25,7 @@
 //! together with the connection. The docs of that module tell why there are
 //! two.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::ptr;
@@ -39,7 +40,7 @@ use eds_sys::{
     camel_service_ref_settings, camel_store_get_flags, camel_store_set_flags,
 };
 use glib_sys::GType;
-use gobject_sys::GObject;
+use gobject_sys::{GObject, GObjectClass, g_type_from_name};
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
 use jmap_backend_core::instance::zeroed_box;
@@ -49,12 +50,13 @@ use jmap_backend_core::poison::{lock, read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::retry::retry_once_after;
 use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static};
-use jmap_client::Credentials;
+use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
-    Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListingUpdate,
-    MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError, folder_tree_from_json,
-    folder_tree_to_json,
+    Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
+    ListingUpdate, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
+    folder_tree_from_json, folder_tree_to_json,
 };
+use jmap_proto::error::request;
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::Filter;
 use jmap_proto::{Id, State};
@@ -65,6 +67,47 @@ use crate::push::FolderRefresh;
 use crate::service::Connected;
 use crate::settings::settings_type;
 use crate::subscribe::Subscribable;
+
+/// The origin of the account of `sync` (see [`crate::origin`]).
+fn origin_of(sync: &MailSync) -> String {
+    crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
+}
+
+/// Whether the server can hold the message of an import that failed with
+/// `failure`: the request went out, and no usable answer came back.
+fn leaves_import_unknown(failure: &StoreError) -> bool {
+    let StoreError::Client(error) = failure else {
+        return false;
+    };
+    match error {
+        Error::Transport(_)
+        | Error::Json(_)
+        | Error::Protocol(_)
+        | Error::ResponseTooLarge { .. } => true,
+        Error::Http { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// Whether the server, or a proxy in front of it, refused an upload because of
+/// its size. A session with the correct `maxSizeUpload` prevents this answer.
+fn refuses_size(failure: &SyncError) -> bool {
+    let SyncError::Client(Error::Http { status, problem }) = failure else {
+        return false;
+    };
+    let names_limit = problem.as_ref().is_some_and(|problem| {
+        problem.error_type == request::LIMIT
+            && problem.extra.get("limit").and_then(|limit| limit.as_str()) == Some("maxSizeUpload")
+    });
+    *status == 413 || names_limit
+}
+
+/// A queued append that was too large for the server.
+struct Oversized {
+    size: u64,
+    /// The server refused it on the present connection and gave no limit.
+    refused: bool,
+}
 
 /// A folder listing and the state that it is current for.
 ///
@@ -165,6 +208,12 @@ pub struct JmapStore {
     /// Each changes the connection, the listing, the refresher and the push in
     /// several steps, and the steps must not interleave.
     transition: Slot<Mutex<()>>,
+    /// Each queued append that was too large for the server, by its local uid. The store keeps it, because Camel closes and opens folders.
+    oversized: Slot<Mutex<HashMap<String, Oversized>>>,
+    /// Each transfer between accounts that started and did not succeed yet, as
+    /// the account and the id of the message, and the filing. The server can
+    /// have the copy.
+    unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
 }
 
 impl JmapStore {
@@ -198,6 +247,12 @@ impl JmapStore {
             self.forget_folders();
             tracing::debug!("storing mail connection in store");
             *guard = Some(Arc::new(sync));
+            // The new connection can go to a server that takes the message.
+            if let Some(known) = self.oversized.get() {
+                lock(known)
+                    .values_mut()
+                    .for_each(|append| append.refused = false);
+            }
         }
         // Start the push subscription after the connection is installed: it
         // authenticates with this connection and refreshes over it. In the
@@ -550,9 +605,7 @@ impl JmapStore {
     pub fn origin(&self) -> Option<String> {
         let connection = self.connection()?;
         let guard = read(connection);
-        guard.as_ref().map(|sync| {
-            crate::origin::of(&sync.client().session().api_url, sync.account_id().as_str())
-        })
+        guard.as_ref().map(|sync| origin_of(sync))
     }
 
     /// True when the connected account's session is stale (RFC 8620 §2.0): a
@@ -666,7 +719,7 @@ impl JmapStore {
                     },
                     Ok(ListingUpdate::Rebuilt(listed)) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation,
                         refresh_id: my_refresh_id,
@@ -682,7 +735,7 @@ impl JmapStore {
                 match self.retried(&sync, || sync.list_folders()) {
                     Ok(listed) => Listing {
                         state: listed.state,
-                        tree: Arc::new(listed.tree),
+                        tree: Arc::new(listed.tree.with_origin(origin_of(&sync))),
                         shared: listed.shared,
                         generation: 0,
                         refresh_id: my_refresh_id,
@@ -1075,6 +1128,16 @@ impl JmapStore {
         self.messages_since_into(mailbox, owner, since, held, |summary| summary)
     }
 
+    /// The older messages that changed since `since` (see `MailSync::updated_since`).
+    pub fn updated_since(
+        &self,
+        owner: Option<&Id>,
+        since: &State,
+    ) -> Result<Option<BTreeSet<Id>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        Ok(self.retried(&sync, || sync.updated_since(&account, since))?)
+    }
+
     /// [`Self::messages_since`], with each summary of a relist given to
     /// `convert` as it arrives. See `MailSync::messages_since_into`.
     pub fn messages_since_into<T>(
@@ -1151,10 +1214,18 @@ impl JmapStore {
     /// item 179(d)): a message id, like a mailbox id, collides across
     /// accounts, so a shared mailbox's message must be fetched from its own
     /// account, not this store's.
-    pub fn message_source(&self, uid: &Id, owner: Option<&Id>) -> Result<Vec<u8>, StoreError> {
+    ///
+    /// `listed` is the blob in the row of the message, which saves a request
+    /// ([`MailSync::message_source_as`]).
+    pub fn message_source(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        listed: Option<&ListedBlob>,
+    ) -> Result<Vec<u8>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
         tracing::debug!(uid = uid.as_str(), "fetching message source");
-        match self.retried(&sync, || sync.message_source_as(&account, uid)) {
+        match self.retried(&sync, || sync.message_source_as(&account, uid, listed)) {
             Ok(source) => {
                 tracing::debug!(
                     uid = uid.as_str(),
@@ -1213,6 +1284,31 @@ impl JmapStore {
         }
     }
 
+    /// Writes the keyword changes of many messages with one request. See
+    /// [`MailSync::set_many_keywords_as`] for the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::set_keywords`].
+    pub fn set_many_keywords(
+        &self,
+        changes: &[(Id, KeywordChange)],
+        owner: Option<&Id>,
+    ) -> Result<Vec<Result<(), StoreError>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || sync.set_many_keywords_as(&account, changes))?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map_err(StoreError::from))
+            .collect())
+    }
+
+    /// The number of messages to give to one [`JmapStore::set_many_keywords`],
+    /// [`JmapStore::file_messages`] or [`JmapStore::remove_messages`]. It is 1
+    /// with no connection.
+    pub fn changes_per_request(&self) -> usize {
+        self.connection_for(None)
+            .map_or(1, |(sync, _)| sync.changes_per_request())
+    }
+
     /// Files one message into a different mailbox. This is the write of
     /// `transfer_messages_to_sync`.
     ///
@@ -1255,20 +1351,77 @@ impl JmapStore {
         }
     }
 
+    /// Files many messages with one request. See [`MailSync::file_messages_as`]
+    /// for the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::file_message`].
+    pub fn file_messages(
+        &self,
+        uids: &[Id],
+        owner: Option<&Id>,
+        filing: &Filing,
+    ) -> Result<Vec<Result<(), StoreError>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || sync.file_messages_as(&account, uids, filing))?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map_err(StoreError::from))
+            .collect())
+    }
+
     /// Files the message `uid` of the account `owner` into a mailbox of a
     /// different account, and gives the id that the message has there.
     ///
     /// `filing` names that account ([`Filing::other_account`]). The server
-    /// copies the message; [`MailSync::transfer_as`] has the details.
+    /// copies the message; [`MailSync::transfer_as`] has the details. After a
+    /// failure, the next call for the same filing uses
+    /// [`MailSync::resume_transfer_as`], so that it makes no second copy.
     pub fn transfer_between_accounts(
         &self,
         uid: &Id,
         owner: Option<&Id>,
         filing: &Filing,
     ) -> Result<Id, StoreError> {
+        self.transfer(uid, owner, filing, false)
+    }
+
+    /// [`Self::transfer_between_accounts`] for a filing that waited on its
+    /// row. An earlier process can have sent it, so this always looks for the
+    /// copy of an earlier try.
+    pub fn replay_transfer_between_accounts(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+    ) -> Result<Id, StoreError> {
+        self.transfer(uid, owner, filing, true)
+    }
+
+    fn transfer(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+        tried_before: bool,
+    ) -> Result<Id, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
-        self.retried(&sync, || sync.transfer_as(&account, uid, filing))
-            .map_err(StoreError::from)
+        let unfinished = self
+            .unfinished_transfers
+            .get()
+            .ok_or(StoreError::Disconnected)?;
+        let transfer = (account.clone(), uid.clone(), filing.clone());
+        // The mark comes before the request. Thus the second attempt after a
+        // 401 also looks for the copy of the first one.
+        let arrived = self.retried(&sync, || {
+            let first_try = lock(unfinished).insert(transfer.clone());
+            if first_try && !tried_before {
+                sync.transfer_as(&account, uid, filing)
+            } else {
+                sync.resume_transfer_as(&account, uid, filing)
+            }
+        })?;
+        lock(unfinished).remove(&transfer);
+        Ok(arrived)
     }
 
     /// The ids of the messages in `mailbox` that match `filter`, as the server
@@ -1402,6 +1555,28 @@ impl JmapStore {
         }
     }
 
+    /// Removes many messages from `mailbox` with one read and one write. See
+    /// [`MailSync::remove_messages_as`] for `trash`, `wanted` and the result.
+    ///
+    /// The lock and `owner` are the same as for [`JmapStore::expunge_message`].
+    pub fn remove_messages(
+        &self,
+        uids: &[Id],
+        mailbox: &Id,
+        trash: Option<&Id>,
+        owner: Option<&Id>,
+        wanted: impl Fn(&Id) -> bool,
+    ) -> Result<Vec<Option<Result<(), StoreError>>>, StoreError> {
+        let (sync, account) = self.connection_for(owner)?;
+        let outcomes = self.retried(&sync, || {
+            sync.remove_messages_as(&account, uids, mailbox, trash, &wanted)
+        })?;
+        Ok(outcomes
+            .into_iter()
+            .map(|outcome| outcome.map(|written| written.map_err(StoreError::from)))
+            .collect())
+    }
+
     /// Puts a new message into one mailbox of the account. This is the write
     /// of `append_message_sync`.
     ///
@@ -1461,39 +1636,88 @@ impl JmapStore {
                     ?failure,
                     "importing message failed"
                 );
-                Err(failure.into())
+                Err(match refuses_size(&failure) {
+                    true => StoreError::MessageTooLarge,
+                    false => failure.into(),
+                })
             }
         }
     }
 
-    /// [`Self::import_message`] for a queued append: it first looks for an
-    /// earlier import of the same bytes, and imports only if there is none.
+    /// The id of an earlier import of a queued append, or `None`. Call this
+    /// before [`Self::import_message`] for each queued append.
     ///
     /// The server can run an import and lose the answer. The queued row then
     /// stays, and a plain import on the next walk makes a second copy.
-    pub fn import_queued_message(
+    pub fn find_queued_import(
         &self,
         mailbox: &Id,
         owner: Option<&Id>,
-        source: Vec<u8>,
-        keywords: &Keywords,
+        source: &[u8],
         received_at: Option<i64>,
-    ) -> Result<Id, StoreError> {
+    ) -> Result<Option<Id>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
-        let found = self
-            .retried(&sync, || {
-                sync.find_import_as(&account, mailbox, &source, received_at)
-            })
-            .map_err(StoreError::from)?;
-        if let Some(id) = found {
+        let found = self.retried(&sync, || {
+            sync.find_import_as(&account, mailbox, source, received_at)
+        })?;
+        if let Some(id) = &found {
             tracing::debug!(
                 mailbox_id = mailbox.as_str(),
                 uid = id.as_str(),
                 "a queued append is on the server already"
             );
-            return Ok(id);
         }
-        self.import_message(mailbox, owner, source, keywords, received_at)
+        Ok(found)
+    }
+
+    /// The id of the message that [`Self::import_message`] put on the server
+    /// when it failed with `failure`, or `None`.
+    ///
+    /// The server can run an import and lose the answer. Evolution makes a new
+    /// `Message-ID` for the next save, so only this save can find the message.
+    pub fn find_unanswered_import(
+        &self,
+        mailbox: &Id,
+        owner: Option<&Id>,
+        source: &[u8],
+        received_at: Option<i64>,
+        failure: &StoreError,
+    ) -> Option<Id> {
+        if !leaves_import_unknown(failure) {
+            return None;
+        }
+        let (sync, account) = self.connection_for(owner).ok()?;
+        match self.retried(&sync, || {
+            sync.find_exact_import_as(&account, mailbox, source, received_at)
+        }) {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::debug!(?error, "could not look for an import with no answer");
+                None
+            }
+        }
+    }
+
+    /// The refusal of a queued append that is still too large for the server.
+    /// It costs no request. `None` means that an upload is worth a try.
+    pub(crate) fn still_too_large(&self, uid: &str) -> Option<StoreError> {
+        let size = match lock(self.oversized.get()?).get(uid)? {
+            Oversized { refused: true, .. } => return Some(StoreError::MessageTooLarge),
+            Oversized { size, .. } => *size,
+        };
+        let connection = read(self.connection()?);
+        let limit = connection.as_ref()?.client().session().max_size_upload()?;
+        (size > limit).then_some(StoreError::Client(Error::TooLarge { size, limit }))
+    }
+
+    /// Remembers a queued append that was too large, as `refusal` says. Returns
+    /// whether this is the first refusal since the start of the process.
+    pub(crate) fn note_too_large(&self, uid: &str, size: u64, refusal: &StoreError) -> bool {
+        let refused = matches!(refusal, StoreError::MessageTooLarge);
+        let noted = Oversized { size, refused };
+        self.oversized
+            .get()
+            .is_some_and(|known| lock(known).insert(uid.to_owned(), noted).is_none())
     }
 
     /// Sets if the user wants to see a folder. This is the write of
@@ -1673,13 +1897,21 @@ impl JmapStore {
         let sync = connection.as_ref().ok_or(StoreError::Disconnected)?;
         let account = owner.cloned().unwrap_or_else(|| sync.account_id().clone());
         tracing::debug!(mailbox_id = mailbox.as_str(), "deleting mail folder");
-        if let Err(failure) = self.retried(sync, || sync.delete_folder_as(&account, mailbox)) {
-            tracing::debug!(
-                mailbox_id = mailbox.as_str(),
-                ?failure,
-                "deleting mail folder failed"
-            );
-            return Err(failure.into());
+        match self.retried(sync, || sync.delete_folder_as(&account, mailbox)) {
+            Ok(()) => {}
+            // An earlier delete whose answer was lost, or a different client,
+            // removed the folder. The user has the result that they asked for.
+            Err(SyncError::NoSuchFolder(_)) => {
+                tracing::debug!(mailbox_id = mailbox.as_str(), "mail folder was gone");
+            }
+            Err(failure) => {
+                tracing::debug!(
+                    mailbox_id = mailbox.as_str(),
+                    ?failure,
+                    "deleting mail folder failed"
+                );
+                return Err(failure.into());
+            }
         }
 
         // As above: edit only after the server accepted.
@@ -1834,6 +2066,8 @@ impl JmapStore {
         store.refresher.init(Mutex::new(None));
         store.persisted.init(Mutex::new(0));
         store.transition.init(Mutex::new(()));
+        store.oversized.init(Mutex::new(HashMap::new()));
+        store.unfinished_transfers.init(Mutex::default());
         store
     }
 
@@ -1998,6 +2232,12 @@ unsafe impl ObjectSubclass for JmapStore {
         // SAFETY: the class starts with CamelOfflineStoreClass. This is the
         // contract above.
         unsafe { crate::offline_sync::install_vfuncs(class.cast::<CamelOfflineStoreClass>()) };
+
+        // The shareable folders, for the share menu of the configuration
+        // module. That module reads the property, not the Rust fields.
+        //
+        // SAFETY: the class derives from GObjectClass. This is the contract above.
+        unsafe { crate::shareable::install_property(class.cast::<GObjectClass>()) };
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
@@ -2010,6 +2250,8 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).refresher.init(Mutex::new(None));
             (*instance).persisted.init(Mutex::new(0));
             (*instance).transition.init(Mutex::new(()));
+            (*instance).oversized.init(Mutex::new(HashMap::new()));
+            (*instance).unfinished_transfers.init(Mutex::default());
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2063,6 +2305,8 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).folders.clear();
             (*instance).persisted.clear();
             (*instance).transition.clear();
+            (*instance).oversized.clear();
+            (*instance).unfinished_transfers.clear();
         };
     }
 }
@@ -2076,6 +2320,18 @@ unsafe impl ObjectSubclass for JmapStore {
 /// *can* unload here is one that Camel can still try to instantiate.
 pub fn store_type() -> GType {
     register_static::<JmapStore>()
+}
+
+/// The store type if this process registered it, or `None`. This does not
+/// register the type.
+///
+/// Another module of the same build can use this to recognise a JMAP store.
+/// A registration there would give the type the class functions of that
+/// module, and the provider would then use them.
+pub fn registered_store_type() -> Option<GType> {
+    // SAFETY: the name is a NUL-terminated string.
+    let gtype = unsafe { g_type_from_name(<JmapStore as ObjectSubclass>::NAME.as_ptr()) };
+    (gtype != 0).then_some(gtype)
 }
 
 #[cfg(test)]

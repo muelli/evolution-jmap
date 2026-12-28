@@ -8,7 +8,8 @@ mock server in the repository (`jmap-mockd`).
 ## Where it stands
 
 v0.8.1 was released on 2026-12-05. v0.8.2-rc1, the first release candidate
-for 0.8.2, was released on 2026-12-13, v0.8.2-rc2 on 2026-12-16 and v0.8.2-rc3 on 2026-12-22. Mail, contacts, calendars and the
+for 0.8.2, was released on 2026-12-13, v0.8.2-rc2 on 2026-12-16, v0.8.2-rc3 on 2026-12-22,
+v0.8.2-rc4 on 2026-12-24 and v0.8.2-rc5 on 2026-12-26. Mail, contacts, calendars and the
 collection account work end to end in Evolution against real JMAP servers.
 This includes OAuth 2.0 sign-in, JMAP Push and server-side free/busy in the
 meeting scheduler. It also includes the creation and deletion of calendars and
@@ -19,20 +20,23 @@ in each release.
 
 This list shows the rough order. No item is a commitment.
 
-- **Meeting attendees**: keep attendee lists and replies in sync with the
-  invitations that the server sends.
-- **Shared calendars and address books**: show the collections that other
-  principals share with the user. If the user has no write rights, show them
-  read-only.
-- **JMAP-only UI features** (`jmap-ui`): vacation autoresponder, scheduled
-  send and snooze. They ship as an out-of-tree Evolution module, in the same
-  way as the Out-of-Office page of evolution-ews. To make them part of
-  Evolution itself, an upstream request exists (GNOME/evolution#411, #374).
-- **Upstream work**: a named `CamelSasl` for OAuth-only providers
-  (GNOME/evolution#3382).
-- **Newer Evolution/EDS**: the project builds and tests the code against the
-  pinned EDS 3.56 of Ubuntu 26.04. The `eds-version-matrix` CI job also tests a newer Fedora
-  EDS.
+- **Junk mail**: "Mark as Junk" moves the message into the Junk folder of the
+  server, and "Not Junk" moves it back.
+- **Sender addresses**: Evolution asks which identity to use when none covers
+  the `From` address. The identities of the server become aliases of the
+  account.
+- **Offline changes**: a change that the server refuses stays on the computer,
+  and Evolution shows the reason.
+- **Flatpak**: an extension for the Evolution from Flathub, with translations
+  and with the certificate authorities of the computer.
+- **Version 1.0**: more tests by users, and all automatic checks green for
+  some weeks.
+- **Upstream work**: JMAP features as a part of Evolution itself
+  (GNOME/evolution#411, #374), and a named `CamelSasl` for providers that
+  support only OAuth (GNOME/evolution#3382).
+- **Newer Evolution and EDS**: Ubuntu 26.04 with EDS 3.56 is the oldest
+  supported system. Automatic checks also use the version of Fedora and the
+  development version of GNOME.
 
 ## Contributing
 

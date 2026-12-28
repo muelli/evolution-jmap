@@ -46,6 +46,12 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "gnome")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
+# xz makes the package and the dbgsym package about 40 % smaller than the
+# default, gzip. CPack has no setting for the xz level and uses level 6.
+# One thread keeps the output the same on each machine.
+set(CPACK_DEBIAN_COMPRESSION_TYPE "xz")
+set(CPACK_THREADS 1)
+
 # Calculate the dependencies, do not write them by hand. The address book and
 # calendar factories, Camel, the registry and the Evolution shell dlopen these
 # modules. A library that is missing at runtime thus causes no clear error: the
@@ -300,6 +306,14 @@ if(BASH_EXECUTABLE)
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-nightly-version.sh"
 	)
 	add_test(
+		NAME apt-wait-version
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-apt-wait-version.sh"
+	)
+	add_test(
+		NAME release-checksums
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-release-checksums.sh"
+	)
+	add_test(
 		NAME flatpak-commit
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-flatpak-commit.sh"
 	)
@@ -311,6 +325,18 @@ if(BASH_EXECUTABLE)
 		NAME ctest-run-annotations
 		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-ctest-run.sh"
 			"${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}"
+	)
+endif()
+
+# ci/apt-repo.sh keeps the site below the size limit of GitHub Pages.
+# apt-ftparchive comes from apt-utils, which not every machine has.
+find_program(APT_FTPARCHIVE_EXECUTABLE apt-ftparchive)
+find_program(GPG_EXECUTABLE gpg)
+find_program(PYTHON3_EXECUTABLE python3)
+if(BASH_EXECUTABLE AND APT_FTPARCHIVE_EXECUTABLE AND GPG_EXECUTABLE AND PYTHON3_EXECUTABLE)
+	add_test(
+		NAME apt-repo-site
+		COMMAND ${BASH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/tests/check-apt-repo.sh"
 	)
 endif()
 

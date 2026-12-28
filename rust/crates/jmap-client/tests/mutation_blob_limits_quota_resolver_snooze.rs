@@ -8,12 +8,12 @@
 //! - resolver.rs (RFC 8620 Section 2.2 SRV autodiscovery and NoSrvResolver)
 //! - snooze.rs (vendor email snoozing and snoozed mailbox management)
 
-use jmap_client::limits::{
+use jmap_blocking::limits::{
     MAX_API_RESPONSE_BYTES, MAX_BLOB_BYTES, MAX_OAUTH_METADATA_BYTES, MAX_OAUTH_REGISTRATION_BYTES,
     MAX_OAUTH_TOKEN_BYTES,
 };
-use jmap_client::resolver::{NoSrvResolver, Resolver, SrvTarget};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::resolver::{NoSrvResolver, Resolver, SrvTarget};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_proto::blob::{BlobGetRequest, BlobLookupRequest, BlobUploadRequest, UploadBlob};
 use jmap_proto::mail::{EmailImport, SnoozeDetails, role};
 use jmap_proto::methods::BlobCopyRequest;
@@ -181,7 +181,7 @@ fn snooze_client_methods_and_mailbox_management() {
 
     let email_raw = b"From: sender@example.com\r\nSubject: Test\r\n\r\nBody\r\n";
     let upload = client
-        .upload_blob(&account_id, "message/rfc822", email_raw.to_vec())
+        .upload_blob(&account_id, "message/rfc822", email_raw)
         .unwrap();
     let imported = client
         .email_import(
@@ -219,7 +219,7 @@ fn snooze_client_methods_and_mailbox_management() {
         .unwrap();
 
     let unextended_upload = unextended_client
-        .upload_blob(&unextended_account, "message/rfc822", email_raw.to_vec())
+        .upload_blob(&unextended_account, "message/rfc822", email_raw)
         .unwrap();
     let unextended_imported = unextended_client
         .email_import(

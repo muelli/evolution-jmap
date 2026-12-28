@@ -45,10 +45,28 @@ impl VacationForm {
         }
     }
 
-    /// The `VacationResponse/set` update patch for this form. The patch
-    /// writes all fields, because the page edits the full object. An empty
-    /// subject or body becomes `null` (the server selects the value), not an
-    /// empty string.
+    /// [`VacationForm::patch`] with only the fields that differ from `baseline`.
+    /// `isEnabled` always stays, because the save reads it.
+    pub fn patch_from(&self, baseline: &Self) -> Result<Value, &'static CStr> {
+        let mut patch = self.patch()?;
+        if let Value::Object(fields) = &mut patch {
+            for (name, same) in [
+                ("fromDate", self.from_date == baseline.from_date),
+                ("toDate", self.to_date == baseline.to_date),
+                ("subject", self.subject == baseline.subject),
+                ("textBody", self.body == baseline.body),
+            ] {
+                if same {
+                    fields.remove(name);
+                }
+            }
+        }
+        Ok(patch)
+    }
+
+    /// The `VacationResponse/set` update patch with all fields of this form.
+    /// An empty subject or body becomes `null` (the server selects the value),
+    /// not an empty string.
     pub fn patch(&self) -> Result<Value, &'static CStr> {
         let from = date_value(&self.from_date)?;
         let to = date_value(&self.to_date)?;
@@ -122,8 +140,7 @@ fn is_calendar_date(entry: &str) -> bool {
 }
 
 fn nullable(text: &str) -> Value {
-    let text = text.trim();
-    if text.is_empty() {
+    if text.trim().is_empty() {
         Value::Null
     } else {
         Value::String(text.to_owned())
@@ -181,6 +198,44 @@ mod tests {
         let patch = form.patch().unwrap();
         assert_eq!(patch["subject"], Value::Null);
         assert_eq!(patch["textBody"], Value::Null);
+    }
+
+    #[test]
+    fn a_text_keeps_the_white_space_at_its_ends() {
+        let body = "\u{3000}休暇中です。\n\n-- \n";
+        let form = VacationForm {
+            subject: "\u{3000}休暇".to_owned(),
+            body: body.to_owned(),
+            ..VacationForm::default()
+        };
+        let patch = form.patch().unwrap();
+        assert_eq!(patch["subject"], "\u{3000}休暇");
+        assert_eq!(patch["textBody"], body);
+    }
+
+    #[test]
+    fn a_patch_from_a_baseline_holds_only_the_changed_fields() {
+        let baseline = VacationForm {
+            enabled: true,
+            from_date: "2026-09-10".to_owned(),
+            subject: "Away".to_owned(),
+            body: "Back soon.".to_owned(),
+            ..VacationForm::default()
+        };
+        let form = VacationForm {
+            subject: String::new(),
+            ..baseline.clone()
+        };
+        assert_eq!(
+            form.patch_from(&baseline).unwrap(),
+            json!({"isEnabled": true, "subject": null})
+        );
+
+        let form = VacationForm {
+            to_date: "2026-09-01".to_owned(),
+            ..baseline.clone()
+        };
+        assert_eq!(form.patch_from(&baseline), Err(BACKWARDS));
     }
 
     /// The form refuses a range that ends before it starts. It accepts a

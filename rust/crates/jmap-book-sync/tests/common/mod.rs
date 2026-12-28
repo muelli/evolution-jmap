@@ -6,8 +6,10 @@
 // Each test binary compiles this module separately and uses a subset of it.
 #![allow(dead_code)]
 
+pub mod blob_faults;
 pub mod faults;
 pub mod race;
+pub mod spoil;
 
 use std::collections::BTreeMap;
 

@@ -7,7 +7,7 @@
 
 use std::error::Error as StdError;
 
-use jmap_client::{Error, expand_url};
+use jmap_blocking::{Error, expand_url};
 use jmap_proto::error::{MethodError, RequestError, SetError};
 
 #[test]

@@ -67,6 +67,18 @@ fn guard_ptr_reports_a_panic_as_null_plus_an_error() {
     unsafe { g_error_free(error) };
 }
 
+/// A load that succeeds must give its object to EDS, not the NULL of a failure.
+#[test]
+fn guard_ptr_passes_the_object_through_and_leaves_the_error_alone() {
+    let mut value = 7u8;
+    let object: *mut u8 = &mut value;
+    let mut error: *mut GError = ptr::null_mut();
+    let result = unsafe { guard_ptr("load_contact_sync", &mut error, || object) };
+
+    assert_eq!(result, object);
+    assert!(error.is_null());
+}
+
 /// `EBackendClass::authenticate_sync` returns an `ESourceAuthenticationResult`,
 /// not a boolean or a pointer. Its failure value is one of five, so the guard
 /// cannot select it. It still needs the error set, for the same reason as

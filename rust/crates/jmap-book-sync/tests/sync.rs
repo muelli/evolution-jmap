@@ -6,9 +6,13 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::thread;
 
 use common::Fixture;
+use common::race::{AfterEachTransport, DelayedDeliveryTransport, Gate};
 use jmap_book_sync::SyncError;
+use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use serde_json::json;
 
@@ -150,17 +154,16 @@ fn load_contact_reports_a_matched_card_without_an_id_as_a_protocol_violation() {
 }
 
 #[test]
-fn list_existing_reports_a_matched_card_without_an_id_as_a_protocol_violation() {
+fn list_existing_leaves_out_a_matched_card_without_an_id_and_asks_for_it_again() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
     fixture.strip_id(&id);
 
-    let error = fixture.sync().list_existing().unwrap_err();
+    let (tag, cards) = fixture.sync().list_existing().unwrap();
 
-    assert!(
-        matches!(&error, jmap_book_sync::SyncError::Client(jmap_client::Error::Protocol(message)) if message.contains("without an id")),
-        "{error:?}"
-    );
+    assert!(cards.is_empty(), "{cards:?}");
+    let retry = jmap_object_sync::SyncTag::parse(&tag).retry;
+    assert_eq!(retry, [id].into());
 }
 
 #[test]
@@ -270,5 +273,225 @@ fn remove_contact_destroys_the_card() {
     sync.remove_contact(id.as_str()).unwrap();
 
     assert!(sync.list_existing().unwrap().1.is_empty());
-    assert!(sync.remove_contact(id.as_str()).is_err(), "already gone");
+    let left = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap();
+    assert!(left.list.is_empty(), "the card is still on the server");
+}
+
+/// Another client destroys the card after the removal read it. The destroy then
+/// gets `notFound`, and the removal still succeeds.
+#[test]
+fn removing_a_card_that_another_client_destroys_during_the_removal_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "ContactCard/get",
+        ))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = fixture.sync_with(gated);
+    let uid = id.to_string();
+    let removal = thread::spawn(move || sync.remove_contact(&uid));
+
+    gate.wait_for_start();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &id)
+        .unwrap();
+    gate.release();
+
+    removal.join().unwrap().unwrap();
+}
+
+/// Another client adds the card to a second book after the removal read it.
+/// The destroy must not delete the card in that book too.
+#[test]
+fn removing_a_card_that_another_client_adds_to_a_book_during_the_removal_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "ContactCard/get",
+        ))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = fixture.sync_with(gated);
+    let uid = id.to_string();
+    let removal = thread::spawn(move || sync.remove_contact(&uid));
+
+    gate.wait_for_start();
+    fixture.patch(
+        &id,
+        json!({ format!("addressBookIds/{}", fixture.theirs): true }),
+    );
+    gate.release();
+
+    removal.join().unwrap().unwrap();
+    let books = fixture.card(&id).address_book_ids.expect("address books");
+    assert_eq!(
+        books,
+        BTreeMap::from([(fixture.theirs.clone(), true)]),
+        "the removal from one book destroyed the card in the other"
+    );
+}
+
+/// A change to a different card after the read makes the first destroy fail
+/// with `stateMismatch`. The removal reads again and then destroys the card.
+#[test]
+fn removing_a_card_while_another_client_changes_a_different_card_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let other = fixture.seed(&fixture.ours, "Otto Other", "otto@example.com");
+    let gate = Arc::new(Gate::default());
+    let gated = Client::builder()
+        .transport(DelayedDeliveryTransport::new(
+            Arc::clone(&gate),
+            "ContactCard/get",
+        ))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = fixture.sync_with(gated);
+    let uid = id.to_string();
+    let removal = thread::spawn(move || sync.remove_contact(&uid));
+
+    gate.wait_for_start();
+    fixture.patch(&other, json!({ "name/full": "Otto Changed" }));
+    gate.release();
+
+    removal.join().unwrap().unwrap();
+    let left = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap();
+    assert!(left.list.is_empty(), "the card is still on the server");
+}
+
+/// Another client changes a card after each read of the removal. Each destroy
+/// then fails with `stateMismatch`. The removal gives an error and destroys nothing.
+#[test]
+fn removing_a_card_that_changes_after_each_read_fails_and_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let other = fixture.seed(&fixture.ours, "Otto Other", "otto@example.com");
+    let origin = fixture.server.origin().to_owned();
+    let account_id = fixture.account_id.clone();
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let hooked = Client::builder()
+        .transport(AfterEachTransport::new("ContactCard/get", move || {
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Client::connect(&origin, Credentials::none())
+                .unwrap()
+                .contact_update(
+                    &account_id,
+                    &other,
+                    json!({ "name/full": format!("Otto {n}") }),
+                )
+                .unwrap();
+        }))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = fixture.sync_with(hooked);
+
+    let outcome = sync.remove_contact(id.as_str());
+
+    assert!(
+        matches!(&outcome, Err(SyncError::Client(error)) if error.is_state_mismatch()),
+        "expected a state mismatch, got {outcome:?}"
+    );
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        5,
+        "the removal reads the card before each try"
+    );
+    assert_eq!(
+        fixture.card(&id).address_book_ids.expect("address books"),
+        BTreeMap::from([(fixture.ours.clone(), true)]),
+        "the card left its book"
+    );
+}
+
+/// A card can be in more than one address book (RFC 9610 section 2). A removal
+/// in this book takes the card out of this book only.
+#[test]
+fn removing_a_card_that_is_also_in_another_book_keeps_it_there() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let other_book = format!("addressBookIds/{}", fixture.theirs);
+    fixture.patch(&id, json!({ other_book: true }));
+    let sync = fixture.sync();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let books = fixture.card(&id).address_book_ids.expect("address books");
+    assert_eq!(books, BTreeMap::from([(fixture.theirs.clone(), true)]));
+}
+
+/// Only a `true` value puts the card in a book (RFC 9610 section 2).
+#[test]
+fn removing_a_card_whose_other_book_is_false_destroys_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    fixture.set_address_book_ids(
+        &id,
+        BTreeMap::from([
+            (fixture.ours.clone(), true),
+            (fixture.theirs.clone(), false),
+        ]),
+    );
+    let sync = fixture.sync();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let left = fixture
+        .client()
+        .contact_get(&fixture.account_id, std::slice::from_ref(&id))
+        .unwrap();
+    assert!(left.list.is_empty(), "the card is still on the server");
+}
+
+/// Another client moved the card to a different book. The removal from this
+/// book does not destroy it there.
+#[test]
+fn removing_a_card_that_another_client_moved_to_another_book_keeps_it() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    let (ours, theirs) = (fixture.ours.to_string(), fixture.theirs.to_string());
+    fixture.patch(
+        &id,
+        json!({ format!("addressBookIds/{theirs}"): true,
+                            format!("addressBookIds/{ours}"): null }),
+    );
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    let books = fixture.card(&id).address_book_ids.expect("address books");
+    assert_eq!(books, BTreeMap::from([(fixture.theirs.clone(), true)]));
+}
+
+/// A card that another client destroyed, or an offline removal that EDS sends
+/// again after a lost answer, gives `notFound` (RFC 8620 §5.3). The card is
+/// gone, as the user wanted. An error would keep the contact in Evolution, and
+/// offline it would stop the upload of each later change.
+#[test]
+fn removing_a_card_that_is_already_gone_succeeds() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+    let sync = fixture.sync();
+    fixture
+        .client()
+        .contact_destroy(&fixture.account_id, &id)
+        .unwrap();
+
+    sync.remove_contact(id.as_str()).unwrap();
+
+    assert!(sync.list_existing().unwrap().1.is_empty());
 }

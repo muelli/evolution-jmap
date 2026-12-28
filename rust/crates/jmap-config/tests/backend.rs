@@ -46,8 +46,8 @@ use jmap_collection_sync::Parts;
 use jmap_collection_sync::child_source::Connection;
 use jmap_config::account::{Account, BACKEND_NAME, apply, read};
 use jmap_config::backend::{
-    JmapConfigServiceBackend, JmapConfigServiceBackendClass, commit, is_complete,
-    keep_offline_option, offer_offline_option, seed_existing, setup,
+    JmapConfigServiceBackend, JmapConfigServiceBackendClass, check_complete_for, commit,
+    is_complete, keep_offline_option, offer_offline_option, seed_existing, setup,
 };
 use jmap_config::complete::{Incomplete, check};
 use jmap_config::mail::{MAIL_BACKEND_NAME, apply_server};
@@ -818,6 +818,32 @@ fn a_commit_gives_the_mail_source_the_server_the_account_names() {
     // of its collection. A mail source with its own user is a second libsecret
     // entry for one account.
     assert_eq!(source.user().as_deref(), Some("vera"));
+}
+
+#[test]
+fn a_complete_page_gives_the_mail_source_the_server_before_the_summary_page() {
+    // The Account Summary page reads host, user and security from the mail
+    // source. It comes before `commit_changes`, so the check must write them.
+    let collection = Class::get().new_collection().edited(&finished());
+    let source = MailSource::blank();
+
+    // SAFETY: two live sources and no page, which the function accepts.
+    assert!(unsafe { check_complete_for(collection.0, source.0, ptr::null_mut()) });
+
+    assert_eq!(source.server(), collection.server());
+    assert_eq!(source.user().as_deref(), Some("vera"));
+}
+
+#[test]
+fn an_incomplete_page_writes_nothing_to_the_mail_source() {
+    let collection = Class::get().new_collection();
+    let source = MailSource::blank();
+
+    // SAFETY: two live sources and no page, as above.
+    assert!(!unsafe { check_complete_for(collection.0, source.0, ptr::null_mut()) });
+
+    assert!(!source.has_extension(E_SOURCE_EXTENSION_AUTHENTICATION));
+    assert!(!source.has_extension(E_SOURCE_EXTENSION_SECURITY));
 }
 
 #[test]

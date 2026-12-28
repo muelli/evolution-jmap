@@ -525,3 +525,48 @@ fn a_message_another_client_deleted_is_reported_as_gone() {
         other => panic!("expected the message to be reported as gone, got {other:?}"),
     }
 }
+
+/// The answers come back in the order of the changes, each for its own message.
+#[test]
+fn one_request_answers_for_each_of_its_messages() {
+    let fixture = Fixture::start();
+    let first = fixture.seed_message(&[]);
+    let last = fixture.seed_message(&[]);
+    let read = KeywordChange::between(
+        &Keywords::default(),
+        &Keywords::new(
+            &MessageFlags {
+                seen: true,
+                ..MessageFlags::default()
+            },
+            &[],
+        ),
+    );
+
+    let sync = fixture.sync();
+    let outcomes = sync
+        .set_many_keywords_as(
+            sync.account_id(),
+            &[
+                (last.clone(), read.clone()),
+                (Id::new("E404"), read.clone()),
+                (Id::new("E405"), KeywordChange::default()),
+                (first.clone(), read),
+            ],
+        )
+        .expect("the server took the request");
+
+    assert!(
+        matches!(
+            &outcomes[..],
+            [Ok(()), Err(SyncError::NoSuchMessage(gone)), Ok(()), Ok(())] if gone.as_str() == "E404"
+        ),
+        "{outcomes:?}"
+    );
+    for uid in [&first, &last] {
+        assert_eq!(
+            fixture.keywords_on_server(uid),
+            BTreeMap::from([("$seen".to_owned(), true)])
+        );
+    }
+}

@@ -8,11 +8,22 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 
+use jmap_proto::error::MethodError;
 use jmap_proto::push::StateChange;
 use jmap_proto::{Id, State};
 
 /// Per-account type counters from [`ServerState::type_state_snapshot`].
 pub type TypeStateSnapshot = BTreeMap<Id, BTreeMap<&'static str, u64>>;
+
+/// How the implicit `Email/set` of an accepted `EmailSubmission/set` fails (RFC 8621 §7.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubmissionUpdateFault {
+    /// Each update is in `notUpdated` with a `SetError` of this type.
+    NotUpdated(String),
+    /// The answer is a method-level error of this type.
+    Method(String),
+}
 
 /// Mock server state for fixture seeding and assertions.
 #[non_exhaustive]
@@ -70,6 +81,12 @@ pub struct ServerState {
     /// Whether `CalendarEvent/get` with `properties` null leaves out the
     /// `iCalendar` member of each event, as Stalwart does.
     pub event_ical_only_when_named: bool,
+    /// Whether `CalendarEvent/get` leaves out an id that no event can have,
+    /// instead of naming it in `notFound`, as Stalwart does.
+    pub event_get_omits_foreign_ids: bool,
+    /// Whether `CalendarEvent/get` for the `uid` of an event gives that event
+    /// under its own id, as Cyrus does.
+    pub event_get_finds_uids: bool,
     /// Optional max ids per `Email/query` page. `None` returns all ids.
     pub query_page_size: Option<u64>,
     /// Whether `Email/query` keeps returning capped non-empty pages forever.
@@ -80,6 +97,8 @@ pub struct ServerState {
     pub size_request: Option<u64>,
     /// Optional `maxSizeUpload` in bytes; `None` means unlimited.
     pub size_upload: Option<u64>,
+    /// Largest upload in bytes that a proxy in front of the server passes on; `None` means no proxy.
+    pub proxy_size_upload: Option<u64>,
     /// Optional `maxConcurrentRequests`; `None` means unlimited.
     pub max_concurrent_requests: Option<u64>,
     /// Optional `maxConcurrentUpload`; `None` means unlimited.
@@ -178,6 +197,10 @@ pub struct ServerState {
     pub refuse_email_copy: Option<String>,
     /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
     pub email_copy_already_exists: Option<Id>,
+    /// One-shot failure of the `onSuccessUpdateEmail` of an accepted `EmailSubmission/set`.
+    pub fail_next_submission_update: Option<SubmissionUpdateFault>,
+    /// The implicit `Email/set` answer of the current `EmailSubmission/set` (RFC 8621 §7.5).
+    pub(crate) implicit_email_set: Option<Result<serde_json::Value, MethodError>>,
     /// One-shot HTTP status failures armed by method name.
     pub fail_next_method_with_status: VecDeque<(String, u16)>,
     /// One-shot `SetError` failures for `Email/set` `update` calls targeting a named id.
@@ -253,11 +276,14 @@ impl ServerState {
             calendar_event_link_uses_file_uri: false,
             alert_ical_only_when_named: false,
             event_ical_only_when_named: false,
+            event_get_omits_foreign_ids: false,
+            event_get_finds_uids: false,
             query_page_size: None,
             query_never_terminates: false,
             query_hides_limit: false,
             size_request: Some(crate::DEFAULT_SIZE_REQUEST),
             size_upload: Some(crate::DEFAULT_SIZE_UPLOAD),
+            proxy_size_upload: None,
             max_concurrent_requests: Some(4),
             max_concurrent_upload: Some(4),
             session_via_redirect: false,
@@ -305,6 +331,8 @@ impl ServerState {
             reject_email_import: None,
             refuse_email_copy: None,
             email_copy_already_exists: None,
+            fail_next_submission_update: None,
+            implicit_email_set: None,
             fail_next_method_with_status: VecDeque::new(),
             fail_next_email_set_update: VecDeque::new(),
             fail_next_email_set_destroy: VecDeque::new(),

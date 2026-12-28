@@ -25,7 +25,7 @@ use crate::dispatch::{account_mut, parse_arguments, project_properties, to_resul
 use crate::patch::apply_patch;
 use crate::setops::{SetOutcome, check_if_in_state, patched, plain_get};
 use crate::sieve::{deactivate_vacation_script, ensure_vacation_script};
-use crate::state::{AccountState, Blob, RecordedSubmission, ServerState};
+use crate::state::{AccountState, Blob, RecordedSubmission, ServerState, SubmissionUpdateFault};
 
 /// Fixed stand-in for "now" in reproducible tests.
 const MOCK_NOW: &str = "2026-01-01T00:00:00Z";
@@ -1110,7 +1110,7 @@ fn email_matches(email: &Email, filter: &EmailQueryFilter) -> bool {
         return false;
     }
     if let Some(max_size) = filter.max_size
-        && email.size.is_none_or(|size| size > max_size)
+        && email.size.is_none_or(|size| size >= max_size)
     {
         return false;
     }
@@ -2067,6 +2067,10 @@ pub fn email_submission_set(
     let request: EmailSubmissionSetRequest = parse_arguments(arguments)?;
     let terse_submission_create = state.terse_submission_create;
     let max_delayed_send = state.max_delayed_send;
+    let update_fault = match &request.on_success_update_email {
+        Some(_) => state.fail_next_submission_update.take(),
+        None => None,
+    };
     let account = account_mut(state, &request.set.account_id)?;
 
     let old_state = account.submissions.state();
@@ -2259,26 +2263,59 @@ pub fn email_submission_set(
             email_patches.push((email_id, patch_map.clone()));
         }
     }
+    let emails_before = account.emails.state();
     let mut patched: Vec<(Id, Email)> = Vec::new();
+    let mut unpatched: BTreeMap<Id, SetError> = BTreeMap::new();
     for (email_id, patch_map) in &email_patches {
+        if let Some(fault) = &update_fault {
+            if let SubmissionUpdateFault::NotUpdated(error_type) = fault {
+                unpatched.insert(email_id.clone(), SetError::new(error_type.clone()));
+            }
+            continue;
+        }
         let Some(email) = account.emails.get(email_id) else {
+            unpatched.insert(email_id.clone(), SetError::new(error::set::NOT_FOUND));
             continue;
         };
         let mut value = serde_json::to_value(email).map_err(|e| {
             MethodError::new(error::method::SERVER_FAIL).with_description(e.to_string())
         })?;
-        if apply_patch(&mut value, patch_map).is_ok()
-            && let Ok(updated) = serde_json::from_value::<Email>(value)
-            && filed_somewhere(account, &updated).is_ok()
-        {
-            patched.push((email_id.clone(), updated));
+        let updated = apply_patch(&mut value, patch_map)
+            .and_then(|()| serde_json::from_value::<Email>(value).map_err(|e| e.to_string()))
+            .map_err(|reason| {
+                SetError::new(error::set::INVALID_PROPERTIES).with_description(reason)
+            })
+            .and_then(|updated| filed_somewhere(account, &updated).map(|()| updated));
+        match updated {
+            Ok(updated) => patched.push((email_id.clone(), updated)),
+            Err(refusal) => {
+                unpatched.insert(email_id.clone(), refusal);
+            }
         }
     }
+    let patched_ids: BTreeMap<Id, Option<Email>> =
+        patched.iter().map(|(id, _)| (id.clone(), None)).collect();
     account.emails.transaction(|transaction| {
         for (id, email) in patched {
             transaction.update(&id, email);
         }
     });
+    let implicit = if email_patches.is_empty() {
+        None
+    } else if let Some(SubmissionUpdateFault::Method(error_type)) = update_fault {
+        Some(Err(MethodError::new(error_type)))
+    } else {
+        let mut answer =
+            SetResponse::<Email>::new(request.set.account_id.clone(), account.emails.state())
+                .with_old_state(emails_before);
+        if !patched_ids.is_empty() {
+            answer = answer.with_updated(patched_ids);
+        }
+        if !unpatched.is_empty() {
+            answer = answer.with_not_updated(unpatched);
+        }
+        Some(to_result(&answer))
+    };
 
     let mut response = SetResponse::new(request.set.account_id, account.submissions.state())
         .with_old_state(old_state);
@@ -2308,6 +2345,7 @@ pub fn email_submission_set(
         }
     }
 
+    state.implicit_email_set = implicit;
     Ok(result)
 }
 

@@ -29,7 +29,7 @@ use eds_sys::{
     camel_internet_address_get, camel_internet_address_get_type, camel_service_error_quark,
 };
 use glib_sys::{GError, GFALSE, g_error_new_literal, gchar};
-use jmap_backend_core::error::cstring_lossy;
+use jmap_backend_core::error::message_cstring;
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::{checked_borrow_ptr_or, read_string};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
@@ -108,7 +108,7 @@ impl EnvelopeError {
     ///
     /// [`StoreError::to_gerror`]: crate::connect::StoreError::to_gerror
     pub fn to_gerror(&self) -> *mut GError {
-        let message = cstring_lossy(&self.to_string());
+        let message = message_cstring(&self.to_string());
 
         // SAFETY: a live quark, a code from the enum of that domain, and a
         // NUL-terminated message that the call copies.

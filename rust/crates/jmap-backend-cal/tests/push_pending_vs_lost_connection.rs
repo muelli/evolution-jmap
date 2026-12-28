@@ -5,11 +5,15 @@
 //! EDS's own connect check and the vfunc). A push that arrived just before
 //! must not be forgotten.
 
+mod common;
+
 use std::ffi::{CStr, CString};
 use std::ptr;
 
+use common::live::TempDir;
 use eds_sys::{
-    ECalMetaBackend, ECalMetaBackendClass, I_CAL_VEVENT_COMPONENT, e_cal_meta_backend_info_free,
+    ECalMetaBackend, ECalMetaBackendClass, I_CAL_VEVENT_COMPONENT, e_cal_cache_new,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_set_cache,
 };
 use glib_sys::{GError, GFALSE, GSList, g_error_free, g_free, g_slist_free_full, gboolean, gchar};
 use gobject_sys::{GTypeInstance, g_object_new, g_object_unref};
@@ -18,6 +22,7 @@ use jmap_backend_core::source::OwnedSource;
 use jmap_backend_core::subclass::register_static;
 use jmap_cal_sync::CalSync;
 use jmap_client::{Client, Credentials};
+use jmap_mock::MockServer;
 use jmap_proto::calendars::CalendarEvent;
 
 /// Offline `JmapCalBackend` GObject with no background main loop or scheduled
@@ -26,6 +31,7 @@ use jmap_proto::calendars::CalendarEvent;
 struct OfflineCalBackend {
     raw: *mut ECalMetaBackend,
     _source: OwnedSource,
+    _dir: TempDir,
 }
 
 impl OfflineCalBackend {
@@ -46,9 +52,20 @@ impl OfflineCalBackend {
         }
         .cast::<ECalMetaBackend>();
         assert!(!raw.is_null(), "g_object_new returned NULL");
+        // The default cache stays on the disk, and the next run would find the server of this one.
+        let dir = TempDir::new("cal-push-pending");
+        let path = CString::new(dir.path().join("cache.db").to_str().unwrap()).unwrap();
+        // SAFETY: a live backend and a NUL-terminated path. The backend takes its own reference.
+        unsafe {
+            let cache = e_cal_cache_new(path.as_ptr(), ptr::null_mut(), ptr::null_mut());
+            assert!(!cache.is_null(), "e_cal_cache_new returned NULL");
+            e_cal_meta_backend_set_cache(raw, cache);
+            g_object_unref(cache.cast());
+        }
         Self {
             raw,
             _source: source,
+            _dir: dir,
         }
     }
 
@@ -157,9 +174,9 @@ fn a_push_pending_survives_get_changes_finding_no_connection() {
     );
 }
 
-#[test]
-fn a_connected_get_changes_clears_push_pending() {
-    let server = jmap_mock::MockServer::builder().start();
+/// A connection to a new server with one event, and the sync tag of its calendar.
+fn connection() -> (MockServer, CalSync, String) {
+    let server = MockServer::builder().start();
     let calendar_id = server.with_account_mut(server.account_id(), |account| {
         let cal_id = account.seed_calendar("Personal", true);
         let id = account.calendar_events.alloc_id();
@@ -173,13 +190,20 @@ fn a_connected_get_changes_clears_push_pending() {
     let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
     let sync = CalSync::new(client, server.account_id(), calendar_id);
     let (sync_tag, _) = sync.list_existing().expect("initial list_existing");
+    let sync_tag = sync_tag.as_str().to_owned();
+    (server, sync, sync_tag)
+}
+
+#[test]
+fn a_connected_get_changes_clears_push_pending() {
+    let (_server, sync, sync_tag) = connection();
 
     let backend = OfflineCalBackend::new();
     backend.store_connection(sync);
     backend.set_push_pending();
     assert!(backend.push_pending());
 
-    let result = call_get_changes_sync(&backend, Some(sync_tag.as_str()));
+    let result = call_get_changes_sync(&backend, Some(&sync_tag));
     assert!(
         result.is_ok(),
         "get_changes_sync with a live session must succeed: {result:?}"
@@ -188,4 +212,19 @@ fn a_connected_get_changes_clears_push_pending() {
         !backend.push_pending(),
         "get_changes_sync must clear the pending push once a live session handles it"
     );
+}
+
+#[test]
+fn a_listing_after_a_change_of_the_server_clears_push_pending() {
+    let backend = OfflineCalBackend::new();
+    let (_old_server, old, tag) = connection();
+    backend.store_connection(old);
+    call_get_changes_sync(&backend, Some(&tag)).expect("the old server answers");
+
+    let (_new_server, new, _) = connection();
+    backend.store_connection(new);
+    backend.set_push_pending();
+    call_get_changes_sync(&backend, Some(&tag)).expect("the new server answers");
+
+    assert!(!backend.push_pending(), "the listing has the pushed change");
 }

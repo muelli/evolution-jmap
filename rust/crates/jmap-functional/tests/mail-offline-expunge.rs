@@ -21,6 +21,9 @@ fn keyfile(port: u16) -> String {
 /// call from the client: the same generic `CamelOfflineStore` reconnect
 /// flush `mail.rs`'s `going_back_online_flushes_a_flag_changed_while_
 /// offline` already proves exists.
+///
+/// The same is true for an expunge of the trash, which removes every message
+/// in it, marked or not.
 #[test]
 fn a_message_expunged_while_offline_reaches_the_server_on_reconnect() {
     let client = required_path("JMAP_FUNCTIONAL_MAIL_CLIENT");
@@ -29,19 +32,27 @@ fn a_message_expunged_while_offline_reaches_the_server_on_reconnect() {
 
     let server = jmap_mock::MockServer::builder().start();
     let account_id = server.account_id();
-    let email_id = {
+    let (email_id, old_id) = {
         let state = server.state();
         let mut state = state.lock().expect("mock state lock");
         let account = state.account_mut(&account_id).expect("the default account");
         let inbox = account.seed_mailbox("Inbox", Some("inbox"));
-        account.seed_mailbox("Trash", Some("trash"));
-        account.seed_email(EmailSeed::new(
+        let trash = account.seed_mailbox("Trash", Some("trash"));
+        let email_id = account.seed_email(EmailSeed::new(
             inbox,
             ("Bob", "bob@example.com"),
             "Lunch on Tuesday",
             "One o'clock at the usual place.",
             "2026-01-14T09:00:00Z",
-        ))
+        ));
+        let old_id = account.seed_email(EmailSeed::new(
+            trash,
+            ("Dora", "dora@example.com"),
+            "Old news",
+            "The user deleted this message before.",
+            "2026-01-13T09:00:00Z",
+        ));
+        (email_id, old_id)
     };
 
     let port: u16 = server
@@ -81,6 +92,11 @@ fn a_message_expunged_while_offline_reaches_the_server_on_reconnect() {
         "the store never reported going back online\n{report}"
     );
     assert_eq!(
+        seen.get("offline-empty-trash-succeeded"),
+        Some(&"1"),
+        "the offline expunge of the trash failed\n{report}"
+    );
+    assert_eq!(
         seen.get("offline-expunge-uid"),
         Some(&email_id.as_str()),
         "the client expunged a different message than the one seeded\n{report}"
@@ -108,6 +124,10 @@ fn a_message_expunged_while_offline_reaches_the_server_on_reconnect() {
     let state = server.state();
     let state = state.lock().expect("mock state lock");
     let account = state.account(&account_id).expect("the default account");
+    assert!(
+        account.emails.get(&old_id).is_none(),
+        "the offline expunge of the trash never reached the server\n{report}"
+    );
     let trash = account
         .mailboxes
         .iter()

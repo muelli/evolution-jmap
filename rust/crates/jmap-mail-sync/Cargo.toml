@@ -17,7 +17,7 @@ workspace = true
 name = "jmap_mail_sync"
 
 [dependencies]
-evolution-jmap-client = { workspace = true }
+jmap-client = { workspace = true }
 jmap-proto = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

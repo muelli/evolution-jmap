@@ -50,7 +50,7 @@
 use std::env;
 use std::time::Duration;
 
-use jmap_mail_sync::{FolderRole, MailSync, Outgoing};
+use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
@@ -333,4 +333,119 @@ fn an_envelope_recipient_absent_from_every_header_is_still_delivered() {
          ({recipient_addr}); it should name only the sender, the same way a real Bcc \
          recipient's address never appears in the headers"
     );
+}
+
+/// A send that stops after the import leaves a draft. The next try finds it by
+/// its bytes, and after the submission it finds the sent message.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_unfinished_send_is_found_again_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the send test");
+        return;
+    };
+    let email = env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account_id);
+    let mailboxes = sync.outgoing_mailboxes().expect("mailboxes for a send");
+    let address = match email.contains('@') {
+        true => email.clone(),
+        false => format!("{email}@example.com"),
+    };
+    let subject = format!("agent-send-again-{}", unique_suffix());
+    let mut outgoing = Outgoing {
+        source: format!(
+            "From: {address}\r\nTo: {address}\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}@agent-livewrite.net>\r\n\r\nThe text A.\r\n"
+        )
+        .into_bytes(),
+        identity: resolve_sender_identity(&sync, &email),
+        envelope: Some(Envelope::new(
+            EnvelopeAddress::new(address.clone()),
+            [EnvelopeAddress::new(address)],
+        )),
+        staging: mailboxes.staging,
+        destination: mailboxes.destination,
+    };
+    let sent = outgoing.source.clone();
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+    assert_eq!(found, Some(EarlierSend::Staged(uid.clone())));
+    let text = sent.len() - "A.\r\n".len();
+    outgoing.source[text] = b'B';
+    assert_eq!(sync.find_earlier_send(&outgoing).expect("found"), None);
+
+    outgoing.source = sent;
+    sync.submit_staged_message(&uid, &outgoing).expect("sent");
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+
+    // A redirect can have the same `Message-ID` and size as the sent message.
+    let sent = outgoing.source.clone();
+    outgoing.source[text] = b'B';
+    assert_eq!(sync.find_earlier_send(&outgoing).expect("found"), None);
+    outgoing.source = sent;
+
+    // The user deletes the sent message before the next try.
+    let (_, tree) = sync.folder_tree().expect("the folders");
+    let trash = tree.role(FolderRole::Trash).expect("a trash").id.clone();
+    let sent_mailbox = outgoing.destination.clone().expect("a Sent mailbox");
+    sync.file_message(&uid, &Filing::moved(sent_mailbox, trash.clone()))
+        .expect("moved");
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+    let filed = sync.file_submitted_message(&uid, &outgoing).expect("read");
+    assert!(!filed, "the deleted message counts as the copy in Sent");
+    sync.expunge_message(&uid, &trash).expect("removed");
+}
+
+/// The server sends the message and cannot move it, because the Sent mailbox is
+/// gone. The send succeeds, and the message does not stay a draft.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_sent_message_that_the_real_server_cannot_file_is_not_a_draft() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the send test");
+        return;
+    };
+    let email = env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account_id);
+    let mailboxes = sync.outgoing_mailboxes().expect("mailboxes for a send");
+    let address = match email.contains('@') {
+        true => email.clone(),
+        false => format!("{email}@example.com"),
+    };
+    let subject = format!("agent-send-unfiled-{}", unique_suffix());
+    let outgoing = Outgoing {
+        source: format!(
+            "From: {address}\r\nTo: {address}\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}@agent-livewrite.net>\r\n\r\nHello.\r\n"
+        )
+        .into_bytes(),
+        identity: resolve_sender_identity(&sync, &email),
+        envelope: Some(Envelope::new(
+            EnvelopeAddress::new(address.clone()),
+            [EnvelopeAddress::new(address)],
+        )),
+        staging: mailboxes.staging.clone(),
+        destination: Some("zzzzzz".into()),
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+
+    let filed = sync.submit_staged_message(&uid, &outgoing).expect("sent");
+
+    assert!(!filed, "no such mailbox");
+    let (_, rows) = sync
+        .messages(&mailboxes.staging)
+        .expect("the mailbox lists");
+    let row = rows.iter().find(|row| row.uid == uid).expect("the message");
+    assert!(!row.flags.draft, "a sent message is marked as a draft");
+    sync.expunge_message(&uid, &mailboxes.staging)
+        .expect("the message to go away");
 }

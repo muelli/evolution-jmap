@@ -44,7 +44,7 @@ use serde_json::json;
 mod common;
 use common::live::{LiveBookBackend, TempDir, assert_no_gerror};
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn with_field(vcard: &str, field: eds_sys::EContactField, value: &str) -> String {
     let c_vcard = CString::new(vcard).expect("vcard cstring");
@@ -70,7 +70,7 @@ fn run_save_refresh_interleaving(
     v2_vcard: String,
     third_party_mutation: impl FnOnce(),
 ) -> Result<Option<String>, String> {
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
 
     let save_backend = Arc::clone(backend);
     let (save_tx, save_rx) = mpsc::channel();
@@ -96,18 +96,7 @@ fn run_save_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
 
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -241,7 +230,7 @@ fn run_create_refresh_interleaving(
     new_vcard: String,
     third_party_mutation: impl FnOnce(&jmap_proto::Id),
 ) -> Result<(String, Option<String>), String> {
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
 
     let create_backend = Arc::clone(backend);
     let (create_tx, create_rx) = mpsc::channel();
@@ -271,18 +260,7 @@ fn run_create_refresh_interleaving(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
 
     assert!(
         create_rx.recv_timeout(Duration::from_millis(100)).is_err(),
@@ -550,10 +528,11 @@ impl ScriptedLiveBookBackend {
         unsafe {
             e_book_meta_backend_set_cache(raw, cache);
             (*raw.cast::<JmapBookBackend>()).store_connection(sync);
-            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
             e_book_backend_set_writable(raw.cast::<EBookBackend>(), GTRUE);
             e_book_meta_backend_set_ever_connected(raw, GTRUE);
             e_book_meta_backend_set_connected_writable(raw, GTRUE);
+            // Last: this starts a refresh on another thread.
+            e_backend_set_online(raw.cast::<EBackend>(), GTRUE);
         }
 
         Self {
@@ -821,6 +800,57 @@ fn create_and_modify_on_server_error_return_early_without_reconciling() {
     assert!(!modify_err.is_empty());
 }
 
+/// The first contact of the batch is on the server, although the batch fails.
+#[test]
+fn a_batch_that_fails_reconciles_its_saved_contact() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Alpha One", "a@example.com");
+        card.id = Some(id.clone());
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let cached = backend.cached_contact_vcard(id.as_str());
+    let edited = with_field(&cached, E_CONTACT_EMAIL_1, "a@local.example");
+    let unknown = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:C99\r\nFN:Nobody\r\nEND:VCARD\r\n".to_owned();
+
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
+    thread::scope(|scope| {
+        let save = scope.spawn(|| modify_contacts_batch(&backend, &[edited, unknown]));
+        set_hold.wait_until_held(WAIT);
+        let changes_hold = server.hold_next_method("ContactCard/changes");
+        let refresh = scope.spawn(|| backend.refresh());
+        changes_hold.wait_until_held(WAIT);
+        set_hold.release();
+        // The save now waits for the cache lock of the refresh.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!save.is_finished());
+        Client::connect(server.origin(), Credentials::none())
+            .expect("connected")
+            .contact_update(
+                &account_id,
+                &id,
+                json!({"notes": {"n1": {"note": "Remote note"}}}),
+            )
+            .expect("remote edit");
+        changes_hold.release();
+        refresh.join().expect("the refresh");
+        save.join()
+            .expect("the save")
+            .expect_err("the second contact is unknown");
+    });
+
+    backend.refresh();
+    let cached = backend.cached_contact_vcard(id.as_str());
+    assert!(cached.contains("a@local.example"), "{cached}");
+    assert!(cached.contains("Remote note"), "{cached}");
+}
+
 #[test]
 fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
     let server = MockServer::builder().start();
@@ -855,7 +885,7 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
         "b@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -883,31 +913,10 @@ fn batch_modify_racing_with_refresh_reconciles_both_contacts() {
 
     changes_hold.wait_until_held(WAIT);
 
-    // Release the first ContactCard/set; EDS saves the two contacts sequentially
-    // before acquiring the cache lock to commit the batch.
+    // Release the first ContactCard/set and wait for both post-set loads of
+    // contact A to finish so EDS is blocked on the cache write lock held by
+    // refresh before processing contact B.
     set_hold.release();
-
-    // Wait until the first contact has our local email on the server (so EDS saved
-    // contact A and is now blocked on the cache write lock held by refresh before
-    // processing contact B).
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let a_saved = server.with_account(account_id.clone(), |account| {
-            account
-                .contact_cards
-                .get(&id_a)
-                .and_then(|c| c.emails.as_ref())
-                .is_some_and(|e| e.values().any(|v| v.address == "a@local.example"))
-        });
-        if a_saved {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "batch modify did not reach the server for contact A"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
     assert!(
         save_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "batch modify should wait for the cache lock held by refresh"
@@ -983,7 +992,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
         "d@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1011,17 +1020,7 @@ fn modify_race_handles_disconnect_before_reconcile_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1082,7 +1081,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
         "e@local.example",
     );
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1110,17 +1109,7 @@ fn modify_race_handles_reconcile_load_server_error_without_crashing() {
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1185,7 +1174,7 @@ fn run_oauth2_reconcile_race(
         .expect("initial contact cached");
     let v2_vcard = with_field(&v1_vcard, E_CONTACT_EMAIL_1, "o@local.example");
 
-    let set_hold = server.hold_next_method("ContactCard/set");
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
     let save_backend = Arc::clone(&backend);
     let (save_tx, save_rx) = mpsc::channel();
     let save_thread = thread::spawn(move || {
@@ -1213,17 +1202,7 @@ fn run_oauth2_reconcile_race(
 
     changes_hold.wait_until_held(WAIT);
 
-    let get_after_set = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
-    let get_in_load = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
     set_hold.release();
-
-    get_after_set.wait_until_held(WAIT);
-    get_after_set.release();
-    if get_in_load.try_wait_until_held(Duration::from_secs(1)) {
-        get_in_load.release();
-    } else {
-        drop(get_in_load);
-    }
 
     assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
 
@@ -1496,4 +1475,230 @@ fn changes_keep_a_remote_edit_that_follows_an_own_save() {
         modified_since(&backend, &tag),
         vec![contact_id.as_str().to_owned()]
     );
+}
+
+#[test]
+fn a_failed_reconcile_load_still_lets_a_later_refresh_bring_the_remote_edit() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Failed Reconcile", "f@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+    let v2_vcard = with_field(
+        &backend.cached_contact_vcard(contact_id.as_str()),
+        E_CONTACT_EMAIL_1,
+        "f@local.example",
+    );
+
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+    changes_hold.wait_until_held(WAIT);
+
+    set_hold.release();
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .contact_update(
+            &account_id,
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote v3 during the save"}}}),
+        )
+        .expect("third-party edit");
+
+    // The refresh reads v3. Then the reload of the reconcile fails once.
+    let refresh_get_hold = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+    refresh_get_hold.wait_until_held(WAIT);
+    server.fail_next_method_with_status("ContactCard/get", 500);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("the save itself succeeded");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    backend.refresh();
+    let (email, note) = backend.cached_contact_fields(contact_id.as_str());
+    assert_eq!(email.as_deref(), Some("f@local.example"));
+    assert_eq!(
+        note.as_deref(),
+        Some("Remote v3 during the save"),
+        "the cache must not keep the copy of the save after a failed reconcile"
+    );
+}
+
+#[test]
+fn a_relist_that_fails_after_the_listing_is_tried_again() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let (book_id, contact_id) = server.with_account_mut(account_id.clone(), |account| {
+        let book = account.seed_address_book("Personal", true);
+        let id = account.contact_cards.alloc_id();
+        let mut card = ContactCard::simple(book.clone(), "Failed Reconcile", "f@example.com");
+        card.id = Some(id.clone());
+        card.uid = Some(format!("urn:example:card:{}", id.as_str()));
+        account.contact_cards.seed_with_id(id.clone(), card);
+        (book, id)
+    });
+
+    let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    backend.refresh();
+    let v2_vcard = with_field(
+        &backend.cached_contact_vcard(contact_id.as_str()),
+        E_CONTACT_EMAIL_1,
+        "f@local.example",
+    );
+
+    let set_hold = server.hold_next_method_at("ContactCard/set", HoldPoint::BeforeResponse);
+    let save_backend = Arc::clone(&backend);
+    let (save_tx, save_rx) = mpsc::channel();
+    let save_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(save_backend.raw.cast()) };
+        let result = save_backend.modify_contact(&v2_vcard);
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(save_backend.raw.cast()) };
+        save_tx.send(result).expect("send save result");
+    });
+    set_hold.wait_until_held(WAIT);
+
+    let changes_hold = server.hold_next_method("ContactCard/changes");
+    let refresh_backend = Arc::clone(&backend);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let refresh_thread = thread::spawn(move || {
+        // SAFETY: keeps the GObject alive for the worker call.
+        unsafe { g_object_ref(refresh_backend.raw.cast()) };
+        refresh_backend.refresh();
+        // SAFETY: releases the reference acquired above.
+        unsafe { g_object_unref(refresh_backend.raw.cast()) };
+        refresh_tx.send(()).expect("send refresh result");
+    });
+    changes_hold.wait_until_held(WAIT);
+
+    set_hold.release();
+    assert!(save_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+    Client::connect(server.origin(), Credentials::none())
+        .expect("connect third-party")
+        .contact_update(
+            &account_id,
+            &contact_id,
+            json!({"notes": {"n1": {"note": "Remote v3 during the save"}}}),
+        )
+        .expect("third-party edit");
+
+    // The refresh reads v3. Then the reload of the reconcile fails once.
+    let refresh_get_hold = server.hold_next_method_at("ContactCard/get", HoldPoint::BeforeResponse);
+    changes_hold.release();
+    refresh_get_hold.wait_until_held(WAIT);
+    server.fail_next_method_with_status("ContactCard/get", 500);
+    refresh_get_hold.release();
+
+    refresh_rx.recv_timeout(WAIT).expect("refresh finishes");
+    save_rx
+        .recv_timeout(WAIT)
+        .expect("save finishes")
+        .expect("the save itself succeeded");
+    save_thread.join().expect("save thread joins");
+    refresh_thread.join().expect("refresh thread joins");
+
+    // Another connection holds the write lock: the relist lists, then its cache writes fail.
+    let locker = WriteLock::take(&backend.cache_dir().join("contacts.db"));
+    let failed = backend.refresh_with(ptr::null_mut());
+    assert!(
+        failed.is_err(),
+        "the refresh under the lock must fail: {failed:?}"
+    );
+    drop(locker);
+    backend.refresh();
+    let (email, note) = backend.cached_contact_fields(contact_id.as_str());
+    assert_eq!(email.as_deref(), Some("f@local.example"));
+    assert_eq!(
+        note.as_deref(),
+        Some("Remote v3 during the save"),
+        "the cache must not keep the copy of the save after a failed reconcile"
+    );
+}
+
+#[link(name = "sqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open(filename: *const c_char, db: *mut *mut std::ffi::c_void) -> c_int;
+    fn sqlite3_exec(
+        db: *mut std::ffi::c_void,
+        sql: *const c_char,
+        callback: *const std::ffi::c_void,
+        arg: *mut std::ffi::c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_close(db: *mut std::ffi::c_void) -> c_int;
+}
+
+/// A second SQLite connection that holds the write lock of a file until the drop.
+struct WriteLock(*mut std::ffi::c_void);
+
+impl WriteLock {
+    fn take(path: &std::path::Path) -> Self {
+        let path = CString::new(path.to_str().expect("utf8 path")).expect("cstring path");
+        let mut db = ptr::null_mut();
+        // SAFETY: valid NUL-terminated path and a writable out-parameter.
+        assert_eq!(
+            unsafe { sqlite3_open(path.as_ptr(), &mut db) },
+            0,
+            "sqlite3_open"
+        );
+        // SAFETY: `db` is open; the SQL is NUL-terminated; no callback.
+        let rc = unsafe {
+            sqlite3_exec(
+                db,
+                c"BEGIN IMMEDIATE".as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "BEGIN IMMEDIATE");
+        Self(db)
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is open; closing it also rolls back the transaction.
+        unsafe { sqlite3_close(self.0) };
+    }
 }

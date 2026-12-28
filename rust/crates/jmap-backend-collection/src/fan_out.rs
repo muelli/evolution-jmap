@@ -90,7 +90,9 @@ use jmap_collection_sync::{Fanout, Setting};
 
 use crate::authenticate::Login;
 use crate::child_source::{UnwritableSetting, apply};
+use crate::follow_push::{Watch, watch_of};
 use crate::removal::{NotRemoved, remove_obsolete};
+use crate::resource_id::resource_id_of;
 
 /// The five calls on a live collection that a fan-out needs.
 ///
@@ -168,6 +170,26 @@ pub unsafe trait Collection {
     /// default. This call then changes that default to the real value for the
     /// resource, so it must run last.
     fn set_remote_deletable(&self, child: *mut ESource, deletable: bool);
+
+    /// The number of local creates and deletes of a collection that ended
+    /// so far (see [`crate::follow_push::Follow::local_change_mark`]). The
+    /// default is 0.
+    fn local_change_mark(&self) -> u64 {
+        0
+    }
+
+    /// Whether a local create or delete of a collection runs now, ran at
+    /// `mark`, or started after `mark`. The default is false.
+    fn local_change_since(&self, mark: u64) -> bool {
+        let _ = mark;
+        false
+    }
+
+    /// Gives the client of a successful fan-out to the push follower of the
+    /// collection (see [`crate::follow_push`]). The default does nothing.
+    fn follow(&self, client: jmap_client::Client, watch: Watch) {
+        let _ = (client, watch);
+    }
 }
 
 /// What one fan-out did, with all the data for a log line.
@@ -225,6 +247,9 @@ pub unsafe fn fan_out<C: Collection + ?Sized>(
     collection: &C,
     login: &Login,
 ) -> Result<Populated, jmap_client::Error> {
+    // Taken before the listing: a local change after it can add a child that
+    // the listing does not know.
+    let mark = collection.local_change_mark();
     let client = source::connect(
         &login.server.target,
         login.server.rebase_urls,
@@ -238,14 +263,20 @@ pub unsafe fn fan_out<C: Collection + ?Sized>(
     );
 
     // SAFETY: the contract of this function is the contract of the callee.
-    Ok(unsafe {
-        apply_fanout(
+    let report = unsafe {
+        apply_fanout_since(
             collection,
             &fanout,
             &login.server.connection,
             login.server.rebase_urls,
+            Some(mark),
         )
-    })
+    };
+    // After the children are written: a push can then only start a new fan-out.
+    if let Some(watch) = watch_of(&fanout, &login.credentials) {
+        collection.follow(client, watch);
+    }
+    Ok(report)
 }
 
 /// The fan-out without the network: all changes that a discovered [`Fanout`]
@@ -267,11 +298,46 @@ pub unsafe fn apply_fanout<C: Collection + ?Sized>(
     connection: &Connection,
     rebase_urls: bool,
 ) -> Populated {
+    // SAFETY: the contract of this function is the contract of the callee.
+    unsafe { apply_fanout_since(collection, fanout, connection, rebase_urls, None) }
+}
+
+/// [`apply_fanout`] for a listing made after `mark` (see
+/// [`Collection::local_change_mark`]). When a local create or delete of a
+/// collection runs, ran at `mark`, or started after `mark`, this adds and removes no child: the
+/// listing can be older than that change, or name a collection that the create did not export yet.
+/// The next fan-out adds and removes them.
+///
+/// # Safety
+///
+/// As [`fan_out`].
+unsafe fn apply_fanout_since<C: Collection + ?Sized>(
+    collection: &C,
+    fanout: &Fanout,
+    connection: &Connection,
+    rebase_urls: bool,
+    mark: Option<u64>,
+) -> Populated {
     // List before the first creation. See the module documentation on the order.
     let existing = collection.existing_children();
 
+    // SAFETY: each pointer is NULL or a valid source that this scope holds.
+    let known: Vec<String> = existing
+        .iter()
+        .filter_map(|source| unsafe { resource_id_of(*source) })
+        .collect();
+    let local_change = || mark.is_some_and(|mark| collection.local_change_since(mark));
+
     let mut report = Populated::default();
     for child in fanout.children() {
+        // The create exports its own source. A second source would show the collection two times.
+        if !known.contains(&child.resource_id) && local_change() {
+            tracing::debug!(
+                resource_id = child.resource_id,
+                "a local change of a collection ran; this fan-out adds no child"
+            );
+            continue;
+        }
         // SAFETY: the contract of this function is the contract of `adopt`.
         match unsafe {
             adopt(
@@ -291,9 +357,13 @@ pub unsafe fn apply_fanout<C: Collection + ?Sized>(
         }
     }
 
-    // SAFETY: each pointer came from `existing_children`. Thus each one is NULL
-    // or a valid source, and this scope holds a reference to it.
-    report.not_removed = unsafe { remove_obsolete(fanout, &existing) };
+    if local_change() {
+        tracing::debug!("a local change of a collection ran; this fan-out removes no child");
+    } else {
+        // SAFETY: each pointer came from `existing_children`. Thus each one is
+        // NULL or a valid source, and this scope holds a reference to it.
+        report.not_removed = unsafe { remove_obsolete(fanout, &existing) };
+    }
     for source in existing {
         // SAFETY: the reference from `existing_children`, which this drop
         // releases.
@@ -361,6 +431,10 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
                 let color = crate::color::pick(&collection.used_colors());
                 // SAFETY: `source` is alive, as the calls above already used it.
                 unsafe { crate::color::set_calendar_color(source.as_ptr(), color) };
+            }
+            if needs_local_color(settings) {
+                // SAFETY: `source` is alive, as the calls above already used it.
+                unsafe { crate::color::remember_local_color(source.as_ptr()) };
             }
             if is_new {
                 collection.publish(source.as_ptr());

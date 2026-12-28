@@ -28,19 +28,19 @@
 use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eds_sys::{
     CAMEL_FOLDER_FILTER_JUNK, CAMEL_FOLDER_FILTER_RECENT, CAMEL_FOLDER_HAS_SUMMARY_CAPABILITY,
     CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DRAFT, CAMEL_MESSAGE_FLAGGED,
     CAMEL_MESSAGE_FORWARDED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
     CAMEL_MESSAGE_USER, CamelFolder, CamelFolderClass, CamelFolderFlags, CamelOfflineFolder,
-    CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_parent_store,
-    camel_folder_set_flags, camel_offline_folder_get_type, camel_service_get_user_cache_dir,
+    CamelOfflineFolderClass, CamelService, CamelStore, camel_folder_get_folder_summary,
+    camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_set_flags,
+    camel_offline_folder_get_type, camel_service_get_user_cache_dir,
 };
 #[cfg(camel_folder_search_object)]
-use eds_sys::{
-    camel_folder_get_folder_summary, camel_folder_summary_get_info_flags, camel_pstring_strdup,
-};
+use eds_sys::{camel_folder_summary_get_info_flags, camel_pstring_strdup};
 use glib_sys::{GType, gchar, gint};
 #[cfg(camel_folder_search_object)]
 use glib_sys::{g_ptr_array_new, g_ptr_array_set_size};
@@ -50,9 +50,7 @@ use jmap_backend_core::cancel::observe;
 #[cfg(camel_folder_search_object)]
 use jmap_backend_core::error::fail;
 use jmap_backend_core::instance::Slot;
-#[cfg(camel_folder_search_object)]
-use jmap_backend_core::marshal::read_string;
-use jmap_backend_core::marshal::{checked_borrow, dispatched_borrow};
+use jmap_backend_core::marshal::{checked_borrow, dispatched_borrow, read_string};
 #[cfg(camel_folder_search_object)]
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::{ObjectSubclass, register_static};
@@ -62,34 +60,25 @@ use jmap_mail_sync::{FolderInfo, FolderRole};
 use jmap_proto::Id;
 
 use crate::cache::MessageCache;
-#[cfg(camel_folder_search_object)]
 use crate::connect::StoreError;
 use crate::folder_info::c_string;
-use crate::pending_append_cache::PendingAppendCache;
+use crate::folders::tree_holding;
+use crate::pending_append_cache::{PendingAppendCache, SHARED_PREFIX};
 #[cfg(camel_folder_search_object)]
 use crate::search_sexp;
 use crate::store::{JmapStore, store_type};
-use crate::summary::attach_summary;
+use crate::summary::{attach_summary, summary_origin};
 
-/// The instance struct. It is `#[repr(C)]` and starts with the parent instance
-/// struct, so a `*mut JmapFolder` is a valid `CamelFolder *`.
-#[repr(C)]
-pub struct JmapFolder {
-    parent: CamelOfflineFolder,
-    /// The mailbox that this folder shows.
-    ///
-    /// [`new_folder`] writes it once, before other code can reach the object.
-    /// A renamed or moved mailbox is the same mailbox, and Camel drops the
-    /// folder of a deleted mailbox. It is a [`Slot`] because the instance
-    /// struct starts zeroed and no destructor runs on it (the store keeps its
-    /// connection in a slot for the same reason).
-    mailbox: Slot<Id>,
-    /// The account that owns [`Self::mailbox`], when another account shares
-    /// that mailbox with this one.
-    ///
-    /// Empty for an ordinary folder of the store's own account, which is the
-    /// usual case. [`new_folder`] fills it from the `account_id` of the
-    /// `FolderInfo` it builds the folder from.
+/// The mailbox of a folder, and where its ids are valid.
+///
+/// A renamed or moved mailbox is the same mailbox, and Camel drops the folder
+/// of a deleted mailbox. Only [`settle_place`] changes the ids, when the
+/// account moves to a different server.
+struct Place {
+    mailbox: Id,
+    /// The account that owns `mailbox`, when another account shares that
+    /// mailbox with this one. `None` for the store's own account, which is the
+    /// usual case.
     ///
     /// A mailbox id is unique in one account only (RFC 8621 section 2), so
     /// two accounts number their mailboxes from the same first id. The
@@ -99,7 +88,23 @@ pub struct JmapFolder {
     /// account's folder with the same id. Camel opens a folder by path, and
     /// a path names one account, so the answer is correct here and ambiguous
     /// later.
-    owner: Slot<Id>,
+    owner: Option<Id>,
+    /// The server and account that gave the ids (see [`crate::origin`]).
+    /// `None` if the folder tree does not tell it, until [`settle_place`] runs
+    /// with a connection.
+    origin: Option<String>,
+}
+
+/// The instance struct. It is `#[repr(C)]` and starts with the parent instance
+/// struct, so a `*mut JmapFolder` is a valid `CamelFolder *`.
+#[repr(C)]
+pub struct JmapFolder {
+    parent: CamelOfflineFolder,
+    /// The mailbox that this folder shows. [`new_folder`] fills it before
+    /// other code can reach the object. It is a [`Slot`] because the instance
+    /// struct starts zeroed and no destructor runs on it (the store keeps its
+    /// connection in a slot for the same reason).
+    place: Slot<Mutex<Place>>,
     /// The downloaded messages of [`Self::owner`], or of this account when
     /// `owner` is empty, on disk.
     ///
@@ -126,15 +131,32 @@ impl JmapFolder {
     ///
     /// `None` if the construction did not complete. Callers report this
     /// condition and do not assume an id.
-    pub fn mailbox(&self) -> Option<&Id> {
-        self.mailbox.get()
+    pub fn mailbox(&self) -> Option<Id> {
+        Some(self.place()?.mailbox.clone())
     }
 
     /// The account that owns the mailbox of this folder, or `None` if the
     /// store's own account owns it. Callers address the JMAP method calls
     /// about this folder to the account this gives.
-    pub fn owner(&self) -> Option<&Id> {
-        self.owner.get()
+    pub fn owner(&self) -> Option<Id> {
+        self.place()?.owner.clone()
+    }
+
+    /// Records the server and account that gave the ids of this folder.
+    pub(crate) fn record_origin(&self, origin: Option<&str>) {
+        if let Some(mut place) = self.place() {
+            place.origin = origin.map(str::to_owned);
+        }
+    }
+
+    /// The server and account that gave the ids of this folder, if known.
+    pub(crate) fn origin(&self) -> Option<String> {
+        self.place()?.origin.clone()
+    }
+
+    fn place(&self) -> Option<MutexGuard<'_, Place>> {
+        let place = self.place.get()?;
+        Some(place.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The message cache of the account, or `None` if this folder has none.
@@ -190,6 +212,71 @@ pub(crate) unsafe fn parent_store<'a>(folder: *mut CamelFolder) -> Option<&'a Jm
         let store = camel_folder_get_parent_store(folder);
         checked_borrow(store, store_type())
     }
+}
+
+/// Makes the ids of `folder` valid on the connected server.
+///
+/// A folder can stay open while the account moves to a different server. The
+/// mailbox id then names a different mailbox there, or none. So this looks up
+/// the path of the folder in the folder tree of the new server. With no
+/// connection, or with the same server, it makes no request.
+///
+/// It gives an error and keeps the old ids if the new server does not have the
+/// path or does not answer. The caller must then send no id of this folder.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+pub(crate) unsafe fn settle_place(folder: *mut CamelFolder) -> Result<(), StoreError> {
+    // SAFETY: the contract above. The folder keeps its summary for the call.
+    let (instance, store, listed_at) = unsafe {
+        (
+            JmapFolder::borrow(folder),
+            parent_store(folder),
+            summary_origin(camel_folder_get_folder_summary(folder)),
+        )
+    };
+    let (Some(instance), Some(store)) = (instance, store) else {
+        return Ok(());
+    };
+    let Some(origin) = store.origin() else {
+        return Ok(());
+    };
+    {
+        let Some(mut place) = instance.place() else {
+            return Ok(());
+        };
+        // A folder tree from an earlier version has no origin. Then use the
+        // origin of the rows.
+        let known = place.origin.clone().or(listed_at);
+        if known.is_none_or(|known| crate::origin::same(&known, &origin)) {
+            place.origin = Some(origin);
+            return Ok(());
+        }
+    }
+
+    // SAFETY: the accessor gives a string that the folder owns.
+    let path = unsafe { read_string(camel_folder_get_full_name(folder)) }.unwrap_or_default();
+    let tree = tree_holding(store, |tree| tree.find(&path).is_some())?;
+    let Some(found) = tree.find(&path) else {
+        return Err(StoreError::NoFolder(path));
+    };
+    // A reconnect during the listing can give the tree of a third server.
+    if store.origin().as_ref() != Some(&origin) {
+        return Err(StoreError::Disconnected);
+    }
+    tracing::debug!(
+        mailbox_id = found.id.as_str(),
+        "the folder got the mailbox id of the new server"
+    );
+    if let Some(mut place) = instance.place() {
+        *place = Place {
+            mailbox: found.id.clone(),
+            owner: found.account_id.clone(),
+            origin: Some(origin),
+        };
+    }
+    Ok(())
 }
 
 /// The class struct, with the same layout rule. It has no fields of its own,
@@ -305,9 +392,9 @@ unsafe impl ObjectSubclass for JmapFolder {
         // message-list view ("Unread Messages", "Hide Deleted Messages") is an
         // expression, so if the folder cannot answer, the list does not show.
         //
-        // Only EDS up to 3.52 has these slots. There, `CamelFolderClass` leaves `search_by_expression` and `search_by_uids`
-        // NULL and asserts on a class that does not fill them in. The two
-        // functions below fill them with a `CamelFolderSearch` over the local
+        // Only EDS up to 3.56 has these slots. There, `CamelFolderClass`
+        // leaves `search_by_expression` and `search_by_uids` NULL and asserts
+        // on a class that does not fill them in. The two functions below fill them with a `CamelFolderSearch` over the local
         // summary. From 3.58, both slots are removed: `search_sync` replaces
         // them, and the base class implements it with `CamelStoreSearch` over
         // the same rows, with the same result. Thus on a newer EDS, install
@@ -344,8 +431,7 @@ unsafe impl ObjectSubclass for JmapFolder {
         // (once for each folder that the user opened), and the reference of
         // each cache on its `CamelDataCache` also leaks.
         unsafe {
-            (*instance).mailbox.clear();
-            (*instance).owner.clear();
+            (*instance).place.clear();
             (*instance).cache.clear();
             (*instance).pending_append_cache.clear();
         };
@@ -389,7 +475,7 @@ extern "C" fn get_permanent_flags(_folder: *mut CamelFolder) -> u32 {
         | CAMEL_MESSAGE_USER
 }
 
-/// `CamelFolderClass.search_by_expression`, up to EDS 3.52: the messages of
+/// `CamelFolderClass.search_by_expression`, up to EDS 3.56: the messages of
 /// this folder that match `expression`.
 ///
 /// It tries the server first. [`search_sexp::translate`] changes `expression`
@@ -550,12 +636,18 @@ unsafe fn server_matches(
         None => (search_sexp::translate_hiding_deleted(&expression)?, true),
     };
     // SAFETY: as above.
+    match unsafe { settle_place(folder) } {
+        Ok(()) => {}
+        Err(StoreError::Disconnected) => return None,
+        Err(failure) => return Some(Err(failure)),
+    }
+    // SAFETY: as above.
     let folder_ref = unsafe { JmapFolder::borrow(folder) }?;
-    let mailbox = folder_ref.mailbox()?.clone();
+    let mailbox = folder_ref.mailbox()?;
     let owner = folder_ref.owner();
     // SAFETY: as above.
     let store = unsafe { parent_store(folder) }?;
-    let matches = match store.search(&mailbox, owner, filter) {
+    let matches = match store.search(&mailbox, owner.as_ref(), filter) {
         Ok(ids) => ids,
         Err(StoreError::Disconnected) => return None,
         Err(failure) => return Some(Err(failure)),
@@ -713,12 +805,11 @@ pub unsafe fn new_folder(store: *mut CamelStore, mailbox: &FolderInfo) -> *mut C
     // SAFETY: `folder` is a new instance of this type, and this reference is
     // the only one, so no other code can read the slots.
     unsafe {
-        (*folder.cast::<JmapFolder>())
-            .mailbox
-            .init(mailbox.id.clone());
-        if let Some(owner) = mailbox.account_id.clone() {
-            (*folder.cast::<JmapFolder>()).owner.init(owner);
-        }
+        (*folder.cast::<JmapFolder>()).place.init(Mutex::new(Place {
+            mailbox: mailbox.id.clone(),
+            owner: mailbox.account_id.clone(),
+            origin: None,
+        }));
         if let Some(cache) = account_cache(store, mailbox.account_id.as_ref()) {
             (*folder.cast::<JmapFolder>()).cache.init(cache);
         }
@@ -805,7 +896,13 @@ unsafe fn account_pending_append_cache(
     owner: Option<&Id>,
 ) -> Option<PendingAppendCache> {
     // SAFETY: the contract above.
-    PendingAppendCache::open(&unsafe { account_cache_dir(store, owner) }?)
+    let (directory, account) = unsafe {
+        (
+            account_cache_dir(store, owner)?,
+            account_cache_dir(store, None)?,
+        )
+    };
+    Some(PendingAppendCache::open(&directory)?.searching(&account))
 }
 
 /// The account cache directory Camel gives the *service*: the session cache
@@ -848,7 +945,7 @@ unsafe fn account_cache_dir(store: *mut CamelStore, owner: Option<&Id>) -> Optio
     match owner {
         None => Some(directory.to_owned()),
         Some(owner) if crate::cache::valid_key(owner.as_str()) => {
-            Some(format!("{directory}/shared-{owner}"))
+            Some(format!("{directory}/{SHARED_PREFIX}{owner}"))
         }
         Some(_) => None,
     }

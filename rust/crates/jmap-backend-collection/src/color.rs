@@ -7,7 +7,8 @@
 //! and all such calendars look the same. A new calendar without a server
 //! colour gets the first colour of [`PALETTE`] that no other calendar, task
 //! list or memo list uses. The colour stays local: the calendar backend sets
-//! its colour baseline from the source, so it does not send this colour.
+//! its colour baseline from the source or from [`remember_local_color`], so it does
+//! not send this colour.
 
 use std::ffi::CStr;
 
@@ -19,6 +20,8 @@ use eds_sys::{
 };
 use glib_sys::{GList, g_free, g_list_free_full};
 use gobject_sys::g_object_unref;
+use jmap_backend_core::marshal::take_string;
+use jmap_config::server_color;
 
 /// The colours that Evolution offers for a new calendar, in its order
 /// (`choose_initial_color` in `e-cal-source-config.c`, the GNOME HIG palette).
@@ -67,6 +70,28 @@ pub unsafe fn set_calendar_color(source: *mut ESource, color: &CStr) {
         let selectable: *mut ESourceSelectable =
             e_source_get_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr()).cast();
         e_source_selectable_set_color(selectable, color.as_ptr());
+    }
+}
+
+/// Stores the present colour of `source` as the known colour, if none is stored.
+///
+/// A later colour of the user then differs from it, also after a restart.
+///
+/// # Safety
+///
+/// `source` must be a live `ESource`.
+pub unsafe fn remember_local_color(source: *mut ESource) {
+    // SAFETY: as in `set_calendar_color`. The getter returns a copy that
+    // `take_string` frees.
+    unsafe {
+        if server_color::read(source).is_some() {
+            return;
+        }
+        let selectable: *mut ESourceSelectable =
+            e_source_get_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr()).cast();
+        if let Some(color) = take_string(e_source_selectable_dup_color(selectable)) {
+            server_color::write(source, &color);
+        }
     }
 }
 

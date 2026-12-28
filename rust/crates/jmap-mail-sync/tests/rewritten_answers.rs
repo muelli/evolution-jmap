@@ -10,12 +10,13 @@
 //! method and does not change other calls.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
-use jmap_mail_sync::{MailSync, MessageUpdate, SyncError};
-use jmap_mock::EmailSeed;
+use jmap_mail_sync::{Filing, MailSync, MessageUpdate, OtherAccount, SyncError};
+use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 use serde_json::{Value, json};
@@ -320,4 +321,229 @@ fn a_message_that_the_query_lists_twice_keeps_its_first_position() {
 
     let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
     assert_eq!(uids, vec![order[1].clone(), order[0].clone()]);
+}
+
+#[test]
+fn a_move_into_another_account_without_the_mailboxes_of_the_original_destroys_nothing() {
+    // The original is also in Work. An answer without `mailboxIds` must not
+    // read as "only in the Inbox", or the move destroys the message in Work.
+    let fixture = Fixture::start();
+    let inbox = fixture.seed_mailbox("Inbox", Some(role::INBOX));
+    let work = fixture.seed_mailbox("Work", None);
+    let uid = fixture.edit(|account| {
+        let uid = account.seed_email(EmailSeed::new(
+            inbox.clone(),
+            ("Alice", "alice@example.com"),
+            "Filed twice",
+            "text",
+            "2026-01-15T09:00:00Z",
+        ));
+        let mut email = account.emails.get(&uid).unwrap().clone();
+        email
+            .mailbox_ids
+            .get_or_insert_default()
+            .insert(work.clone(), true);
+        account
+            .emails
+            .transaction(|transaction| transaction.update(&uid, email));
+        uid
+    });
+    let shared = Id::new("shared-account");
+    let shared_archive = {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(shared.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("Archive", None)
+    };
+    let sync = fixture.sync_rewriting("Email/get", |invocation| {
+        for email in invocation[1]["list"].as_array_mut().into_iter().flatten() {
+            if let Some(email) = email.as_object_mut() {
+                email.remove("mailboxIds");
+            }
+        }
+    });
+    let filing = Filing::moved(inbox.clone(), shared_archive)
+        .into_other_account(OtherAccount::Shared(shared));
+
+    let moved = sync.transfer_as(&fixture.account_id, &uid, &filing);
+
+    let left = fixture.edit(|account| account.emails.get(&uid).cloned());
+    let mailboxes = left.and_then(|email| email.mailbox_ids).unwrap_or_default();
+    assert!(
+        mailboxes.contains_key(&work),
+        "the move destroyed the message in Work ({moved:?})"
+    );
+}
+
+/// A rewrite of the answer number `index` of the request that starts a listing.
+fn in_first_request(
+    index: usize,
+    rewrite: impl Fn(&mut Value) + Send + Sync,
+) -> impl Fn(&mut Value) + Send + Sync {
+    move |body: &mut Value| {
+        let answers = body
+            .get_mut("methodResponses")
+            .and_then(Value::as_array_mut)
+            .filter(|answers| answers.len() == 4);
+        if let Some(answers) = answers {
+            rewrite(&mut answers[index]);
+        }
+    }
+}
+
+fn mailbox_with_three(fixture: &Fixture) -> (Id, Vec<Id>) {
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    let ids = ["First", "Second", "Third"].map(|subject| fixture.seed(&inbox, subject));
+    let (_, plain) = fixture.sync().messages(&inbox).unwrap();
+    let order: Vec<Id> = plain.into_iter().map(|message| message.uid).collect();
+    assert_eq!(order.len(), ids.len());
+    (inbox, order)
+}
+
+/// A server that cannot use the result of an earlier call still gives a full listing.
+#[test]
+fn a_refused_first_page_is_fetched_again() {
+    for index in [2, 3] {
+        let fixture = Fixture::start();
+        let (inbox, order) = mailbox_with_three(&fixture);
+        let sync = fixture.sync_rewriting_bodies(in_first_request(
+            index,
+            method_error("invalidResultReference"),
+        ));
+        let before = fixture.server.api_requests();
+
+        let (_, messages) = sync.messages(&inbox).unwrap();
+
+        let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+        assert_eq!(uids, order, "answer {index}");
+        assert!(fixture.server.api_requests() - before <= 2);
+    }
+}
+
+/// Without the state or the ids there is no listing, and an empty one would clear the folder.
+#[test]
+fn a_refused_state_or_query_fails_the_listing() {
+    for index in [0, 1] {
+        let fixture = Fixture::start();
+        let (inbox, _) = mailbox_with_three(&fixture);
+
+        let result = fixture
+            .sync_rewriting_bodies(in_first_request(index, method_error("serverFail")))
+            .messages(&inbox);
+
+        assert!(
+            matches!(
+                result,
+                Err(SyncError::Client(jmap_client::Error::Method(_)))
+            ),
+            "answer {index}: {result:?}"
+        );
+    }
+}
+
+/// The mailbox can change between the calls of one request. The full query decides
+/// which messages are listed, and the state is from before it.
+#[test]
+fn a_change_inside_the_first_request_is_not_lost() {
+    let fixture = Fixture::start();
+    let (inbox, order) = mailbox_with_three(&fixture);
+    let (kept, gone) = (order[1..].to_vec(), order[0].clone());
+
+    // The first message left before the full query, but the first page still has it.
+    let listed = kept.clone();
+    let (_, messages) = fixture
+        .sync_rewriting_bodies(in_first_request(1, move |answer| {
+            answer[1]["ids"] = json!(listed);
+            answer[1]["total"] = json!(2);
+        }))
+        .messages(&inbox)
+        .unwrap();
+    let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+    assert_eq!(uids, kept);
+
+    // The first page does not have a message that the full query has.
+    let (state, messages) = fixture
+        .sync_rewriting_bodies(in_first_request(3, move |answer| {
+            answer[1]["state"] = json!("a later state");
+            let list = answer[1]["list"].as_array_mut().expect("a list");
+            list.retain(|email| email["id"] != gone.as_str());
+        }))
+        .messages(&inbox)
+        .unwrap();
+    let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+    assert_eq!(uids, order);
+    assert_ne!(state.as_str(), "a later state");
+}
+
+/// A server can limit the rate of the calls. The listing then waits and does not fail.
+#[test]
+fn a_rate_limit_in_the_first_request_does_not_fail_the_listing() {
+    for index in [0, 1] {
+        let fixture = Fixture::start();
+        let (inbox, order) = mailbox_with_three(&fixture);
+        let sync = fixture.sync_rewriting_bodies(in_first_request(index, method_error("limit")));
+
+        let (_, messages) = sync.messages(&inbox).unwrap();
+
+        let uids: Vec<Id> = messages.into_iter().map(|message| message.uid).collect();
+        assert_eq!(uids, order, "answer {index}");
+    }
+}
+
+/// List `count` messages in pages of `page` ids. A different client destroys the
+/// messages `gone` after the first page. Gives the listed and the expected ids.
+fn listing_with_a_removal(
+    count: usize,
+    page: u64,
+    gone: std::ops::Range<usize>,
+) -> (Vec<Id>, Vec<Id>) {
+    let fixture = Fixture::started_with(MockServer::builder().query_page_size(page));
+    let inbox = fixture.edit(|account| account.seed_mailbox("Inbox", Some(role::INBOX)));
+    for n in 0..count {
+        fixture.seed(&inbox, &format!("Message {n}"));
+    }
+    let (_, plain) = fixture.sync().messages(&inbox).unwrap();
+    let mut stay: Vec<Id> = plain.into_iter().map(|message| message.uid).collect();
+    assert_eq!(stay.len(), count);
+    let gone: Vec<Id> = stay.drain(gone).collect();
+
+    let other = Client::connect(fixture.server.origin(), Credentials::none()).unwrap();
+    let destroy = json!({ "accountId": fixture.account_id, "destroy": gone.clone() });
+    let done = AtomicBool::new(false);
+    let sync = fixture.sync_rewriting_bodies(move |body: &mut Value| {
+        let is_query = body.to_string().contains("\"Email/query\"");
+        if is_query && !done.swap(true, Ordering::SeqCst) {
+            let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+            other.single_call(&using, "Email/set", &destroy).unwrap();
+        }
+    });
+    let (_, messages) = sync.messages(&inbox).unwrap();
+    let listed = messages
+        .into_iter()
+        .map(|message| message.uid)
+        // The next refresh reports these, because the state is from before.
+        .filter(|uid| !gone.contains(uid))
+        .collect();
+    (listed, stay)
+}
+
+/// The later messages move forward when a message goes away. The next page must not
+/// skip one of them, because no later refresh reports it.
+#[test]
+fn a_removal_between_two_pages_hides_no_other_message() {
+    for (count, page, gone) in [
+        (5, 2, 0..1),
+        // The last id of the first page is gone.
+        (5, 2, 1..2),
+        (9, 3, 0..2),
+        // The full first page is gone.
+        (9, 3, 0..3),
+        // The next page starts after the end.
+        (6, 4, 0..4),
+        (20, 8, 1..8),
+    ] {
+        let (listed, stay) = listing_with_a_removal(count, page, gone.clone());
+        assert_eq!(listed, stay, "{count} messages, page {page}, gone {gone:?}");
+    }
 }

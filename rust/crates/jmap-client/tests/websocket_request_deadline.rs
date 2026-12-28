@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_client::transport::{CancelFlag, CancelScope};
-use jmap_client::{Client, Credentials, Error, WebSocketTimeouts};
+use jmap_blocking::transport::{CancelFlag, CancelScope};
+use jmap_blocking::{Client, Credentials, Error, WebSocketTimeouts};
 use jmap_proto::websocket::WebSocketRequest;
 use serde_json::json;
 

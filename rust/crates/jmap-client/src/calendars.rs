@@ -3,7 +3,7 @@
 
 //! Calendar operations (draft-ietf-jmap-calendars).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use jmap_proto::calendars::{
@@ -14,9 +14,11 @@ use jmap_proto::calendars::{
 };
 use jmap_proto::error::SetError;
 use jmap_proto::methods::{
-    ChangesResponse, CopyRequest, CopyResponse, GetRequest, GetResponse, QueryChangesRequest,
-    QueryChangesResponse, QueryRequest, QueryResponse, SetRequest, SetResponse,
+    ChangesResponse, CopyRequest, CopyResponse, GetRequest, GetResponse, InvalidObject,
+    QueryChangesRequest, QueryChangesResponse, QueryRequest, QueryResponse, SetRequest,
+    SetResponse,
 };
+use jmap_proto::request::Invocation;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
 use serde::Deserialize;
@@ -25,6 +27,7 @@ use serde_json::{Map, Value};
 use crate::client::Client;
 use crate::contacts::demote_multi_element_parsed_blobs;
 use crate::error::Error;
+use crate::listing::Listing;
 use crate::set::{expect_created, expect_destroyed, expect_updated};
 
 const CAPABILITY_CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
@@ -36,6 +39,77 @@ fn is_invalid_arguments(error: &Error) -> bool {
         Error::Method(method)
             if method.error_type == jmap_proto::error::method::INVALID_ARGUMENTS
     )
+}
+
+/// The properties of a get that gives the texts of reminders (see [`Client::event_get`]).
+const REMINDER_TEXTS: &[&str] = &["id", "alerts", "recurrenceOverrides"];
+
+/// The ids of the events that can have a reminder text.
+fn with_reminder_texts(response: &GetResponse<CalendarEvent>) -> Vec<Id> {
+    let has_entries =
+        |map: Option<&BTreeMap<String, Value>>| map.is_some_and(|map| !map.is_empty());
+    response
+        .list
+        .iter()
+        .filter(|event| {
+            has_entries(event.alerts.as_ref()) || has_entries(event.recurrence_overrides.as_ref())
+        })
+        .filter_map(|event| event.id.clone())
+        .collect()
+}
+
+/// Put the reminder texts of `named`, a get of [`REMINDER_TEXTS`] for `alerted`, into `response`.
+fn add_reminder_texts(
+    mut response: GetResponse<CalendarEvent>,
+    named: GetResponse<CalendarEvent>,
+    alerted: Vec<Id>,
+) -> GetResponse<CalendarEvent> {
+    let alerted: BTreeSet<Id> = alerted.into_iter().collect();
+    let texts: BTreeMap<&Id, &CalendarEvent> = named
+        .list
+        .iter()
+        .filter_map(|event| Some((event.id.as_ref()?, event)))
+        .collect();
+    let same_state = named.state == response.state;
+    for mut event in std::mem::take(&mut response.list) {
+        let Some(id) = event.id.clone().filter(|id| alerted.contains(id)) else {
+            response.list.push(event);
+            continue;
+        };
+        if named.not_found.contains(&id) {
+            response.not_found.push(id);
+            continue;
+        }
+        // With the same state, an entry that is missing now is an error, not a change.
+        let texts = texts.get(&id).filter(|named| {
+            !same_state
+                || (has_entries_of(named.alerts.as_ref(), event.alerts.as_ref())
+                    && has_entries_of(
+                        named.recurrence_overrides.as_ref(),
+                        event.recurrence_overrides.as_ref(),
+                    ))
+        });
+        let Some(texts) = texts else {
+            let bad = named.invalid.iter().find(|bad| bad.id == event.id);
+            let reason = bad.map_or("the get of its reminder texts gives none", |bad| {
+                bad.reason.as_str()
+            });
+            tracing::warn!(id = id.as_str(), reason, "an event is left out");
+            response.invalid.push(InvalidObject::new(Some(id), reason));
+            continue;
+        };
+        if same_alerts_but_text(event.alerts.as_ref(), texts.alerts.as_ref()) {
+            event.alerts = texts.alerts.clone();
+        }
+        if same_overrides_but_text(
+            event.recurrence_overrides.as_ref(),
+            texts.recurrence_overrides.as_ref(),
+        ) {
+            event.recurrence_overrides = texts.recurrence_overrides.clone();
+        }
+        response.list.push(event);
+    }
+    response
 }
 
 impl Client {
@@ -133,12 +207,17 @@ impl Client {
     /// keys below such a member, such as `alerts/k1/iCalendar`. Thus a second
     /// get names `alerts` and `recurrenceOverrides` for the events that have
     /// either, and its values replace the first ones if only the texts differ.
+    /// An event for which the second get gives no usable answer goes to
+    /// [`GetResponse::invalid`], because a save could remove the texts.
+    ///
+    /// Each event is parsed on its own: one that does not parse or has no id
+    /// goes to [`GetResponse::invalid`], and the others stay usable.
     pub fn event_get(
         &self,
         account_id: &Id,
         ids: &[Id],
     ) -> Result<GetResponse<CalendarEvent>, Error> {
-        let mut response = self.get_chunked(
+        let response = self.get_chunked_each(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
             "CalendarEvent/get",
             account_id,
@@ -146,46 +225,34 @@ impl Client {
             None,
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
-        let has_entries =
-            |map: Option<&BTreeMap<String, Value>>| map.is_some_and(|map| !map.is_empty());
-        let alerted: Vec<Id> = response
-            .list
-            .iter()
-            .filter(|event| {
-                has_entries(event.alerts.as_ref())
-                    || has_entries(event.recurrence_overrides.as_ref())
-            })
-            .filter_map(|event| event.id.clone())
-            .collect();
+        self.read_reminder_texts(account_id, response)
+    }
+
+    /// Adds the texts of reminders to `response` (see [`Self::event_get`]).
+    fn read_reminder_texts(
+        &self,
+        account_id: &Id,
+        response: GetResponse<CalendarEvent>,
+    ) -> Result<GetResponse<CalendarEvent>, Error> {
+        let alerted = with_reminder_texts(&response);
         if alerted.is_empty() {
             return Ok(response);
         }
-        let named: GetResponse<CalendarEvent> = self.get_chunked(
+        let named: GetResponse<CalendarEvent> = self.get_chunked_each(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
             "CalendarEvent/get",
             account_id,
             &alerted,
-            Some(&["id", "alerts", "recurrenceOverrides"]),
+            Some(REMINDER_TEXTS),
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
-        for named in named.list {
-            let Some(event) = response.list.iter_mut().find(|event| event.id == named.id) else {
-                continue;
-            };
-            if same_alerts_but_text(event.alerts.as_ref(), named.alerts.as_ref()) {
-                event.alerts = named.alerts;
-            }
-            if same_overrides_but_text(
-                event.recurrence_overrides.as_ref(),
-                named.recurrence_overrides.as_ref(),
-            ) {
-                event.recurrence_overrides = named.recurrence_overrides;
-            }
-        }
-        Ok(response)
+        Ok(add_reminder_texts(response, named, alerted))
     }
 
     /// Fetch the `iCalendar` member of one event. Stalwart sends it only to a get that names it.
+    ///
+    /// `None` means that the event has no such member or is gone. An answer
+    /// that does not tell is an error, so that a save does not replace the member.
     pub fn event_icalendar_member(&self, account_id: &Id, id: &Id) -> Result<Option<Value>, Error> {
         let response: GetResponse<CalendarEvent> = self.get_chunked(
             &[CAPABILITY_CORE, CAPABILITY_CALENDARS],
@@ -195,11 +262,25 @@ impl Client {
             Some(&["id", "iCalendar"]),
             |event: &CalendarEvent| event.id.as_ref(),
         )?;
-        Ok(response
+        let found = response
             .list
             .into_iter()
-            .next()
-            .and_then(|mut event| event.extra.remove("iCalendar")))
+            .find(|event| event.id.as_ref() == Some(id));
+        let member = match found {
+            Some(mut event) => event.extra.remove("iCalendar"),
+            None if response.not_found.contains(id) => None,
+            None => {
+                return Err(Error::Protocol(format!(
+                    "CalendarEvent/get did not answer for {id}"
+                )));
+            }
+        };
+        match member {
+            None | Some(Value::Null | Value::Object(_)) => Ok(member),
+            Some(_) => Err(Error::Protocol(format!(
+                "CalendarEvent/get returned {id} with an iCalendar member that is not an object"
+            ))),
+        }
     }
 
     /// Fetch all calendar events in the account (`CalendarEvent/get` with `ids: null`, RFC 8620 §5.1, RFC 8984).
@@ -308,6 +389,26 @@ impl Client {
         self.query_every_id(USING, "CalendarEvent/query", account_id, filter, None)
     }
 
+    /// Lists every event that matches `filter`, with the state from before the list.
+    ///
+    /// The objects are as from [`Self::event_get`]. A list of up to `maxObjectsInGet` events
+    /// needs one request, and one more when an event can have a reminder.
+    pub fn event_list(
+        &self,
+        account_id: &Id,
+        filter: CalendarEventQueryFilter,
+    ) -> Result<Listing<CalendarEvent>, Error> {
+        let mut listing = self.list_with_objects(
+            USING,
+            "CalendarEvent",
+            account_id,
+            filter,
+            |event: &CalendarEvent| event.id.as_ref(),
+        )?;
+        listing.objects = self.read_reminder_texts(account_id, listing.objects)?;
+        Ok(listing)
+    }
+
     /// Copy calendar events across accounts (`CalendarEvent/copy`, draft-ietf-jmap-calendars-33 §5.7).
     pub fn event_copy(
         &self,
@@ -375,58 +476,94 @@ impl Client {
             .and_then(|l| usize::try_from(l).ok());
 
         crate::set::execute_set_chunked(request, limit, |chunk_set, created_ids| {
-            let arguments = if send_scheduling_messages {
-                let chunk_req =
-                    CalendarEventSetRequest::new(chunk_set.clone()).send_scheduling_messages(true);
-                self.single_call_with_created_ids(
-                    USING,
-                    "CalendarEvent/set",
-                    &chunk_req,
-                    created_ids,
-                )?
-            } else if self
-                .send_scheduling_messages_refused
-                .load(Ordering::Relaxed)
-            {
-                let chunk_req = CalendarEventSetRequest::new(chunk_set.clone());
-                self.single_call_with_created_ids(
-                    USING,
-                    "CalendarEvent/set",
-                    &chunk_req,
-                    created_ids,
-                )?
-            } else {
-                let explicit =
-                    CalendarEventSetRequest::new(chunk_set.clone()).send_scheduling_messages(false);
-                match self.single_call_with_created_ids_expecting(
-                    USING,
-                    "CalendarEvent/set",
-                    &explicit,
-                    created_ids,
-                    is_invalid_arguments,
-                ) {
-                    Ok(arguments) => arguments,
-                    Err(error) if is_invalid_arguments(&error) => {
-                        tracing::debug!(
-                            %error,
-                            "server refused sendSchedulingMessages: false; retrying without it"
-                        );
-                        let omitted = CalendarEventSetRequest::new(chunk_set.clone());
-                        let arguments = self.single_call_with_created_ids(
-                            USING,
-                            "CalendarEvent/set",
-                            &omitted,
-                            created_ids,
-                        )?;
-                        self.send_scheduling_messages_refused
-                            .store(true, Ordering::Relaxed);
-                        arguments
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
+            let (arguments, _) =
+                self.event_set_call(chunk_set, Some(send_scheduling_messages), created_ids, &[])?;
             Ok(serde_json::from_value(arguments)?)
         })
+    }
+
+    /// One `CalendarEvent/set` call, with `reads` after it in the same request.
+    ///
+    /// See [`Self::event_set_with_scheduling`] for a server that refuses `sendSchedulingMessages`.
+    fn event_set_call(
+        &self,
+        set: &SetRequest<CalendarEvent>,
+        send_scheduling_messages: Option<bool>,
+        created_ids: &BTreeMap<Id, Id>,
+        reads: &[Invocation],
+    ) -> Result<(Value, Vec<Invocation>), Error> {
+        let mut request = CalendarEventSetRequest::new(set.clone());
+        request.send_scheduling_messages = send_scheduling_messages;
+        let method = "CalendarEvent/set";
+        if send_scheduling_messages != Some(false) {
+            return self.call_with_reads(USING, method, &request, created_ids, reads, |_| false);
+        }
+        if !self
+            .send_scheduling_messages_refused
+            .load(Ordering::Relaxed)
+        {
+            match self.call_with_reads(
+                USING,
+                method,
+                &request,
+                created_ids,
+                reads,
+                is_invalid_arguments,
+            ) {
+                Err(error) if is_invalid_arguments(&error) => tracing::debug!(
+                    %error,
+                    "server refused sendSchedulingMessages: false; retrying without it"
+                ),
+                answer => return answer,
+            }
+        }
+        request.send_scheduling_messages = None;
+        let answer =
+            self.call_with_reads(USING, method, &request, created_ids, reads, |_| false)?;
+        self.send_scheduling_messages_refused
+            .store(true, Ordering::Relaxed);
+        Ok(answer)
+    }
+
+    /// Create or update one event, and read it back in the same request (RFC 8620 §3.7).
+    ///
+    /// The event is `None` when the request does not have exactly one create or update, when the
+    /// server does not take the calls in one request, or when the read gives no usable answer.
+    /// The write is then still done, and the caller reads the event with [`Self::event_get`].
+    ///
+    /// Unlike [`Self::event_set`], it does not split a request with more objects than the
+    /// `maxObjectsInSet` of the server.
+    ///
+    /// With `sendSchedulingMessages: false` this follows [`Self::event_set_with_scheduling`].
+    pub fn event_set_and_get(
+        &self,
+        request: &CalendarEventSetRequest,
+    ) -> Result<(SetResponse<CalendarEvent>, Option<CalendarEvent>), Error> {
+        let set = &request.set;
+        let uid_of = |event: &CalendarEvent| event.uid.clone();
+        let read_back = self
+            .read_back("CalendarEvent", set, uid_of, &[None, Some(REMINDER_TEXTS)])
+            .unwrap_or_default();
+        let (arguments, answers) = self.event_set_call(
+            set,
+            request.send_scheduling_messages,
+            &BTreeMap::new(),
+            &read_back.calls,
+        )?;
+        let response: SetResponse<CalendarEvent> = serde_json::from_value(arguments)?;
+        let event = read_back
+            .object_of(0, &answers, &response, |event| event.id.as_ref())
+            .and_then(|full| {
+                let alerted = with_reminder_texts(&full);
+                if alerted.is_empty() {
+                    return Some(full);
+                }
+                let named =
+                    read_back.object_of(1, &answers, &response, |event| event.id.as_ref())?;
+                Some(add_reminder_texts(full, named, alerted))
+            })
+            .and_then(|mut full| full.list.pop());
+        Ok((response, event))
     }
 
     /// Fetch all calendar event notifications for this account (draft-ietf-jmap-calendars §8).
@@ -619,6 +756,18 @@ impl Client {
 struct ParticipantIdentityGetResponse {
     #[serde(default)]
     list: Vec<ParticipantIdentity>,
+}
+
+/// Whether `named` has each entry of `first`, as an object if it is one in `first`.
+fn has_entries_of(
+    named: Option<&BTreeMap<String, Value>>,
+    first: Option<&BTreeMap<String, Value>>,
+) -> bool {
+    first.into_iter().flatten().all(|(key, value)| {
+        named
+            .and_then(|named| named.get(key))
+            .is_some_and(|named| named.is_object() || !value.is_object())
+    })
 }
 
 /// Whether `named` holds the alerts of `first` and differs from it only in

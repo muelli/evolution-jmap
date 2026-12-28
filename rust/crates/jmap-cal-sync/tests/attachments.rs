@@ -60,13 +60,11 @@ fn add_attachment_on_create_uploads_blob_and_reads_it_back() {
     seed_event.duration = Some("PT1H".into());
     let ical = event_to_ical_with_attachments(
         &seed_event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "contract.pdf".to_owned(),
-            content_type: None,
-            size: pdf_bytes.len() as u64,
-            data: pdf_bytes.clone(),
-        }],
+        &[ResolvedAttachment::new(
+            "a1",
+            "contract.pdf",
+            pdf_bytes.clone(),
+        )],
     );
 
     let saved = sync.save_component(&ical, None).expect("create succeeds");
@@ -283,13 +281,8 @@ fn upload_over_max_size_upload_fails_with_clear_error_not_silent_drop() {
     event.duration = Some("PT1H".into());
     let ical = event_to_ical_with_attachments(
         &event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "huge.bin".to_owned(),
-            content_type: Some("application/octet-stream".to_owned()),
-            size: big_bytes.len() as u64,
-            data: big_bytes.clone(),
-        }],
+        &[ResolvedAttachment::new("a1", "huge.bin", big_bytes.clone())
+            .with_content_type("application/octet-stream")],
     );
 
     let err = sync
@@ -325,13 +318,7 @@ fn upload_over_max_size_upload_fails_with_clear_error_not_silent_drop() {
     edit_event.duration = Some("PT1H".into());
     let edit_ical = event_to_ical_with_attachments(
         &edit_event,
-        &[ResolvedAttachment {
-            key: "a1".to_owned(),
-            filename: "huge.bin".to_owned(),
-            content_type: None,
-            size: big_bytes.len() as u64,
-            data: big_bytes,
-        }],
+        &[ResolvedAttachment::new("a1", "huge.bin", big_bytes)],
     );
     let edit_err = sync
         .save_component_since(
@@ -583,6 +570,28 @@ fn a_file_the_user_removed_is_removed_on_the_server() {
     );
 }
 
+#[test]
+fn a_file_that_another_client_put_under_a_new_key_is_removed_when_the_user_removes_it() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+
+    // Another client keeps the file, but under a new link key.
+    let links = fixture.event(&id).links.expect("the seeded file");
+    fixture.patch(&id, json!({ "links": { "b7": links["a1"].clone() } }));
+
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
+
+    assert!(
+        link_keys(&fixture, &id).is_empty(),
+        "the file that the user removed must go also under its new key"
+    );
+}
+
 const DRAFT_ONE: &str = "ZHJhZnQgb25l";
 const DRAFT_TWO: &str = "ZHJhZnQgdHdv";
 
@@ -822,11 +831,11 @@ fn a_file_with_no_valid_media_type_gets_one_from_its_name_or_its_bytes() {
         ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
         ("a.odp", "application/vnd.oasis.opendocument.presentation"),
     ];
-    let file = |name: &str, content_type: Option<&str>, data: &[u8]| InlineAttachment {
-        key: None,
-        filename: Some(name.to_owned()),
-        content_type: content_type.map(str::to_owned),
-        data: data.to_vec(),
+    let file = |name: &str, content_type: Option<&str>, data: &[u8]| {
+        let mut attachment = InlineAttachment::new(data.to_vec());
+        attachment.filename = Some(name.to_owned());
+        attachment.content_type = content_type.map(str::to_owned);
+        attachment
     };
     for (name, expected) in by_name {
         assert_eq!(content_type_for(&file(name, None, b"")), expected, "{name}");
@@ -935,7 +944,7 @@ fn the_user_removes_a_file_that_another_client_attached_a_second_time() {
     );
 
     // The user removed the one copy they saw; the copy of the other client stays.
-    assert_eq!(link_keys(&fixture, &id).len(), 1);
+    assert_eq!(link_keys(&fixture, &id), ["b1"]);
 }
 
 #[test]
@@ -1066,4 +1075,135 @@ fn fail_accepts_the_removal_of_a_file_next_to_a_file_that_another_client_added()
         .expect("no conflict");
 
     assert_eq!(link_keys(&fixture, &id), ["a2"]);
+}
+
+#[test]
+fn an_event_that_eds_cached_with_one_file_for_two_names_keeps_both_files() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Minutes", "2026-12-10T10:00:00");
+    let mut links = serde_json::Map::new();
+    for (key, data) in [("a1", b"draft one"), ("a2", b"draft two")] {
+        let blob = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", data.to_vec())
+            });
+        links.insert(
+            key.to_owned(),
+            json!({ "@type": "Link", "blobId": blob.as_str(), "contentType": "text/plain",
+                    "title": "notes.txt", "rel": "enclosure" }),
+        );
+    }
+    fixture.patch(&id, json!({ "links": links }));
+    let before = fixture.event(&id).links;
+
+    // An older version gave both files one name, and EDS kept the last content for both.
+    let line = |key: &str, data: &str| {
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=notes.txt{key}:{data}")
+    };
+    let base = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[
+            &line(";X-JMAP-KEY=a1", DRAFT_ONE),
+            &line(";X-JMAP-KEY=a2", DRAFT_TWO),
+        ],
+    );
+    let cached = line("", DRAFT_TWO);
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_with_attach_lines(&id, "Minutes v2", &[&cached, &cached]),
+    );
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Minutes v2"));
+    assert_eq!(after.links, before);
+}
+
+#[test]
+fn a_file_replaced_by_a_copy_of_a_file_with_another_unsafe_name_keeps_the_new_content() {
+    let fixture = Fixture::start();
+    let (id, _) = seed_with_files(
+        &fixture,
+        "Minutes",
+        &[("a1", b"draft one", "★.txt"), ("a2", b"draft two", "☀.txt")],
+    );
+    // EDS writes these two names to two cache files, so the edit is real.
+    let line = |name: &str, key: &str, data: &str| {
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME={name}.txt{key}:{data}")
+    };
+    let base = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[
+            &line("★", ";X-JMAP-KEY=a1", DRAFT_ONE),
+            &line("☀", ";X-JMAP-KEY=a2", DRAFT_TWO),
+        ],
+    );
+    let edited = ical_with_attach_lines(
+        &id,
+        "Minutes",
+        &[&line("★", "", DRAFT_TWO), &line("☀", "", DRAFT_TWO)],
+    );
+
+    save_edit(&fixture, &id, &base, &edited);
+
+    let stored = fixture.sync().load_component(id.as_str()).unwrap();
+    let files = read_inline_attachments(&stored.icalendar).unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(
+        files.iter().all(|file| file.data == b"draft two"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn the_user_removes_a_file_and_the_copy_that_another_client_added_first_stays() {
+    let fixture = Fixture::start();
+    let (id, base) = seed_with_attachment(&fixture, "Minutes", b"draft one");
+    let mut copy = fixture.event(&id).links.unwrap()["a1"].clone();
+    copy["cid"] = json!("new@example.org");
+    fixture.patch(&id, json!({ "links/a0": copy }));
+
+    save_edit(
+        &fixture,
+        &id,
+        &base,
+        &ical_without_attach(id.as_str(), "Minutes"),
+    );
+
+    assert_eq!(link_keys(&fixture, &id), ["a0"]);
+    assert_eq!(
+        fixture.event(&id).links.unwrap()["a0"]["cid"],
+        "new@example.org"
+    );
+}
+
+#[test]
+fn fail_refuses_the_removal_of_a_file_that_another_client_copied_and_renamed() {
+    let f = Fixture::start();
+    let (id, base) = seed_with_attachment(&f, "Minutes", b"draft one");
+    let mut copy = f.event(&id).links.unwrap()["a1"].clone();
+    copy["cid"] = json!("other@example.org");
+    f.patch(
+        &id,
+        json!({"links/a0": copy, "links/a1/title": "revised.txt"}),
+    );
+    let result = f.sync().save_component_since(
+        Some(Base {
+            icalendar: &base,
+            on_conflict: OnConflict::Fail,
+        }),
+        &ical_without_attach(id.as_str(), "Minutes"),
+        Some(id.as_str()),
+        Itip::Send,
+    );
+    assert!(
+        matches!(result, Err(SyncError::OutOfSync(_))),
+        "{result:?} {:?}",
+        link_keys(&f, &id)
+    );
+    assert_eq!(link_keys(&f, &id), ["a0", "a1"]);
 }

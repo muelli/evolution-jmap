@@ -32,7 +32,7 @@ fn opening_and_closing_a_card_with_labels_writes_nothing() {
             "y2": {
                 "kind": "wedding",
                 "date": {"@type": "PartialDate", "year": 2019, "month": 6, "day": 1},
-                "evolution-jmap.org:label": "Graduation",
+                "muelli.github.io:label": "Graduation",
             },
         },
     }))

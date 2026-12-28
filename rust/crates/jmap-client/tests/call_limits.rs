@@ -11,7 +11,7 @@
 //! optimisations. A server too small for the chain must still be able to read
 //! and send mail, at the cost of the round trip the chain saved.
 
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::{

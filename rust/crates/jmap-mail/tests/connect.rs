@@ -642,7 +642,7 @@ fn a_connected_store_hands_over_the_bytes_of_a_message() {
     store.store_connection(sync_against(&server));
 
     let source = store
-        .message_source(&uid, None)
+        .message_source(&uid, None, None)
         .expect("the message was fetched");
     let source = String::from_utf8(source).expect("a text message");
     assert!(source.contains("Subject: Lunch?"), "{source}");
@@ -656,9 +656,33 @@ fn a_connected_store_hands_over_the_bytes_of_a_message() {
 fn a_disconnected_store_has_no_message_to_hand_over() {
     let store = JmapStore::detached();
 
-    match store.message_source(&Id::new("E1"), None) {
+    match store.message_source(&Id::new("E1"), None, None) {
         Err(StoreError::Disconnected) => {}
         Err(other) => panic!("expected the store to report being disconnected, got {other}"),
         Ok(_) => panic!("a store with no connection fetched a message"),
+    }
+}
+
+#[test]
+fn a_folder_name_or_a_reason_cannot_turn_the_error_text_around() {
+    let refused =
+        jmap_proto::error::SetError::new("forbidden").with_description("read\u{202e} only");
+    for (failure, expected) in [
+        (
+            StoreError::Client(Error::Set(refused)),
+            "set error: forbidden (read only)",
+        ),
+        (
+            StoreError::NoPermission("Team\u{202e} mail".into()),
+            "you do not have permission to add messages to Team mail",
+        ),
+    ] {
+        let error = failure.to_gerror();
+        // SAFETY: a newly allocated GError that this test owns.
+        unsafe {
+            let message = std::ffi::CStr::from_ptr((*error).message);
+            assert_eq!(message.to_str(), Ok(expected));
+            glib_sys::g_error_free(error);
+        }
     }
 }

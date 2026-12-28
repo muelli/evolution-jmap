@@ -322,11 +322,13 @@ unsafe extern "C" fn extract_authorization_code(
             });
             if accepted {
                 // The token form must carry the verifier of this URI, not of the newest URI.
-                if let Some(state) = state {
+                if let Some(state) = state
+                    && let Some(code) = read_string(*out_authorization_code)
+                {
                     pkce_verifiers()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .choose(uid, state);
+                        .choose(uid, state, code, Instant::now());
                 }
             } else if !(*out_authorization_code).is_null() {
                 g_free((*out_authorization_code).cast());
@@ -592,13 +594,22 @@ struct Pending {
     stashed: Instant,
 }
 
+/// The accepted redirect of a sign-in that waits for its token exchange.
+struct Accepted {
+    code: Zeroizing<String>,
+    /// The `state` of the redirect, which names its [`Pending`].
+    state: String,
+    at: Instant,
+}
+
 /// The PKCE verifiers that wait for their token exchange, keyed by source UID.
 ///
 /// The prompter builds a new URI for each "Open in browser" and "Copy URL",
 /// and the user can sign in through any of them. Thus each account keeps the
 /// verifiers of its newest [`MAX_STATES_PER_ACCOUNT`] URIs, each with its
-/// `state`. [`choose`](Self::choose) records the `state` of the redirect, and
-/// [`redeem`](Self::redeem) gives the verifier of that `state`.
+/// `state`. [`choose`](Self::choose) records the `state` and the code of the
+/// redirect, and [`redeem`](Self::redeem) gives the verifier for that code. Two
+/// sign-ins of one account can end at the same time, so the code is necessary.
 ///
 /// Each verifier is a [`Zeroizing`] secret. Thus its bytes are overwritten
 /// when a newer URI pushes it out, when the caller drops it after
@@ -613,8 +624,7 @@ struct Pending {
 #[derive(Default)]
 struct Verifiers {
     pending: HashMap<String, Vec<Pending>>,
-    /// The `state` of the accepted redirect of each account.
-    chosen: HashMap<String, String>,
+    accepted: HashMap<String, Vec<Accepted>>,
 }
 
 impl Verifiers {
@@ -631,24 +641,47 @@ impl Verifiers {
         pending.drain(..excess);
     }
 
-    /// Records that the next [`redeem`](Self::redeem) for `uid` gives the
-    /// verifier of `state`.
-    fn choose(&mut self, uid: String, state: String) {
-        self.chosen.insert(uid, state);
+    /// Records that `code` came with `state`, so that [`redeem`](Self::redeem)
+    /// gives the verifier of `state` for it.
+    fn choose(&mut self, uid: String, state: String, code: String, now: Instant) {
+        self.evict_expired(now);
+        self.accepted.entry(uid).or_default().push(Accepted {
+            code: Zeroizing::new(code),
+            state,
+            at: now,
+        });
     }
 
-    /// Removes and returns the verifier of the chosen `state` for `uid`, if it
-    /// is stashed and its lifetime did not end. With no chosen `state`, it is
+    /// Removes and returns the verifier for `code` of `uid`, if it is stashed
+    /// and its lifetime did not end. For a code with no recorded `state`, it is
     /// the verifier of the newest URI. It is not copied: a verifier is
     /// single-use.
     ///
-    /// The other verifiers of `uid` are dropped too. The code exchange ends the
-    /// flow, and the prompter builds new URIs for a new sign-in.
-    fn redeem(&mut self, uid: &str, now: Instant) -> Option<Zeroizing<String>> {
+    /// The other verifiers of `uid` are dropped too, but not those of a different
+    /// accepted code. The code exchange ends the flow, and the prompter builds
+    /// new URIs for a new sign-in.
+    fn redeem(&mut self, uid: &str, code: &str, now: Instant) -> Option<Zeroizing<String>> {
         self.evict_expired(now);
-        let chosen = self.chosen.remove(uid);
-        let mut pending = self.pending.remove(uid)?;
-        let index = match chosen {
+        let mut accepted = self.accepted.remove(uid).unwrap_or_default();
+        let state = accepted
+            .iter()
+            .position(|it| it.code.as_str() == code)
+            .map(|index| accepted.swap_remove(index).state);
+        let (others, mut pending): (Vec<_>, Vec<_>) = self
+            .pending
+            .remove(uid)
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|it| {
+                state.as_ref() != Some(&it.state) && accepted.iter().any(|a| a.state == it.state)
+            });
+        if !accepted.is_empty() {
+            self.accepted.insert(uid.to_owned(), accepted);
+        }
+        if !others.is_empty() {
+            self.pending.insert(uid.to_owned(), others);
+        }
+        let index = match state {
             Some(state) => pending.iter().position(|it| it.state == state)?,
             None => pending.len().checked_sub(1)?,
         };
@@ -659,6 +692,10 @@ impl Verifiers {
         self.pending.retain(|_, pending| {
             pending.retain(|it| now.saturating_duration_since(it.stashed) < VERIFIER_LIFETIME);
             !pending.is_empty()
+        });
+        self.accepted.retain(|_, accepted| {
+            accepted.retain(|it| now.saturating_duration_since(it.at) < VERIFIER_LIFETIME);
+            !accepted.is_empty()
         });
     }
 
@@ -698,7 +735,7 @@ unsafe fn add_resource(source: *mut ESource, table: *mut GHashTable) {
 unsafe extern "C" fn prepare_get_token_form(
     _service: *mut EOAuth2Service,
     source: *mut ESource,
-    _authorization_code: *const c_char,
+    authorization_code: *const c_char,
     form: *mut GHashTable,
 ) {
     // SAFETY: EDS calls this vfunc with a valid `source` and a live `form` of
@@ -706,6 +743,7 @@ unsafe extern "C" fn prepare_get_token_form(
     // for NULL before the call.
     guard("JmapOAuth2Service::prepare_get_token_form", (), || unsafe {
         let uid = read_string(e_source_get_uid(source));
+        let code = Zeroizing::new(read_string(authorization_code).unwrap_or_default());
         add_resource(source, form);
         // Redeem the PKCE verifier from the authorization query (RFC 7636 §4.5).
         // It is removed, not copied: a verifier is single-use.
@@ -713,7 +751,7 @@ unsafe extern "C" fn prepare_get_token_form(
             && let Some(verifier) = pkce_verifiers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .redeem(uid, Instant::now())
+                .redeem(uid, &code, Instant::now())
         {
             // Copied directly into the form's own allocation, with no
             // intermediate `CString` that is freed unwiped. EDS frees the
@@ -970,9 +1008,9 @@ mod tests {
         let mut verifiers = Verifiers::default();
         verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
         // The type annotation is the test: a value that leaves the map wipes itself.
-        let redeemed: Zeroizing<String> = verifiers.redeem("uid", now).expect("stashed");
+        let redeemed: Zeroizing<String> = verifiers.redeem("uid", "code", now).expect("stashed");
         assert_eq!(redeemed.as_str(), "first");
-        assert!(verifiers.redeem("uid", now).is_none(), "single-use");
+        assert!(verifiers.redeem("uid", "code", now).is_none(), "single-use");
     }
 
     #[test]
@@ -987,13 +1025,21 @@ mod tests {
             now,
         );
         assert_eq!(verifiers.len(), 2);
-        verifiers.choose("uid".to_owned(), "s-first".to_owned());
+        verifiers.choose(
+            "uid".to_owned(),
+            "s-first".to_owned(),
+            "code".to_owned(),
+            now,
+        );
         assert_eq!(
-            verifiers.redeem("uid", now).expect("stashed").as_str(),
+            verifiers
+                .redeem("uid", "code", now)
+                .expect("stashed")
+                .as_str(),
             "first"
         );
         assert_eq!(verifiers.len(), 0, "the exchange ends the flow");
-        assert!(verifiers.redeem("uid", now).is_none(), "single-use");
+        assert!(verifiers.redeem("uid", "code", now).is_none(), "single-use");
     }
 
     #[test]
@@ -1008,9 +1054,47 @@ mod tests {
             now,
         );
         assert_eq!(
-            verifiers.redeem("uid", now).expect("stashed").as_str(),
+            verifiers
+                .redeem("uid", "code", now)
+                .expect("stashed")
+                .as_str(),
             "second"
         );
+    }
+
+    #[test]
+    fn two_sign_ins_of_one_account_that_end_together_keep_their_verifiers() {
+        for order in [["a", "b"], ["b", "a"]] {
+            let now = Instant::now();
+            let mut verifiers = Verifiers::default();
+            for name in ["a", "b", "abandoned"] {
+                verifiers.stash("uid".to_owned(), name.to_owned(), secret(name), now);
+            }
+            for name in ["a", "b"] {
+                let code = format!("code-{name}");
+                verifiers.choose("uid".to_owned(), name.to_owned(), code, now);
+            }
+            for name in order {
+                let verifier = verifiers.redeem("uid", &format!("code-{name}"), now);
+                assert_eq!(verifier.expect("stashed").as_str(), name);
+            }
+            assert_eq!(verifiers.len(), 0);
+            assert!(verifiers.accepted.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_accepted_code_that_nobody_exchanges_is_evicted() {
+        let then = Instant::now();
+        let mut verifiers = Verifiers::default();
+        verifiers.choose("uid".to_owned(), "s".to_owned(), "code".to_owned(), then);
+        verifiers.stash(
+            "other".to_owned(),
+            "s".to_owned(),
+            secret("v"),
+            then + VERIFIER_LIFETIME,
+        );
+        assert!(verifiers.accepted.is_empty());
     }
 
     #[test]
@@ -1018,9 +1102,14 @@ mod tests {
         let now = Instant::now();
         let mut verifiers = Verifiers::default();
         verifiers.stash("uid".to_owned(), "s-first".to_owned(), secret("first"), now);
-        verifiers.choose("uid".to_owned(), "s-unknown".to_owned());
+        verifiers.choose(
+            "uid".to_owned(),
+            "s-unknown".to_owned(),
+            "code".to_owned(),
+            now,
+        );
         assert!(
-            verifiers.redeem("uid", now).is_none(),
+            verifiers.redeem("uid", "code", now).is_none(),
             "not another URI's verifier"
         );
         assert_eq!(verifiers.len(), 0);
@@ -1034,13 +1123,16 @@ mod tests {
             verifiers.stash("uid".to_owned(), index.to_string(), secret("v"), now);
         }
         assert_eq!(verifiers.len(), MAX_STATES_PER_ACCOUNT);
-        verifiers.choose("uid".to_owned(), "0".to_owned());
-        assert!(verifiers.redeem("uid", now).is_none(), "the oldest is gone");
+        verifiers.choose("uid".to_owned(), "0".to_owned(), "code".to_owned(), now);
+        assert!(
+            verifiers.redeem("uid", "code", now).is_none(),
+            "the oldest is gone"
+        );
         for index in 1..=MAX_STATES_PER_ACCOUNT {
             verifiers.stash("uid".to_owned(), index.to_string(), secret("v"), now);
         }
-        verifiers.choose("uid".to_owned(), "1".to_owned());
-        assert!(verifiers.redeem("uid", now).is_some());
+        verifiers.choose("uid".to_owned(), "1".to_owned(), "code".to_owned(), now);
+        assert!(verifiers.redeem("uid", "code", now).is_some());
     }
 
     #[test]
@@ -1050,9 +1142,12 @@ mod tests {
         verifiers.stash("uid".to_owned(), "s".to_owned(), secret("first"), now);
         verifiers.stash("uid".to_owned(), "s".to_owned(), secret("second"), now);
         assert_eq!(verifiers.len(), 1);
-        verifiers.choose("uid".to_owned(), "s".to_owned());
+        verifiers.choose("uid".to_owned(), "s".to_owned(), "code".to_owned(), now);
         assert_eq!(
-            verifiers.redeem("uid", now).expect("stashed").as_str(),
+            verifiers
+                .redeem("uid", "code", now)
+                .expect("stashed")
+                .as_str(),
             "second"
         );
     }
@@ -1068,7 +1163,7 @@ mod tests {
             then,
         );
         let just_in_time = then + VERIFIER_LIFETIME - Duration::from_secs(1);
-        assert!(verifiers.redeem("uid", just_in_time).is_some());
+        assert!(verifiers.redeem("uid", "code", just_in_time).is_some());
 
         verifiers.stash(
             "uid".to_owned(),
@@ -1077,7 +1172,9 @@ mod tests {
             then,
         );
         assert!(
-            verifiers.redeem("uid", then + VERIFIER_LIFETIME).is_none(),
+            verifiers
+                .redeem("uid", "code", then + VERIFIER_LIFETIME)
+                .is_none(),
             "a verifier at the end of its lifetime belongs to an abandoned consent"
         );
     }
@@ -1106,7 +1203,7 @@ mod tests {
             later,
         );
         assert_eq!(verifiers.len(), 1, "only the fresh stash survives");
-        assert!(verifiers.redeem("next", later).is_some());
+        assert!(verifiers.redeem("next", "code", later).is_some());
     }
 
     #[test]
@@ -1121,7 +1218,7 @@ mod tests {
         );
         assert!(
             verifiers
-                .redeem("other", then + VERIFIER_LIFETIME)
+                .redeem("other", "code", then + VERIFIER_LIFETIME)
                 .is_none()
         );
         assert_eq!(verifiers.len(), 0);

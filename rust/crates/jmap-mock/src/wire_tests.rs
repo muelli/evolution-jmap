@@ -332,6 +332,18 @@ fn singleton_steps(state: &mut ServerState, out: &mut Vec<Value>) {
         "update": {scripts[0].as_str(): {"name": "uno"}, "missing": {"name": "m"}},
         "onSuccessActivateScript": "#s",
     })));
+    // The refused parts above stop the activation, so ask for it alone.
+    let created = ids_of(&state.accounts[&Id::from("A1")].sieve_scripts)
+        .pop()
+        .expect("the created script");
+    out.push(call(
+        state,
+        None,
+        "SieveScript/set",
+        json!({"accountId": "A1",
+            "onSuccessActivateScript": created.as_str(),
+        }),
+    ));
     let active = state.accounts[&Id::from("A1")]
         .sieve_scripts
         .iter()

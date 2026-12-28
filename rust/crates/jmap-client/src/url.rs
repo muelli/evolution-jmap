@@ -190,6 +190,7 @@ pub fn same_origin(a: &str, b: &str) -> bool {
     origin(a) == origin(b)
 }
 
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Whether a redirect from `current` to `next` leaves TLS behind.
 pub(crate) fn downgrades(current: &str, next: &str) -> bool {
     on_tls(current) && !on_tls(next)
@@ -200,6 +201,7 @@ pub(crate) fn downgrades(current: &str, next: &str) -> bool {
 /// Returns `Some((true, rest))` for `https://` and `Some((false, rest))` for `http://`.
 /// Matches the scheme without case sensitivity.
 /// Returns `None` for any other scheme or for a relative path.
+#[doc(hidden)]
 pub fn split_http_scheme(url: &str) -> Option<(bool, &str)> {
     if url
         .get(..8)
@@ -262,6 +264,17 @@ pub(crate) fn may_carry_credentials(session_url: &str, endpoint: &str) -> bool {
         || (!on_tls(session_url) && same_origin(session_url, endpoint))
 }
 
+/// Whether a push endpoint may receive the credentials of `session_url`.
+///
+/// The endpoint must also be on the origin of `session_url`, as for the API calls.
+/// A loopback endpoint of a loopback `session_url` may use another port.
+pub(crate) fn may_carry_push_credentials(session_url: &str, endpoint: &str) -> bool {
+    may_carry_credentials(session_url, endpoint)
+        && (same_origin(session_url, endpoint)
+            || (is_loopback(session_url) && is_loopback(endpoint)))
+}
+
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Whether `url` starts with an RFC 3986 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
 fn has_uri_scheme(url: &str) -> bool {
     let head = match url.find(['/', '?', '#']) {
@@ -276,6 +289,7 @@ fn has_uri_scheme(url: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+#[cfg(any(test, feature = "transport-ureq"))]
 /// Resolves a redirect location against the current URL.
 pub(crate) fn resolve_redirect(current_url: &str, location: &str) -> Result<String, String> {
     if split_http_scheme(location).is_some() {
@@ -323,8 +337,8 @@ mod tests {
 
     use super::{
         downgrades, encode_template_value, has_userinfo, is_loopback, may_carry_credentials,
-        origin, origin_of, rebase_origin, redact_url, resolve_redirect, same_origin,
-        split_http_scheme,
+        may_carry_push_credentials, origin, origin_of, rebase_origin, redact_url, resolve_redirect,
+        same_origin, split_http_scheme,
     };
 
     #[test]
@@ -353,6 +367,35 @@ mod tests {
         ] {
             assert!(!is_loopback(url), "{url} should not be loopback");
         }
+    }
+
+    #[test]
+    fn push_credentials_stay_on_the_session_origin() {
+        let session = "https://mail.example.org/.well-known/jmap";
+        assert!(may_carry_push_credentials(
+            session,
+            "https://mail.example.org:443/events"
+        ));
+        assert!(may_carry_push_credentials(
+            session,
+            "https://MAIL.example.org./ws"
+        ));
+        for endpoint in [
+            "https://other.example.net/events",
+            "https://mail.example.org:8443/events",
+            "http://mail.example.org/events",
+            "http://127.0.0.1:8080/events",
+        ] {
+            assert!(!may_carry_push_credentials(session, endpoint), "{endpoint}");
+        }
+        assert!(may_carry_push_credentials(
+            "http://127.0.0.1:8080",
+            "http://localhost:9000/ws"
+        ));
+        assert!(!may_carry_push_credentials(
+            "http://127.0.0.1:8080",
+            "https://other.example.net/ws"
+        ));
     }
 
     #[test]

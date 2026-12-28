@@ -332,6 +332,23 @@ mod tests {
         assert_eq!(message, "the disk is full");
     }
 
+    /// A failure that the caller drops and does not report frees its error.
+    ///
+    /// Only the leak check (`ci/leak-check.sh`) sees a failure of this test.
+    #[test]
+    fn a_failure_nobody_reports_frees_its_error() {
+        // SAFETY: a quark that registers itself, a NUL-terminated message that
+        // the constructor copies, and an owned GError given to the value.
+        let failure = unsafe {
+            Unwritable::explained(g_error_new_literal(
+                gio_sys::g_io_error_quark(),
+                gio_sys::G_IO_ERROR_NO_SPACE,
+                c"the disk is full".as_ptr(),
+            ))
+        };
+        drop(failure);
+    }
+
     /// A writer that failed without a reason gets an error in the domain that
     /// the caller names (the folder domain, for an append).
     ///

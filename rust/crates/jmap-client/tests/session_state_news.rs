@@ -7,7 +7,7 @@
 //! shows the shared account. The backends ask for a new session when this
 //! function gives a value.
 
-use jmap_client::{Client, Credentials};
+use jmap_blocking::{Client, Credentials};
 use jmap_mock::MockServer;
 use serde_json::json;
 

@@ -466,9 +466,9 @@ impl LoadedPage for VacationPage {
                 ui.grid,
             )
         };
-        // SAFETY: these are live children of the page. No borrow of `cell` is
-        // held during these calls.
-        unsafe {
+        // SAFETY: these are live children of the page. No mutable borrow of
+        // `cell` is held during these calls.
+        let baseline = unsafe {
             set_bool(enabled.cast(), form.enabled);
             set_date(from_date, &form.from_date);
             set_date(to_date, &form.to_date);
@@ -477,15 +477,17 @@ impl LoadedPage for VacationPage {
             status.set("", StatusKind::Info);
             gtk_widget_set_sensitive(enabled, GTRUE);
             gtk_widget_set_sensitive(grid, if form.enabled { GTRUE } else { GFALSE });
-        }
+            // A widget can change the text that it gets, for example cut it at a NUL.
+            snapshot(&cell.borrow())
+        };
         let mut ui = cell.borrow_mut();
-        ui.baseline = Some(form);
+        ui.baseline = Some(baseline);
         ui.link = Some(link);
         ui.state = Some(load_state);
         true
     }
 
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let (enabled, grid, status) = {
             let ui = cell.borrow();
             (ui.enabled, ui.grid, ui.status)
@@ -532,10 +534,12 @@ unsafe fn apply_offline_change(page: *mut GObject, offline: bool) {
 /// the client alive. The patch is already validated.
 struct SubmitJob {
     link: Arc<AccountLink>,
-    patch: serde_json::Value,
-    if_in_state: Option<State>,
+    edit: io::Edit,
+    /// The form that `edit` leads to.
+    form: VacationForm,
     source: Option<SendSource>,
-    notice: Arc<Mutex<Option<String>>>,
+    /// The result of a good save, for [`submit_finish`].
+    saved: Mutex<Option<io::Saved>>,
     /// The page. Its dispose clears this reference, and frees its widgets.
     page: WeakBackend,
     /// Sends `source` to the registry after the save changed its remembered
@@ -556,7 +560,9 @@ unsafe extern "C" fn submit_thread(
     task_data: gpointer,
     _cancellable: *mut GCancellable,
 ) {
-    guard("JmapVacationPage::submit_thread", (), || {
+    // A panic gives an error too. A task with no value tells the editor that
+    // the save worked.
+    let outcome = guard("JmapVacationPage::submit_thread", None, || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
         // SAFETY: the job keeps a reference to the source.
@@ -569,42 +575,35 @@ unsafe extern "C" fn submit_thread(
             Some(on_source) => on_source,
             None => &in_memory,
         };
-        let saved = io::save_with_settings(
-            &job.link,
-            job.patch.clone(),
-            job.if_in_state.clone(),
-            settings,
-        );
+        let saved = io::save_with_settings(&job.link, &job.edit, settings);
         // The editor committed the source before this submit. Send the
         // remembered script to the registry, also after a failed save.
         if let (Some(source), Some(on_source)) = (&job.source, &on_source)
-            && on_source.stored()
-            && let Err(reason) = (job.write_source)(source)
+            && let Err(reason) = on_source.write_stored(source, job.write_source)
         {
             tracing::warn!(%reason, "the remembered filter script did not get to the registry");
         }
-        match saved {
-            // SAFETY: `task` is the live task of this thread function.
-            Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => unsafe {
-                g_task_return_boolean(task, GTRUE)
-            },
-            Ok(io::SaveOutcome::ScriptGoneNotice(notice)) => {
-                if let Ok(mut lock) = job.notice.lock() {
-                    *lock = Some(notice);
-                }
-                // SAFETY: `task` is the live task of this thread function.
-                unsafe { g_task_return_boolean(task, GTRUE) }
+        Some(saved.map(|saved| {
+            if let Ok(mut slot) = job.saved.lock() {
+                *slot = Some(saved);
             }
+        }))
+    })
+    .unwrap_or_else(|| Err(crate::dispatch::worker_panicked_message()));
+    // SAFETY: `task` is the live task of this thread function, with no value yet.
+    unsafe {
+        match outcome {
+            Ok(()) => g_task_return_boolean(task, GTRUE),
             Err(message) => {
                 let text = cstring_lossy(&message);
-                // SAFETY: a new GError; the task gets its ownership.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                }
+                // The task gets the ownership of the new error.
+                g_task_return_error(
+                    task,
+                    g_error_new_literal(g_io_error_quark(), 0, text.as_ptr()),
+                );
             }
         }
-    });
+    }
 }
 
 /// `EMailConfigPage.submit`: the save button of the account editor.
@@ -624,61 +623,80 @@ unsafe extern "C" fn submit(
         // releases the task after hand-off (GTask stays alive until it returns).
         let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
 
-        // SAFETY: the page is live, per the vfunc contract. The reference ends in this statement.
-        let job = unsafe { state(page.cast()) }.and_then(|ui| {
-            let ui = ui.borrow();
-            let link = ui.link.clone()?;
-            if !link.features.vacation {
-                return None;
-            }
-            // SAFETY: live children of the page, read on the main thread.
-            let form = unsafe { snapshot(&ui) };
-            if ui.baseline.as_ref() == Some(&form) {
-                return None; // no changes: nothing to write
-            }
-            let source = ui.load.source();
-            Some((link, form, ui.state.clone(), source))
+        // A panic in the read of the form gives an error too. A task with no
+        // value never calls back, and the editor waits.
+        let panicked = Err(crate::dispatch::worker_panicked_message());
+        let job = guard("JmapVacationPage::submit form", panicked, || {
+            // SAFETY: the page is live, per the vfunc contract. The reference ends in this statement.
+            let job = unsafe { state(page.cast()) }.and_then(|ui| {
+                let ui = ui.borrow();
+                let link = ui.link.clone()?;
+                if !link.features.vacation {
+                    return None;
+                }
+                // SAFETY: live children of the page, read on the main thread.
+                let form = unsafe { snapshot(&ui) };
+                let baseline = ui.baseline.clone()?;
+                if baseline == form {
+                    return None; // no changes: nothing to write
+                }
+                let source = ui.load.source();
+                Some((link, form, baseline, ui.state.clone(), source, ui.offline))
+            });
+            Ok(
+                job.map(|(link, form, baseline, if_in_state, source, offline)| {
+                    let patch = if offline {
+                        Err(translate(OFFLINE))
+                    } else {
+                        form.patch_from(&baseline).map_err(translate)
+                    };
+                    let edit = patch.map(|patch| io::Edit {
+                        patch,
+                        baseline,
+                        if_in_state,
+                    });
+                    (link, edit, form, source)
+                }),
+            )
         });
 
         match job {
-            None => {
+            Ok(None) => {
                 // SAFETY: completes the new task and releases the local reference.
                 unsafe {
                     g_task_return_boolean(task, GTRUE);
                     g_object_unref(task.cast());
                 }
             }
-            Some((link, form, if_in_state, source)) => match form.patch() {
-                Err(reason) => {
-                    let text = cstring_lossy(&translate(reason));
-                    // SAFETY: as above. The task gets the ownership of the error.
-                    unsafe {
-                        let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                        g_task_return_error(task, error);
-                        g_object_unref(task.cast());
-                    }
+            Err(message) | Ok(Some((_, Err(message), _, _))) => {
+                let text = cstring_lossy(&message);
+                // SAFETY: as above. The task gets the ownership of the error.
+                unsafe {
+                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
+                    g_task_return_error(task, error);
+                    g_object_unref(task.cast());
                 }
-                Ok(patch) => {
-                    let job = Box::new(SubmitJob {
-                        link,
-                        patch,
-                        if_in_state,
-                        source,
-                        notice: Arc::new(Mutex::new(None)),
-                        // SAFETY: the page is live during its own vfunc.
-                        page: unsafe { WeakBackend::new(page.cast()) },
-                        write_source: settings::write_to_registry,
-                    });
-                    // SAFETY: the task is live and gets the ownership of the
-                    // data (drop_job). run_in_thread keeps its own reference,
-                    // so this releases the local reference.
-                    unsafe {
-                        g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
-                        g_task_run_in_thread(task, Some(submit_thread));
-                        g_object_unref(task.cast());
-                    }
+            }
+            Ok(Some((link, Ok(edit), form, source))) => {
+                let job = Box::new(SubmitJob {
+                    link,
+                    edit,
+                    form,
+                    source,
+                    saved: Mutex::new(None),
+                    // SAFETY: the page is live during its own vfunc.
+                    page: unsafe { WeakBackend::new(page.cast()) },
+                    write_source: settings::write_to_registry,
+                });
+                // SAFETY: the task is live and gets the ownership of the
+                // data (drop_job). run_in_thread keeps its own reference,
+                // so this releases the local reference.
+                unsafe {
+                    g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+                    g_task_run_in_thread(task, Some(submit_thread));
+                    g_object_unref(task.cast());
                 }
-            },
+            }
         }
     });
 }
@@ -701,13 +719,25 @@ unsafe extern "C" fn submit_finish(
         // SAFETY: `submit` attached the job, and the task owns it.
         let job = (!task_data.is_null()).then(|| unsafe { &*task_data.cast::<SubmitJob>() });
         // The user can close the editor during the save. Then the label is freed.
-        let notice = job
+        let saved = job
             .filter(|job| job.page.with_strong(|_| ()).is_some())
-            .and_then(|job| job.notice.lock().ok().and_then(|mut lock| lock.take()));
+            .and_then(|job| Some((job.saved.lock().ok()?.take()?, &job.form)));
         // SAFETY: the task holds a reference to the page, so the page is live.
-        if let (Some(notice), Some(cell)) = (notice, unsafe { state(page.cast()) }) {
-            // SAFETY: a notice is present only when dispose did not run, so the bar is live.
-            unsafe { cell.borrow().status.set(&notice, StatusKind::Info) };
+        if let (Some((saved, form)), Some(cell)) = (saved, unsafe { state(page.cast()) }) {
+            {
+                // A different page can fail, and then the user can click OK again.
+                let mut ui = cell.borrow_mut();
+                ui.baseline = Some(form.clone());
+                if saved.state.is_some() {
+                    ui.state = saved.state;
+                }
+            }
+            if let io::SaveOutcome::ScriptGoneNotice(notice)
+            | io::SaveOutcome::ScriptOffNotice(notice) = saved.outcome
+            {
+                // SAFETY: dispose did not run, so the bar is live.
+                unsafe { cell.borrow().status.set(&notice, StatusKind::Info) };
+            }
         }
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
@@ -1466,6 +1496,15 @@ mod tests {
         });
     }
 
+    /// The change `patch` of an empty form.
+    fn edit(patch: serde_json::Value) -> io::Edit {
+        io::Edit {
+            patch,
+            baseline: VacationForm::default(),
+            if_in_state: None,
+        }
+    }
+
     /// The job of a save with a notice, as `submit_thread` leaves it.
     ///
     /// # Safety
@@ -1478,10 +1517,13 @@ mod tests {
     ) -> SubmitJob {
         SubmitJob {
             link,
-            patch: serde_json::Value::Null,
-            if_in_state: None,
+            edit: edit(serde_json::Value::Null),
+            form: VacationForm::default(),
             source: None,
-            notice: Arc::new(Mutex::new(Some(notice.to_owned()))),
+            saved: Mutex::new(Some(io::Saved {
+                outcome: io::SaveOutcome::ScriptOffNotice(notice.to_owned()),
+                state: None,
+            })),
             // SAFETY: the contract of this function.
             page: unsafe { WeakBackend::new(page) },
             write_source: |_| Ok(()),
@@ -1555,6 +1597,192 @@ mod tests {
         });
     }
 
+    /// What [`record_submit`] got: the result and whether it had an error.
+    type SubmitAnswer = std::cell::Cell<Option<(gboolean, bool)>>;
+
+    unsafe extern "C" fn record_submit(
+        _page: *mut GObject,
+        result: *mut GAsyncResult,
+        answer: gpointer,
+    ) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: `result` is the task of `submit`, and `answer` is the
+        // test's `SubmitAnswer`, live until the callback ran.
+        unsafe {
+            let saved = g_task_propagate_boolean(result.cast(), &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            (*answer.cast::<SubmitAnswer>()).set(Some((saved, has_error)));
+        }
+    }
+
+    /// A panic while `submit` reads the form must reach the editor as an
+    /// error. A task with no value never calls back, and the editor waits.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_panic_while_submit_reads_the_form_fails_the_save() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let answer: SubmitAnswer = std::cell::Cell::new(None);
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            // `answer` outlives the pump.
+            unsafe {
+                let page = page_for(&server, "token:vacation-submit-panic");
+                let cell = state(page).unwrap();
+                // A held borrow makes the read panic, as any bug there would.
+                let held = cell.borrow_mut();
+                submit(
+                    page.cast(),
+                    ptr::null_mut(),
+                    Some(record_submit),
+                    ptr::from_ref(&answer).cast_mut().cast(),
+                );
+                drop(held);
+                let answered = pump_until(|| answer.get().is_some());
+                gtk_widget_destroy(page.cast());
+                assert!(answered, "the editor got no answer from the submit");
+                assert_eq!(
+                    answer.get(),
+                    Some((GFALSE, true)),
+                    "a submit that panicked must fail with an error"
+                );
+            }
+        });
+    }
+
+    /// The text widget cuts a text at a NUL character. A save must not send
+    /// that cut text for a message that the user did not edit.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_save_keeps_a_message_that_the_widget_cuts() {
+        const MESSAGE: &str = "Away until May.\u{0}Call Bob.";
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            let singleton = Id::new("singleton");
+            let on_server = || {
+                let state = server.state();
+                let state = state.lock().unwrap();
+                let account = state.account(&server.account_id()).unwrap();
+                account.vacation_response.get(&singleton).unwrap().clone()
+            };
+            {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&server.account_id()).unwrap();
+                let response = account.vacation_response.get_mut(&singleton).unwrap();
+                response.text_body = Some(MESSAGE.into());
+            }
+            // SAFETY: the page is live until `gtk_widget_destroy` below. Each
+            // `answer` outlives its pump.
+            unsafe {
+                let page = page_for(&server, "token:vacation-cut-message");
+                let cell = state(page).unwrap();
+                let _shell = ShellOffline::set(false);
+                start_load(page);
+                assert!(pump_until(|| cell.borrow().link.is_some()), "no load");
+                for subject in ["", "Away"] {
+                    let entry = cell.borrow().subject;
+                    set_text(entry.cast(), subject);
+                    let answer: SubmitAnswer = std::cell::Cell::new(None);
+                    submit(
+                        page.cast(),
+                        ptr::null_mut(),
+                        Some(record_submit),
+                        ptr::from_ref(&answer).cast_mut().cast(),
+                    );
+                    assert!(pump_until(|| answer.get().is_some()), "no answer");
+                    assert_eq!(answer.get(), Some((GTRUE, false)));
+                    let response = on_server();
+                    assert_eq!(response.subject.unwrap_or_default(), subject);
+                    assert_eq!(response.text_body.as_deref(), Some(MESSAGE), "{subject:?}");
+                }
+                gtk_widget_destroy(page.cast());
+            }
+        });
+    }
+
+    fn panicking_write(_: &SendSource) -> Result<(), String> {
+        panic!("a bug in the write of the source");
+    }
+
+    /// A panic on the save thread must reach the editor as an error. A task
+    /// with no value gives FALSE and no error, and the editor reads that as
+    /// a good save.
+    #[test]
+    fn a_panic_on_the_save_thread_fails_the_save() {
+        use jmap_backend_core::source::OwnedSource;
+        use jmap_proto::sieve::SieveScript;
+
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let account = link.features.account_id.clone();
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script = link
+            .call(|client| {
+                client.sieve_script_create(&account, &SieveScript::new("my-rules", blob.clone()))
+            })
+            .unwrap();
+        let script_id = script.id.expect("id");
+        link.call(|client| client.sieve_script_activate(&account, &script_id))
+            .unwrap();
+
+        let scratch = OwnedSource::new("jmap-vacation-submit-panic");
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it, one to the task and one to the source, and
+        // releases each. The test frees the error.
+        unsafe {
+            let page = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                edit: edit(serde_json::json!({"isEnabled": true, "subject": "Away"})),
+                form: VacationForm::default(),
+                source: Some(SendSource::adopt(
+                    g_object_ref(scratch.as_ptr().cast()).cast(),
+                )),
+                saved: Mutex::new(None),
+                page: WeakBackend::new(page),
+                write_source: panicking_write,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            let saved = g_task_propagate_boolean(task, &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            g_object_unref(task.cast());
+            g_object_unref(page);
+            assert_eq!(saved, GFALSE, "a save that panicked must fail");
+            assert!(has_error, "a failed save must give the editor an error");
+        }
+    }
+
     /// The data of each source that `record_write` gets.
     static WRITTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -1610,12 +1838,12 @@ mod tests {
             );
             let job = Box::new(SubmitJob {
                 link,
-                patch: serde_json::json!({"isEnabled": true, "subject": "Away"}),
-                if_in_state: None,
+                edit: edit(serde_json::json!({"isEnabled": true, "subject": "Away"})),
+                form: VacationForm::default(),
                 source: Some(SendSource::adopt(
                     g_object_ref(scratch.as_ptr().cast()).cast(),
                 )),
-                notice: Arc::new(Mutex::new(None)),
+                saved: Mutex::new(None),
                 page: WeakBackend::new(page),
                 write_source: record_write,
             });
@@ -1639,5 +1867,238 @@ mod tests {
             "the registry did not get the remembered script: {}",
             written[0]
         );
+    }
+
+    /// A server with the active user script "my-rules", a link to it and the
+    /// id of the script.
+    fn server_with_active_rules() -> (MockServer, Arc<AccountLink>, Id) {
+        use jmap_proto::sieve::SieveScript;
+
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features = AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let account = link.features.account_id.clone();
+        let blob = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.add_blob("application/sieve", b"keep;\n".to_vec())
+        };
+        let script_id = link
+            .call(|client| {
+                client.sieve_script_create(&account, &SieveScript::new("my-rules", blob.clone()))
+            })
+            .unwrap()
+            .id
+            .expect("id");
+        link.call(|client| client.sieve_script_activate(&account, &script_id))
+            .unwrap();
+        (server, link, script_id)
+    }
+
+    /// Runs the submit that turns vacation on, with `write_source` as the registry.
+    fn submit_turning_vacation_on(
+        link: Arc<AccountLink>,
+        source: *mut ESource,
+        write_source: fn(&SendSource) -> Result<(), String>,
+    ) {
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it, one to the task and one to the source, and
+        // releases each. `source` is live, per the caller.
+        unsafe {
+            let page = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                edit: edit(serde_json::json!({"isEnabled": true, "subject": "Away"})),
+                form: VacationForm::default(),
+                source: Some(SendSource::adopt(g_object_ref(source.cast()).cast())),
+                saved: Mutex::new(None),
+                page: WeakBackend::new(page),
+                write_source,
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            assert_eq!(g_task_propagate_boolean(task, &mut error), GTRUE);
+            g_object_unref(task.cast());
+            g_object_unref(page);
+        }
+    }
+
+    /// Does what a late reload of EDS 3.61.2 and later does to a source whose
+    /// file has no remembered script: it sets both properties to their default.
+    ///
+    /// # Safety
+    ///
+    /// `source` must be a live `ESource`.
+    unsafe fn reload_without_remembered_script(source: *mut ESource) {
+        // SAFETY: the contract of this function.
+        let late_reload = unsafe { settings::SourceSettings::new(source) };
+        late_reload.store_remembered_script(None);
+    }
+
+    /// The source data, as `e_source_write_sync` sends it to the registry.
+    fn serialized(source: &SendSource) -> String {
+        // SAFETY: `SendSource` keeps the source alive. The string is new.
+        unsafe {
+            let raw = eds_sys::e_source_to_string(source.as_ptr(), ptr::null_mut());
+            let data = read_string(raw).unwrap_or_default();
+            glib_sys::g_free(raw.cast());
+            data
+        }
+    }
+
+    static WRITTEN_AFTER_RELOAD_IN_SET: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The editor commits the source just before the submit. EDS 3.61.2 and
+    /// later reload it later, in an idle, and this reload can come while the
+    /// server works on `VacationResponse/set`.
+    #[test]
+    fn a_late_reload_during_the_vacation_save_does_not_lose_the_remembered_script() {
+        use jmap_backend_core::source::OwnedSource;
+
+        let (server, link, script_id) = server_with_active_rules();
+        let scratch = OwnedSource::new("jmap-vacation-reload-in-set");
+        let gate = server.hold_next_method("VacationResponse/set");
+        let reloader = {
+            // SAFETY: the test keeps `scratch` until after the join.
+            let source = unsafe { SendSource::adopt(g_object_ref(scratch.as_ptr().cast()).cast()) };
+            std::thread::spawn(move || {
+                gate.wait_until_held(std::time::Duration::from_secs(10));
+                // SAFETY: `source` keeps the source alive.
+                unsafe { reload_without_remembered_script(source.as_ptr()) };
+                gate.release();
+            })
+        };
+
+        submit_turning_vacation_on(link, scratch.as_ptr(), |source| {
+            WRITTEN_AFTER_RELOAD_IN_SET
+                .lock()
+                .unwrap()
+                .push(serialized(source));
+            Ok(())
+        });
+        reloader.join().unwrap();
+
+        let written = WRITTEN_AFTER_RELOAD_IN_SET.lock().unwrap().clone();
+        let last = written.last().expect("the source was sent to the registry");
+        assert!(
+            last.contains(script_id.as_str()) && last.contains("my-rules"),
+            "the registry did not get the remembered script: {last}"
+        );
+    }
+
+    static WRITTEN_AFTER_RELOAD_IN_WRITE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A late reload can also come between the store of the remembered script
+    /// and the moment that the write reads the source.
+    #[test]
+    fn a_late_reload_just_before_the_write_does_not_lose_the_remembered_script() {
+        use jmap_backend_core::source::OwnedSource;
+
+        let (_server, link, script_id) = server_with_active_rules();
+        let scratch = OwnedSource::new("jmap-vacation-reload-in-write");
+
+        submit_turning_vacation_on(link, scratch.as_ptr(), |source| {
+            let mut written = WRITTEN_AFTER_RELOAD_IN_WRITE.lock().unwrap();
+            if written.is_empty() {
+                // SAFETY: `source` keeps the source alive.
+                unsafe { reload_without_remembered_script(source.as_ptr()) };
+            }
+            written.push(serialized(source));
+            Ok(())
+        });
+
+        let written = WRITTEN_AFTER_RELOAD_IN_WRITE.lock().unwrap().clone();
+        let last = written.last().expect("the source was sent to the registry");
+        assert!(
+            last.contains(script_id.as_str()) && last.contains("my-rules"),
+            "the registry did not get the remembered script: {written:?}"
+        );
+    }
+
+    /// A different page of the account editor fails after this page saved.
+    /// The user changes the subject and clicks OK again.
+    #[test]
+    fn a_second_submit_after_a_saved_one_saves_the_newer_subject() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let page = page_for(&server, "token:vacation-second-save");
+                let cell = state(page).unwrap();
+                let _shell = ShellOffline::set(false);
+                start_load(page);
+                assert!(pump_until(|| cell.borrow().link.is_some()), "no load");
+                let submit = || crate::gtk_test_main::submit(submit, submit_finish, page);
+                let subject = cell.borrow().subject;
+
+                set_text(subject.cast(), "Away");
+                assert_eq!(submit(), None, "the first save failed");
+                let before = server.api_requests();
+                assert_eq!(submit(), None, "a save with no change failed");
+                assert_eq!(server.api_requests(), before, "it sent a request");
+                set_text(subject.cast(), "Away until Monday");
+                assert_eq!(submit(), None, "the second save failed");
+                assert_eq!(server.api_requests(), before + 1);
+                gtk_widget_destroy(page.cast());
+            }
+        });
+    }
+
+    /// The shell goes offline while the page has a change. The save must fail
+    /// with the offline note and send nothing, also when the network works.
+    /// A page with no change must not stop the save of the editor.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_save_after_the_shell_went_offline_is_refused_and_sends_nothing() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let page = page_for(&server, "token:vacation-offline-save");
+                let cell = state(page).unwrap();
+                let shell = ShellOffline::set(false);
+                start_load(page);
+                assert!(pump_until(|| cell.borrow().link.is_some()), "no load");
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let before = server.api_requests();
+                let unchanged = crate::gtk_test_main::submit(submit, submit_finish, page);
+                let subject = cell.borrow().subject;
+                set_text(subject.cast(), "Away");
+                let changed = crate::gtk_test_main::submit(submit, submit_finish, page);
+                let sent = server.api_requests() - before;
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                let online = crate::gtk_test_main::submit(submit, submit_finish, page);
+                gtk_widget_destroy(page.cast());
+                assert_eq!(unchanged, None, "a page with no change stopped the save");
+                assert_eq!(changed, Some(translate(OFFLINE)));
+                assert_eq!(sent, 0, "an offline save sent a request");
+                assert_eq!(online, None, "the save did not work online");
+            }
+        });
     }
 }

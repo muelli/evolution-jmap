@@ -2736,6 +2736,96 @@ fn a_photo_eds_holds_no_media_type_for_reads_back_without_one() {
     );
 }
 
+/// The contact editor of Evolution 3.57 and later writes a picked photo as
+/// `TYPE="X-EVOLUTION-UNKNOWN"`. The first bytes of a common image format give its type.
+#[test]
+fn a_photo_eds_holds_no_media_type_for_takes_the_type_of_its_image_bytes() {
+    for (bytes, media_type) in [
+        (&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], "image/png"),
+        (&b"\xff\xd8\xff\xe0\0\x10JFIF\0"[..], "image/jpeg"),
+        (&b"GIF89a\x01\0\x01\0"[..], "image/gif"),
+        (&b"GIF87a\x01\0\x01\0"[..], "image/gif"),
+        (&b"RIFF\x1a\0\0\0WEBPVP8 "[..], "image/webp"),
+    ] {
+        let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+        for line in [
+            format!("PHOTO;TYPE=\"X-EVOLUTION-UNKNOWN\";ENCODING=b:{payload}"),
+            format!("PHOTO;ENCODING=b:{payload}"),
+        ] {
+            let media = photo_line(&line);
+            assert_eq!(media.media_type.as_deref(), Some(media_type), "{line}");
+            assert_eq!(
+                media.uri.as_deref(),
+                Some(format!("data:{media_type};base64,{payload}").as_str()),
+                "{line}"
+            );
+        }
+    }
+
+    // A stated type wins over the bytes.
+    let payload =
+        base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    let media = photo_line(&format!("PHOTO;TYPE=jpeg;ENCODING=b:{payload}"));
+    assert_eq!(media.media_type.as_deref(), Some("image/jpeg"));
+
+    // Too few bytes, or a "RIFF" file that is not WebP, give no type.
+    for bytes in [&b"\x89PN"[..], &b"RIFF\x1a\0\0\0WAVEfmt "[..], &b"GIF8"[..]] {
+        let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let media = photo_line(&format!("PHOTO;ENCODING=b:{payload}"));
+        assert_eq!(media.media_type, None, "{bytes:?}");
+    }
+}
+
+#[test]
+fn same_photo_treats_known_image_subtype_aliases_as_equal() {
+    let inline = |media_type: &str, payload: &str| {
+        let mut media = Media::default();
+        media.kind = Some("photo".to_owned());
+        media.media_type = Some(media_type.to_owned());
+        media.uri = Some(format!("data:{media_type};base64,{payload}"));
+        media
+    };
+
+    for (left, right) in [
+        ("image/jpg", "image/jpeg"),
+        ("IMAGE/JPG", "image/jpeg"),
+        ("image/pjpeg", "image/jpeg"),
+        ("image/x-png", "image/png"),
+        ("image/tif", "image/tiff"),
+        ("image/svg", "image/svg+xml"),
+        ("image/x-bmp", "image/bmp"),
+        ("image/x-ms-bmp", "image/bmp"),
+        ("image/x-icon", "image/ico"),
+        ("image/vnd.microsoft.icon", "image/ico"),
+    ] {
+        let a = inline(left, PAYLOAD);
+        let b = inline(right, PAYLOAD);
+        assert!(same_photo(&a, &b), "{left} vs {right}");
+        assert!(same_photo(&b, &a), "{right} vs {left}");
+
+        // Equal aliases still detect changed bytes.
+        let different_bytes = inline(right, "d29ybGQ=");
+        assert!(
+            !same_photo(&a, &different_bytes),
+            "{left} vs {right} with different bytes"
+        );
+    }
+
+    // Distinct image formats remain distinct even with equal bytes.
+    for (left, right) in [
+        ("image/jpg", "image/png"),
+        ("image/pjpeg", "image/gif"),
+        ("image/x-png", "image/jpeg"),
+        ("image/tif", "image/png"),
+        ("image/svg", "image/webp"),
+    ] {
+        let a = inline(left, PAYLOAD);
+        let b = inline(right, PAYLOAD);
+        assert!(!same_photo(&a, &b), "{left} vs {right}");
+        assert!(!same_photo(&b, &a), "{right} vs {left}");
+    }
+}
+
 #[test]
 fn reads_a_reference_photo_line_back_as_the_uri_it_names() {
     let media = photo_line("PHOTO;VALUE=uri:https://vera.example/me.png");
@@ -4545,13 +4635,13 @@ fn maps_phone_feature_predicate_characterization() {
     assert!(maps_phone_feature("pager"));
     assert!(maps_phone_feature("fax"));
     assert!(maps_phone_feature("textphone"));
-    assert!(maps_phone_feature("evolution-jmap.org:car"));
-    assert!(maps_phone_feature("evolution-jmap.org:isdn"));
-    assert!(maps_phone_feature("evolution-jmap.org:callback"));
-    assert!(maps_phone_feature("evolution-jmap.org:company"));
-    assert!(maps_phone_feature("evolution-jmap.org:radio"));
-    assert!(maps_phone_feature("evolution-jmap.org:telex"));
-    assert!(maps_phone_feature("evolution-jmap.org:assistant"));
+    assert!(maps_phone_feature("muelli.github.io:car"));
+    assert!(maps_phone_feature("muelli.github.io:isdn"));
+    assert!(maps_phone_feature("muelli.github.io:callback"));
+    assert!(maps_phone_feature("muelli.github.io:company"));
+    assert!(maps_phone_feature("muelli.github.io:radio"));
+    assert!(maps_phone_feature("muelli.github.io:telex"));
+    assert!(maps_phone_feature("muelli.github.io:assistant"));
     assert!(maps_phone_feature("voice"));
     assert!(maps_phone_feature("video"));
     assert!(maps_phone_feature("text"));
@@ -15659,7 +15749,7 @@ fn apple_property_groups_custom_labels_and_extended_relations() {
     // `kind`; a custom label keeps its text in a vendor property instead.
     assert_eq!(ann.kind, "wedding");
     assert_eq!(
-        ann.extra.get("evolution-jmap.org:label"),
+        ann.extra.get("muelli.github.io:label"),
         Some(&json!("First Met"))
     );
     assert_eq!(

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Checks the `-debuginfo` RPM that CPACK_RPM_DEBUGINFO_PACKAGE makes, next to
+# Checks the `-debuginfo` RPM that rpmbuild's %debug_package makes, next to
 # the main RPM. Run with `cmake -P` after `cpack -G RPM`. The caller sets:
 #
 #   RPM_DIR        the directory that holds the RPMs cpack wrote

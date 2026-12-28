@@ -5,12 +5,127 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Changelog
 
-All notable changes to the `evolution-jmap-client` crate will be documented in this file.
+All notable changes to the `jmap-blocking` crate are documented in this file.
+Up to 0.8.2-rc.3, the crate had the name `evolution-jmap-client`.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+- `Client::principal_query_page` takes a `QueryRequest` and gives the whole
+  `QueryResponse`, so a caller can see that the server has more matches.
+- `cyrus_push_is_safe` tells if a Cyrus server is new enough for push.
+- `RootCertificates` and `ClientBuilder::root_certificates` set the certificate
+  authorities that a client trusts, for HTTP, EventSource and WebSocket. The
+  default is still the built-in list of Mozilla.
+  `UreqTransport::with_timeouts_and_roots` and
+  `EventSourceSubscription::start_with_roots` do the same without a client.
+- `Client::query_every_id_after` is a `query_every_id` for a caller that has
+  the answer for the first page.
+- `Client::get_chunked_each` is a `get_chunked` that parses each object on its own.
+- `Client::contact_set_and_get` and `Client::event_set_and_get` create or update one
+  object and read it back in the same request.
+- `Client::contact_list` and `Client::event_list` give a `Listing`: the state, all ids
+  and all objects that match a filter. A short list needs one request.
+- `UnifiedPushSubscription::canceller` gives a closure that cancels the
+  subscription and wakes its receiver, which gets `UnifiedPushItem::Cancelled`.
+- `EventSourceItem::Unauthorized` and `UnifiedPushItem::Unauthorized` report that
+  the server refused the credentials of a push connection. Before, push tried the
+  same credentials again and again, and the caller did not know it.
+
+- `Client::submit_email_and_update` gives a `SubmittedEmail`: the submission, and
+  the reason when the server did not apply the update to the sent email.
+
+### Changed
+- An idle WebSocket connection and its push subscription sleep until something
+  happens. Before, their threads woke 67 times each second.
+- `UnifiedPushItem::ModeChanged` also reports a new WebSocket that replaces an
+  open one, for example after a new token.
+- `Client::contact_get` and `Client::event_get` put an object that does not
+  parse or has no `id` in `GetResponse::invalid`. Before, one such object made
+  the call fail or was in `list`. `event_get` also puts an event there if the
+  server gives no usable answer about the texts of its reminders.
+- `Client::event_icalendar_member` returns an error if the answer is not about
+  the event. Before, it returned `None`, the same as for an event without the member.
+- `Client::unified_push` uses the WebSocket of a Cyrus server from version 3.14
+  on. Before, push was off for each Cyrus server. An older Cyrus holds the lock
+  of the user while a push connection is open. The client never uses
+  EventSource push on Cyrus.
+
+### Fixed
+- The state of a `/get` that needs more than one request (`Client::get_chunked`,
+  `Client::contact_get` and others) is that of the first request. Before, it was
+  that of the last one, so a change to an earlier object went unseen.
+- `Client::current_user_principal` gives an error if the server did not answer.
+  Before, it gave `None`, the same as for an account without a principal.
+- Dropping an old `UnifiedPushSubscription` no longer stops a newer one of the
+  same client.
+- The session trace and the error about an endpoint without TLS no longer show
+  the query of a WebSocket URL or of the endpoint.
+- A submission whose `onSuccessUpdateEmail` failed with a method-level error gave
+  an error, although the server sent the message. Now it gives the submission.
+  A refused update is no longer silent: it is a warning in the log.
+- `Client::query_every_id`, and the calls for contacts, events, mailboxes and
+  emails that use it, no longer miss an object when another client removes a
+  different one between two pages.
+- `Client::transfer_email_between_accounts` with `delete_original` and a
+  `from_mailbox_id` returns an error and changes nothing if the server gives
+  the source without `mailboxIds`. Before, it destroyed the source, also when
+  the source was in other mailboxes.
+- `Client::transfer_email_between_accounts` with `delete_original` destroys
+  the source with `ifInState` of its read (RFC 8620 Section 5.3). If an email
+  of the source account changes after the read, the client reads again. After
+  three reads it returns the `stateMismatch` error and keeps the source.
+  Before, it destroyed the source also when another client had put it into a
+  second mailbox after the read.
+- `Client::transfer_email_between_accounts` with `delete_original` reads the
+  source again when the server refuses to take it out of `from_mailbox_id`.
+  If another client took the source out of its other mailbox, the client
+  destroys the source. Before, the transfer failed after the import and the
+  email was in the two accounts.
+- `Client::transfer_email_between_accounts` returns `Error::Transport` when the
+  download of the email ends before its `size`, and stores nothing. Before, it
+  stored the part that arrived, and `delete_original` then destroyed the source.
+
+## [0.9.0] - 2026-12-22
+
+### Changed
+- First release on crates.io, with the name `jmap-blocking`, because crates.io
+  already has a crate with the name `jmap-client`. Code uses
+  `jmap_blocking::Client`, and log filters use the target `jmap_blocking`. From
+  this release on, the crate gets its version numbers independently of the
+  evolution-jmap plugin.
+- The library reads no environment variables. Before, `JMAP_LIVE_SERVER_REBASE_URLS`
+  turned on URL rebasing and `EVOLUTION_JMAP_WEBSOCKET` turned off the
+  WebSocket. Use `ClientBuilder::rebase_urls_to_origin` and
+  `ClientBuilder::use_websocket` instead. The note about URL rebasing is now a
+  `tracing` event at info level. Before, the library wrote it to stderr.
+- The new `rustls` feature (on by default, and turned on by `websocket`) holds
+  rustls, ring, and the webpki roots. Without it, an `https` EventSource URL
+  fails. The TLS setup gives the ring provider to rustls directly and no longer
+  installs a default `CryptoProvider` for the whole process.
+- These enums are `#[non_exhaustive]`, so a `match` on them needs a wildcard
+  arm: `Error`, `TransportError`, `Credentials`, `EventSourceItem`,
+  `WebSocketPushItem`, `UnifiedPushItem`, `TransportMode`,
+  `CloseHandshakeOutcome`, `BlobTransferPath`, `Activation`, and
+  `SieveSetErrorKind`.
+- These structs that the library returns are `#[non_exhaustive]`, so other
+  crates cannot build them with a struct expression: `ChangeSet`,
+  `AuthorizationServer`, `ClientRegistration`, `TokenResponse`, and
+  `CrossAccountTransferOutcome`. `ChangeSet::new` gives an empty change set.
+- `Credentials` implements `PartialEq`, `Eq`, and `Hash`, so a caller can see
+  that the login changed without a `match`.
+- `Client::upload_blob` takes any `impl AsRef<[u8]>`, such as a `Vec<u8>`, an
+  array, or a slice. `Client::upload_blob_slice` is removed. Use
+  `Client::upload_blob`.
+- The documentation no longer shows the parsers that only tests and fuzz targets
+  use, such as `eventsource::parse_stream` and `websocket::parse_websocket_url`.
+  They stay public.
+- Every public item has documentation. The README says what the crate is for,
+  and its examples compile as doctests.
+- The package contains the license text.
 
 ## [0.8.2-rc.3] - 2026-12-22
 

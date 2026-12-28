@@ -9,9 +9,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use jmap_client::resolver::{Resolver, SrvTarget};
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials};
+use jmap_blocking::resolver::{Resolver, SrvTarget};
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials};
 use serde_json::json;
 
 /// Returns a configured answer for each domain query.
@@ -173,7 +173,7 @@ impl Transport for SrvRedirectTransport {
         let redirect_target = "https://api.example.com/jmap/session";
 
         // As in UreqTransport, Authorization is stripped across cross-origin redirects.
-        let same_origin = jmap_client::url::same_origin(request.url, redirect_target);
+        let same_origin = jmap_blocking::url::same_origin(request.url, redirect_target);
         let auth_on_redirect = if same_origin { auth_header } else { None };
 
         if auth_on_redirect.as_deref() == Some("Bearer secret-token-443") {

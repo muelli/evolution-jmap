@@ -8,8 +8,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use jmap_client::{Client, Credentials, Error};
+use jmap_blocking::transport::{HttpRequest, HttpResponse, Transport, TransportError};
+use jmap_blocking::{Client, Credentials, Error};
 use serde_json::{Value, json};
 
 /// Records each request (URL, `Authorization` present) and answers with one session document.

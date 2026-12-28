@@ -1,0 +1,1563 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The upload of a contact that the user saved offline and that the server refuses.
+//!
+//! EDS stops the upload at an error that it does not know, and then asks for no
+//! changes. It removes the contact from the cache at an error that it knows. A
+//! refused save must do neither: the edit of the user stays, and waits.
+
+mod common;
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use common::live::LiveBookBackend;
+use eds_sys::{
+    E_CACHE_IS_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_CREATED,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
+    E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
+    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
+    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state,
+};
+use gio_sys::GCancellable;
+use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
+use jmap_backend_book::backend::JmapBookBackend;
+use jmap_backend_book::marshal;
+use jmap_backend_core::marshal::take_string;
+use jmap_backend_core::refused_uploads::{self, Pending};
+use jmap_book_sync::BookSync;
+use jmap_client::transport::{
+    HttpMethod, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+};
+use jmap_client::{Client, Credentials};
+use jmap_mock::MockServer;
+use jmap_proto::Id;
+use jmap_proto::contacts::ContactCard;
+use serde_json::{Value, json};
+
+/// The server refuses each card with this text.
+const BAD: &str = "badword";
+
+/// The error notices of all backends in this process: the backend and the text.
+static NOTICES: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+/// Takes the place of the EDS function, which needs a client on D-Bus.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn e_book_backend_notify_error(
+    backend: *mut EBookBackend,
+    message: *const gchar,
+) {
+    // SAFETY: the caller gives a NUL-terminated string.
+    let message = unsafe { CStr::from_ptr(message) }
+        .to_string_lossy()
+        .into_owned();
+    NOTICES.lock().unwrap().push((backend as usize, message));
+}
+
+/// The answer of the server to a create or an update with the text `BAD`.
+#[derive(Clone, Default)]
+struct Refusal(Arc<Mutex<Refused>>);
+
+#[derive(Default)]
+struct Refused {
+    /// The type and the description of the `SetError`.
+    error: Option<(&'static str, &'static str)>,
+    /// How often the server gave the error.
+    answers: usize,
+    /// Whether the server gives HTTP 503 in place of the `SetError`.
+    unavailable: bool,
+    /// Whether the server makes a new contact, but its answer does not arrive.
+    lose_create_answers: bool,
+    /// Whether each `ContactCard/get` gets an answer about no contact.
+    unusable_reads: bool,
+    /// How long each create takes to reach the server.
+    create_delay: Duration,
+    /// How often the client looked for a contact with a given `uid`.
+    uid_queries: usize,
+}
+
+impl Refusal {
+    fn refuse(&self, error_type: &'static str, description: &'static str) {
+        self.0.lock().unwrap().error = Some((error_type, description));
+    }
+
+    fn be_unavailable(&self) {
+        self.refuse("forbidden", "");
+        self.0.lock().unwrap().unavailable = true;
+    }
+
+    fn answers(&self) -> usize {
+        self.0.lock().unwrap().answers
+    }
+
+    fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        let request: Value = serde_json::from_slice(body).ok()?;
+        let call = &request["methodCalls"][0];
+        let mut refused = self.0.lock().unwrap();
+        if call[0] == "ContactCard/query" && call[1]["filter"]["uid"].is_string() {
+            refused.uid_queries += 1;
+        }
+        if call[0] == "ContactCard/get" && refused.unusable_reads {
+            let answer = json!({
+                "methodResponses": [["ContactCard/get", {
+                    "accountId": call[1]["accountId"],
+                    "state": "1",
+                    "list": [],
+                    "notFound": [],
+                }, call[2]]],
+                "sessionState": "1",
+            });
+            return Some((200, serde_json::to_vec(&answer).ok()?));
+        }
+        let (error_type, description) = refused.error?;
+        if call[0] != "ContactCard/set" {
+            return None;
+        }
+        let (kind, objects) = [("notCreated", "create"), ("notUpdated", "update")]
+            .into_iter()
+            .find_map(|(kind, name)| Some((kind, call[1][name].as_object()?)))?;
+        let (key, _) = objects
+            .iter()
+            .find(|(_, object)| object.to_string().contains(BAD))?;
+        refused.answers += 1;
+        if refused.unavailable {
+            return Some((503, Vec::new()));
+        }
+        let error = json!({ "type": error_type, "description": description });
+        let answer = json!({
+            "methodResponses": [["ContactCard/set", {
+                "accountId": call[1]["accountId"],
+                "newState": "1",
+                kind: { key: error },
+            }, call[2]]],
+            "sessionState": "1",
+        });
+        Some((200, serde_json::to_vec(&answer).ok()?))
+    }
+}
+
+/// Takes the objects out of each `/get` that is in the request of a write.
+fn empty_the_reads(body: &mut Vec<u8>) {
+    let Ok(mut answer) = serde_json::from_slice::<Value>(body) else {
+        return;
+    };
+    for call in answer["methodResponses"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if call[0] == "ContactCard/get" {
+            call[1]["list"] = json!([]);
+        }
+    }
+    *body = serde_json::to_vec(&answer).unwrap();
+}
+
+struct RefusingTransport {
+    inner: UreqTransport,
+    refusal: Refusal,
+}
+
+impl Transport for RefusingTransport {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        if let (HttpMethod::Post, Some(body)) = (request.method, request.body)
+            && let Some((status, body)) = self.refusal.answer(body)
+        {
+            return Ok(HttpResponse {
+                status,
+                content_type: Some("application/json".to_owned()),
+                body,
+                final_url: request.url.to_owned(),
+            });
+        }
+        let creates = request
+            .body
+            .and_then(|body| serde_json::from_slice::<Value>(body).ok())
+            .is_some_and(|body| body["methodCalls"][0][1]["create"].is_object());
+        if creates {
+            let delay = self.refusal.0.lock().unwrap().create_delay;
+            thread::sleep(delay);
+        }
+        let mut response = self.inner.execute(request)?;
+        if self.refusal.0.lock().unwrap().unusable_reads {
+            empty_the_reads(&mut response.body);
+        }
+        if creates && self.refusal.0.lock().unwrap().lose_create_answers {
+            return Err(TransportError::Failed("connection reset".to_owned()));
+        }
+        Ok(response)
+    }
+}
+
+/// Runs the default main context in one thread, as the main loop of the factory.
+fn run_main_loop() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                // SAFETY: NULL is the default main context.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
+            }
+        });
+    });
+}
+
+unsafe extern "C" fn tell_the_test(
+    _backend: *mut EBookBackend,
+    user_data: gpointer,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) {
+    // SAFETY: `user_data` is the boxed sender that `upload_and_refresh` gave.
+    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
+    let _ = done.send(());
+}
+
+struct Fixture {
+    server: MockServer,
+    client: Client,
+    book_id: Id,
+    backend: LiveBookBackend,
+    refusal: Refusal,
+}
+
+impl Fixture {
+    fn start() -> Self {
+        run_main_loop();
+        let server = MockServer::builder().start();
+        let book_id = server.with_account_mut(server.account_id(), |account| {
+            account.seed_address_book("Personal", true)
+        });
+        let backend = LiveBookBackend::new(&server, &book_id);
+        // An earlier backend of this process can have had the same address.
+        let address = backend.raw as usize;
+        NOTICES.lock().unwrap().retain(|(of, _)| *of != address);
+        let refusal = Refusal::default();
+        let client = Client::builder()
+            .transport(RefusingTransport {
+                inner: UreqTransport::default(),
+                refusal: refusal.clone(),
+            })
+            .connect(server.origin(), Credentials::none())
+            .expect("client connect");
+        let sync = BookSync::new(client, server.account_id(), book_id.clone());
+        // SAFETY: a live instance of `JmapBookBackend`.
+        unsafe { (*backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
+        Self {
+            client: Client::connect(server.origin(), Credentials::none()).expect("client connect"),
+            server,
+            book_id,
+            backend,
+            refusal,
+        }
+    }
+
+    fn add_contact(&self, name: &str) -> Id {
+        let card = ContactCard::simple(self.book_id.clone(), name, "a@example.com");
+        self.client
+            .contact_create(&self.server.account_id(), &card)
+            .expect("the server made the card")
+            .id
+            .expect("the server gave an id")
+    }
+
+    /// The JSON text of each card on the server.
+    fn cards_on_the_server(&self) -> Vec<String> {
+        self.client
+            .contact_cards(&self.server.account_id())
+            .expect("the server answers")
+            .iter()
+            .map(|card| serde_json::to_string(card).unwrap())
+            .collect()
+    }
+
+    /// Whether one card on the server has all of `texts`.
+    fn server_has(&self, texts: &[&str]) -> bool {
+        self.cards_on_the_server()
+            .iter()
+            .any(|card| texts.iter().all(|text| card.contains(text)))
+    }
+
+    /// Saves `vcard` as EDS does it for the user with no connection.
+    fn save_offline(&self, vcard: &str, extra: Option<&str>) {
+        let contact = marshal::contact_from_vcard(vcard);
+        assert!(!contact.is_null(), "not a vCard: {vcard}");
+        let extra = extra.map(|extra| CString::new(extra).unwrap());
+        // SAFETY: a live cache, a contact that this function owns, and a string or NULL.
+        let ok = unsafe {
+            let ok = e_book_cache_put_contact(
+                self.backend.cache,
+                contact,
+                extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr()),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            marshal::contact_unref(contact);
+            ok
+        };
+        assert_eq!(ok, GTRUE);
+    }
+
+    /// The cached vCard of `id` with one more line.
+    fn with_line(&self, id: &str, line: &str) -> String {
+        let vcard = self.backend.cached_contact_vcard(id);
+        vcard.replace("END:VCARD", &format!("{line}\r\nEND:VCARD"))
+    }
+
+    fn edit_offline(&self, id: &Id, line: &str) {
+        let extra = self.backend.cached_extra(id.as_str());
+        self.save_offline(&self.with_line(id.as_str(), line), extra.as_deref());
+        assert_eq!(
+            self.offline_state(id.as_str()),
+            E_OFFLINE_STATE_LOCALLY_MODIFIED
+        );
+    }
+
+    fn delete_offline(&self, id: &Id) {
+        let uid = CString::new(id.as_str()).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let ok = unsafe {
+            e_book_cache_remove_contact(
+                self.backend.cache,
+                uid.as_ptr(),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(ok, GTRUE);
+        assert_eq!(
+            self.offline_state(id.as_str()),
+            E_OFFLINE_STATE_LOCALLY_DELETED
+        );
+    }
+
+    /// Adds a contact offline that the server refuses, and gives its local uid.
+    fn create_offline(&self) -> &'static str {
+        self.create_offline_as("local-1")
+    }
+
+    fn create_offline_as(&self, uid: &'static str) -> &'static str {
+        self.save_offline(
+            &format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Dora Dean\r\nN:Dean;Dora;;;\r\nNOTE:{BAD}\r\nEND:VCARD\r\n"
+            ),
+            None,
+        );
+        assert_eq!(self.offline_state(uid), E_OFFLINE_STATE_LOCALLY_CREATED);
+        uid
+    }
+
+    /// The one card of Dora on the server.
+    fn only_dora(&self) -> String {
+        let mut cards = self.cards_on_the_server();
+        cards.retain(|card| card.contains("Dora Dean"));
+        assert_eq!(cards.len(), 1, "{cards:#?}");
+        cards.remove(0)
+    }
+
+    fn offline_state(&self, uid: &str) -> EOfflineState {
+        let uid = CString::new(uid).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        unsafe {
+            e_cache_get_offline_state(
+                self.backend.cache.cast(),
+                uid.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    /// Makes the next refresh list the whole address book.
+    fn forget_the_sync_tag(&self) {
+        // SAFETY: a live backend; NULL removes the tag.
+        unsafe { e_book_meta_backend_set_sync_tag(self.backend.raw, ptr::null()) };
+    }
+
+    fn cached(&self, uid: &str) -> String {
+        self.backend
+            .try_cached_contact_vcard(uid)
+            .unwrap_or_default()
+    }
+
+    /// Runs the refresh of EDS that first uploads the offline changes, to its end.
+    fn upload_and_refresh(&self) {
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        // SAFETY: a live backend. The operation after the refresh takes the box one time.
+        unsafe {
+            e_book_meta_backend_schedule_refresh(self.backend.raw);
+            e_book_backend_schedule_custom_operation(
+                self.backend.raw.cast(),
+                ptr::null_mut(),
+                Some(tell_the_test),
+                Box::into_raw(Box::new(done_tx)).cast(),
+                None,
+            );
+        }
+        done_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the refresh ended");
+    }
+
+    fn notices(&self) -> Vec<String> {
+        let backend = self.backend.raw as usize;
+        let notices = NOTICES.lock().unwrap();
+        notices
+            .iter()
+            .filter(|(of, _)| *of == backend)
+            .map(|(_, message)| message.clone())
+            .collect()
+    }
+}
+
+const NOTICE_OF_ALICE: &str = "The server did not accept the contact “Alice Adams”, so your change is only on this computer: the word is not permitted";
+
+/// Edits Alice and Bob offline and adds Carol on the server. The server refuses the edit of Alice.
+fn refused_with_other_changes() -> (Fixture, [Id; 3]) {
+    let fixture = Fixture::start();
+    let alice = fixture.add_contact("Alice Adams");
+    let bob = fixture.add_contact("Bob Brown");
+    fixture.upload_and_refresh();
+    fixture.edit_offline(&alice, &format!("NOTE:{BAD}"));
+    fixture.edit_offline(&bob, "NOTE:goodword");
+    let carol = fixture.add_contact("Carol Clark");
+    fixture
+        .refusal
+        .refuse("invalidProperties", "the word is \u{202e}not permitted");
+    (fixture, [alice, bob, carol])
+}
+
+fn assert_the_edit_of_alice_waits(fixture: &Fixture, alice: &Id) {
+    assert!(
+        fixture.cached(alice.as_str()).contains(BAD),
+        "the edit of the user is lost"
+    );
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_LOCALLY_MODIFIED
+    );
+    assert!(!fixture.server_has(&[BAD]));
+}
+
+#[test]
+fn a_refused_offline_edit_waits_and_does_not_stop_the_other_changes() {
+    let (fixture, [alice, bob, carol]) = refused_with_other_changes();
+
+    fixture.upload_and_refresh();
+
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+    assert!(
+        fixture.server_has(&["Bob Brown", "goodword"]),
+        "Bob was not uploaded"
+    );
+    assert_eq!(fixture.offline_state(bob.as_str()), E_OFFLINE_STATE_SYNCED);
+    assert!(
+        fixture.cached(carol.as_str()).contains("Carol Clark"),
+        "the refresh did not bring Carol"
+    );
+    assert_eq!(fixture.notices(), [NOTICE_OF_ALICE]);
+
+    // The next upload tries the edit again, and the user gets no second notice.
+    let answers = fixture.refusal.answers();
+    fixture.upload_and_refresh();
+    assert!(fixture.refusal.answers() > answers, "no second try");
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+    assert_eq!(fixture.notices(), [NOTICE_OF_ALICE]);
+}
+
+#[test]
+fn a_refused_offline_edit_goes_to_the_server_when_the_server_takes_it() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+    fixture.refusal.0.lock().unwrap().error = None;
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Alice Adams", BAD]));
+    fixture.upload_and_refresh();
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
+}
+
+#[test]
+fn a_new_reason_gives_a_new_notice() {
+    let (fixture, _) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+    fixture.refusal.refuse("overQuota", "the server is full");
+
+    fixture.upload_and_refresh();
+
+    let second = NOTICE_OF_ALICE.replace("the word is not permitted", "the server is full");
+    assert_eq!(fixture.notices(), [NOTICE_OF_ALICE, second.as_str()]);
+}
+
+#[test]
+fn a_refused_offline_edit_survives_a_full_listing_of_the_same_server_copy() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.forget_the_sync_tag();
+
+    fixture.upload_and_refresh();
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+
+    fixture.forget_the_sync_tag();
+    fixture.backend.refresh();
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+}
+
+#[test]
+fn a_newer_server_copy_replaces_a_refused_offline_edit() {
+    for full_listing in [false, true] {
+        let (fixture, [alice, ..]) = refused_with_other_changes();
+        fixture.upload_and_refresh();
+        // A different property, so that the upload still sends the refused note.
+        let patch = json!({ "nicknames": { "n": { "name": "Ally" } } });
+        fixture
+            .client
+            .contact_update(&fixture.server.account_id(), &alice, patch)
+            .expect("the server took the change");
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        for _ in 0..2 {
+            fixture.upload_and_refresh();
+            let cached = fixture.cached(alice.as_str());
+            assert!(cached.contains("Ally"), "full listing: {full_listing}");
+            assert!(!cached.contains(BAD), "full listing: {full_listing}");
+            assert_eq!(
+                fixture.offline_state(alice.as_str()),
+                E_OFFLINE_STATE_SYNCED
+            );
+        }
+        assert_eq!(fixture.notices(), [NOTICE_OF_ALICE]);
+
+        // The wait ended, so a new refused edit gives a new notice.
+        fixture.edit_offline(&alice, &format!("NOTE:{BAD}"));
+        fixture.upload_and_refresh();
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert_eq!(fixture.notices(), [NOTICE_OF_ALICE, NOTICE_OF_ALICE]);
+    }
+}
+
+#[test]
+fn a_refused_offline_create_waits_and_does_not_stop_the_other_changes() {
+    let (fixture, [_, _, carol]) = refused_with_other_changes();
+    let dora = fixture.create_offline();
+
+    for full_listing in [false, false, true] {
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+        fixture.upload_and_refresh();
+
+        assert!(fixture.cached(dora).contains(BAD), "the contact is lost");
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+        assert!(!fixture.server_has(&["Dora Dean"]));
+        assert!(fixture.server_has(&["Bob Brown", "goodword"]));
+        assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+        assert_eq!(
+            fixture
+                .notices()
+                .iter()
+                .filter(|notice| notice.contains("“Dora Dean”"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn an_offline_edit_with_a_picture_that_is_too_large_stays_in_the_cache() {
+    let fixture = Fixture::start();
+    let alice = fixture.add_contact("Alice Adams");
+    fixture.upload_and_refresh();
+    let picture = "QUFB".repeat(4_000);
+    fixture.edit_offline(
+        &alice,
+        &format!("PHOTO;ENCODING=b;TYPE=JPEG:{picture}\r\nNOTE:{BAD}"),
+    );
+    let carol = fixture.add_contact("Carol Clark");
+    fixture.refusal.refuse("tooLarge", "");
+
+    fixture.upload_and_refresh();
+
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+    assert!(fixture.cached(alice.as_str()).contains("PHOTO"));
+    assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+    let notices = fixture.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("picture this large"), "{notices:?}");
+}
+
+#[test]
+fn an_offline_edit_that_the_server_can_take_later_stops_the_upload_and_waits() {
+    for unavailable in [false, true] {
+        let (fixture, [alice, _, carol]) = refused_with_other_changes();
+        if unavailable {
+            fixture.refusal.be_unavailable();
+        } else {
+            fixture.refusal.refuse("rateLimit", "slow down");
+        }
+
+        fixture.upload_and_refresh();
+
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert_eq!(
+            fixture.offline_state(carol.as_str()),
+            E_OFFLINE_STATE_UNKNOWN
+        );
+        // EDS itself reports the refresh that failed.
+        let notices = fixture.notices();
+        assert!(
+            !notices
+                .iter()
+                .any(|notice| notice.contains("only on this computer")),
+            "{notices:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_save_with_a_connection_gives_the_error_to_the_client() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+
+    // The contact still waits for an upload, but this save comes from a client.
+    let vcard = fixture.with_line(alice.as_str(), "NICKNAME:Al");
+    let error = fixture.backend.modify_contact(&vcard).unwrap_err();
+
+    assert!(error.contains("the word is not permitted"), "{error}");
+    assert_the_edit_of_alice_waits(&fixture, &alice);
+    assert_eq!(fixture.notices(), [NOTICE_OF_ALICE]);
+}
+
+#[test]
+fn a_corrected_save_with_a_connection_ends_the_wait() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+
+    let vcard = fixture.cached(alice.as_str()).replace(BAD, "corrected");
+    fixture.backend.modify_contact(&vcard).expect("the save");
+
+    for _ in 0..2 {
+        assert!(fixture.server_has(&["Alice Adams", "corrected"]));
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_SYNCED
+        );
+        fixture.upload_and_refresh();
+    }
+}
+
+#[test]
+fn a_corrected_save_of_a_refused_create_makes_one_contact_on_the_server() {
+    let (fixture, _) = refused_with_other_changes();
+    let dora = fixture.create_offline();
+    fixture.upload_and_refresh();
+
+    let vcard = fixture.cached(dora).replace(BAD, "corrected");
+    fixture.backend.modify_contact(&vcard).expect("the save");
+    fixture.upload_and_refresh();
+
+    let cards = fixture.cards_on_the_server();
+    let doras: Vec<_> = cards
+        .iter()
+        .filter(|card| card.contains("Dora Dean"))
+        .collect();
+    assert_eq!(doras.len(), 1, "{doras:?}");
+    assert!(doras[0].contains("corrected"));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    let cached = fixture.backend.cached_contacts();
+    assert_eq!(
+        cached
+            .values()
+            .filter(|vcard| vcard.contains("Dora Dean"))
+            .count(),
+        1
+    );
+}
+
+/// EDS marked the row as synchronised, and Evolution stopped before the backend corrected it.
+#[test]
+fn a_refused_create_still_waits_when_evolution_stops_at_the_end_of_the_upload() {
+    let (fixture, _) = refused_with_other_changes();
+    let dora = fixture.create_offline();
+    // SAFETY: a live cache.
+    unsafe {
+        let cache = fixture.backend.cache.cast();
+        let is_new = refused_uploads::note(cache, dora, Pending::Created, "locked");
+        assert_eq!(is_new, Some(true));
+        let ok = e_cache_clear_offline_changes(cache, ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ok, GTRUE);
+    }
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_SYNCED);
+
+    // The next offline edit of the row makes it "modified", but the server never had it.
+    let vcard = fixture.cached(dora).replace(BAD, "corrected");
+    fixture.save_offline(&vcard, None);
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Dora Dean", "corrected"]));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+}
+
+/// The upload stopped at another contact after the refusal, so no refresh followed.
+#[test]
+fn a_save_after_an_upload_that_stopped_ends_the_wait() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    // SAFETY: a live cache.
+    let is_new = unsafe {
+        let cache = fixture.backend.cache.cast();
+        refused_uploads::note(cache, alice.as_str(), Pending::Modified, "locked")
+    };
+    assert_eq!(is_new, Some(true));
+
+    let vcard = fixture.cached(alice.as_str()).replace(BAD, "corrected");
+    fixture.backend.modify_contact(&vcard).expect("the save");
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Alice Adams", "corrected"]));
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
+}
+
+#[test]
+fn an_offline_edit_of_a_contact_that_another_client_deleted_does_not_stop_the_upload() {
+    for full_listing in [false, true] {
+        let (fixture, [alice, bob, carol]) = refused_with_other_changes();
+        fixture
+            .client
+            .contact_destroy(&fixture.server.account_id(), &alice)
+            .expect("the server deleted the card");
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        // A client gets the error, and its earlier edit stays.
+        let vcard = fixture.with_line(alice.as_str(), "NICKNAME:Al");
+        let error = fixture.backend.modify_contact(&vcard).unwrap_err();
+        assert!(error.contains("no contact"), "{error}");
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert!(fixture.notices().is_empty());
+
+        fixture.upload_and_refresh();
+
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_UNKNOWN
+        );
+        assert_eq!(fixture.offline_state(bob.as_str()), E_OFFLINE_STATE_SYNCED);
+        assert!(fixture.server_has(&["Bob Brown", "goodword"]));
+        assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+        assert_eq!(
+            fixture.notices(),
+            [
+                "The contact “Alice Adams” was deleted on the server, so your change to it was not saved"
+            ]
+        );
+    }
+}
+
+/// The editor was open while the server got more versions than the cache keeps.
+#[test]
+fn an_offline_edit_of_a_version_that_the_cache_does_not_keep_waits() {
+    let (fixture, [alice, bob, carol]) = refused_with_other_changes();
+    let vcard: String = fixture
+        .cached(alice.as_str())
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("X-JMAP-BASE"))
+        .collect();
+    let vcard = vcard.replace("END:VCARD", "X-JMAP-BASE:0123\r\nEND:VCARD");
+    let extra = fixture.backend.cached_extra(alice.as_str());
+    fixture.save_offline(&vcard, extra.as_deref());
+
+    for _ in 0..2 {
+        fixture.upload_and_refresh();
+
+        assert_the_edit_of_alice_waits(&fixture, &alice);
+        assert_eq!(fixture.offline_state(bob.as_str()), E_OFFLINE_STATE_SYNCED);
+        assert!(fixture.cached(carol.as_str()).contains("Carol Clark"));
+        let notices = fixture.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("only on this computer"), "{notices:?}");
+    }
+}
+
+/// A client saved the contact while an upload sent the earlier edit.
+#[test]
+fn a_refusal_after_a_successful_save_does_not_mark_the_server_copy_as_an_edit() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    let vcard = fixture.cached(alice.as_str()).replace(BAD, "corrected");
+    fixture.backend.modify_contact(&vcard).expect("the save");
+
+    // SAFETY: a live cache.
+    let tell = unsafe {
+        let cache = fixture.backend.cache.cast();
+        refused_uploads::note(cache, alice.as_str(), Pending::Modified, "late")
+    };
+    fixture.backend.refresh();
+
+    assert_eq!(tell, Some(false));
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
+}
+
+type Fault = fn(&mut Refused) -> &mut bool;
+
+/// The server makes the contact, but the client gets no usable answer.
+const FAULTS_AFTER_A_CREATE: [Fault; 2] = [
+    |server| &mut server.lose_create_answers,
+    |server| &mut server.unusable_reads,
+];
+
+/// A `UID` that EDS makes, and one of an imported contact.
+const LOCAL_UIDS: [&str; 2] = ["0123456789abcdef0123456789abcdef01234567", "imported-1"];
+
+#[test]
+fn an_offline_contact_gets_one_card_when_the_answer_to_its_create_is_lost() {
+    for (fault, uid) in FAULTS_AFTER_A_CREATE
+        .into_iter()
+        .flat_map(|fault| LOCAL_UIDS.map(|uid| (fault, uid)))
+    {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        for _ in 0..3 {
+            fixture.upload_and_refresh();
+            fixture.only_dora();
+        }
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        fixture.upload_and_refresh();
+
+        fixture.only_dora();
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+        // SAFETY: a live cache and a NUL-terminated string.
+        let note = unsafe {
+            let key = CString::new(format!("jmap-create-attempt:{dora}")).unwrap();
+            take_string(e_cache_dup_key(
+                fixture.backend.cache.cast(),
+                key.as_ptr(),
+                ptr::null_mut(),
+            ))
+        };
+        assert_eq!(note, None);
+    }
+}
+
+#[test]
+fn an_edit_after_a_lost_answer_goes_to_the_card_that_the_server_made() {
+    for fault in FAULTS_AFTER_A_CREATE {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        fixture.upload_and_refresh();
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        let (uid, _) = fixture
+            .backend
+            .cached_contacts()
+            .into_iter()
+            .next()
+            .expect("the cached contact");
+        let vcard = fixture.cached(&uid).replace(BAD, "corrected");
+        let extra = fixture.backend.cached_extra(&uid);
+        fixture.save_offline(&vcard, extra.as_deref());
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"));
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    }
+}
+
+/// An import of a contact that the server already has with other details.
+#[test]
+fn a_second_try_does_not_change_an_older_card_with_the_same_uid() {
+    let fixture = Fixture::start();
+    let older = ContactCard::simple(fixture.book_id.clone(), "Dora Older", "old@example.com")
+        .with_uid(LOCAL_UIDS[1]);
+    fixture
+        .client
+        .contact_create(&fixture.server.account_id(), &older)
+        .expect("the server made the card");
+    fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.refusal.refuse("forbidden", "");
+    fixture.upload_and_refresh();
+    fixture.refusal.0.lock().unwrap().error = None;
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Dora Older", "old@example.com"]));
+    fixture.only_dora();
+}
+
+/// Another client deleted the card before the client learned about it.
+#[test]
+fn an_offline_contact_is_made_again_when_its_card_is_gone() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline();
+    fixture.refusal.0.lock().unwrap().lose_create_answers = true;
+    fixture.upload_and_refresh();
+    fixture.refusal.0.lock().unwrap().lose_create_answers = false;
+    let card: Value = serde_json::from_str(&fixture.only_dora()).unwrap();
+    fixture
+        .client
+        .contact_destroy(
+            &fixture.server.account_id(),
+            &Id::new(card["id"].as_str().unwrap()),
+        )
+        .expect("the server deleted the card");
+
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+}
+
+#[test]
+fn the_first_create_of_an_offline_contact_does_not_look_for_a_card() {
+    let fixture = Fixture::start();
+    fixture.create_offline();
+
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.refusal.0.lock().unwrap().uid_queries, 0);
+}
+
+/// A list with `members`: the uid of each contact in the cache, and its address.
+fn list_vcard(uid: &str, members: &[(&str, &str)]) -> String {
+    let members: String = members
+        .iter()
+        .map(|(uid, email)| {
+            format!(
+                "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={uid};X-EVOLUTION-DEST-EMAIL={email}:{email}\r\n"
+            )
+        })
+        .collect();
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Friends\r\nX-EVOLUTION-LIST:TRUE\r\n\
+         {members}END:VCARD\r\n"
+    )
+}
+
+/// EDS uploads the offline changes in the order of their uids, from the last to the first.
+const LIST_FIRST_OR_LAST: [&str; 2] = [
+    "ffffffffffffffffffffffffffffffffffffffff",
+    "0000000000000000000000000000000000000000",
+];
+
+impl Fixture {
+    /// The one card on the server with `text`.
+    fn card_with(&self, text: &str) -> Value {
+        let mut cards = self.cards_on_the_server();
+        cards.retain(|card| card.contains(text));
+        assert_eq!(cards.len(), 1, "{cards:#?}");
+        serde_json::from_str(&cards[0]).unwrap()
+    }
+
+    /// Checks that Dora is a member of the one list, on the server and in the cache.
+    fn assert_dora_is_in_the_list(&self, case: &str) {
+        let (dora, list) = (self.card_with("Dora Dean"), self.card_with("Friends"));
+        let dora_uid = dora["uid"].as_str().unwrap();
+        assert_eq!(list["members"][dora_uid], true, "{case}: {list:#}");
+        let shown = self.cached(list["id"].as_str().unwrap());
+        let shown = shown.replace("\r\n ", "");
+        let id = dora["id"].as_str().unwrap();
+        assert!(
+            shown.contains(&format!("X-EVOLUTION-DEST-CONTACT-UID={id}")),
+            "{case}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn a_new_list_keeps_a_contact_of_the_same_offline_time() {
+    for list in LIST_FIRST_OR_LAST {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list(list);
+        for uid in [dora, list] {
+            assert_eq!(fixture.offline_state(uid), E_OFFLINE_STATE_UNKNOWN);
+        }
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
+#[test]
+fn an_offline_edit_of_a_list_keeps_a_contact_of_the_same_offline_time() {
+    for dora in ["ffffffffffffffffffffffffffffffffffffffff", LOCAL_UIDS[0]] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        let member = (alice.as_str(), "a@example.com");
+        let (list, _) = fixture
+            .backend
+            .create_contact(&list_vcard("new", &[member]))
+            .expect("the server made the list");
+        fixture.create_offline_as(dora);
+        let edited = list_vcard(&list, &[member, (dora, "dora@example.com")]);
+        fixture.save_offline(&edited, fixture.backend.cached_extra(&list).as_deref());
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list(dora);
+        let members = &fixture.card_with("Friends")["members"];
+        assert_eq!(members.as_object().unwrap().len(), 2, "{members}");
+    }
+}
+
+/// The editor of the list was open during the upload, so it names the contact as before.
+#[test]
+fn a_list_that_is_saved_after_the_upload_keeps_the_contact() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        fixture.upload_and_refresh();
+
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+
+        fixture.assert_dora_is_in_the_list(uid);
+    }
+}
+
+#[test]
+fn a_list_waits_when_the_create_of_its_contact_gets_no_answer() {
+    for fault in FAULTS_AFTER_A_CREATE {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        let list = LIST_FIRST_OR_LAST[0];
+        fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = true;
+        for _ in 0..2 {
+            fixture.upload_and_refresh();
+            fixture.only_dora();
+        }
+        *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
+
+        fixture.upload_and_refresh();
+
+        fixture.assert_dora_is_in_the_list("after a fault");
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
+#[test]
+fn a_list_waits_until_the_server_can_take_its_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    fixture.refusal.be_unavailable();
+
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+    assert_eq!(fixture.offline_state(list), E_OFFLINE_STATE_LOCALLY_CREATED);
+
+    fixture.refusal.0.lock().unwrap().error = None;
+    fixture.upload_and_refresh();
+
+    fixture.assert_dora_is_in_the_list("after the server was unavailable");
+}
+
+/// The user saves a list while the upload of its contact runs.
+#[test]
+fn a_list_that_is_saved_during_the_upload_makes_no_second_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+    thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+    });
+
+    fixture.assert_dora_is_in_the_list("during the upload");
+}
+
+#[test]
+fn a_list_with_a_refused_contact_goes_to_the_server() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    fixture
+        .refusal
+        .refuse("forbidden", "the word is not permitted");
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Friends", "dora@example.com"]));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+    assert_eq!(fixture.notices().len(), 1, "{:?}", fixture.notices());
+}
+
+/// Another client changes `id` on the server.
+fn change_on_the_server(fixture: &Fixture, id: &Id) {
+    let patch = json!({ "emails/e9": { "address": "new@example.com" } });
+    fixture
+        .client
+        .contact_update(&fixture.server.account_id(), id, patch)
+        .expect("the server took the change");
+}
+
+/// A push refresh uploads nothing, so it can run before the upload.
+#[test]
+fn a_push_refresh_keeps_an_offline_edit_that_waits_for_its_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.edit_offline(&alice, "NOTE:goodword");
+        change_on_the_server(&fixture, &alice);
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+
+        assert!(fixture.cached(alice.as_str()).contains("goodword"));
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_LOCALLY_MODIFIED
+        );
+
+        fixture.upload_and_refresh();
+
+        assert!(fixture.server_has(&["goodword", "new@example.com"]));
+        let cached = fixture.cached(alice.as_str());
+        assert!(cached.contains("goodword"), "{cached}");
+        assert!(cached.contains("new@example.com"), "{cached}");
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_SYNCED
+        );
+    }
+}
+
+#[test]
+fn a_push_refresh_keeps_an_offline_deletion_that_waits_for_its_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.delete_offline(&alice);
+        change_on_the_server(&fixture, &alice);
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+
+        assert_eq!(
+            fixture.offline_state(alice.as_str()),
+            E_OFFLINE_STATE_LOCALLY_DELETED
+        );
+
+        fixture.upload_and_refresh();
+
+        assert!(!fixture.server_has(&["Alice Adams"]));
+        assert_eq!(fixture.cached(alice.as_str()), "");
+    }
+}
+
+#[test]
+fn a_push_refresh_leaves_the_message_about_a_deleted_contact_to_the_upload() {
+    for full_listing in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        fixture.edit_offline(&alice, "NOTE:goodword");
+        fixture
+            .client
+            .contact_destroy(&fixture.server.account_id(), &alice)
+            .expect("the server deleted the card");
+        if full_listing {
+            fixture.forget_the_sync_tag();
+        }
+
+        fixture.backend.refresh();
+        assert!(fixture.cached(alice.as_str()).contains("goodword"));
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.cached(alice.as_str()), "");
+        let notices = fixture.notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("was deleted on the server"));
+    }
+}
+
+/// The server copy wins over an edit that the server refused.
+#[test]
+fn a_push_refresh_replaces_a_refused_edit_when_the_server_copy_changed() {
+    let (fixture, [alice, ..]) = refused_with_other_changes();
+    fixture.upload_and_refresh();
+    change_on_the_server(&fixture, &alice);
+
+    fixture.backend.refresh();
+
+    let cached = fixture.cached(alice.as_str());
+    assert!(cached.contains("new@example.com"), "{cached}");
+    assert!(!cached.contains(BAD), "{cached}");
+    assert_eq!(
+        fixture.offline_state(alice.as_str()),
+        E_OFFLINE_STATE_SYNCED
+    );
+}
+
+/// Alice, Bob and Carol in the cache, with the account changed to `new` after that.
+///
+/// Zoe, Yann and Xena on the new server have the same ids and the same state.
+fn with_changed_server(new: &MockServer) -> (Fixture, [Id; 3]) {
+    with_changed_server_after(new, |_, _| {})
+}
+
+/// As [`with_changed_server`], with `on_the_old_server` before the change.
+fn with_changed_server_after(
+    new: &MockServer,
+    on_the_old_server: impl FnOnce(&Fixture, &[Id; 3]),
+) -> (Fixture, [Id; 3]) {
+    let fixture = Fixture::start();
+    let old_ids = ["Alice Adams", "Bob Brown", "Carol Clark"].map(|name| fixture.add_contact(name));
+    fixture.upload_and_refresh();
+    on_the_old_server(&fixture, &old_ids);
+    let book_id = new.with_account_mut(new.account_id(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+    let client = Client::connect(new.origin(), Credentials::none()).expect("client connect");
+    let new_ids = ["Zoe Zimmer", "Yann Young", "Xena Xu"].map(|name| {
+        let card = ContactCard::simple(book_id.clone(), name, "z@example.com");
+        let created = client.contact_create(&new.account_id(), &card);
+        created
+            .expect("the server made the card")
+            .id
+            .expect("an id")
+    });
+    assert_eq!(old_ids, new_ids, "the servers must give equal ids");
+    let sync = BookSync::new(client, new.account_id(), book_id);
+    // SAFETY: a live instance of `JmapBookBackend`.
+    unsafe { (*fixture.backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
+    (fixture, old_ids)
+}
+
+/// The JSON text of each card on `server`.
+fn cards_of(server: &MockServer) -> Vec<String> {
+    let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+    let cards = client.contact_cards(&server.account_id());
+    cards
+        .expect("the server answers")
+        .iter()
+        .map(|card| serde_json::to_string(card).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_offline_change_for_the_old_server_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, bob, carol]) = with_changed_server(&new);
+    let before = cards_of(&new);
+    fixture.edit_offline(&alice, "NOTE:for the old server");
+    fixture.delete_offline(&bob);
+    let dora = fixture.create_offline();
+
+    // A push refresh uploads nothing. The changes still wait after it.
+    fixture.backend.refresh();
+    assert_eq!(cards_of(&new), before);
+    fixture.upload_and_refresh();
+
+    let mut after = cards_of(&new);
+    after.retain(|card| !card.contains("Dora Dean"));
+    assert_eq!(after, before);
+    assert_eq!(cards_of(&new).len(), 4, "Dora waits for any server");
+    for (id, name) in [(&alice, "Zoe"), (&bob, "Yann"), (&carol, "Xena")] {
+        assert!(fixture.cached(id.as_str()).contains(name), "{name}");
+        assert_eq!(fixture.offline_state(id.as_str()), E_OFFLINE_STATE_SYNCED);
+    }
+    assert_eq!(fixture.cached(dora), "", "the server gave Dora an id");
+    assert_eq!(
+        fixture.notices(),
+        ["The contact “Alice Adams” was deleted on the server, so your change to it was not saved"]
+    );
+}
+
+#[test]
+fn a_save_before_the_first_refresh_from_the_new_server_gives_an_error() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server(&new);
+    let before = cards_of(&new);
+
+    let saved = fixture
+        .backend
+        .modify_contact(&fixture.with_line(alice.as_str(), "NOTE:for the old server"));
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(cards_of(&new), before);
+}
+
+#[test]
+fn an_edit_after_a_failed_listing_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, bob, _]) = with_changed_server(&new);
+    let before = cards_of(&new);
+    // The cache commits also a refresh that fails.
+    new.fail_next_method_with_status("ContactCard/get", 500);
+    let refreshed = fixture.backend.refresh_with(ptr::null_mut());
+    assert!(refreshed.is_err(), "{refreshed:?}");
+    assert!(fixture.cached(alice.as_str()).contains("Alice"));
+
+    fixture.edit_offline(&alice, "NOTE:for the old server");
+    fixture.delete_offline(&bob);
+    fixture.upload_and_refresh();
+
+    assert_eq!(cards_of(&new), before);
+    assert!(fixture.cached(alice.as_str()).contains("Zoe"));
+    assert!(fixture.cached(bob.as_str()).contains("Yann"));
+}
+
+#[test]
+fn a_refused_edit_for_the_old_server_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server_after(&new, |fixture, [alice, ..]| {
+        fixture.edit_offline(alice, &format!("NOTE:{BAD}"));
+        fixture.refusal.refuse("invalidProperties", "");
+        fixture.upload_and_refresh();
+        assert_the_edit_of_alice_waits(fixture, alice);
+    });
+    let before = cards_of(&new);
+
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(cards_of(&new), before);
+    assert!(fixture.cached(alice.as_str()).contains("Zoe"));
+}
+
+#[test]
+fn an_edit_after_the_first_listing_goes_to_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server(&new);
+    fixture.upload_and_refresh();
+
+    fixture.edit_offline(&alice, "NOTE:for the new server");
+    fixture.upload_and_refresh();
+
+    let cards = cards_of(&new);
+    let has_the_edit = |card: &String| card.contains("Zoe") && card.contains("for the new server");
+    assert!(cards.iter().any(has_the_edit), "{cards:#?}");
+    assert_eq!(fixture.notices(), [""; 0]);
+}
+
+/// Saves the contact `uid` with a connection, with `text` in place of `BAD`.
+fn correct_online(fixture: &Fixture, vcard: &str, text: &str) {
+    fixture
+        .backend
+        .modify_contact(&vcard.replace(BAD, text))
+        .expect("the server took the edit");
+}
+
+/// The editor of a new contact is open when the computer goes online.
+#[test]
+fn an_edit_during_the_upload_of_its_contact_makes_no_second_contact() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        let vcard = fixture.cached(dora);
+        fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+        thread::scope(|scope| {
+            scope.spawn(|| fixture.upload_and_refresh());
+            thread::sleep(Duration::from_millis(200));
+            correct_online(&fixture, &vcard, "corrected");
+        });
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"), "{uid}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+#[test]
+fn an_upload_during_an_edit_of_its_contact_does_not_undo_the_edit() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        let vcard = fixture.cached(dora);
+        fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+        thread::scope(|scope| {
+            scope.spawn(|| correct_online(&fixture, &vcard, "corrected"));
+            thread::sleep(Duration::from_millis(200));
+            fixture.upload_and_refresh();
+        });
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"), "{uid}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+impl Fixture {
+    /// Runs the save of an upload for the new contact `vcard`. Gives its server id.
+    fn upload_only(&self, vcard: &str) -> Option<String> {
+        let (mut id, mut extra, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a live backend, a contact that this function owns, and valid out pointers.
+        unsafe {
+            let contact = marshal::contact_from_vcard(vcard);
+            let ok = e_book_meta_backend_save_contact_sync(
+                self.backend.raw,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                contact,
+                ptr::null(),
+                0,
+                &mut id,
+                &mut extra,
+                ptr::null_mut(),
+                &mut error,
+            );
+            marshal::contact_unref(contact);
+            common::live::assert_no_gerror(error, "e_book_meta_backend_save_contact_sync");
+            assert_eq!(ok, GTRUE);
+            drop(take_string(extra));
+            take_string(id)
+        }
+    }
+}
+
+/// Uploads Dora, and stops as if EDS ended before it removed her row.
+fn upload_and_keep_the_row(uid: &'static str) -> (Fixture, Id) {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(uid);
+    let id = fixture.upload_only(&fixture.cached(dora));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+    (fixture, Id::new(id.expect("the server gave an id")))
+}
+
+/// EDS read the row for the upload, and then the user deleted the contact.
+#[test]
+fn an_upload_of_a_row_that_is_gone_makes_no_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let vcard = fixture.cached(dora);
+    let uid = CString::new(dora).unwrap();
+    // SAFETY: a live cache and a NUL-terminated string.
+    let removed = unsafe {
+        e_book_cache_remove_contact(
+            fixture.backend.cache,
+            uid.as_ptr(),
+            0,
+            E_CACHE_IS_OFFLINE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(removed, GTRUE);
+
+    assert_eq!(fixture.upload_only(&vcard), None);
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+}
+
+#[test]
+fn a_row_that_stayed_after_its_upload_changes_nothing_on_the_server() {
+    for uid in LOCAL_UIDS {
+        let (fixture, id) = upload_and_keep_the_row(uid);
+        let patch = json!({ "name/full": "Dora Dean-Smith", "notes": null });
+        fixture
+            .client
+            .contact_update(&fixture.server.account_id(), &id, patch)
+            .expect("the server took the change");
+
+        fixture.upload_and_refresh();
+
+        let dora = fixture.only_dora();
+        assert!(
+            dora.contains("Dora Dean-Smith") && !dora.contains(BAD),
+            "{dora}"
+        );
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(uid), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+#[test]
+fn an_offline_edit_of_a_row_that_stayed_after_its_upload_goes_to_the_same_card() {
+    for uid in LOCAL_UIDS {
+        let (fixture, id) = upload_and_keep_the_row(uid);
+        change_on_the_server(&fixture, &id);
+        let edited = fixture.cached(uid).replace(BAD, "corrected");
+        fixture.save_offline(&edited, fixture.backend.cached_extra(uid).as_deref());
+
+        fixture.upload_and_refresh();
+
+        let dora = fixture.only_dora();
+        assert!(dora.contains("corrected"), "{dora}");
+        assert!(dora.contains("new@example.com"), "{dora}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+    }
+}
+
+#[test]
+fn a_row_that_stayed_goes_when_another_client_deleted_its_card() {
+    let (fixture, id) = upload_and_keep_the_row(LOCAL_UIDS[0]);
+    fixture
+        .client
+        .contact_destroy(&fixture.server.account_id(), &id)
+        .expect("the server deleted the card");
+
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+    assert_eq!(fixture.backend.cached_contacts().len(), 0);
+}
+
+/// A copy of a contact of a local address book has the same uid each time.
+#[test]
+fn a_second_copy_with_the_same_uid_after_a_deletion_is_a_new_contact() {
+    let fixture = Fixture::start();
+    let uid = "pas-id-0123456789abcdef0123456789abcdef01234567";
+    fixture.create_offline_as(uid);
+    fixture.upload_and_refresh();
+    let id = Id::new(fixture.card_with("Dora Dean")["id"].as_str().unwrap());
+    fixture
+        .client
+        .contact_destroy(&fixture.server.account_id(), &id)
+        .expect("the server deleted the card");
+    fixture.upload_and_refresh();
+
+    fixture.create_offline_as(uid);
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}

@@ -14,17 +14,24 @@
 //! later claim.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CStr;
 
-use jmap_backend_core::i18n::translate_with;
+use jmap_backend_core::i18n::{N_, translate, translate_with};
 use jmap_client::{Client, Error};
+use jmap_collection_sync::resources::{visible_address, visible_text};
 use jmap_proto::Id;
 use jmap_proto::calendars::{Calendar, CalendarRights};
 use jmap_proto::contacts::{AddressBook, AddressBookRights};
 use jmap_proto::error::method::{FORBIDDEN, UNKNOWN_METHOD};
 use jmap_proto::mail::{Mailbox, MailboxRights, role};
+use jmap_proto::methods::QueryRequest;
 use jmap_proto::principals::{Principal, PrincipalQueryFilter};
+use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_PRINCIPALS};
 use jmap_proto::text::escape_pointer_segment;
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::dispatch::WorkerAnswer;
 
 /// Build the `shareWith` patch (RFC 8620 §5.3 PatchObject) that grants `rights`
 /// to `principal_id`, or removes the share when `rights` is `None`.
@@ -460,14 +467,22 @@ pub fn account_delegates(client: &Client, account_id: &Id) -> Result<Vec<Delegat
 /// (item 179(f): the Delegates list must not show only a raw principal id).
 /// `"Name <email>"` when both are present, the one present alone when only
 /// one is, `None` when neither, so the caller falls back to the raw id.
+///
+/// A person can choose their own name (RFC 9670 §6.1), so a name that looks
+/// like an address goes after the real address.
 pub fn principal_label(name: &str, email: Option<&str>) -> Option<String> {
-    let name = name.trim();
-    let email = email.map(str::trim).filter(|email| !email.is_empty());
-    match (name.is_empty(), email) {
-        (false, Some(email)) => Some(format!("{name} <{email}>")),
-        (false, None) => Some(name.to_string()),
-        (true, Some(email)) => Some(email.to_string()),
-        (true, None) => None,
+    shown_label(visible_text(name), email.and_then(visible_address))
+}
+
+/// The label of [`principal_label`] from a name and an address that are already
+/// in their shown form. An empty part counts as no part.
+pub(crate) fn shown_label(name: Option<String>, email: Option<String>) -> Option<String> {
+    let name = name.filter(|name| !name.is_empty());
+    match (name, email.filter(|email| !email.is_empty())) {
+        (Some(name), Some(email)) if name == email => Some(email),
+        (Some(name), Some(email)) if name.contains(['@', '<']) => Some(format!("{email} ({name})")),
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        (name, email) => name.or(email),
     }
 }
 
@@ -499,6 +514,8 @@ pub enum PrincipalSearch {
     /// The server answered `Principal/query`; these principals matched
     /// `text` (possibly none).
     Found(Vec<Principal>),
+    /// As `Found`, but the server has or can have more matches.
+    FoundPart(Vec<Principal>),
     /// The server refuses `Principal/query` (Stalwart's default directory
     /// policy). The caller should fall back to a manual principal-id field.
     QueryRefused,
@@ -519,8 +536,11 @@ pub fn search_principals(
     account_id: &Id,
     text: &str,
 ) -> Result<PrincipalSearch, Error> {
-    let ids = match client.principal_query(account_id, PrincipalQueryFilter::default().text(text)) {
-        Ok(ids) => ids,
+    let request = QueryRequest::new(account_id.clone())
+        .filter(PrincipalQueryFilter::default().text(text))
+        .calculate_total();
+    let page = match client.principal_query_page(&request) {
+        Ok(page) => page,
         Err(Error::Method(method_error))
             if method_error.error_type == FORBIDDEN
                 || method_error.error_type == UNKNOWN_METHOD =>
@@ -529,12 +549,113 @@ pub fn search_principals(
         }
         Err(error) => return Err(error),
     };
+    let count = page.ids.len();
+    let last_page = match page.total {
+        Some(total) => count as u64 >= total,
+        None if count == 0 => true,
+        // Without a total, only an empty page is the end.
+        None => client
+            .principal_query_page(&request.position(count as i64))
+            .is_ok_and(|next| next.ids.is_empty()),
+    };
+    let (principals, complete) = directory_entries(client, account_id, &page.ids)?;
+    Ok(if last_page && complete {
+        PrincipalSearch::Found(principals)
+    } else {
+        PrincipalSearch::FoundPart(principals)
+    })
+}
+
+const PRINCIPALS: &[&str] = &[CAPABILITY_CORE, CAPABILITY_PRINCIPALS];
+
+/// The largest directory that [`every_address`] downloads.
+const MAX_DIRECTORY: u64 = 10_000;
+
+/// The id, name, address and description of a principal. A value that is not
+/// a string counts as absent, so that one bad entry does not hide the others.
+#[derive(Deserialize)]
+struct DirectoryEntry {
+    id: Id,
+    #[serde(default)]
+    name: Value,
+    #[serde(default)]
+    email: Value,
+    #[serde(default)]
+    description: Value,
+}
+
+/// The [`DirectoryEntry`] principals for `ids`, and whether the server answered for each id.
+fn directory_entries(
+    client: &Client,
+    account_id: &Id,
+    ids: &[Id],
+) -> Result<(Vec<Principal>, bool), Error> {
     if ids.is_empty() {
-        return Ok(PrincipalSearch::Found(vec![]));
+        return Ok((vec![], true));
     }
-    Ok(PrincipalSearch::Found(
-        client.principal_get(account_id, &ids)?,
-    ))
+    let answer = client.get_chunked_each(
+        PRINCIPALS,
+        "Principal/get",
+        account_id,
+        ids,
+        Some(&["id", "name", "email", "description"]),
+        |entry: &DirectoryEntry| Some(&entry.id),
+    )?;
+    let listed = answer.list.iter().map(|entry| &entry.id);
+    let answered: BTreeSet<&Id> = listed.chain(&answer.not_found).collect();
+    let complete = ids.iter().all(|id| answered.contains(id));
+    let principals = answer.list.into_iter().map(|entry| {
+        let mut principal =
+            Principal::new(entry.name.as_str().unwrap_or_default()).with_id(entry.id);
+        principal.email = entry.email.as_str().map(str::to_owned);
+        principal.description = entry.description.as_str().map(str::to_owned);
+        principal
+    });
+    Ok((principals.collect(), complete))
+}
+
+/// Every principal that the server finds by a part of an address, or `None` if
+/// the list is not complete.
+///
+/// An id without an answer from `Principal/get` makes the list not complete: it
+/// can be another spelling of the address.
+///
+/// RFC 9670 section 2.4.1 matches substrings and does not define the case. A
+/// search for `@` finds each address in any case. A server that looks up whole
+/// addresses, as Stalwart does in any case, finds nothing.
+pub fn every_address(client: &Client, account_id: &Id) -> Result<Option<Vec<Principal>>, Error> {
+    let mut ids = BTreeSet::new();
+    let mut state = None;
+    loop {
+        let request = QueryRequest::new(account_id.clone())
+            .filter(PrincipalQueryFilter::default().text("@"))
+            .position(ids.len() as i64)
+            .calculate_total();
+        let page = match client.principal_query_page(&request) {
+            Ok(page) => page,
+            Err(Error::Method(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let (before, added) = (ids.len(), page.ids.len());
+        ids.extend(page.ids);
+        let count = ids.len() as u64;
+        // A repeated id or a new state means that the pages do not fit together.
+        let fits = ids.len() == before + added
+            && *state.get_or_insert_with(|| page.query_state.clone()) == page.query_state;
+        if !fits || page.total.unwrap_or(count).max(count) > MAX_DIRECTORY {
+            return Ok(None);
+        }
+        // Without a total, only an empty page is the end.
+        if page.total.map_or(added == 0, |total| count >= total) {
+            break;
+        }
+        if added == 0 {
+            return Ok(None);
+        }
+    }
+    let ids: Vec<Id> = ids.into_iter().collect();
+    let (principals, complete) = directory_entries(client, account_id, &ids)?;
+    Ok(complete.then_some(principals))
 }
 
 /// Describes a write that failed to share or delegate with `principal_id`
@@ -549,8 +670,11 @@ pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
     };
     let detail = set_error
         .description
-        .clone()
-        .unwrap_or_else(|| set_error.error_type.clone());
+        .as_deref()
+        .and_then(visible_text)
+        .or_else(|| visible_text(&set_error.error_type))
+        // TRANSLATORS: the reason of a refused share when the server sent no readable reason.
+        .unwrap_or_else(|| translate(c"the server gave no reason."));
     // TRANSLATORS: %1$s is the principal id the share named; %2$s is the
     // reason the mail server gave.
     translate_with(
@@ -558,6 +682,36 @@ pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
         &[principal_id.as_str(), &detail],
     )
 }
+
+/// Why a write of shares and the read after it did not give a new list.
+/// `L` is the list of the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError<L> {
+    /// The server refused a write. Earlier writes of the same action stay, so
+    /// `loaded` is the list after them, if the page needs it.
+    Refused { reason: String, loaded: Option<L> },
+    /// Each write is done, but the read of the list failed.
+    ReloadFailed(String),
+}
+
+impl<L> From<String> for WriteError<L> {
+    fn from(reason: String) -> Self {
+        Self::Refused {
+            reason,
+            loaded: None,
+        }
+    }
+}
+
+impl<T, L> WorkerAnswer for Result<T, WriteError<L>> {
+    fn worker_panicked(message: String) -> Self {
+        Err(message.into())
+    }
+}
+
+// TRANSLATORS: %1$s is the reason the server gave.
+pub const WRITTEN_RELOAD_FAILED: &CStr =
+    N_(c"The change is saved, but the list could not be read again: %1$s");
 
 #[cfg(test)]
 mod tests {
@@ -589,6 +743,35 @@ mod tests {
         assert!(
             text.contains("Find"),
             "the text gave no next step when the server already named the id: {text}"
+        );
+    }
+
+    #[test]
+    fn describe_share_error_keeps_the_advice_readable_after_the_text_of_the_server() {
+        let error = Error::Set(
+            SetError::new("invalidProperties").with_description("no \u{202e}such\u{2028}id."),
+        );
+        assert_eq!(
+            describe_share_error(&error, &Id::new("z9")),
+            "the server refused to share with the id \"z9\": no such id. Check the id, or use Find to search by name."
+        );
+
+        let blank = Error::Set(SetError::new("forbidden").with_description("\u{200b}"));
+        assert!(describe_share_error(&blank, &Id::new("z9")).contains(": forbidden Check"));
+    }
+
+    #[test]
+    fn describe_share_error_with_a_blank_description_shows_the_type_only_as_plain_text() {
+        let error = Error::Set(SetError::new("denied\u{202e}").with_description("\u{200b}"));
+        assert_eq!(
+            describe_share_error(&error, &Id::new("P")),
+            "the server refused to share with the id \"P\": denied Check the id, or use Find to search by name."
+        );
+
+        let nothing = Error::Set(SetError::new("\u{202e}\u{200b}").with_description("\u{2060}"));
+        assert_eq!(
+            describe_share_error(&nothing, &Id::new("P")),
+            "the server refused to share with the id \"P\": the server gave no reason. Check the id, or use Find to search by name."
         );
     }
 
@@ -1124,6 +1307,125 @@ mod tests {
         assert_eq!(
             principal_label("Bob Jones", None),
             Some("Bob Jones".to_string())
+        );
+    }
+
+    #[test]
+    fn principal_label_shows_the_address_whatever_the_name_holds() {
+        let label = |name: &str| principal_label(name, Some("mallory@corp.example")).unwrap();
+        for name in [
+            "Alice\u{202e}",
+            "Al\u{200b}ice",
+            "Alice\u{e0061}",
+            "\u{2068}Alice\u{0}",
+            "Alice \u{3000}\u{200d} \u{3164}\n\u{202e} \u{2800}",
+            "Alice\u{115f}\u{1160}\u{1160}",
+        ] {
+            assert_eq!(label(name), "Alice <mallory@corp.example>", "{name:?}");
+        }
+        assert_eq!(
+            label("Alice Boss <alice@corp.example>"),
+            "mallory@corp.example (Alice Boss <alice@corp.example>)",
+            "a narrow column must not show only an address from the name"
+        );
+        assert_eq!(label("mallory@corp.example"), "mallory@corp.example");
+    }
+
+    #[test]
+    fn principal_label_keeps_names_of_all_scripts() {
+        for name in [
+            "\u{5d3}\u{5e0}\u{5d4} \u{5db}\u{5d4}\u{5df}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "Ann \u{1f469}\u{200d}\u{1f4bb}\u{2764}\u{fe0f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ] {
+            assert_eq!(
+                principal_label(name, Some("a@example.com")),
+                Some(format!("{name} <a@example.com>"))
+            );
+        }
+    }
+
+    #[test]
+    fn principal_label_ignores_a_name_or_an_address_with_nothing_visible() {
+        for blank in [
+            "\u{200b}",
+            "\u{2060}\u{200d}",
+            "\u{3164}",
+            "\u{e0061}",
+            "\u{202e}",
+        ] {
+            assert_eq!(principal_label(blank, None), None, "{blank:?}");
+            assert_eq!(principal_label("Bob", Some(blank)), Some("Bob".to_owned()));
+            assert_eq!(
+                principal_label(blank, Some("bob@example.com")),
+                Some("bob@example.com".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn principal_label_keeps_each_space_of_a_quoted_local_part() {
+        let label = |email| principal_label("Lee", Some(email));
+        assert_eq!(
+            label("\"a  b\"@example.org").as_deref(),
+            Some("Lee <\"a  b\"@example.org>")
+        );
+        assert_eq!(
+            label("\"a b\"@example.org").as_deref(),
+            Some("Lee <\"a b\"@example.org>")
+        );
+        assert_eq!(
+            label(" lee@example.org\n").as_deref(),
+            Some("Lee <lee@example.org>")
+        );
+    }
+
+    #[test]
+    fn principal_label_marks_an_invisible_character_in_the_address() {
+        let label = |email| principal_label("Lee", Some(email)).unwrap();
+        assert_eq!(
+            label("al\u{200b}ice@example.org"),
+            "Lee <al[U+200B]ice@example.org>"
+        );
+        assert_eq!(
+            label("lee@exam\u{202e}gro.elp"),
+            "Lee <lee@exam[U+202E]gro.elp>"
+        );
+        assert_eq!(
+            label("a\u{3000}b@example.org"),
+            "Lee <a[U+3000]b@example.org>"
+        );
+        assert_eq!(
+            label("al\u{200d}ice@example.org"),
+            "Lee <al[U+200D]ice@example.org>"
+        );
+        let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}@example.org";
+        assert_eq!(
+            label(persian),
+            format!("Lee <{persian}>"),
+            "a joiner inside a word stays"
+        );
+    }
+
+    #[test]
+    fn principal_label_distinguishes_literal_marker_text_from_an_invisible_character() {
+        let label = |email| principal_label("Lee", Some(email)).unwrap();
+        let invisible = label("\"a\u{200b}b\"@example.org");
+        let literal = label("\"a[U+200B]b\"@example.org");
+        assert_ne!(invisible, literal);
+        assert_eq!(invisible, "Lee <\"a[U+200B]b\"@example.org>");
+        assert_eq!(literal, "Lee <\"a[U+005B]U+200B]b\"@example.org>");
+        assert_ne!(literal, label("\"a[U+005B]U+200B]b\"@example.org"));
+        assert_ne!(
+            label("\"a[\u{200b}]b\"@example.org"),
+            label("\"a[[U+200B]]b\"@example.org")
+        );
+        assert_eq!(
+            label("alice@[2001:db8::1]"),
+            "Lee <alice@[2001:db8::1]>",
+            "ordinary square brackets stay unchanged"
         );
     }
 

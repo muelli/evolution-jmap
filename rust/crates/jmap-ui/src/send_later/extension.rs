@@ -22,6 +22,9 @@
 //! a slow fetch for the previous account cannot make the menu sensitive for
 //! the current account.
 //!
+//! The menu follows the shell: it is insensitive while the shell is offline.
+//! A known account stays, so the menu comes back at once with the network.
+//!
 //! On success, the extension destroys the composer window, as the usual send
 //! path of Evolution does. On refusal, a modal message dialog tells why. The
 //! message goes to Drafts first, thus the dialog also tells that a copy can
@@ -129,6 +132,9 @@ struct SendState {
     in_flight: bool,
     /// Locks the composer while a send is in flight.
     busy: Option<Busy>,
+    /// The shell state that the menu shows. The shell sends more than one
+    /// signal for one change, and only the first one runs the gate again.
+    offline: bool,
     /// The action of the submenu. Its sensitivity and tooltip are the visible
     /// part of the gate.
     menu_action: MenuAction,
@@ -373,10 +379,12 @@ unsafe fn constructed(extension: *mut EExtension) {
             generation: 0,
             in_flight: false,
             busy: None,
+            offline: link::shell_is_offline(),
             menu_action,
             action_group,
         });
         STATE.set(composer.cast(), state);
+        link::watch_shell(link::default_shell(), composer.cast(), on_shell_changed);
         // Run the gate at each From change, and one time now for the first
         // identity.
         let table = e_msg_composer_get_header_table(composer);
@@ -409,6 +417,53 @@ unsafe extern "C" fn on_identity_changed(
         // signal.
         unsafe { gate(composer.cast()) };
     });
+}
+
+/// # Safety
+///
+/// The GLib signal system calls this; `composer` is the data pointer of the
+/// connection.
+unsafe extern "C" fn on_shell_changed(_shell: *mut GObject, _pspec: gpointer, composer: gpointer) {
+    guard("JmapSendLaterExtension::shell-changed", (), || {
+        // SAFETY: the dispose of the composer removes this connection. The
+        // shell emits on the main loop.
+        unsafe { follow_shell(composer.cast()) };
+    });
+}
+
+/// Shows the present state of the shell in the menu. Without a known account,
+/// the gate runs again.
+///
+/// # Safety
+///
+/// `composer` must be a live decorated composer, on the main loop.
+unsafe fn follow_shell(composer: *mut GObject) {
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
+    let (offline, Some(state)) = (unsafe { (link::shell_is_offline(), state(composer)) }) else {
+        return;
+    };
+    {
+        let mut state = state.borrow_mut();
+        if state.offline == offline {
+            return;
+        }
+        state.offline = offline;
+        tracing::trace!(offline, "send-later gate: the shell changed");
+        if state.link.is_some() {
+            // SAFETY: the action and the group live as long as the composer.
+            unsafe {
+                set_menu_sensitive(state.menu_action, state.action_group, !offline);
+                set_tooltip(
+                    state.menu_action,
+                    translate(if offline { OFFLINE } else { OFFERED }),
+                );
+                refresh_labels(state.action_group);
+            }
+            return;
+        }
+    }
+    // SAFETY: per the contract, and the borrow of the state ended.
+    unsafe { gate(composer) };
 }
 
 /// Makes the menu insensitive with `why` as the tooltip, and removes any old
@@ -864,11 +919,12 @@ unsafe fn activate_custom(composer: *mut GObject) {
     // its field, and this function destroys the dialog.
     let picked = unsafe {
         let (dialog, field) = build_custom_time_dialog(composer);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
         let chosen = (response == GTK_RESPONSE_OK).then(|| e_date_edit_get_time(field.cast()));
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         chosen
     };
     let Some(chosen) = picked else {
@@ -1019,6 +1075,13 @@ unsafe fn schedule_hold(composer: *mut GObject, hold: u64) {
         // already in flight.
         return;
     };
+    // The shell can go offline while the custom-time dialog is open.
+    // SAFETY: this runs on the main loop, per the contract.
+    if unsafe { link::shell_is_offline() } {
+        // SAFETY: the contract of this function makes the composer live.
+        unsafe { refuse_scheduled(composer, translate(OFFLINE)) };
+        return;
+    }
     if hold > max_hold {
         // SAFETY: the contract of this function makes the composer live.
         unsafe { refuse_scheduled(composer, translate(TOO_FAR)) };
@@ -1121,22 +1184,23 @@ unsafe extern "C" fn got_message(
 
         let PendingSchedule { link, hold, open } = *pending;
         let work = move || submit::schedule_send(&link, bytes, envelope, hold);
-        let finish = move |composer: *mut GObject, outcome: Result<String, String>| match outcome {
-            Ok(send_at) => {
-                tracing::debug!(send_at, "message scheduled; closing the composer");
-                // SAFETY: `with_strong` gives back the live composer window.
-                // Evolution also destroys it after a successful send.
-                unsafe {
-                    let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
-                    drop(busy);
-                    gtk_widget_destroy(composer.cast());
+        let finish =
+            move |composer: *mut GObject, outcome: Result<Option<String>, String>| match outcome {
+                Ok(send_at) => {
+                    tracing::debug!(send_at, "message scheduled; closing the composer");
+                    // SAFETY: `with_strong` gives back the live composer window.
+                    // Evolution also destroys it after a successful send.
+                    unsafe {
+                        let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
+                        drop(busy);
+                        gtk_widget_destroy(composer.cast());
+                    }
                 }
-            }
-            // SAFETY: `with_strong` gives back a live composer object.
-            Err(why) => unsafe {
-                refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
-            },
-        };
+                // SAFETY: `with_strong` gives back a live composer object.
+                Err(why) => unsafe {
+                    refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
+                },
+            };
         // SAFETY: the GIO source_object is a live composer window.
         unsafe { dispatch::spawn_for(composer, work, finish) };
     });
@@ -1312,9 +1376,9 @@ unsafe fn refuse_send(composer: *mut GObject, text: String) {
         let dialog = build_refusal_dialog(composer, &text);
         // A destroy of the composer destroys the dialog, and the run then
         // drops the last reference.
-        let _dialog = Hold::new(dialog.cast());
+        let hold = Hold::new(dialog.cast());
         gtk_dialog_run(dialog.cast());
-        gtk_widget_destroy(dialog);
+        hold.destroy();
     }
 }
 
@@ -1385,8 +1449,78 @@ mod tests {
             generation: 0,
             in_flight: false,
             busy: None,
+            offline: false,
             menu_action: ptr::null_mut(),
             action_group: ptr::null_mut(),
+        }
+    }
+
+    unsafe extern "C" {
+        fn e_ui_action_group_new(name: *const std::ffi::c_char) -> MenuActionGroup;
+        fn e_ui_action_group_add(group: MenuActionGroup, action: MenuAction);
+        fn e_ui_action_new(
+            map_name: *const std::ffi::c_char,
+            action_name: *const std::ffi::c_char,
+            parameter_type: *const glib_sys::GVariantType,
+        ) -> MenuAction;
+        fn e_ui_action_get_sensitive(action: MenuAction) -> glib_sys::gboolean;
+        fn e_ui_action_get_tooltip(action: MenuAction) -> *const std::ffi::c_char;
+    }
+
+    /// An open composer that knows its account keeps the menu in step with
+    /// the shell, with no new request, and also when the signal repeats.
+    #[test]
+    fn the_menu_of_an_open_composer_follows_the_shell() {
+        let server = jmap_mock::MockServer::builder()
+            .max_delayed_send(86_400)
+            .start();
+        let shell = link::TestShell::install(false);
+        // SAFETY: each object is new, and this test owns it until the end. A
+        // plain object stands in for the composer.
+        unsafe {
+            let group = e_ui_action_group_new(GROUP_NAME.as_ptr());
+            let add = |name: &CStr| {
+                let action = e_ui_action_new(GROUP_NAME.as_ptr(), name.as_ptr(), ptr::null());
+                // A missing label gives a warning, and `observe` in a parallel test counts it.
+                e_ui_action_set_label(action, name.as_ptr());
+                e_ui_action_group_add(group, action);
+                action
+            };
+            let menu = add(c"jmap-send-later-menu");
+            let custom = add(c"jmap-send-later-custom");
+            let composer: *mut GObject = gobject_sys::g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let mut linked = linked_state(&server);
+            linked.menu_action = menu;
+            linked.action_group = group;
+            STATE.set(composer, RefCell::new(linked));
+            link::watch_shell(link::default_shell(), composer, on_shell_changed);
+
+            let shown = || {
+                (
+                    e_ui_action_get_sensitive(custom) != GFALSE,
+                    read_string(e_ui_action_get_tooltip(menu)).unwrap_or_default(),
+                )
+            };
+            let text = |message: &CStr| message.to_str().unwrap().to_owned();
+            for offline in [true, true, false, false, true] {
+                shell.set_offline(offline);
+                let message = if offline { OFFLINE } else { OFFERED };
+                assert_eq!(shown(), (!offline, text(message)));
+            }
+
+            // After the composer goes, a signal of the shell finds nothing.
+            g_object_unref(composer);
+            shell.set_offline(false);
+            assert_eq!(shown(), (false, text(OFFLINE)));
+            for object in [menu, custom] {
+                g_object_unref(object.cast());
+            }
+            g_object_unref(group.cast());
         }
     }
 
@@ -1747,6 +1881,77 @@ mod tests {
                         "action returned"
                     ]
                 );
+            });
+        }
+
+        unsafe extern "C" fn answer_close(_data: gpointer) -> gboolean {
+            // SAFETY: as in `each_dialog`.
+            unsafe {
+                each_dialog(|dialog| {
+                    note("dialog closed");
+                    gtk_dialog_response(dialog.cast(), GTK_RESPONSE_CLOSE);
+                });
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The shell goes offline between the click and the send. The user
+        /// gets a refusal, and the next click works again. Needs a display;
+        /// skips without one.
+        #[test]
+        fn a_send_after_the_shell_went_offline_is_refused_with_a_dialog() {
+            crate::gtk_test_main::run(|| {
+                if !display() {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder()
+                    .max_delayed_send(86_400)
+                    .start();
+                let _offline = link::ShellOffline::set(true);
+                let events = observe(|| {
+                    // SAFETY: GTK stays on this thread, and the window lives
+                    // until the destroy.
+                    unsafe {
+                        let window: *mut GObject = gtk_window_new(0).cast();
+                        STATE.set(window, RefCell::new(linked_state(&server)));
+                        gtk_widget_show_all(window.cast());
+                        g_idle_add(Some(answer_close), ptr::null_mut());
+                        schedule_hold(window, 600);
+                        assert!(!state(window).unwrap().borrow().in_flight);
+                        gtk_widget_destroy(window.cast());
+                    }
+                });
+                assert_eq!(events, ["dialog closed"]);
+            });
+        }
+
+        /// Something destroys the Custom Time dialog while it runs. The
+        /// action then makes no call on the freed dialog. Needs a display;
+        /// skips without one.
+        #[test]
+        fn a_custom_time_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+            crate::gtk_test_main::run(|| {
+                if !display() {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder()
+                    .max_delayed_send(86_400)
+                    .start();
+                let events = observe(|| {
+                    // SAFETY: GTK stays on this thread. The idle runs in the
+                    // nested loop of the dialog. The window is destroyed below.
+                    unsafe {
+                        let window: *mut GObject = gtk_window_new(0).cast();
+                        STATE.set(window, RefCell::new(linked_state(&server)));
+                        g_idle_add(Some(crate::gtk_test_main::destroy_dialogs), ptr::null_mut());
+                        activate_custom(window);
+                        gtk_widget_destroy(window.cast());
+                    }
+                    note("action returned");
+                });
+                assert_eq!(events, ["action returned"]);
             });
         }
 

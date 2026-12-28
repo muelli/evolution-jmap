@@ -38,19 +38,21 @@ use eds_sys::{
     camel_folder_summary_get_next_uid, camel_folder_summary_get_type,
     camel_folder_summary_get_unread_count, camel_folder_summary_header_load,
     camel_folder_summary_load, camel_folder_summary_save, camel_folder_summary_set_flags,
-    camel_message_info_clone, camel_message_info_get_flags, camel_message_info_get_subject,
-    camel_message_info_get_uid, camel_message_info_get_user_flag, camel_message_info_ref_summary,
-    camel_message_info_set_flags,
+    camel_message_info_clone, camel_message_info_get_dirty, camel_message_info_get_flags,
+    camel_message_info_get_subject, camel_message_info_get_uid, camel_message_info_get_user_flag,
+    camel_message_info_ref_summary, camel_message_info_set_flags,
 };
 use glib_sys::{GError, GFALSE, GTRUE, gboolean};
 use gobject_sys::{
     GTypeInstance, g_object_unref, g_type_class_peek, g_type_class_ref, g_type_class_unref,
 };
 use jmap_mail::folder::new_folder;
-use jmap_mail::message_info::{message_info_type, server_keywords, server_thread_id};
+use jmap_mail::message_info::{
+    message_info_type, server_blob_id, server_keywords, server_thread_id,
+};
 use jmap_mail::summary::{
-    adopt_origin, apply_delta, apply_listing, set_summary_state, summary_origin, summary_state,
-    summary_type,
+    Adopted, adopt_origin, apply_delta, apply_listing, set_summary_state, summary_origin,
+    summary_state, summary_type,
 };
 use jmap_mail_sync::{FolderInfo, Keywords, MessageFlags, MessageSummary};
 use jmap_proto::{Id, State};
@@ -787,6 +789,41 @@ fn a_row_cloned_into_the_summary_keeps_the_thread_id_it_remembered() {
     }
 }
 
+/// A new blob id is on disk after the next save, also when the listing changed
+/// nothing else. A clone has it too.
+#[test]
+fn a_new_blob_id_is_saved_and_cloned() {
+    let account = Account::open();
+    let folder = open_folder(&account);
+    let mut listed = message("M2003");
+    listed.blob_id = Some(Id::new("B1"));
+
+    // SAFETY: `folder` is live; each row is a reference this test owns.
+    unsafe {
+        let summary = summary_of(folder);
+        apply_listing(summary, std::slice::from_ref(&listed));
+        assert_ne!(camel_folder_summary_save(summary, ptr::null_mut()), GFALSE);
+
+        for (blob, relist) in [("B2", true), ("B3", false)] {
+            listed.blob_id = Some(Id::new(blob));
+            let changes = match relist {
+                true => apply_listing(summary, std::slice::from_ref(&listed)),
+                false => apply_delta(summary, std::slice::from_ref(&listed), &[]),
+            };
+            assert!(changes.is_empty(), "a new blob id is no change to show");
+            let info = row(summary, "M2003").expect("a row for the message");
+            assert_eq!(server_blob_id(info), Some(Id::new(blob)));
+            assert_ne!(camel_message_info_get_dirty(info), GFALSE);
+            let clone = camel_message_info_clone(info, summary);
+            assert_eq!(server_blob_id(clone), Some(Id::new(blob)));
+            g_object_unref(clone.cast());
+            g_object_unref(info.cast());
+            assert_ne!(camel_folder_summary_save(summary, ptr::null_mut()), GFALSE);
+        }
+        g_object_unref(folder.cast());
+    }
+}
+
 /// The whole point of storing the set at all: it has to be there after a
 /// restart. A folder closed and opened again is a new summary over the
 /// same rows, read back out of the store's database. This is the state in
@@ -1059,7 +1096,11 @@ fn the_origin_outlives_the_folder_that_listed_it() {
     // out-parameter is only read while it is in scope.
     unsafe {
         let folder = open_folder(&account);
-        adopt_origin(summary_of(folder), "https://old.example/jmap A1");
+        adopt_origin(
+            summary_of(folder),
+            "https://old.example/jmap A1",
+            &Id::new("Mbx0001"),
+        );
         set_summary_state(summary_of(folder), State::new("EmailState11"));
         let mut error: *mut GError = ptr::null_mut();
         assert_ne!(
@@ -1134,12 +1175,22 @@ fn a_different_origin_removes_the_rows_and_the_state() {
         apply_listing(summary, &[message("M1001"), message("M1002")]);
         set_summary_state(summary, State::new("EmailState3"));
 
-        let adopted = adopt_origin(summary, "https://old.example/jmap A1");
-        assert!(adopted.is_empty(), "the first origin removed rows");
+        let adopted = adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001"));
+        assert!(
+            matches!(adopted, Adopted::Same),
+            "the first origin removed rows"
+        );
         assert_eq!(uids(summary).len(), 2);
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
+            Adopted::Same
+        ));
 
-        let replaced = adopt_origin(summary, "https://new.example/jmap A1");
+        let Adopted::Replaced(replaced) =
+            adopt_origin(summary, "https://new.example/jmap A1", &Id::new("Mbx0001"))
+        else {
+            panic!("the new origin replaced no rows");
+        };
         assert!(uids(summary).is_empty(), "rows of the old origin stayed");
         assert_eq!(replaced.removed().len(), 2);
         assert_eq!(summary_state(summary), None, "the old state stayed");
@@ -1211,11 +1262,14 @@ fn a_first_origin_marks_the_summary_for_a_save() {
         set_summary_state(summary, State::new("EmailState3"));
         mark_saved(summary);
 
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
+            Adopted::Same
+        ));
         assert!(is_dirty(summary), "the first origin is not saved");
 
         mark_saved(summary);
-        adopt_origin(summary, "https://new.example/jmap A1");
+        adopt_origin(summary, "https://new.example/jmap A1", &Id::new("Mbx0001"));
         assert!(is_dirty(summary), "the new origin is not saved");
         g_object_unref(folder.cast());
     }
@@ -1231,10 +1285,13 @@ fn the_known_origin_does_not_mark_the_summary_for_a_save() {
     // SAFETY: `folder` is live.
     unsafe {
         let summary = summary_of(folder);
-        adopt_origin(summary, "https://old.example/jmap A1");
+        adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001"));
         mark_saved(summary);
 
-        assert!(adopt_origin(summary, "https://old.example/jmap A1").is_empty());
+        assert!(matches!(
+            adopt_origin(summary, "https://old.example/jmap A1", &Id::new("Mbx0001")),
+            Adopted::Same
+        ));
         assert!(!is_dirty(summary), "the known origin marked a change");
         g_object_unref(folder.cast());
     }

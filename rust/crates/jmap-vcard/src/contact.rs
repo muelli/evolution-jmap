@@ -6,6 +6,7 @@
 //! Preserve unsupported data through `states_*` save checks and
 //! `X_JMAP_UID` plus `X_JMAP_KEY` identity lines.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use base64::Engine;
@@ -55,20 +56,98 @@ const NAME_COMPONENTS: [(&str, usize); 5] = [
 /// JSContact `contexts` keys and emitted vCard `TYPE` tokens.
 const CONTEXTS: [(&str, &str); 2] = [("work", "WORK"), ("private", "HOME")];
 
+/// The vendor prefix (RFC 9553 §1.8.1) of the names below.
+const VENDOR_PREFIX: &str = "muelli.github.io:";
+
+/// The prefix that releases up to 0.9.0 wrote. Contacts on servers still have it.
+const OLD_VENDOR_PREFIX: &str = "evolution-jmap.org:";
+
+/// The name that releases up to 0.9.0 used for a vendor property or value.
+pub fn old_vendor_name(name: &str) -> Option<String> {
+    let name = name.strip_prefix(VENDOR_PREFIX)?;
+    Some(format!("{OLD_VENDOR_PREFIX}{name}"))
+}
+
+/// The current name for a vendor name that has the old prefix.
+fn new_vendor_name(name: &str) -> Option<String> {
+    let name = name.strip_prefix(OLD_VENDOR_PREFIX)?;
+    Some(format!("{VENDOR_PREFIX}{name}"))
+}
+
+/// Gives the old vendor names in `members` their new names. A value that is
+/// already there under the new name wins.
+fn rename_old_members(members: impl IntoIterator<Item = (String, Value)>) -> Vec<(String, Value)> {
+    let (old, mut renamed): (Vec<_>, Vec<_>) = members
+        .into_iter()
+        .partition(|(name, _)| name.starts_with(OLD_VENDOR_PREFIX));
+    for (name, value) in old {
+        let name = new_vendor_name(&name).unwrap_or(name);
+        if !renamed.iter().any(|(taken, _)| *taken == name) {
+            renamed.push((name, value));
+        }
+    }
+    renamed
+}
+
+fn has_old_names<'a>(names: impl IntoIterator<Item = &'a String>) -> bool {
+    names
+        .into_iter()
+        .any(|name| name.starts_with(OLD_VENDOR_PREFIX))
+}
+
+/// `features` with the current vendor names.
+fn current_features(features: &Value) -> Cow<'_, Value> {
+    match features {
+        Value::Object(flags) if has_old_names(flags.keys()) => Cow::Owned(Value::Object(
+            rename_old_members(flags.clone()).into_iter().collect(),
+        )),
+        _ => Cow::Borrowed(features),
+    }
+}
+
+/// `card` with the current names for all vendor data that this crate writes.
+pub fn with_current_vendor_names(card: &ContactCard) -> Cow<'_, ContactCard> {
+    let phones = || card.phones.iter().flat_map(|phones| phones.values());
+    let days = || card.anniversaries.iter().flat_map(|days| days.values());
+    let is_old = has_old_names(card.extra.keys())
+        || days().any(|day| has_old_names(day.extra.keys()))
+        || phones().any(|phone| {
+            let flags = phone.features.as_ref().and_then(Value::as_object);
+            flags.is_some_and(|flags| has_old_names(flags.keys()))
+        });
+    if !is_old {
+        return Cow::Borrowed(card);
+    }
+    let mut card = card.clone();
+    card.extra = rename_old_members(card.extra).into_iter().collect();
+    for day in card.anniversaries.iter_mut().flat_map(|d| d.values_mut()) {
+        day.extra = rename_old_members(std::mem::take(&mut day.extra))
+            .into_iter()
+            .collect();
+    }
+    for phone in card.phones.iter_mut().flat_map(|p| p.values_mut()) {
+        phone.features = phone
+            .features
+            .as_ref()
+            .map(|features| current_features(features).into_owned());
+    }
+    Cow::Owned(card)
+}
+
 /// Vendor phone feature for Evolution's Car Phone (`TYPE=CAR`) slot.
-pub const VENDOR_PHONE_CAR: &str = "evolution-jmap.org:car";
+pub const VENDOR_PHONE_CAR: &str = "muelli.github.io:car";
 /// Vendor phone feature for Evolution's ISDN (`TYPE=ISDN`) slot.
-pub const VENDOR_PHONE_ISDN: &str = "evolution-jmap.org:isdn";
+pub const VENDOR_PHONE_ISDN: &str = "muelli.github.io:isdn";
 /// Vendor phone feature for Evolution's Callback Phone (`TYPE=X-EVOLUTION-CALLBACK`) slot.
-pub const VENDOR_PHONE_CALLBACK: &str = "evolution-jmap.org:callback";
+pub const VENDOR_PHONE_CALLBACK: &str = "muelli.github.io:callback";
 /// Vendor phone feature for Evolution's Company Phone (`TYPE=X-EVOLUTION-COMPANY`) slot.
-pub const VENDOR_PHONE_COMPANY: &str = "evolution-jmap.org:company";
+pub const VENDOR_PHONE_COMPANY: &str = "muelli.github.io:company";
 /// Vendor phone feature for Evolution's Radio (`TYPE=X-EVOLUTION-RADIO`) slot.
-pub const VENDOR_PHONE_RADIO: &str = "evolution-jmap.org:radio";
+pub const VENDOR_PHONE_RADIO: &str = "muelli.github.io:radio";
 /// Vendor phone feature for Evolution's Telex (`TYPE=X-EVOLUTION-TELEX`) slot.
-pub const VENDOR_PHONE_TELEX: &str = "evolution-jmap.org:telex";
+pub const VENDOR_PHONE_TELEX: &str = "muelli.github.io:telex";
 /// Vendor phone feature for Evolution's Assistant Phone (`TYPE=X-EVOLUTION-ASSISTANT`) slot.
-pub const VENDOR_PHONE_ASSISTANT: &str = "evolution-jmap.org:assistant";
+pub const VENDOR_PHONE_ASSISTANT: &str = "muelli.github.io:assistant";
 
 /// JSContact phone `features` and vCard `TYPE` tokens, most specific first.
 ///
@@ -255,41 +334,41 @@ const X_EVOLUTION_VIDEO_URL: &str = "X-EVOLUTION-VIDEO-URL";
 /// RFC 9553 §2.1.4 card kind for a contact group.
 pub const GROUP_KIND: &str = "group";
 
-/// EDS line that marks an `E_CONTACT_IS_LIST` contact list.
+/// The property that marks a vCard as a contact list in Evolution.
 pub const X_EVOLUTION_LIST: &str = "X-EVOLUTION-LIST";
 
-/// EDS line that keeps `E_CONTACT_LIST_SHOW_ADDRESSES`.
+/// The property that says whether a mail to an Evolution contact list shows all addresses.
 pub const X_EVOLUTION_LIST_SHOW_ADDRESSES: &str = "X-EVOLUTION-LIST-SHOW-ADDRESSES";
 
-/// EDS parameter that stores the contact UID of a list destination.
+/// The parameter with the contact UID of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_CONTACT_UID: &str = "X-EVOLUTION-DEST-CONTACT-UID";
 
 /// Legacy EDS parameter alias for [`X_EVOLUTION_DEST_CONTACT_UID`].
 const X_EVOLUTION_CONTACT_LIST_UID: &str = "X-EVOLUTION-CONTACT-LIST-UID";
 
-/// EDS parameter that stores the email address of a list destination.
+/// The parameter with the email address of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_EMAIL: &str = "X-EVOLUTION-DEST-EMAIL";
 
-/// EDS parameter that stores the display name of a list destination.
+/// The parameter with the display name of a contact list member in Evolution.
 pub const X_EVOLUTION_DEST_NAME: &str = "X-EVOLUTION-DEST-NAME";
 
 /// Vendor property that stores `X-EVOLUTION-LIST-SHOW-ADDRESSES` on a group card.
-pub const VENDOR_LIST_SHOW_ADDRESSES: &str = "evolution-jmap.org:listShowAddresses";
+pub const VENDOR_LIST_SHOW_ADDRESSES: &str = "muelli.github.io:listShowAddresses";
 
 /// Vendor property that stores bare list addresses without a contact UID.
-pub const VENDOR_BARE_MEMBERS: &str = "evolution-jmap.org:bareMembers";
+pub const VENDOR_BARE_MEMBERS: &str = "muelli.github.io:bareMembers";
 
 /// Vendor property that stores display names and emails for contact-backed members.
-pub const VENDOR_MEMBER_DETAILS: &str = "evolution-jmap.org:memberDetails";
+pub const VENDOR_MEMBER_DETAILS: &str = "muelli.github.io:memberDetails";
 
 /// Vendor property that stores an Apple `X-ABLabel` an `Anniversary.kind` cannot
 /// hold. RFC 9553 §2.8.1 allows only `birth`, `death`, or `wedding`.
-pub const VENDOR_ANNIVERSARY_LABEL: &str = "evolution-jmap.org:label";
+pub const VENDOR_ANNIVERSARY_LABEL: &str = "muelli.github.io:label";
 
 /// Vendor property that keeps an orphan `X-ABLabel` or `X-ABADR` group: one
 /// whose companion property is already gone from the card. Each array entry
 /// is `{"kind": "label"|"addr", "value": <text>}`.
-pub const VENDOR_ORPHAN_GROUPS: &str = "evolution-jmap.org:orphanGroups";
+pub const VENDOR_ORPHAN_GROUPS: &str = "muelli.github.io:orphanGroups";
 
 /// Apple's property for the label of the other lines in its group.
 const X_AB_LABEL: &str = "X-ABLabel";
@@ -342,14 +421,12 @@ fn maps_title_kind(kind: Option<&str>) -> bool {
 
 /// Whether the written `N` value states this component.
 ///
-/// Save logic distinguishes "not mappable" from "mappable but absent".
+/// A component that it does not state is not removed when it is missing from an edited vCard.
 pub fn states_name_component(component: &NameComponent) -> bool {
     !component.value.is_empty() && name_field(&component.kind).is_some()
 }
 
 /// Whether a JSContact [`Name`] states any mapped vCard property.
-///
-/// Names with no mapped values emit no lines and are save-invisible.
 pub fn states_name(name: &Name) -> bool {
     name.full
         .as_deref()
@@ -365,9 +442,7 @@ pub fn states_name(name: &Name) -> bool {
         || states_file_as(Some(name))
 }
 
-/// Whether a name states an Evolution file-as string.
-///
-/// `E_CONTACT_FILE_AS` is serialized as `X-EVOLUTION-FILE-AS`.
+/// Whether a name states the "File under" text of Evolution (`X-EVOLUTION-FILE-AS`).
 pub fn states_file_as(name: Option<&Name>) -> bool {
     let Some(name) = name else {
         return false;
@@ -410,7 +485,7 @@ fn context_slot(contexts: Option<&Value>) -> Option<&'static str> {
 /// Whether the line written for an entry with these `contexts` states this
 /// context.
 ///
-/// Save uses this before treating an omitted context as removed.
+/// A context that it does not state is not removed when it is missing from an edited vCard.
 pub fn states_context(contexts: Option<&Value>, key: &str) -> bool {
     let Some(slot) = context_slot(contexts) else {
         return false;
@@ -422,12 +497,17 @@ pub fn states_context(contexts: Option<&Value>, key: &str) -> bool {
 
 /// Whether the vCard mapping covers a JSContact phone `features` key.
 pub fn maps_phone_feature(key: &str) -> bool {
+    let renamed = new_vendor_name(key);
+    let key = renamed.as_deref().unwrap_or(key);
     PHONE_FEATURES.iter().any(|(mapped, _)| *mapped == key)
 }
 
 /// The emitted phone-feature `TYPE`, or `None` if none is mappable.
 fn feature_slot(features: Option<&Value>) -> Option<&'static str> {
-    type_names(&PHONE_FEATURES, features).into_iter().next()
+    let features = features.map(current_features);
+    type_names(&PHONE_FEATURES, features.as_deref())
+        .into_iter()
+        .next()
 }
 
 /// Whether the line written for a phone with these `features` states this
@@ -438,6 +518,8 @@ pub fn states_phone_feature(features: Option<&Value>, key: &str) -> bool {
     let Some(slot) = feature_slot(features) else {
         return false;
     };
+    let renamed = new_vendor_name(key);
+    let key = renamed.as_deref().unwrap_or(key);
     PHONE_FEATURES
         .iter()
         .any(|(mapped, name)| *mapped == key && *name == slot)
@@ -466,7 +548,7 @@ fn address_field(kind: &str) -> Option<usize> {
         .map(|(_, index)| *index)
 }
 
-/// Whether an address is user-visible through either `ADR` or `LABEL`.
+/// Whether an address shows in the vCard, as `ADR` or as `LABEL`.
 pub fn states_address(address: &Address) -> bool {
     address_fields(address).is_some() || address_label(address).is_some()
 }
@@ -650,10 +732,9 @@ fn read_related_types(entry: &VCardEntry, group_labels: &BTreeMap<&str, String>)
     vec!["contact".to_owned()]
 }
 
-/// Whether this media entry can be emitted as `PHOTO`.
+/// Whether this media entry shows in the vCard, as `PHOTO`.
 ///
-/// It must state photo kind and data that a `PHOTO` line can carry.
-/// The internal `photo` helper shares this decision point with [`card_to_vcard`].
+/// It must be a photo with data that a `PHOTO` line can carry.
 pub fn states_media(media: &Media) -> bool {
     photo(media).is_some()
 }
@@ -684,7 +765,10 @@ fn photo(media: &Media) -> Option<Photo<'_>> {
 
 /// Whether two media entries render to the same `PHOTO` line.
 ///
-/// Compare rendered forms so base64 padding and media-type case do not create false edits.
+/// Compare rendered forms so base64 padding, media-type case, and known
+/// subtype aliases (such as `jpg` and `jpeg`) do not create false edits.
+/// Equal bytes with no media type on one side are the same photo.
+/// The contact editor of Evolution 3.57 and later drops the type of an unchanged photo.
 pub fn same_photo(one: &Media, other: &Media) -> bool {
     if one.blob_id.is_some() || other.blob_id.is_some() {
         return one.blob_id == other.blob_id;
@@ -703,12 +787,39 @@ pub fn same_photo(one: &Media, other: &Media) -> bool {
             }),
         ) => {
             ours == theirs
-                && one
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case(other.unwrap_or_default())
+                && match (one, other) {
+                    (Some(one), Some(other)) => same_image_subtype(one, other),
+                    _ => true,
+                }
         }
         _ => false,
     }
+}
+
+/// Canonical subtype name for comparing image media-type aliases.
+fn canonical_image_subtype(subtype: &str) -> &str {
+    if subtype.eq_ignore_ascii_case("jpg") || subtype.eq_ignore_ascii_case("pjpeg") {
+        "jpeg"
+    } else if subtype.eq_ignore_ascii_case("x-png") {
+        "png"
+    } else if subtype.eq_ignore_ascii_case("tif") {
+        "tiff"
+    } else if subtype.eq_ignore_ascii_case("svg") {
+        "svg+xml"
+    } else if subtype.eq_ignore_ascii_case("x-bmp") || subtype.eq_ignore_ascii_case("x-ms-bmp") {
+        "bmp"
+    } else if subtype.eq_ignore_ascii_case("x-icon")
+        || subtype.eq_ignore_ascii_case("vnd.microsoft.icon")
+    {
+        "ico"
+    } else {
+        subtype
+    }
+}
+
+/// Whether two `image/*` subtypes name the same image format.
+fn same_image_subtype(one: &str, other: &str) -> bool {
+    canonical_image_subtype(one).eq_ignore_ascii_case(canonical_image_subtype(other))
 }
 
 /// What a `PHOTO` line states: the bytes, or where to fetch them.
@@ -742,6 +853,7 @@ fn decoded(payload: &str) -> Option<Vec<u8>> {
 
 /// Parsed fields from an RFC 2397 `data:` URI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DataUri<'a> {
     /// Optional media type before payload bytes.
     pub media_type: Option<&'a str>,
@@ -791,9 +903,7 @@ fn states_empty_scheme_photo_uri(uri: &str) -> bool {
     uri.starts_with("://")
 }
 
-/// Whether this crypto key entry can be emitted as `KEY`.
-///
-/// The internal `crypto_key` helper shares this decision point with [`card_to_vcard`].
+/// Whether this crypto key shows in the vCard, as `KEY`.
 pub fn states_crypto_key(key: &CryptoKey) -> bool {
     crypto_key(key).is_some()
 }
@@ -921,7 +1031,7 @@ fn drawn_service(service: &OnlineService) -> Option<(&'static str, &str)> {
     drawable.then_some((property, handle))
 }
 
-/// Return `user` when present. Else parse a plain handle from `uri`.
+/// The handle of a service: `user` when present, or else a plain handle from `uri`.
 pub fn online_service_handle(service: &OnlineService) -> Option<&str> {
     match service.user.as_deref() {
         Some(user) => Some(user),
@@ -1081,24 +1191,24 @@ fn read_keywords(entries: &[VCardEntry]) -> Option<BTreeMap<String, Value>> {
     (!tags.is_empty()).then_some(tags)
 }
 
-/// Whether an email address reaches the user at all.
+/// Whether an email address shows in the vCard.
 pub fn states_email(email: &ContactEmail) -> bool {
     !email.address.is_empty()
 }
 
-/// Whether a phone number reaches the user at all.
+/// Whether a phone number shows in the vCard.
 pub fn states_phone(phone: &ContactPhone) -> bool {
     !phone.number.is_empty()
 }
 
-/// Whether a title reaches the user at all.
+/// Whether a title shows in the vCard.
 ///
 /// The title must have a mapped `kind` and a non-empty `name`.
 pub fn states_title(title: &Title) -> bool {
     !title.name.is_empty() && maps_title_kind(title.kind.as_deref())
 }
 
-/// Whether an organisation reaches the user at all.
+/// Whether an organisation shows in the vCard.
 pub fn states_organization(organization: &Organization) -> bool {
     organization_components(organization).is_some()
 }
@@ -1110,16 +1220,16 @@ pub fn states_org_unit(unit: &OrgUnit) -> bool {
     !unit.name.is_empty()
 }
 
-/// Whether an anniversary reaches the user at all.
+/// Whether an anniversary shows in the vCard.
 ///
 /// The anniversary must have a mapped `kind` and a value that resolves to one day.
 pub fn states_anniversary(anniversary: &Anniversary) -> bool {
     anniversary_property(&anniversary.kind).is_some() && anniversary_date(anniversary).is_some()
 }
 
-/// Return the day from an anniversary line, if parsing succeeds.
+/// The day that the vCard line of an anniversary states, if it states one.
 ///
-/// Save compares this canonical day, so equivalent JSContact day shapes stay equal.
+/// JSContact has more than one form for a day. Compare anniversaries by this value.
 pub fn anniversary_date(anniversary: &Anniversary) -> Option<String> {
     let date = anniversary.date.as_ref()?;
     // Read timestamp days in UTC. The vCard line names no other zone.
@@ -1136,9 +1246,7 @@ pub fn anniversary_date(anniversary: &Anniversary) -> Option<String> {
     day.survives_the_field_it_lands_in().then(|| day.text())
 }
 
-/// Whether an anniversary value uses point-in-time `Timestamp` shape.
-///
-/// Save logic patches timestamps and calendar days in different ways.
+/// Whether the anniversary has a `Timestamp`, not a calendar day.
 pub fn states_a_point_in_time(anniversary: &Anniversary) -> bool {
     anniversary
         .date
@@ -1510,8 +1618,12 @@ fn emit_orphan_groups(card: &ContactCard, entries: &mut Vec<VCardEntry>, start: 
     }
 }
 
-/// Render one contact card as vCard 3.0 text for `e_contact_new_from_vcard()`.
+/// Writes one contact card as vCard 3.0 text.
+///
+/// The text leaves out data that vCard 3.0 cannot carry. See the
+/// [crate documentation](crate) on how to save an edited vCard.
 pub fn card_to_vcard(card: &ContactCard) -> String {
+    let card = &*with_current_vendor_names(card);
     let mut entries = Vec::new();
     let mut labels = Vec::new();
 
@@ -2244,6 +2356,20 @@ fn normalize_vcard_dates(vcard: &str) -> String {
                 out.push_str(logical_ending);
                 continue;
             }
+            if (prop_name.eq_ignore_ascii_case("PHOTO") || prop_name.eq_ignore_ascii_case("KEY"))
+                && states_base64_encoding(header)
+            {
+                let compact: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                if !compact.is_empty() && decoded(&compact).is_some() {
+                    out.push_str(&without_encoding_param(header));
+                    out.push(';');
+                    out.push_str(X_JMAP_INLINE);
+                    out.push_str("=B64:");
+                    out.push_str(&compact);
+                    out.push_str(logical_ending);
+                    continue;
+                }
+            }
             if prop_name.eq_ignore_ascii_case("PHOTO") && states_base64_encoding(header) {
                 out.push_str(header);
                 out.push(';');
@@ -2293,6 +2419,33 @@ fn normalize_vcard_dates(vcard: &str) -> String {
         }
     }
     out
+}
+
+/// The property header with its `ENCODING` parameter removed.
+fn without_encoding_param(header: &str) -> String {
+    header
+        .split(';')
+        .enumerate()
+        .filter(|(index, param)| {
+            *index == 0
+                || !param
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("ENCODING"))
+        })
+        .map(|(_, param)| param)
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// The inline bytes of a `PHOTO` or `KEY` line that states `X-JMAP-INLINE`.
+///
+/// The value `B64` marks base64 text that this crate decodes, so `calcard` cannot read the bytes as a URI.
+fn inline_bytes(entry: &VCardEntry, raw_text: String) -> Vec<u8> {
+    let b64 = entry_param(entry, X_JMAP_INLINE).is_some_and(|v| v.eq_ignore_ascii_case("B64"));
+    if b64 && let Some(bytes) = decoded(&raw_text) {
+        return bytes;
+    }
+    entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec)
 }
 
 /// Whether a property header states `ENCODING=b` (vCard 3.0) or
@@ -2404,10 +2557,16 @@ fn normalize_date_value(val: &str) -> String {
     }
 }
 
-/// Read a vCard 3.0 string into a contact card.
+/// Reads a vCard (2.1, 3.0, or 4.0) into a contact card. If the text has more
+/// than one vCard, reads only the first.
 ///
-/// `id` comes from `UID`. Evolution can use local placeholders there for
-/// unsynced contacts. Callers must drop local-only IDs before create.
+/// The `id` of the card is the `UID` of the vCard. For a vCard that did not come
+/// from [`card_to_vcard`], that is not a JMAP id: remove it before you create the
+/// card on a server.
+///
+/// # Errors
+///
+/// Returns an error if the text is not one complete vCard.
 pub fn vcard_to_card(vcard: &str) -> Result<ContactCard, VCardError> {
     let normalized = normalize_vcard_dates(vcard);
     let card = match Parser::new(&normalized).strict().entry() {
@@ -3102,7 +3261,7 @@ fn emit_group_entries(card: &ContactCard, entries: &mut Vec<VCardEntry>) {
             ));
         }
         let value = match (name, email) {
-            (Some(n), Some(e)) => format!("{n} <{e}>"),
+            (Some(n), Some(e)) => destination_text(n, e),
             (None, Some(e)) => e.to_owned(),
             _ => member_uid.clone(),
         };
@@ -3145,7 +3304,7 @@ fn emit_group_entries(card: &ContactCard, entries: &mut Vec<VCardEntry>) {
                 param_value_text(email),
             ));
             let value = match name {
-                Some(n) => format!("{n} <{email}>"),
+                Some(n) => destination_text(n, email),
                 None => email.to_owned(),
             };
             entries.push(
@@ -3235,6 +3394,19 @@ fn read_group_email_entry(
         bare.insert("email".to_owned(), Value::String(email));
         bare_members.push(Value::Object(bare));
     }
+}
+
+/// Returns the `EMAIL` value of a list member, as `e_destination_get_address` writes it.
+///
+/// EDS reads the value as an address list and takes the first address. Thus a
+/// name with a special character of RFC 5322 §3.2.3 is a quoted string.
+fn destination_text(name: &str, email: &str) -> String {
+    const SPECIALS: &str = "()<>[]:;@\\,.\"";
+    if !name.contains(|c| SPECIALS.contains(c)) {
+        return format!("{name} <{email}>");
+    }
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{quoted}\" <{email}>")
 }
 
 /// Extract display name and email from an EDS destination `EMAIL` value.
@@ -3333,8 +3505,7 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
     }
 
     let (bytes, stated_media_type) = if inline {
-        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
-        (bytes, None)
+        (inline_bytes(entry, raw_text), None)
     } else if strip_prefix_ci(&raw_text, DATA_SCHEME).is_some() {
         if let Some(parsed) = data_uri(&raw_text) {
             let stated = parsed
@@ -3359,14 +3530,32 @@ fn read_photo(entry: &VCardEntry) -> Option<Media> {
         return None;
     }
 
-    let media_type =
-        media_type.or_else(|| stated_media_type.filter(|mt| image_subtype(mt).is_some()));
+    let media_type = media_type
+        .or_else(|| stated_media_type.filter(|mt| image_subtype(mt).is_some()))
+        .or_else(|| sniffed_image_type(&bytes).map(str::to_owned));
     let uri = format!(
         "{DATA_SCHEME}{}{BASE64_MARKER},{}",
         media_type.as_deref().unwrap_or_default(),
         BASE64.encode(&bytes)
     );
     Some(photo_entry(uri, media_type, pref))
+}
+
+/// The media type that the first bytes of a common image format state, or `None`.
+///
+/// The contact editor of Evolution 3.57 and later writes a photo with no type.
+fn sniffed_image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 fn is_known_image_subtype(subtype: &str) -> bool {
@@ -3520,7 +3709,7 @@ fn read_crypto_key(entry: &VCardEntry) -> Option<CryptoKey> {
         .or_else(|| entry_binary_content_type(entry).map(str::to_owned));
 
     if inline {
-        let bytes = entry_binary(entry).map_or_else(|| raw_text.into_bytes(), <[u8]>::to_vec);
+        let bytes = inline_bytes(entry, raw_text);
         if bytes.is_empty() {
             return None;
         }

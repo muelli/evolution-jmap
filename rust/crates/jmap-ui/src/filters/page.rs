@@ -38,8 +38,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use eds_sys::{ESource, e_source_get_uid};
 use evo_sys::{
@@ -68,16 +68,16 @@ use evo_sys::{
     gtk_text_view_set_editable, gtk_text_view_set_monospace, gtk_tree_path_free,
     gtk_tree_path_new_from_indicesv, gtk_tree_selection_set_mode, gtk_tree_view_get_selection,
     gtk_tree_view_new_with_model, gtk_tree_view_set_cursor, gtk_tree_view_set_headers_visible,
-    gtk_widget_destroy, gtk_widget_get_toplevel, gtk_widget_get_window, gtk_widget_hide,
-    gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
+    gtk_widget_destroy, gtk_widget_get_mapped, gtk_widget_get_toplevel, gtk_widget_get_window,
+    gtk_widget_hide, gtk_widget_set_hexpand, gtk_widget_set_sensitive, gtk_widget_set_size_request,
     gtk_widget_set_tooltip_text, gtk_widget_set_vexpand, gtk_widget_set_visible,
     gtk_widget_show_all, gtk_window_get_type, gtk_window_move, gtk_window_new,
     gtk_window_set_accept_focus, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use gio_sys::{
-    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark, g_task_new,
-    g_task_propagate_boolean, g_task_return_boolean, g_task_return_error, g_task_run_in_thread,
-    g_task_set_task_data,
+    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark,
+    g_task_get_source_object, g_task_get_task_data, g_task_new, g_task_propagate_boolean,
+    g_task_return_boolean, g_task_return_error, g_task_run_in_thread, g_task_set_task_data,
 };
 use glib_sys::{
     G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GError, GFALSE, GTRUE, GType, g_error_new_literal,
@@ -97,17 +97,17 @@ use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
 use jmap_backend_core::trampoline::guard;
+use jmap_collection_sync::resources::visible_text;
 
 use crate::dispatch;
 use crate::filters::cache;
 use crate::filters::completion;
 use crate::filters::external_editor;
 use crate::filters::form::{Buttons, FiltersForm, NO_SCRIPT_SELECTED, ScriptEntry};
-use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan};
+use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan, Saved};
 use crate::filters::rule_dialog;
 use crate::filters::rule_form::{self, NO_RULE_SELECTED, RuleDraft, RulesEditor};
-use crate::filters::rules::{Folder, MANAGED_SCRIPT_NAME, Rule};
-use crate::filters::script;
+use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME, Rule};
 use crate::filters::validate;
 use crate::hold::Hold;
 #[cfg(test)]
@@ -265,6 +265,8 @@ const CHECK_LABEL: &CStr = N_(c"C_heck");
 pub(crate) struct UiState {
     link: Option<Arc<AccountLink>>,
     form: FiltersForm,
+    /// The directory and the source UID of the cold-start cache.
+    cache: Option<(PathBuf, String)>,
     /// The row whose source the text view or the rules list currently holds.
     showing: Option<usize>,
     /// The managed script's rules, while `showing` is it and rules mode is
@@ -319,10 +321,16 @@ pub(crate) struct UiState {
     /// instant-apply writes rely on insensitive controls to block a second
     /// click.
     saving_text: bool,
+    /// The save of the text came due while the shell was offline. It runs
+    /// when the shell is online again.
+    save_waits: bool,
     /// True while an Activate, Deactivate, Rename, Add or Remove write is in
     /// flight. [`show_selected`] keeps the list, the editor and every button
     /// insensitive while this is set.
     busy: bool,
+    /// True from the start of the write of [`submit`] to [`submit_finish`].
+    /// The debounce waits, so that it does not write the same text again.
+    submitting: bool,
     /// True while a nested dialog of the page runs. The debounce waits, so
     /// that no write starts and no answer changes the form under the dialog.
     in_dialog: bool,
@@ -422,7 +430,39 @@ impl EditedScript {
 /// instant-apply text save), process-wide so it never repeats.
 static CHECK_GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// Writes the scripts of `form` to the cold-start cache.
+fn save_cache((dir, uid): &(PathBuf, String), form: &FiltersForm) {
+    let scripts: Vec<cache::CachedScript> = form
+        .entries()
+        .iter()
+        .map(|entry| cache::CachedScript {
+            name: entry.name.clone(),
+            text: entry.text.clone(),
+            active: entry.active,
+        })
+        .collect();
+    if let Err(failure) = cache::save(dir, uid, &scripts) {
+        tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
+    }
+}
+
 impl UiState {
+    /// Takes the scripts of the server, also into the cold-start cache.
+    fn show_loaded(&mut self, loaded: Loaded) {
+        self.form = FiltersForm::from_loaded(loaded);
+        if let Some(slot) = &self.cache {
+            save_cache(slot, &self.form);
+        }
+    }
+
+    /// Takes the result of a save with no reload, also into the cold-start cache.
+    fn take_saved(&mut self, saved: Saved) {
+        self.form.take_saved(saved);
+        if let Some(slot) = &self.cache {
+            save_cache(slot, &self.form);
+        }
+    }
+
     /// Marks a new Check or instant-apply save in flight. Returns the
     /// generation to tag its reply with.
     fn begin_check(&mut self) -> u64 {
@@ -779,6 +819,8 @@ unsafe fn build_widgets(page: *mut GObject) {
             widget::PANGO_UNDERLINE_ERROR,
         );
         gtk_text_tag_table_add(gtk_text_buffer_get_tag_table(buffer), error_tag);
+        // The tag table keeps its own reference, so the tag goes with the buffer.
+        g_object_unref(error_tag.cast());
         g_signal_connect_data(
             buffer.cast(),
             c"changed".as_ptr(),
@@ -934,6 +976,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                 ui: RefCell::new(UiState {
                     link: None,
                     form: FiltersForm::default(),
+                    cache: None,
                     showing: None,
                     rules: None,
                     force_text: false,
@@ -966,6 +1009,8 @@ unsafe fn build_widgets(page: *mut GObject) {
                     error_tag,
                     validate_timeout: 0,
                     saving_text: false,
+                    submitting: false,
+                    save_waits: false,
                     busy: false,
                     in_dialog: false,
                     completion_window,
@@ -1094,26 +1139,11 @@ impl LoadedPage for FiltersPage {
         }
         {
             let mut ui = cell.borrow_mut();
-            ui.form = FiltersForm::from_loaded(loaded);
+            ui.cache.clone_from(cache);
+            ui.show_loaded(loaded);
             ui.link = Some(link);
             // An earlier offline answer can have locked the page.
             ui.offline = false;
-        }
-        if let Some((dir, uid)) = cache {
-            let scripts: Vec<cache::CachedScript> = cell
-                .borrow()
-                .form
-                .entries()
-                .iter()
-                .map(|entry| cache::CachedScript {
-                    name: entry.name.clone(),
-                    text: entry.text.clone(),
-                    active: entry.active,
-                })
-                .collect();
-            if let Err(failure) = cache::save(dir, uid, &scripts) {
-                tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
-            }
         }
         // SAFETY: the widgets are live children of the page, and no borrow
         // is held across the GTK calls inside.
@@ -1149,7 +1179,7 @@ impl LoadedPage for FiltersPage {
     /// [`show_selected`], whose own sensitivity computation clears every
     /// control while [`UiState::offline`] is set, and sets or clears the
     /// offline note.
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let (note, kind) = if offline {
             (translate(OFFLINE), StatusKind::Warning)
         } else {
@@ -1160,6 +1190,10 @@ impl LoadedPage for FiltersPage {
             flush(cell);
             show_selected(cell);
             set_status(cell, &note, kind);
+        }
+        if !offline && std::mem::take(&mut cell.borrow_mut().save_waits) {
+            // SAFETY: the page is live, per the contract of this method.
+            unsafe { restart_validate_timeout(cell, page.cast()) };
         }
     }
 }
@@ -1313,11 +1347,16 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
         let edited_as_text = entry.is_some_and(|entry| entry.edited_as_text);
         let has_mailboxid = ui.form.has_mailboxid();
         let parsed = is_managed
-            .then(|| script::load(&script_text, has_mailboxid))
+            .then(|| rules::format(has_mailboxid).read(&script_text).ok())
             .flatten();
         let can_parse = parsed.is_some();
         if can_parse && !ui.force_text {
-            if ui.rules.is_none() {
+            // A reload can bring rules of another client into the same row.
+            let stale = ui
+                .rules
+                .as_ref()
+                .is_none_or(|editor| Some(editor.rules()) != parsed.as_deref());
+            if stale {
                 ui.rules = parsed.map(RulesEditor::from_rules);
             }
         } else {
@@ -1338,7 +1377,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
                         } else {
                             String::new()
                         };
-                        (enabled, rule.name.clone())
+                        (enabled, shown_name(&rule.name))
                     })
                     .collect()
             })
@@ -1538,24 +1577,32 @@ unsafe extern "C" fn on_script_changed(_buffer: *mut GObject, page: gpointer) {
         let Some(cell) = (unsafe { state(page.cast()) }) else {
             return;
         };
-        let pending = std::mem::replace(&mut cell.borrow_mut().validate_timeout, 0);
-        if pending != 0 {
-            // SAFETY: a source id this page added, not yet fired (it would
-            // have cleared the field itself).
-            unsafe { g_source_remove(pending) };
-        }
-        // SAFETY: `page` is live for the duration of this call; the timeout
-        // either fires on this same main loop while it still is, or this
-        // page's `Drop` cancels it first.
-        let id = unsafe {
-            g_timeout_add(
-                VALIDATE_DEBOUNCE_MS,
-                Some(on_validate_timeout as unsafe extern "C" fn(gpointer) -> gboolean),
-                page,
-            )
-        };
-        cell.borrow_mut().validate_timeout = id;
+        // SAFETY: the page is live, as above.
+        unsafe { restart_validate_timeout(cell, page) };
     });
+}
+
+/// Starts the debounce timeout of [`on_validate_timeout`] again.
+///
+/// # Safety
+///
+/// `cell` is the state of the live page `page`. No borrow of it is held.
+unsafe fn restart_validate_timeout(cell: &RefCell<UiState>, page: gpointer) {
+    let pending = std::mem::replace(&mut cell.borrow_mut().validate_timeout, 0);
+    // SAFETY: `pending` is a source id this page added, not yet fired (it
+    // would have cleared the field itself). The page is live; the new timeout
+    // fires on this same main loop, or this page's `Drop` cancels it first.
+    let id = unsafe {
+        if pending != 0 {
+            g_source_remove(pending);
+        }
+        g_timeout_add(
+            VALIDATE_DEBOUNCE_MS,
+            Some(on_validate_timeout as unsafe extern "C" fn(gpointer) -> gboolean),
+            page,
+        )
+    };
+    cell.borrow_mut().validate_timeout = id;
 }
 
 /// The debounce timeout `on_script_changed` schedules. Runs the local Sieve
@@ -1614,7 +1661,7 @@ unsafe fn run_pending_validation(
     };
     // SAFETY: every widget is a live child of the page, and no borrow of
     // `cell` is held across these calls.
-    let problem = unsafe {
+    let blocked = unsafe {
         let text = get_text(buffer.cast());
         let mut start = GtkTextIter::default();
         let mut end = GtkTextIter::default();
@@ -1635,7 +1682,7 @@ unsafe fn run_pending_validation(
             }
             None => gtk_widget_set_tooltip_text(source_view.cast(), ptr::null()),
         }
-        problem
+        problem.is_some() && shown_text_is_edited(cell, &text)
     };
     // Item 180(e): the same debounce also drives completion while typing,
     // with no Ctrl+Space needed. `show_completion_for_word` refreshes the
@@ -1659,10 +1706,20 @@ unsafe fn run_pending_validation(
     // debounce is the chosen trigger over "leaving the script": it needs no
     // new signal connection and already fires on every pause in typing, so
     // a script left open and untouched still saves.
-    if problem.is_none() {
+    if !blocked {
         // SAFETY: `cell` is the state of the live page that `page` points to.
         unsafe { maybe_save_text(cell, page) };
     }
+}
+
+/// Whether `text`, the text of the editor, differs from the loaded text of
+/// the shown script. A problem in a script that the user did not edit must
+/// not stop the save of another script.
+fn shown_text_is_edited(cell: &RefCell<UiState>, text: &str) -> bool {
+    let ui = cell.borrow();
+    ui.showing
+        .and_then(|row| ui.form.entries().get(row))
+        .is_none_or(|entry| entry.text_differs(text))
 }
 
 /// Saves the script text at the earliest safe point (item 180(a)) instead of
@@ -1684,10 +1741,10 @@ unsafe fn run_pending_validation(
 unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     let in_flight = {
         let ui = cell.borrow();
-        ui.saving_text || ui.busy || ui.in_dialog
+        ui.saving_text || ui.busy || ui.submitting || ui.in_dialog
     };
     if in_flight {
-        // A save from an earlier debounce or a button write is still in
+        // An earlier save, a button write or a submit is still in
         // flight, or a dialog is open: reschedule instead of dropping this
         // edit, so it is retried once that one answers.
         // SAFETY: `page` is live for the duration of this call; the timeout
@@ -1705,6 +1762,11 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     }
     // SAFETY: the widgets are live, and no borrow is held.
     unsafe { flush(cell) };
+    if cell.borrow().offline {
+        // The text stays in the form. `show_offline` starts the save again.
+        cell.borrow_mut().save_waits = true;
+        return;
+    }
     let Some(row) = cell.borrow().form.selected() else {
         return;
     };
@@ -1799,7 +1861,8 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                     refresh(cell);
                 }
             }
-            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+            Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }) => {
+                cell.borrow_mut().take_saved(saved);
                 tracing::trace!(script = name, "filters: script text written");
                 let text = translate_with(SAVE_TEXT_RELOAD_FAILED, &[&reason]);
                 // SAFETY: as above.
@@ -1812,6 +1875,12 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
             }
             Err(reason) => {
                 tracing::trace!(script = name, "filters: script text write failed");
+                {
+                    // The connection can end during the save. Then the text
+                    // goes out after the reconnect.
+                    let mut ui = cell.borrow_mut();
+                    ui.save_waits |= ui.offline;
+                }
                 let text = translate_with(SAVE_TEXT_FAILED, &[&reason]);
                 // SAFETY: as above.
                 unsafe {
@@ -1838,7 +1907,7 @@ fn take_reload(
     selected_name: Option<String>,
     newer: Vec<(String, String)>,
 ) {
-    ui.form = FiltersForm::from_loaded(loaded);
+    ui.show_loaded(loaded);
     if let Some(name) = selected_name {
         let found = ui.form.entries().iter().position(|e| e.name == name);
         ui.form.select(found);
@@ -1943,8 +2012,7 @@ unsafe fn fill_completion_list(cell: &RefCell<UiState>) {
 ///
 /// # Safety
 ///
-/// `source_view` must be realised (a live child of a mapped page): a key
-/// press cannot otherwise reach `on_source_key_press` to call this.
+/// `source_view` must be mapped. [`show_completion_for_word`] checks this.
 unsafe fn position_completion_window(
     window: *mut GtkWidget,
     source_view: *mut GtkWidget,
@@ -2004,6 +2072,11 @@ unsafe fn show_completion_for_word(cell: &RefCell<UiState>, min_chars: usize) ->
     // SAFETY: both widgets are live children of the page; no borrow of
     // `cell` is held across these calls.
     unsafe {
+        // A load can write the text while the page is on a hidden tab. The
+        // view then has no window to place the popup under.
+        if gtk_widget_get_mapped(source_view) == GFALSE {
+            return false;
+        }
         let mark = gtk_text_buffer_get_insert(buffer);
         let mut cursor = GtkTextIter::default();
         gtk_text_buffer_get_iter_at_mark(buffer, &mut cursor, mark);
@@ -2223,13 +2296,20 @@ unsafe extern "C" fn on_source_key_press(
     })
 }
 
+/// `name` as one line, with no character that changes the order of the text.
+/// Another client can write any name.
+fn shown_name(name: &str) -> String {
+    visible_text(name).unwrap_or_else(|| name.to_owned())
+}
+
 /// What the Name column shows: the script's name, and for the script the
 /// vacation responder owns, a note that this page does not change it.
 fn row_label(entry: &ScriptEntry) -> String {
+    let name = shown_name(&entry.name);
     if entry.protected {
-        translate_with(VACATION_NOTE, &[&entry.name])
+        translate_with(VACATION_NOTE, &[&name])
     } else {
-        entry.name.clone()
+        name
     }
 }
 
@@ -2591,6 +2671,7 @@ unsafe fn rename_now(page: gpointer) {
             return refuse(cell, NO_SCRIPT_SELECTED);
         };
         let previous_name = script_name(cell, row);
+        let script_before = script_at(cell, row);
 
         // The name dialog runs a nested main loop, so it must run with no
         // borrow of the state held: the handlers it lets through take their
@@ -2606,6 +2687,11 @@ unsafe fn rename_now(page: gpointer) {
         let Some(name) = typed else {
             return;
         };
+        // An answer can reload the list during the dialog. Then `row` can
+        // hold another script.
+        if script_at(cell, row) != script_before {
+            return refuse(cell, CHANGED_DURING_DIALOG);
+        }
         if let Err(reason) = cell.borrow_mut().form.rename(row, &name) {
             return refuse(cell, reason);
         }
@@ -2783,6 +2869,15 @@ fn script_name(cell: &RefCell<UiState>, row: usize) -> String {
         .unwrap_or_default()
 }
 
+/// The server id and the name of the script in row `row`.
+fn script_at(cell: &RefCell<UiState>, row: usize) -> Option<(Option<jmap_proto::Id>, String)> {
+    let ui = cell.borrow();
+    ui.form
+        .entries()
+        .get(row)
+        .map(|e| (e.id.clone(), e.name.clone()))
+}
+
 /// Writes the change that a script button staged in the form at once
 /// (item 180(a)): writes the plan on a worker thread and reloads the list.
 /// The page stays locked meanwhile. `undo` puts the form back when there is
@@ -2800,6 +2895,16 @@ unsafe fn write_now(
     reselect: Reselect,
     undo: impl FnOnce(&mut FiltersForm) + Send + 'static,
 ) {
+    // The shell can go offline while the name dialog is open.
+    if cell.borrow().offline {
+        undo(&mut cell.borrow_mut().form);
+        // SAFETY: as the contract of this function.
+        unsafe {
+            set_status(cell, &translate(OFFLINE), StatusKind::Warning);
+            refresh(cell);
+        }
+        return;
+    }
     let planned = {
         let ui = cell.borrow();
         (ui.link.clone(), ui.form.plan())
@@ -2854,7 +2959,7 @@ unsafe fn write_now(
                 };
                 {
                     let mut ui = cell.borrow_mut();
-                    ui.form = FiltersForm::from_loaded(loaded);
+                    ui.show_loaded(loaded);
                     if let Some(name) = name {
                         let found = ui.form.entries().iter().position(|e| e.name == name);
                         ui.form.select(found);
@@ -2863,7 +2968,8 @@ unsafe fn write_now(
                 tracing::trace!(script, "filters: script {}", texts.done);
                 (String::new(), StatusKind::Info)
             }
-            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+            Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }) => {
+                cell.borrow_mut().take_saved(saved);
                 tracing::trace!(
                     script,
                     reason,
@@ -3060,7 +3166,7 @@ unsafe fn act_rule(page: gpointer, action: RuleAction) {
 }
 
 /// Regenerates the managed script's text from the staged rules (keeping the
-/// round trip [`script::load`] relies on), writes it into the form, and
+/// round trip `Format::read` relies on), writes it into the form, and
 /// redraws every list.
 ///
 /// # Safety
@@ -3070,12 +3176,16 @@ unsafe fn write_back_rules(cell: &RefCell<UiState>) {
     let Some(row) = cell.borrow().showing else {
         return;
     };
-    let generated = {
+    let written = {
         let ui = cell.borrow();
-        let Some(rules) = &ui.rules else {
+        let Some(editor) = &ui.rules else {
             return;
         };
-        script::generate_script(rules.rules(), ui.form.has_mailboxid())
+        rules::format(ui.form.has_mailboxid()).write(editor.rules())
+    };
+    let generated = match written {
+        Ok(generated) => generated,
+        Err(error) => return refuse(cell, rules::describe(error)),
     };
     let _ = cell.borrow_mut().form.set_text(row, &generated);
     // SAFETY: the widgets are live, and no borrow is held.
@@ -3218,14 +3328,16 @@ unsafe fn build_name_dialog(
 /// `page` must be the live page, on the main thread.
 unsafe fn ask_for_name(page: *mut GObject, title: &'static CStr, initial: &str) -> Option<String> {
     // SAFETY: the page is live, per the contract. The dialog owns its
-    // entry, and this function destroys the dialog.
+    // entry. The hold keeps both across the nested loop, and destroys the
+    // dialog at the end.
     unsafe {
         let (dialog, entry) = build_name_dialog(page, title, initial);
+        let hold = Hold::new(dialog.cast());
         gtk_widget_show_all(dialog);
 
         let response = gtk_dialog_run(dialog.cast());
         let typed = (response == GTK_RESPONSE_OK).then(|| get_text(entry.cast()));
-        gtk_widget_destroy(dialog);
+        hold.destroy();
         typed
     }
 }
@@ -3554,6 +3666,10 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
 struct SubmitJob {
     link: Arc<AccountLink>,
     plan: SavePlan,
+    /// [`io::save`]; a test gives another function.
+    save: fn(&AccountLink, &SavePlan) -> Result<Saved, String>,
+    /// The result of `save`, for [`submit_finish`].
+    saved: Mutex<Option<Saved>>,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -3569,25 +3685,42 @@ unsafe extern "C" fn submit_thread(
     task_data: gpointer,
     _cancellable: *mut GCancellable,
 ) {
-    guard("JmapFiltersPage::submit_thread", (), || {
+    // A panic gives an error too. A task with no value tells the editor that
+    // the save worked.
+    let outcome = guard("JmapFiltersPage::submit_thread", None, || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
-        match io::save(&job.link, &job.plan) {
-            // SAFETY: `task` is the live task of this thread function.
-            Ok(()) => unsafe { g_task_return_boolean(task, GTRUE) },
+        Some((job.save)(&job.link, &job.plan).map(|saved| {
+            if let Ok(mut slot) = job.saved.lock() {
+                *slot = Some(saved);
+            }
+        }))
+    })
+    .unwrap_or_else(|| Err(dispatch::worker_panicked_message()));
+    // SAFETY: `task` is the live task of this thread function, with no value yet.
+    unsafe {
+        match outcome {
+            Ok(()) => g_task_return_boolean(task, GTRUE),
             Err(message) => {
                 let text = cstring_lossy(&message);
-                // SAFETY: a new GError; the task gets its ownership.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                }
+                // The task gets the ownership of the new error.
+                g_task_return_error(
+                    task,
+                    g_error_new_literal(g_io_error_quark(), 0, text.as_ptr()),
+                );
             }
         }
-    });
+    }
 }
 
+/// How often a submit looks if the write in flight has ended.
+const SUBMIT_WAIT_MS: c_uint = 50;
+
 /// `EMailConfigPage.submit`: the save button of the account editor.
+///
+/// A write of the page in flight changes the state that a second write
+/// checks, so the submit waits for its answer. That answer can also leave
+/// nothing to write.
 ///
 /// # Safety
 ///
@@ -3600,50 +3733,119 @@ unsafe extern "C" fn submit(
     user_data: gpointer,
 ) {
     guard("JmapFiltersPage::submit", (), || {
-        // SAFETY: the page is live, per the vfunc contract. This function
-        // releases the task after hand-off (GTask stays alive until it returns).
-        let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
-
-        // SAFETY: the page is live, and the text view is its live child.
-        let planned = unsafe { state(page.cast()) }.map(|cell| {
-            // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
-            unsafe { flush(cell) };
-            let ui = cell.borrow();
-            (ui.link.clone(), ui.form.plan())
-        });
-
-        match planned {
-            // No link, no plan, or nothing changed: Evolution submits every
-            // page on every save, and a page without changes must not write.
-            None | Some((None, _)) | Some((_, Ok(None))) => {
-                // SAFETY: completes the new task and releases the local reference.
-                unsafe {
-                    g_task_return_boolean(task, GTRUE);
-                    g_object_unref(task.cast());
-                }
-            }
-            Some((_, Err(reason))) => {
-                let text = cstring_lossy(&reason);
-                // SAFETY: as above. The task gets the ownership of the error.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                    g_object_unref(task.cast());
-                }
-            }
-            Some((Some(link), Ok(Some(plan)))) => {
-                let job = Box::new(SubmitJob { link, plan });
-                // SAFETY: the task is live and gets the ownership of the
-                // data (drop_job). run_in_thread keeps its own reference,
-                // so this releases the local reference.
-                unsafe {
-                    g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
-                    g_task_run_in_thread(task, Some(submit_thread));
-                    g_object_unref(task.cast());
-                }
+        // SAFETY: the page is live, per the vfunc contract. `submit_task`
+        // releases the task after hand-off (GTask stays alive until it
+        // returns). While the timeout waits, it owns this reference, and the
+        // task keeps the page alive.
+        unsafe {
+            let task = g_task_new(page.cast(), cancellable, callback, user_data);
+            if write_in_flight(page.cast()) {
+                g_timeout_add(SUBMIT_WAIT_MS, Some(on_submit_wait), task.cast());
+            } else {
+                submit_task(page.cast(), task);
             }
         }
     });
+}
+
+/// Whether a text save or a button write of the page waits for its answer.
+/// A destroyed page has none.
+///
+/// # Safety
+///
+/// `page` must be a live `JmapFiltersPage`.
+unsafe fn write_in_flight(page: *mut GObject) -> bool {
+    // SAFETY: per the contract.
+    // A borrow that fails here also fails in the plan, which reports it.
+    unsafe { state(page) }
+        .is_some_and(|cell| cell.try_borrow().is_ok_and(|ui| ui.saving_text || ui.busy))
+}
+
+/// The timeout of a [`submit`] that waits for a write in flight.
+///
+/// # Safety
+///
+/// `task` is the task of the submit. The timeout owns one reference to it
+/// until this returns `G_SOURCE_REMOVE`.
+unsafe extern "C" fn on_submit_wait(task: gpointer) -> gboolean {
+    guard("JmapFiltersPage::submit_wait", G_SOURCE_REMOVE, || {
+        let task = task.cast::<GTask>();
+        // SAFETY: the live task keeps its source object, the page, alive.
+        unsafe {
+            let page = g_task_get_source_object(task).cast::<GObject>();
+            if write_in_flight(page) {
+                return G_SOURCE_CONTINUE;
+            }
+            submit_task(page, task);
+        }
+        G_SOURCE_REMOVE
+    })
+}
+
+/// Plans the save and gives it to the thread of `task`.
+///
+/// # Safety
+///
+/// `page` is the live page of `task`, on the main thread. This takes the
+/// reference to `task` of the caller.
+unsafe fn submit_task(page: *mut GObject, task: *mut GTask) {
+    // A panic in the plan gives an error too. A task with no value never
+    // calls back, and the editor waits.
+    let panicked = Err(dispatch::worker_panicked_message());
+    let planned = guard("JmapFiltersPage::submit plan", panicked, || {
+        // SAFETY: the page is live, and the text view is its live child.
+        Ok(unsafe { state(page) }.map(|cell| {
+            // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
+            unsafe { flush(cell) };
+            let ui = cell.borrow();
+            let plan = match ui.form.plan() {
+                Ok(Some(_)) if ui.offline => Err(translate(OFFLINE)),
+                plan => plan,
+            };
+            (ui.link.clone(), plan)
+        }))
+    });
+
+    match planned {
+        // No link, no plan, or nothing changed: Evolution submits every
+        // page on every save, and a page without changes must not write.
+        Ok(None | Some((None, _)) | Some((_, Ok(None)))) => {
+            // SAFETY: completes the new task and releases the local reference.
+            unsafe {
+                g_task_return_boolean(task, GTRUE);
+                g_object_unref(task.cast());
+            }
+        }
+        Err(reason) | Ok(Some((_, Err(reason)))) => {
+            let text = cstring_lossy(&reason);
+            // SAFETY: as above. The task gets the ownership of the error.
+            unsafe {
+                let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
+                g_task_return_error(task, error);
+                g_object_unref(task.cast());
+            }
+        }
+        Ok(Some((Some(link), Ok(Some(plan))))) => {
+            // SAFETY: the page is live, per the contract.
+            if let Some(cell) = unsafe { state(page) } {
+                cell.borrow_mut().submitting = true;
+            }
+            let job = Box::new(SubmitJob {
+                link,
+                plan,
+                save: io::save,
+                saved: Mutex::new(None),
+            });
+            // SAFETY: the task is live and gets the ownership of the
+            // data (drop_job). run_in_thread keeps its own reference,
+            // so this releases the local reference.
+            unsafe {
+                g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+                g_task_run_in_thread(task, Some(submit_thread));
+                g_object_unref(task.cast());
+            }
+        }
+    }
 }
 
 /// `EMailConfigPage.submit_finish`.
@@ -3653,14 +3855,41 @@ unsafe extern "C" fn submit(
 /// The interface vtable calls this. `result` is the `GTask` that [`submit`]
 /// made for this page. `error` is NULL or writable.
 unsafe extern "C" fn submit_finish(
-    _page: *mut EMailConfigPage,
+    page: *mut EMailConfigPage,
     result: *mut GAsyncResult,
     error: *mut *mut GError,
 ) -> gboolean {
     guard("JmapFiltersPage::submit_finish", GFALSE, || {
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
-        unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) }
+        let saved = unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) };
+        // SAFETY: as above. A task of `submit` with data has a `SubmitJob`, and owns it.
+        let written = unsafe {
+            let job = g_task_get_task_data(result.cast::<GTask>()).cast::<SubmitJob>();
+            job.as_ref().and_then(|job| job.saved.lock().ok()?.take())
+        };
+        // SAFETY: the page is live, per the vfunc contract.
+        if let Some(cell) = unsafe { state(page.cast()) } {
+            let pending = {
+                let mut ui = cell.borrow_mut();
+                // A different page can fail, and then the user can click OK again.
+                if let Some(written) = written {
+                    ui.take_saved(written);
+                }
+                let submitted = std::mem::take(&mut ui.submitting);
+                if submitted && saved != GFALSE {
+                    std::mem::take(&mut ui.validate_timeout)
+                } else {
+                    0
+                }
+            };
+            if pending != 0 {
+                // The text is on the server, so the debounce has no work.
+                // SAFETY: a source id of this page that did not fire yet.
+                unsafe { g_source_remove(pending) };
+            }
+        }
+        saved
     })
 }
 
@@ -3928,6 +4157,40 @@ mod tests {
 
                 gtk_widget_destroy(dialog);
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Something destroys the name dialog while it runs. The code then makes
+    /// no call on the freed dialog, and gives no name. Needs a display.
+    #[test]
+    fn a_name_dialog_destroyed_while_it_runs_is_not_destroyed_again() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            // SAFETY: a plain toplevel window stands in for the live page.
+            // The idle runs in the nested loop of the dialog. The test
+            // destroys the window below.
+            unsafe {
+                let window = gtk_window_new(0);
+                // High priority: the nested loop runs only this source, and
+                // no stray source of an earlier test.
+                glib_sys::g_idle_add_full(
+                    glib_sys::G_PRIORITY_HIGH,
+                    Some(crate::gtk_test_main::destroy_dialogs),
+                    ptr::null_mut(),
+                    None,
+                );
+                let mut typed = Some(String::from("none"));
+                let criticals = crate::gtk_test_main::criticals_from(|| {
+                    typed = ask_for_name(window.cast(), c"Test", "x");
+                });
+                gtk_widget_destroy(window);
+                assert_eq!(criticals, 0, "a call on the destroyed name dialog");
+                assert_eq!(typed, None, "a destroyed name dialog gave a name");
             }
         });
     }
@@ -4347,6 +4610,7 @@ mod tests {
             "vacation (used by the Vacation Responder)"
         );
         assert_eq!(row_label(&form.entries()[1]), "work");
+        assert_eq!(shown_name("wo\u{202e}kr\nx"), "wokr x");
     }
 
     /// Item 180(e): with the popup closed, Right arrow is not a completion
@@ -4420,6 +4684,53 @@ mod tests {
                     texts,
                     vec!["elsif", "else"],
                     "typing \"el\" should auto-open the same matches an explicit trigger would"
+                );
+
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// A load writes the script text into the page while the page sits on
+    /// a hidden tab. The debounce of that write must not open the popup:
+    /// the view has no window, so the popup would show at the top left of
+    /// the screen. Needs a display; skips without one.
+    #[test]
+    fn the_debounce_does_not_open_completion_on_a_hidden_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; the window sinks the floating
+            // page and owns its only reference. The window is never shown.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+
+                let cell = state(page.cast()).expect("a freshly built page has state");
+                let buffer = cell.borrow().buffer;
+                let text = cstring_lossy("keep;\n# todo: add el");
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_insert(buffer, &mut start, text.as_ptr(), -1);
+                assert_ne!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the edit armed no debounce"
+                );
+
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let window_shows = gtk_widget_get_visible(cell.borrow().completion_window);
+                assert!(
+                    cell.borrow().completion_candidates.is_empty() && window_shows == GFALSE,
+                    "the popup opened for a page with no window"
                 );
 
                 gtk_widget_destroy(window);
@@ -4611,6 +4922,7 @@ mod tests {
         UiState {
             link: None,
             form: FiltersForm::default(),
+            cache: None,
             showing: None,
             rules: None,
             force_text: false,
@@ -4643,6 +4955,8 @@ mod tests {
             error_tag: ptr::null_mut(),
             validate_timeout: 0,
             saving_text: false,
+            submitting: false,
+            save_waits: false,
             busy: false,
             in_dialog: false,
             completion_window: ptr::null_mut(),
@@ -5052,7 +5366,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
             };
@@ -5078,6 +5392,79 @@ mod tests {
             assert_eq!(cached[0].name, "evolution-jmap");
             assert_eq!(cached[0].text, "keep;\n");
             assert!(cached[0].active);
+        });
+    }
+
+    /// A page started offline shows the cache, so a write of the page itself
+    /// must reach it too. Needs a display; skips without one.
+    #[test]
+    fn a_write_of_the_page_updates_the_cache() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::MockServer;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let dir = TempDir::new("save-on-write");
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+            let seed = SavePlan {
+                writes: vec![io::ScriptWrite::Create {
+                    key: "new".to_owned(),
+                    name: "work".to_owned(),
+                    text: "keep;\n".to_owned(),
+                }],
+                activation: io::ActivationChange::Activate(io::ActivationTarget::Created(
+                    "new".to_owned(),
+                )),
+                ..SavePlan::default()
+            };
+            io::save(&link, &seed).unwrap();
+            let loaded = io::load(&link).unwrap();
+            let cached = || cache::load(&dir.0, "account-1").unwrap();
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
+            // The page lives until the destroy below, on this thread.
+            unsafe {
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                apply_outcome(
+                    page,
+                    LoadOutcome::Loaded((Arc::new(link), loaded)),
+                    Some((&dir.0, "account-1")),
+                );
+                assert!(cached()[0].active);
+                let (view, add) = {
+                    let ui = state(page).unwrap().borrow();
+                    (ui.view, ui.add)
+                };
+                set_cursor(view, 0);
+
+                deactivate_now(page.cast());
+                pump_until(|| get_sensitive(add), Duration::from_secs(60));
+                assert!(!cached()[0].active, "the cache still has the old scripts");
+
+                set_cursor(view, 0);
+                let cell = state(page).unwrap();
+                let buffer = cell.borrow().buffer;
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_insert(buffer, &mut start, c"stop;\n".as_ptr(), -1);
+                maybe_save_text(cell, page);
+                pump_until(
+                    || !state(page).unwrap().borrow().saving_text,
+                    Duration::from_secs(60),
+                );
+                assert_eq!(cached()[0].text, "stop;\nkeep;\n");
+
+                gtk_widget_destroy(page.cast());
+            }
         });
     }
 
@@ -5163,7 +5550,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
             };
@@ -5259,7 +5646,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5386,7 +5773,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5488,7 +5875,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5606,7 +5993,7 @@ mod tests {
         };
         let loaded = match io::activate_now(&link, &seed).unwrap() {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }
         };
@@ -5671,6 +6058,160 @@ mod tests {
             },
             Duration::from_secs(5),
         );
+    }
+
+    fn panicking_save(_: &AccountLink, _: &SavePlan) -> Result<Saved, String> {
+        panic!("a bug in the save of the scripts");
+    }
+
+    /// A panic on the save thread must reach the editor as an error. A task
+    /// with no value gives FALSE and no error, and the editor reads that as
+    /// a good save.
+    #[test]
+    fn a_panic_on_the_save_thread_fails_the_save() {
+        use jmap_client::{Client, Credentials};
+
+        let server = jmap_mock::MockServer::builder().start();
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = Arc::new(AccountLink::without_refresh(client, features));
+        let plan = SavePlan {
+            writes: vec![io::ScriptWrite::Create {
+                key: "new".to_owned(),
+                name: "custom".to_owned(),
+                text: "keep;\n".to_owned(),
+            }],
+            destroys: Vec::new(),
+            activation: io::ActivationChange::Keep,
+            deactivate_first: false,
+            if_in_state: None,
+            baseline: io::Baseline::default(),
+        };
+        // SAFETY: a plain object stands in for the page. The test owns one
+        // reference to it and one to the task, and releases each. The test
+        // frees the error.
+        unsafe {
+            let page = g_object_new_with_properties(
+                gobject_sys::G_TYPE_OBJECT,
+                0,
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            let job = Box::new(SubmitJob {
+                link,
+                plan,
+                save: panicking_save,
+                saved: Mutex::new(None),
+            });
+            let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
+            gio_sys::g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+            gio_sys::g_task_run_in_thread_sync(task, Some(submit_thread));
+            let mut error: *mut GError = ptr::null_mut();
+            let saved = g_task_propagate_boolean(task, &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            g_object_unref(task.cast());
+            g_object_unref(page);
+            assert_eq!(saved, GFALSE, "a save that panicked must fail");
+            assert!(has_error, "a failed save must give the editor an error");
+        }
+    }
+
+    /// The tag table of the buffer keeps the error tag. Before, the page kept
+    /// a second reference, and each opened account editor leaked one tag.
+    /// Needs a display; skips without one.
+    #[test]
+    fn the_error_tag_goes_with_the_page() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered, and GTK runs on this thread.
+            // The weak pointer lives on this stack until the end of the test.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                let mut tag: gpointer = state(page)
+                    .expect("a new page has state")
+                    .borrow()
+                    .error_tag
+                    .cast();
+                gobject_sys::g_object_add_weak_pointer(tag.cast(), &mut tag);
+                gtk_widget_destroy(window);
+                while g_main_context_iteration(ptr::null_mut(), GFALSE) != GFALSE {}
+                let leaked = !tag.is_null();
+                if leaked {
+                    gobject_sys::g_object_remove_weak_pointer(tag.cast(), &mut tag);
+                }
+                assert!(!leaked, "the error tag outlived its page");
+            }
+        });
+    }
+
+    /// What [`record_submit`] got: the result and whether it had an error.
+    type SubmitAnswer = Cell<Option<(gboolean, bool)>>;
+
+    unsafe extern "C" fn record_submit(
+        _page: *mut GObject,
+        result: *mut GAsyncResult,
+        answer: gpointer,
+    ) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: `result` is the task of `submit`, and `answer` is the
+        // test's `SubmitAnswer`, live until the callback ran.
+        unsafe {
+            let saved = g_task_propagate_boolean(result.cast(), &mut error);
+            let has_error = !error.is_null();
+            if has_error {
+                glib_sys::g_error_free(error);
+            }
+            (*answer.cast::<SubmitAnswer>()).set(Some((saved, has_error)));
+        }
+    }
+
+    /// A panic while `submit` makes the plan must reach the editor as an
+    /// error. A task with no value never calls back, and the editor waits.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_panic_while_submit_plans_fails_the_save() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let answer: SubmitAnswer = Cell::new(None);
+            // SAFETY: GTK is initialised, and the page stays live until the
+            // window is destroyed at the end. `answer` outlives the pump.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                // A held borrow makes the plan panic, as any bug there would.
+                let held = cell.borrow_mut();
+                submit(
+                    page.cast(),
+                    ptr::null_mut(),
+                    Some(record_submit),
+                    ptr::from_ref(&answer).cast_mut().cast(),
+                );
+                drop(held);
+                pump_until(|| answer.get().is_some(), Duration::from_secs(5));
+                assert_eq!(
+                    answer.get(),
+                    Some((GFALSE, true)),
+                    "a submit that panicked must fail with an error"
+                );
+                gtk_widget_destroy(window);
+            }
+        });
     }
 
     #[test]
@@ -5803,6 +6344,82 @@ mod tests {
                 assert!(
                     usable.contains(&"add"),
                     "the page stayed locked: {usable:?}"
+                );
+            }
+        });
+    }
+
+    /// The page shows the cached rules offline, and the server holds a rule
+    /// that another client added later. After the shell goes online, a rule
+    /// action must start from the rules of the server. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_rule_action_after_going_online_keeps_the_rule_of_another_client() {
+        use crate::gtk_test_main::pump_until;
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            let both = [flag_rule("first", "one"), flag_rule("theirs", "two")];
+            write_as_another_client(
+                &server,
+                &plan_of(
+                    vec![io::ScriptWrite::Create {
+                        key: "new".to_owned(),
+                        name: MANAGED_SCRIPT_NAME.to_owned(),
+                        text: rules::format(false).write(&both).unwrap(),
+                    }],
+                    Vec::new(),
+                ),
+            );
+            let dir = TempDir::new("cold-offline-rules-then-online");
+            let uid = "token:filters-cold-offline-rules";
+            cache::save(
+                &dir.0,
+                uid,
+                &[cache::CachedScript {
+                    name: MANAGED_SCRIPT_NAME.to_owned(),
+                    text: rules::format(false).write(&both[..1]).unwrap(),
+                    active: false,
+                }],
+            )
+            .unwrap();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page, _cache) = shown_page_for(&server, uid, &dir);
+                let cell = state(page).unwrap();
+                let shell = ShellOffline::set(true);
+                start_load(page);
+                assert!(pump_until(|| status_text(cell) == translate(OFFLINE)));
+                assert!(
+                    cell.borrow().rules.is_some(),
+                    "the cached rules are not shown"
+                );
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                assert!(pump_until(|| cell.borrow().link.is_some()));
+                let rules_view = cell.borrow().rules_view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(rules_view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+
+                act_rule(page.cast(), RuleAction::Disable);
+
+                let mut expected = both.clone();
+                expected[0].enabled = false;
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+                assert_eq!(
+                    text,
+                    rules::format(false).write(&expected).unwrap(),
+                    "the rule action wrote the cached rules"
                 );
             }
         });
@@ -5947,6 +6564,271 @@ mod tests {
         });
     }
 
+    /// Replaces the script text in the editor, as typing does.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live.
+    unsafe fn type_text(cell: &RefCell<UiState>, text: &str) {
+        let buffer = cell.borrow().buffer;
+        // SAFETY: a live buffer, and no borrow of `cell` is held.
+        unsafe { set_text(buffer.cast(), text) };
+    }
+
+    /// The scripts of `server`: name, text and whether the script is active.
+    fn scripts_on(server: &jmap_mock::MockServer) -> Vec<(String, String, bool)> {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+        let loaded = io::load(&link).expect("the server answers SieveScript/get");
+        loaded
+            .scripts
+            .into_iter()
+            .map(|found| (found.script.name, found.text, found.script.is_active))
+            .collect()
+    }
+
+    /// The count of `SieveScript/set` calls that got to `server`.
+    fn sets_on(server: &jmap_mock::MockServer) -> usize {
+        let calls = server.method_calls();
+        calls.iter().filter(|m| *m == "SieveScript/set").count()
+    }
+
+    /// Submits `page` while the next `SieveScript/set` waits on the server
+    /// for 1500 ms, longer than the debounce. `start` starts that write; the
+    /// submit follows when `start` returns.
+    ///
+    /// # Safety
+    ///
+    /// `page` is a live, loaded page on the GTK test thread.
+    unsafe fn submit_with_slow_set(
+        server: &jmap_mock::MockServer,
+        page: *mut GObject,
+        start: impl FnOnce(),
+    ) -> Option<String> {
+        let hold = server.hold_next_method("SieveScript/set");
+        start();
+        let release = std::thread::spawn(move || {
+            hold.wait_until_held(Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1500));
+            hold.release();
+        });
+        // SAFETY: a live page, per the contract.
+        let answer = unsafe { crate::gtk_test_main::submit(submit, submit_finish, page) };
+        release.join().unwrap();
+        answer
+    }
+
+    /// OK in the account editor during an Activate: the page wrote the
+    /// activation a second time, and the server refused one of the two.
+    #[test]
+    fn a_submit_during_a_button_write_waits_for_it() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || activate_now(page.cast()));
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "keep;\n".to_owned(), true)]
+            );
+        });
+    }
+
+    /// A different page of the account editor fails after this page saved.
+    /// The user changes the script and clicks OK again.
+    #[test]
+    fn each_submit_saves_only_what_is_newer_than_the_last_one() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder()
+                .sieve_vacation_script()
+                .start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let submit = || crate::gtk_test_main::submit(submit, submit_finish, page);
+                cell.borrow_mut().form.add("second").unwrap();
+                cell.borrow_mut().form.activate(1).unwrap();
+                refresh(cell);
+                assert_eq!(submit(), None, "the first save failed");
+                assert_eq!(submit(), None, "a save with no change failed");
+                assert_eq!(sets_on(&server) - before, 1, "a save wrote no change");
+
+                cell.borrow_mut().form.remove(1).unwrap();
+                refresh(cell);
+                assert_eq!(submit(), None, "the save of the removal failed");
+                assert_eq!(submit(), None, "the script was removed two times");
+                type_text(cell, "discard;\n");
+                assert_eq!(submit(), None, "the save of the text failed");
+
+                // The vacation responder has the active script now.
+                let link = cell.borrow().link.clone().unwrap();
+                let on = serde_json::json!({ "isEnabled": true });
+                link.call(|client| {
+                    client.vacation_response_update(&link.features.account_id, on.clone())
+                })
+                .unwrap();
+                type_text(cell, "stop;\n");
+                assert_eq!(submit(), None, "the save beside the responder failed");
+                cell.borrow_mut().form.activate(0).unwrap();
+                let refused = submit().expect("the save turned the responder off");
+                assert_eq!(refused, translate(io::SCRIPTS_CHANGED));
+                gtk_widget_destroy(window);
+            }
+            let scripts = scripts_on(&server);
+            assert_eq!(
+                scripts[0],
+                ("custom".to_owned(), "stop;\n".to_owned(), false)
+            );
+            assert!(scripts[1].2, "the responder is off");
+        });
+    }
+
+    /// The text is on the server, but the page could not read the scripts
+    /// again. OK must not write the same text with the old state.
+    #[test]
+    fn a_submit_after_a_text_save_with_a_failed_reload_works() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                server.fail_next_method_with_status("SieveScript/get", 403);
+                type_text(cell, "discard;\n");
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                let submit = || crate::gtk_test_main::submit(submit, submit_finish, page);
+                assert_eq!(submit(), None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+
+                type_text(cell, "stop;\n");
+                assert_eq!(submit(), None, "the save of the newer text failed");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "stop;\n".to_owned(), false)]
+            );
+        });
+    }
+
+    /// OK in the account editor during the save of the typed text.
+    #[test]
+    fn a_submit_during_a_text_save_waits_for_it() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || {
+                    type_text(cell, "discard;\n");
+                    pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                    // The user types more, then clicks OK.
+                    type_text(cell, "discard;\nstop;\n");
+                });
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 2, "one save for each text");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "discard;\nstop;\n".to_owned(), false)]
+            );
+        });
+    }
+
+    /// The editor closes while a submit waits for a button write.
+    #[test]
+    fn a_submit_that_waits_ends_when_the_page_is_destroyed() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above. The window is live until the idle destroys it.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let answer = submit_with_slow_set(&server, page, || {
+                    activate_now(page.cast());
+                    dispatch::after_signal(page, "test", move |_| gtk_widget_destroy(window));
+                });
+                assert_eq!(answer, None);
+            }
+        });
+    }
+
+    /// The user types and clicks OK before the debounce fires. The debounce
+    /// then wrote the same text during the save of the editor, and that save
+    /// failed because the scripts on the server had changed.
+    #[test]
+    fn a_debounce_that_fires_during_a_submit_writes_nothing() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || type_text(cell, "discard;\n"));
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert!(!cell.borrow().submitting, "the page stays locked");
+                assert_eq!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the debounce writes the saved text one more time"
+                );
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "discard;\n".to_owned(), false)]
+            );
+        });
+    }
+
     #[test]
     fn text_typed_during_a_save_stays_in_the_editor_and_is_saved_next() {
         use jmap_client::{Client, Credentials};
@@ -5981,7 +6863,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6119,7 +7001,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6178,6 +7060,115 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
+    /// The answer of an old Check arrives after the answer of a newer Check.
+    /// The status keeps the newer answer. Needs a display; skips without one.
+    #[test]
+    fn the_answer_of_an_old_check_does_not_replace_a_newer_one() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::{HoldPoint, MockServer};
+
+        const TRIGGER_TEXT: &str = "keep;\n# trigger-long-error\n";
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().sieve_validate_long_error().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+            let loaded = match io::activate_now(
+                &link,
+                &SavePlan {
+                    writes: vec![io::ScriptWrite::Create {
+                        key: "new".to_owned(),
+                        name: "custom".to_owned(),
+                        text: "keep;\n".to_owned(),
+                    }],
+                    destroys: Vec::new(),
+                    activation: io::ActivationChange::Keep,
+                    deactivate_first: false,
+                    if_in_state: None,
+                    baseline: io::Baseline::default(),
+                },
+            )
+            .unwrap()
+            {
+                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
+                    panic!("seeding the script failed: {reason}")
+                }
+            };
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
+            unsafe {
+                let window = gtk_window_new(0);
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                gtk_container_add(window.cast(), page.cast());
+                gtk_widget_show_all(window);
+                apply_outcome(page, LoadOutcome::Loaded((Arc::new(link), loaded)), None);
+                let cell = state(page.cast()).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let status = cell.borrow().status;
+                let view = cell.borrow().view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+                let shown =
+                    || read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let added = cstring_lossy("# trigger-long-error\n");
+                gtk_text_buffer_insert(buffer, &mut end, added.as_ptr(), -1);
+                assert_eq!(get_text(buffer.cast()), TRIGGER_TEXT);
+                // The debounce save of the edit is refused. Wait for its end.
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+
+                // The first Check gets its refusal, but the answer waits.
+                let hold =
+                    server.hold_next_method_at("SieveScript/validate", HoldPoint::BeforeResponse);
+                on_check(ptr::null_mut(), page.cast());
+                hold.wait_until_held(Duration::from_secs(10));
+
+                // The user makes the script valid and checks again.
+                let mut start = GtkTextIter::default();
+                let mut end = GtkTextIter::default();
+                evo_sys::gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                evo_sys::gtk_text_buffer_delete(buffer, &mut start, &mut end);
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                let valid = cstring_lossy("keep;\n");
+                gtk_text_buffer_insert(buffer, &mut end, valid.as_ptr(), -1);
+                on_check(ptr::null_mut(), page.cast());
+                pump_until(
+                    || shown() == translate(SCRIPT_VALID),
+                    Duration::from_secs(5),
+                );
+                assert_eq!(shown(), translate(SCRIPT_VALID));
+
+                // The old answer arrives now.
+                hold.release();
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    glib_sys::g_main_context_iteration(ptr::null_mut(), GFALSE);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                assert_eq!(
+                    shown(),
+                    translate(SCRIPT_VALID),
+                    "the answer of the old Check replaced the newer one"
+                );
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
     /// A Check click inside the debounce window (item 192 R7) must not lose
     /// the edit it preempts. `on_check` cancels the pending debounce timer
     /// before it fires; this verifies the save it would have made still
@@ -6222,7 +7213,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6348,7 +7339,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6529,7 +7520,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6674,7 +7665,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the scripts failed: {reason}")
                 }
             };
@@ -6799,7 +7790,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
             };
@@ -6892,7 +7883,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6980,7 +7971,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
             };
@@ -7356,7 +8347,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7608,6 +8599,16 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         unsafe { answer_ok(data) }
     }
 
+    /// Runs the step in [`DURING_DIALOG`], then types a new name into the
+    /// name dialog and answers OK, as [`answer_rename`] does.
+    unsafe extern "C" fn run_step_then_answer_rename(data: gpointer) -> gboolean {
+        if let Some(step) = DURING_DIALOG.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
+        // SAFETY: this idle runs inside the nested loop of the dialog.
+        unsafe { answer_rename(data) }
+    }
+
     /// A rule with one condition on the subject that flags the message.
     fn flag_rule(name: &str, subject: &str) -> Rule {
         Rule {
@@ -7635,7 +8636,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         let link = AccountLink::without_refresh(client, features);
         match io::activate_now(&link, plan).unwrap() {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => panic!("the write failed: {reason}"),
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
+                panic!("the write failed: {reason}")
+            }
         }
     }
 
@@ -7667,7 +8670,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         let features =
             crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
         let link = AccountLink::without_refresh(client, features);
-        let text = script::generate_script(&[flag_rule("first", "one")], false);
+        let text = rules::format(false)
+            .write(&[flag_rule("first", "one")])
+            .unwrap();
         let loaded = match io::activate_now(
             &link,
             &plan_of(
@@ -7682,7 +8687,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         .unwrap()
         {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }
         };
@@ -7788,7 +8793,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             unsafe {
                 let (window, page, id) = shown_page_in_rules_mode(&server);
                 let cell = state(page).expect("a loaded page has state");
-                let theirs = script::generate_script(&[flag_rule("theirs", "two")], false);
+                let theirs = rules::format(false)
+                    .write(&[flag_rule("theirs", "two")])
+                    .unwrap();
                 let reload = write_as_another_client(
                     &server,
                     &plan_of(
@@ -7819,6 +8826,58 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 );
                 assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Another client adds a rule to the managed script, and the answer of a
+    /// text save brings that reload. A later rule action must start from the
+    /// new rules, not write the old ones over them. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_rule_action_after_a_reload_keeps_the_rule_of_another_client() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page, id) = shown_page_in_rules_mode(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let both = [flag_rule("first", "one"), flag_rule("theirs", "two")];
+                let reload = write_as_another_client(
+                    &server,
+                    &plan_of(
+                        vec![io::ScriptWrite::Update {
+                            id,
+                            name: MANAGED_SCRIPT_NAME.to_owned(),
+                            text: rules::format(false).write(&both).unwrap(),
+                        }],
+                        Vec::new(),
+                    ),
+                );
+                let name = Some(MANAGED_SCRIPT_NAME.to_owned());
+                take_reload(&mut cell.borrow_mut(), reload, name, Vec::new());
+                refresh(cell);
+                let rules_view = cell.borrow().rules_view;
+                let path = gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                gtk_tree_view_set_cursor(rules_view.cast(), path, ptr::null_mut(), GFALSE);
+                gtk_tree_path_free(path);
+
+                act_rule(page.cast(), RuleAction::Disable);
+
+                let mut expected = both.clone();
+                expected[0].enabled = false;
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+                assert_eq!(
+                    text,
+                    rules::format(false).write(&expected).unwrap(),
+                    "the rule action wrote the rules from before the reload"
+                );
             }
         });
     }
@@ -7869,6 +8928,325 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     Duration::from_secs(5),
                 );
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Another client renames the selected script, and the answer of a text
+    /// save brings that reload while the Rename dialog is open. The OK must
+    /// not rename the script that now sits at the old row. Needs a display;
+    /// skips without one.
+    #[test]
+    fn a_reload_during_the_rename_dialog_is_refused() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let id = cell.borrow().form.entries()[0]
+                    .id
+                    .clone()
+                    .expect("a stored script has an id");
+                let reload = write_as_another_client(
+                    &server,
+                    &plan_of(
+                        vec![io::ScriptWrite::Update {
+                            id,
+                            name: "theirs".to_owned(),
+                            text: "discard;\n".to_owned(),
+                        }],
+                        Vec::new(),
+                    ),
+                );
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let cell = state(page_for_step as *mut GObject).unwrap();
+                        take_reload(&mut cell.borrow_mut(), reload, None, Vec::new());
+                        refresh(cell);
+                    }));
+                });
+                g_idle_add(Some(run_step_then_answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+
+                assert_eq!(
+                    script_names(cell),
+                    vec!["theirs".to_owned()],
+                    "the rename went to the script of the other client"
+                );
+                assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
+                gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Adds a line to the shown script, as typing does.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live, and no borrow of `cell` is held.
+    unsafe fn type_stop(cell: &RefCell<UiState>) {
+        let buffer = cell.borrow().buffer;
+        let mut end = GtkTextIter::default();
+        // SAFETY: the buffer is a live child of the page, per the contract.
+        unsafe {
+            gtk_text_buffer_get_end_iter(buffer, &mut end);
+            gtk_text_buffer_insert(buffer, &mut end, c"stop;\n".as_ptr(), -1);
+        }
+    }
+
+    /// The shell goes offline just after an edit. The save of the text and the
+    /// save button must send nothing, and the text goes out after the
+    /// reconnect with no new edit. Needs a display; skips without one.
+    #[test]
+    fn a_text_edited_before_the_shell_went_offline_is_saved_after_the_reconnect() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                type_stop(cell);
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let before = server.api_requests();
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let saving = cell.borrow().saving_text;
+                let submitted = crate::gtk_test_main::submit(submit, submit_finish, page);
+                let sent = server.api_requests() - before;
+                let note = status_text(cell);
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_until(
+                    || {
+                        let ui = cell.borrow();
+                        !ui.saving_text && matches!(ui.form.plan(), Ok(None))
+                    },
+                    Duration::from_secs(5),
+                );
+                let saved = matches!(cell.borrow().form.plan(), Ok(None));
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+
+                assert!(!saving, "the text save started while offline");
+                assert_eq!(submitted, Some(translate(OFFLINE)));
+                assert_eq!(sent, 0, "an offline page sent a request");
+                assert_eq!(note, translate(OFFLINE));
+                assert!(saved, "the text was not saved after the reconnect");
+                assert_eq!(text, "keep;\nstop;\n");
+            }
+        });
+    }
+
+    /// The shell goes offline while the Rename dialog is open. The OK must
+    /// send nothing, and the script keeps its name. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_name_dialog_answered_after_the_shell_went_offline_sends_nothing() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let _shell = ShellOffline::set(true);
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        apply_offline_change(page_for_step as *mut GObject, true);
+                    }));
+                });
+                let before = server.api_requests();
+                g_idle_add(Some(run_step_then_answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+
+                let busy = cell.borrow().busy;
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
+                let sent = server.api_requests() - before;
+                let names = script_names(cell);
+                let note = status_text(cell);
+                let usable = usable_controls(cell);
+                gtk_widget_destroy(window);
+                assert!(!busy, "the rename started a write while offline");
+                assert_eq!(sent, 0, "an offline page sent a request");
+                assert_eq!(names, vec!["custom".to_owned()]);
+                assert_eq!(note, translate(OFFLINE));
+                assert_eq!(
+                    usable,
+                    vec!["list"],
+                    "a control other than the list is usable"
+                );
+            }
+        });
+    }
+
+    /// The text of the script "custom" on the server.
+    fn custom_on_server(server: &jmap_mock::MockServer) -> String {
+        // An empty plan writes nothing and returns the scripts.
+        let loaded = write_as_another_client(server, &plan_of(Vec::new(), Vec::new()));
+        let custom = loaded.scripts.iter().find(|s| s.script.name == "custom");
+        custom.expect("the script is on the server").text.clone()
+    }
+
+    /// Pumps the main loop until the page has no save to do.
+    fn pump_saves(cell: &RefCell<UiState>) {
+        crate::gtk_test_main::pump_until(|| {
+            let ui = cell.borrow();
+            ui.validate_timeout == 0 && !ui.saving_text && matches!(ui.form.plan(), Ok(None))
+        });
+    }
+
+    /// The user looks at another script while offline, and that script has a
+    /// problem of its own. The text that waits is still saved after the
+    /// reconnect. Needs a display; skips without one.
+    #[test]
+    fn a_waiting_text_is_saved_while_a_script_with_a_problem_is_shown() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let other = io::ScriptWrite::Create {
+                    key: "other".to_owned(),
+                    name: "other".to_owned(),
+                    text: "keep;\n".to_owned(),
+                };
+                let mut loaded =
+                    write_as_another_client(&server, &plan_of(vec![other], Vec::new()));
+                for script in &mut loaded.scripts {
+                    if script.script.name == "other" {
+                        script.text = "if {\n".to_owned();
+                    }
+                }
+                cell.borrow_mut().form = FiltersForm::from_loaded(loaded);
+                refresh(cell);
+                select_script(cell, "custom");
+                type_stop(cell);
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                pump_until(|| cell.borrow().save_waits, Duration::from_secs(5));
+                select_script(cell, "other");
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_saves(cell);
+                let text = custom_on_server(&server);
+                gtk_widget_destroy(window);
+                assert_eq!(text, "keep;\nstop;\n");
+            }
+        });
+    }
+
+    /// The connection ends during the save of a text. The page saves the text
+    /// after the reconnect. Needs a display; skips without one.
+    #[test]
+    fn a_text_save_that_fails_offline_runs_again_after_the_reconnect() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                server.fail_next_method_with_status("SieveScript/set", 503);
+                type_stop(cell);
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                let after_failure = custom_on_server(&server);
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_saves(cell);
+                let text = custom_on_server(&server);
+                gtk_widget_destroy(window);
+                assert_eq!(after_failure, "keep;\n", "the first save did not fail");
+                assert_eq!(text, "keep;\nstop;\n");
+            }
+        });
+    }
+
+    /// A text that the user typed and that has a problem stays in the editor.
+    /// The page sends nothing. Needs a display; skips without one.
+    #[test]
+    fn a_typed_text_with_a_problem_is_not_sent() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let _shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                gtk_text_buffer_insert(buffer, &mut end, c"if {\n".as_ptr(), -1);
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let saving = cell.borrow().saving_text;
+                gtk_widget_destroy(window);
+                assert!(!saving, "a script with a problem was sent");
             }
         });
     }

@@ -33,7 +33,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GPtrArray, g_ptr_array_add, g_ptr_array_new, g_ptr_array_unref};
 use gobject_sys::{g_type_class_ref, g_type_class_unref};
-use jmap_mail::folder::folder_type;
+use jmap_mail::folder::{JmapFolder, folder_type};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::role;
 
@@ -216,6 +216,25 @@ fn neither_message_is_cached_before_either_is_opened() {
         2,
         "a message was reported cached before any open: {uncached:?}"
     );
+
+    // SAFETY: the one reference this test took from `get_folder_sync`.
+    unsafe { gobject_sys::g_object_unref(folder.cast()) };
+}
+
+/// The server does not have a message that waits for its upload, so a download
+/// of it stops the copy of the folder with an error.
+#[test]
+fn a_message_that_waits_for_its_upload_is_not_reported_as_uncached() {
+    let (_server, _account, folder) = with_two_messages();
+    let uid = jmap_mail::message_info::synthetic_uid();
+    // SAFETY: a live folder of this provider.
+    let queued = unsafe { JmapFolder::borrow(folder) }
+        .and_then(JmapFolder::pending_append_cache)
+        .expect("the folder has a store for queued messages");
+    assert!(queued.store(&uid, b"Subject: Draft\r\n\r\nText\r\n"));
+
+    let uid = CString::new(uid).expect("a uid with no NUL");
+    assert!(uncached_uids_of(folder, &[uid]).is_empty());
 
     // SAFETY: the one reference this test took from `get_folder_sync`.
     unsafe { gobject_sys::g_object_unref(folder.cast()) };

@@ -7,7 +7,7 @@
 #   SOURCE_DIR    the checkout root, which is where the CI configs live
 #
 # Only a pushed tag runs a release workflow. Thus an error shows only when a
-# release is already half-published. The five properties below do not need a
+# release is already half-published. The properties below do not need a
 # run, and an ordinary edit can silently break each one:
 #
 # 1. The release attests all that it publishes, and publishes all that it
@@ -31,10 +31,12 @@
 #    --predicate-type https://cyclonedx.org/bom` show that.
 # 5. The release feeds the APT repository. The release creates `-rc` tags as
 #    pre-releases, because the stable suite is every release that is not a
-#    pre-release. A job calls the reusable apt-repo.yml after the release job,
-#    because a release made with GITHUB_TOKEN starts no other workflow. That
-#    workflow takes the signing key as a secret and deploys to Pages. If one
-#    link breaks, no error shows until a user runs `apt update`.
+#    pre-release. A job starts apt-repo.yml on master after the release job,
+#    because a release made with GITHUB_TOKEN starts no other workflow, and a
+#    Pages deploy from a tag run does not go live. The job then waits until
+#    the suite lists the version. apt-repo.yml takes the signing key as a
+#    secret and deploys to Pages. If one link breaks, no error shows until a
+#    user runs `apt update`.
 #    The nightly workflow feeds the nightly suite the same way. It builds in
 #    the pinned image (3 covers the digest) and passes the version override.
 #    apt-repo.yml must keep the `nightly` release out of the other suites.
@@ -328,19 +330,42 @@ if(_job_pos EQUAL -1)
 	message(FATAL_ERROR "${RELEASE_WORKFLOW} has no apt-repo job, so a release does not update the APT repository")
 endif()
 string(SUBSTRING "${_release_text}" ${_job_pos} -1 _apt_job)
-if(NOT _apt_job MATCHES "needs:[ \t]*\\[release\\]"
-		OR NOT _apt_job MATCHES "uses:[ \t]*\\./\\.github/workflows/apt-repo\\.yml")
-	message(FATAL_ERROR
-		"the apt-repo job in ${RELEASE_WORKFLOW} must `needs: [release]` and "
-		"`uses: ./.github/workflows/apt-repo.yml`")
+# A Pages deploy from a tag run logs success, but the site keeps the old
+# index. The same deploy from master goes live. Thus the release starts
+# apt-repo.yml on master (workflow_dispatch, the one event that the job
+# token may start) and waits until the suite lists the version.
+if(NOT _apt_job MATCHES "needs:[ \t]*\\[release\\]")
+	message(FATAL_ERROR "the apt-repo job in ${RELEASE_WORKFLOW} must `needs: [release]`")
 endif()
-if(NOT _release_text MATCHES "APT_SIGNING_KEY:[ \t]*\\$\\{\\{[ \t]*secrets\\.APT_SIGNING_KEY[ \t]*\\}\\}")
+if(_apt_job MATCHES "uses:[ \t]*\\./\\.github/workflows/apt-repo\\.yml")
 	message(FATAL_ERROR
-		"${RELEASE_WORKFLOW} does not pass secrets.APT_SIGNING_KEY to the "
-		"apt-repo.yml call, so the repository cannot be signed")
+		"the apt-repo job in ${RELEASE_WORKFLOW} calls apt-repo.yml in the tag "
+		"run, whose Pages deploy does not go live; start it on master instead")
+endif()
+if(NOT _apt_job MATCHES "gh workflow run apt-repo\\.yml[^\n]*--ref master")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} does not run "
+		"`gh workflow run apt-repo.yml ... --ref master`")
+endif()
+if(NOT _apt_job MATCHES "permissions:[ \t]*\n[ \t]+actions:[ \t]*write")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} needs `actions: write` to "
+		"start apt-repo.yml")
+endif()
+if(_release_text MATCHES "\npermissions:[^\n]*\n([ \t]+[^\n]*\n)*[ \t]+actions:")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} gives `actions:` to every job; give it to the "
+		"apt-repo job only")
+endif()
+if(NOT _apt_job MATCHES "ci/apt-wait-version\\.sh \"\\$\\{GITHUB_REF_NAME\\}\"")
+	message(FATAL_ERROR
+		"the apt-repo job in ${RELEASE_WORKFLOW} does not wait with "
+		"`ci/apt-wait-version.sh \"${GITHUB_REF_NAME}\"`, so a deploy that "
+		"does not go live passes")
 endif()
 foreach(_needle "workflow_call:" "workflow_dispatch:" "APT_SIGNING_KEY:"
-		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh")
+		"actions/deploy-pages@" "name: github-pages" "ci/apt-repo.sh"
+		"cmake/tests/check-apt-repo.sh")
 	string(FIND "${_apt_text}" "${_needle}" _pos)
 	if(_pos EQUAL -1)
 		message(FATAL_ERROR "${APT_WORKFLOW} lacks `${_needle}`")
@@ -404,10 +429,68 @@ if(NOT _apt_repo_sh_text MATCHES "\\*\\.ddeb")
 		"dbgsym package into the pool")
 endif()
 
+#
+# 7. SHA256SUMS names each file by its asset name.
+#
+# GitHub changes "~" to "." in an asset name, so the package of a release
+# candidate downloads under another name. ci/release-checksums.sh renames the
+# files and writes SHA256SUMS (cmake/tests/check-release-checksums.sh). It
+# must run after the last file lands in dist/, and nothing else may write
+# SHA256SUMS.
+string(FIND "${_release_text}" "ci/release-checksums.sh dist" _checksums_pos)
+if(_checksums_pos EQUAL -1)
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} does not run `ci/release-checksums.sh dist`, so "
+		"SHA256SUMS can name a package with a \"~\" that no download has")
+endif()
+if(_release_text MATCHES "sha256sum[^\n]*>[ \t]*[^\n]*SHA256SUMS")
+	message(FATAL_ERROR
+		"${RELEASE_WORKFLOW} writes SHA256SUMS itself; leave that to "
+		"ci/release-checksums.sh")
+endif()
+foreach(_needle "cp deb/*.deb dist/" "cp deb/*.ddeb dist/" "ci/sbom.sh")
+	string(FIND "${_release_text}" "${_needle}" _needle_pos)
+	if(_needle_pos EQUAL -1 OR _needle_pos GREATER _checksums_pos)
+		message(FATAL_ERROR
+			"${RELEASE_WORKFLOW} must run `${_needle}` before "
+			"ci/release-checksums.sh, or SHA256SUMS misses that file")
+	endif()
+endforeach()
+
+#
+# 8. The release ships jmap-mockd without its debug info.
+#
+# The `dist` profile of rust/Cargo.toml strips it (50 MB to about 9 MB). The
+# reproducibility check and the steps in docs/verifying-artifacts.md must
+# build the same profile, or a user who rebuilds the tag gets other bytes.
+set(_dist_users
+	"${RELEASE_WORKFLOW}" "ci/reproducible.sh" "docs/verifying-artifacts.md")
+foreach(_file IN LISTS _dist_users)
+	file(READ "${SOURCE_DIR}/${_file}" _text)
+	if(NOT _text MATCHES "cargo build --profile dist --locked -p jmap-mock"
+			OR NOT _text MATCHES "target/dist/jmap-mockd")
+		message(FATAL_ERROR
+			"${_file} does not build and use target/dist/jmap-mockd "
+			"(`cargo build --profile dist --locked -p jmap-mock`), so it is not "
+			"the binary that a release ships")
+	endif()
+	if(_text MATCHES "target/release/jmap-mockd")
+		message(FATAL_ERROR
+			"${_file} still uses target/release/jmap-mockd, the form with its "
+			"debug info, which a release does not ship")
+	endif()
+endforeach()
+file(READ "${SOURCE_DIR}/rust/Cargo.toml" _cargo_text)
+if(NOT _cargo_text MATCHES "\\[profile\\.dist\\]\ninherits = \"release\"\nstrip = \"debuginfo\"\n")
+	message(FATAL_ERROR
+		"rust/Cargo.toml has no `[profile.dist]` that inherits `release` and "
+		"strips the debug info")
+endif()
+
 list(GET _digests 0 _digest)
 list(LENGTH _attested _attested_count)
 message(STATUS "release workflow: attests and publishes ${_attested_count} path pattern(s): ${_attested}")
 message(STATUS "  shared CI image pinned at @${_digest} by every config that names it")
 message(STATUS "  SBOM ${_sbom_paths} attested against ${_sbom_subjects}")
 message(STATUS "  nightly packages: ${NIGHTLY_WORKFLOW} builds in the pinned image and feeds the nightly suite")
-message(STATUS "  APT repository: release calls ${APT_WORKFLOW}; -rc tags are pre-releases")
+message(STATUS "  APT repository: release starts ${APT_WORKFLOW} on master and waits; -rc tags are pre-releases")

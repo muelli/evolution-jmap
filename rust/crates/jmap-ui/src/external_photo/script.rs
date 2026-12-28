@@ -41,6 +41,9 @@ pub const PLACEHOLDER_CLASS: &str = "__jmap-external-photo";
 /// reading its old class back first.
 const LOAD_ID: &str = "__jmap-external-photo-load-button";
 
+/// The id of the line that tells why the photo did not load.
+const NOTE_ID: &str = "__jmap-external-photo-note";
+
 /// The fixed prefix of every "Load image" button's class. [`fresh_load_class`]
 /// appends a fresh unguessable token to this for every render; no class this
 /// script ever writes is this prefix alone.
@@ -175,6 +178,30 @@ pub fn loaded_script(url: &str, data_uri: &str) -> String {
          }})();",
         url = js_string(url),
         data_uri = js_string(data_uri)
+    )
+}
+
+/// The script that shows `message` above the "Load image" button, after the
+/// photo at `url` did not load. A second message replaces the first one.
+///
+/// As [`loaded_script`], it does nothing if the web view shows another photo.
+pub fn failed_script(url: &str, message: &str) -> String {
+    format!(
+        "(function() {{\n\
+         var img = document.getElementById('{PHOTO_ID}');\n\
+         var load = document.getElementById('{LOAD_ID}');\n\
+         if (!img || !load || img.getAttribute('src') !== {url}) {{ return; }}\n\
+         var note = document.getElementById('{NOTE_ID}');\n\
+         if (!note) {{\n\
+         note = document.createElement('div');\n\
+         note.id = '{NOTE_ID}';\n\
+         note.setAttribute('role', 'alert');\n\
+         load.parentNode.insertBefore(note, load);\n\
+         }}\n\
+         note.textContent = {message};\n\
+         }})();",
+        url = js_string(url),
+        message = js_string(message)
     )
 }
 
@@ -349,6 +376,20 @@ mod tests {
         assert!(
             script.contains("'data:image/png;base64,AAAA'"),
             "the script lost the data URI"
+        );
+    }
+
+    /// The message goes in as text, and only for the photo that was asked for.
+    #[test]
+    fn the_failed_script_applies_only_to_the_url_it_fetched() {
+        let script = failed_script("https://a.example/'; x='", "It's gone.");
+        assert!(
+            script.contains(r"img.getAttribute('src') !== 'https://a.example/\'; x=\''"),
+            "the script does not check the photo URL: {script}"
+        );
+        assert!(
+            script.contains(r"note.textContent = 'It\'s gone.';"),
+            "the message is not one string of text: {script}"
         );
     }
 }

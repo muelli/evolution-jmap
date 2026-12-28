@@ -32,7 +32,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GPtrArray, g_error_free, gboolean};
 use gobject_sys::g_object_unref;
-use jmap_mail_sync::MailSync;
+use jmap_mail_sync::{Filing, MailSync, OtherAccount};
 use jmap_proto::Id;
 use jmap_proto::mail::{EmailImport, Mailbox};
 use jmap_proto::session::{CAPABILITY_MAIL, CAPABILITY_PRINCIPALS};
@@ -302,6 +302,39 @@ fn transfer_messages_to_sync_moves_between_a_shared_and_the_own_account_on_the_r
         1,
         "the move must take the second message out of the own mailbox"
     );
+
+    // A second try of a transfer that landed finds its copy by the date, the
+    // size and the bytes, and makes no other one.
+    let copy = Filing::copied_into(shared_id.clone())
+        .into_other_account(OtherAccount::Shared(owner_account.clone()));
+    let third = message(&owner_user, &format!("{suffix}-third"));
+    let blob = recipient
+        .client()
+        .upload_blob(&recipient_account, "message/rfc822", third)
+        .expect("the upload of the third message");
+    let third = recipient
+        .client()
+        .email_import(
+            &recipient_account,
+            &EmailImport::new(blob.blob_id, own_id.clone()),
+        )
+        .expect("the import of the third message")
+        .id
+        .expect("the id of the third message");
+    let landed = recipient
+        .transfer_as(&recipient_account, &third, &copy)
+        .expect("the copy of the third message");
+    let (again, log) = capture(|| recipient.resume_transfer_as(&recipient_account, &third, &copy));
+    assert_eq!(again.expect("the second try"), landed);
+    assert_eq!(path(&log), "none", "the second try must not copy");
+    owner
+        .client()
+        .email_destroy(&owner_account, &landed)
+        .expect("the third message goes");
+    recipient
+        .client()
+        .email_destroy(&recipient_account, &third)
+        .expect("the original of the third message goes");
 
     // Not asserted: the first message back into the mailbox that it came
     // from. Stalwart 1.2 refuses this copy with `alreadyExists` for the

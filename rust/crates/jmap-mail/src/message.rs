@@ -4,9 +4,10 @@
 //! `get_message_sync`: the vfunc that opens a message from a message list row.
 //!
 //! A row from [`crate::refresh`] holds only list data. This vfunc returns the
-//! full `CamelMimeMessage`. [`MailSync::message_source`] gets the RFC 5322 bytes
-//! (an `Email/get` for the blob id, then a blob download). The Camel parser
-//! makes the object, so all parts of Camel agree about the message.
+//! full `CamelMimeMessage`. [`MailSync::message_source_as`] downloads the
+//! RFC 5322 bytes with the blob id of the row, or asks for the blob id first.
+//! The Camel parser makes the object, so all parts of Camel agree about the
+//! message.
 //!
 //! `camel_data_wrapper_construct_from_data_sync` parses the downloaded buffer
 //! directly. A `CamelStreamMem` adds more FFI and no value. The message is in
@@ -15,12 +16,12 @@
 //! An `Email` is immutable (RFC 8621 §4.1), so [`crate::cache`] keeps the
 //! download, one file for each message. The vfunc reads the cache before it
 //! connects, so a cached message opens offline. The cache key is the uid,
-//! because a server can change the blob id (see [`MailSync::message_source`]).
+//! because a server can change the blob id (see [`MailSync::message_source_as`]).
 //!
 //! The `cancellable` is [`observe`]d for the full call. A cancelled open writes
 //! nothing to the cache, because the cache write occurs after the full download.
 //!
-//! [`MailSync::message_source`]: jmap_mail_sync::MailSync::message_source
+//! [`MailSync::message_source_as`]: jmap_mail_sync::MailSync::message_source_as
 
 use std::ptr;
 
@@ -43,10 +44,14 @@ use jmap_backend_core::error::{fail, set_raw_gerror};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::{guard, guard_ptr};
+use jmap_mail_sync::ListedBlob;
 use jmap_proto::Id;
 
+use crate::cache::MessageCache;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store};
+use crate::message_info::{is_synthetic_uid, server_blob_id};
+use crate::summary::summary_origin;
 
 /// Installs the message vfuncs on a class whose first member is a
 /// `CamelFolderClass`.
@@ -115,16 +120,24 @@ unsafe extern "C" fn get_message_sync(
             let Some(store) = parent_store(folder) else {
                 return fail(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
+            // On another server, the id of an old row can name a different message.
+            if let (Some(rows), Some(server)) = (rows_origin(folder), store.origin())
+                && !crate::origin::same(&rows, &server)
+            {
+                let gone = StoreError::NoMessage(uid.as_str().to_owned());
+                return fail(error, &gone, StoreError::to_gerror);
+            }
             let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
 
-            let source = match store.message_source(&uid, owner) {
+            let listed = listed_blob(folder, message_uid);
+            let source = match store.message_source(&uid, owner.as_ref(), listed.as_ref()) {
                 Ok(source) => source,
                 Err(failure) => return fail(error, &failure, StoreError::to_gerror),
             };
             // Cache the bytes before the parse. A later Camel release can parse
             // a message that this release rejects, and no second download is
             // necessary.
-            if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
+            if let Some(cache) = cache_of_rows(folder) {
                 cache.store(uid.as_str(), &source, listed_size(folder, message_uid));
             }
             parse(&source, error)
@@ -174,7 +187,7 @@ unsafe extern "C" fn get_uncached_uids(
     // writable and currently NULL.
     unsafe {
         guard_ptr("get_uncached_uids", error, || {
-            let cache = JmapFolder::borrow(folder).and_then(JmapFolder::cache);
+            let cache = cache_of_rows(folder);
             let result = new_uncached_uids_array();
             for index in 0..(*uids).len {
                 // SAFETY: `uids` holds `len` live, NUL-terminated strings.
@@ -183,7 +196,9 @@ unsafe extern "C" fn get_uncached_uids(
                     read_string(raw)
                         .is_some_and(|uid| cache.contains(&uid, listed_size(folder, raw)))
                 });
-                if !present {
+                // The server has no message under a local uid to download.
+                let local = read_string(raw).is_some_and(|uid| is_synthetic_uid(&uid));
+                if !present && !local {
                     // A pooled string, the element type `new_uncached_uids_array`'s
                     // result expects on every EDS this crate supports.
                     g_ptr_array_add(result, camel_pstring_strdup(raw).cast_mut().cast());
@@ -233,8 +248,8 @@ unsafe extern "C" fn free_pstring(ptr: gpointer) {
 
 /// The cached copy of `message_uid` in `folder`, or NULL for a miss.
 ///
-/// A folder with no cache and an entry that fails the checks of
-/// [`MessageCache::load`] are also misses. [`get_message_cached`] and
+/// A folder with no cache, a cache of another server and an entry that fails
+/// the checks of [`MessageCache::load`] are also misses. [`get_message_cached`] and
 /// [`get_message_sync`] both use this function.
 ///
 /// [`MessageCache::load`]: crate::cache::MessageCache::load
@@ -252,7 +267,10 @@ unsafe fn cached_message(
         let Some(uid) = read_string(message_uid) else {
             return ptr::null_mut();
         };
-        let cache = JmapFolder::borrow(folder).and_then(JmapFolder::cache);
+        if is_synthetic_uid(&uid) {
+            return queued_message(folder, &uid);
+        }
+        let cache = cache_of_rows(folder);
         // The size in the row identifies a truncated entry (see [`crate::cache`]).
         let listed = listed_size(folder, message_uid);
         let Some(source) = cache.and_then(|cache| cache.load(uid.as_str(), listed)) else {
@@ -262,6 +280,47 @@ unsafe fn cached_message(
         // `get_message_sync` then replaces the entry.
         parse(&source, ptr::null_mut())
     }
+}
+
+/// The message that [`crate::append`] keeps under `uid` until its upload, or
+/// NULL. These bytes are the only copy, and no server has them.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn queued_message(folder: *mut CamelFolder, uid: &str) -> *mut CamelMimeMessage {
+    // SAFETY: the contract above, and `parse` accepts a NULL error.
+    unsafe {
+        let queue = JmapFolder::borrow(folder).and_then(JmapFolder::pending_append_cache);
+        match queue.map(|queue| queue.load(uid)) {
+            Some(Ok(Some(source))) => parse(&source, ptr::null_mut()),
+            _ => ptr::null_mut(),
+        }
+    }
+}
+
+/// The origin of the rows of `folder` (see [`crate::origin`]), if it is known.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+pub(crate) unsafe fn rows_origin(folder: *mut CamelFolder) -> Option<String> {
+    // SAFETY: the contract above. The summary is borrowed from the folder.
+    unsafe { summary_origin(camel_folder_get_folder_summary(folder)) }
+}
+
+/// The message cache of `folder`, if its entries and the rows of the folder are
+/// from the same server.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder` that stays alive for `'a`.
+unsafe fn cache_of_rows<'a>(folder: *mut CamelFolder) -> Option<&'a MessageCache> {
+    // SAFETY: the contract above.
+    let (folder, origin) = unsafe { (JmapFolder::borrow(folder), rows_origin(folder)) };
+    folder?
+        .cache()
+        .filter(|cache| cache.holds(origin.as_deref()))
 }
 
 /// The size in octets in the summary row for `message_uid`, or `None` if there
@@ -291,6 +350,30 @@ pub(crate) unsafe fn listed_size(
         }
         let info = Owned::from_raw(camel_folder_summary_get(summary, message_uid))?;
         Some(camel_message_info_get_size(info.as_ptr()))
+    }
+}
+
+/// The blob in the summary row for `message_uid`, or `None` if there is no row
+/// or the row has no blob id.
+///
+/// # Safety
+///
+/// As [`listed_size`].
+unsafe fn listed_blob(folder: *mut CamelFolder, message_uid: *const gchar) -> Option<ListedBlob> {
+    // SAFETY: the contract above. `info` releases its reference at the end of
+    // the scope.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        if summary.is_null() {
+            return None;
+        }
+        let info = Owned::from_raw(camel_folder_summary_get(summary, message_uid))?;
+        // The row has 0 for a message with no `size`.
+        let size = camel_message_info_get_size(info.as_ptr());
+        Some(ListedBlob {
+            id: server_blob_id(info.as_ptr())?,
+            size: (size != 0).then_some(size.into()),
+        })
     }
 }
 

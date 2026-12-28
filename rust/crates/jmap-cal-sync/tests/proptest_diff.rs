@@ -31,12 +31,12 @@
 //! `keywords` (`diff_keywords`): in `keywords_round_trip`, every tag on both
 //! sides is one that `maps_keyword` draws. These tags are plain alphanumeric,
 //! thus non-empty, trimmed and `\r`-free, and their value is
-//! `Value::Bool(true)`. Thus the `diff_keywords` carry-forward of a `current`
-//! tag that the `CATEGORIES` line cannot draw never occurs. The patch is a
+//! `Value::Bool(true)`. Thus no `current` tag is one that the `CATEGORIES`
+//! line cannot draw. The patch is a
 //! literal round trip with `edited.keywords`, and no third "expected" event is
 //! necessary. `keywords_carry_forward_tag_maps_keyword_refuses` gives `current`
 //! a tag with a non-bool value, which `maps_keyword` refuses for all tag names.
-//! `diff_keywords` carries that tag forward beside the `edited` tags that map.
+//! `diff_keywords` leaves that tag as it is beside the `edited` tags that map.
 //! This test uses the three-event "expected" shape of the book-sync tests for
 //! anniversaries, media and online services. Not covered: a tag with an empty
 //! or whitespace-only name, or with a `\r`.
@@ -93,7 +93,7 @@
 //! is `{"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": ...},
 //! "action": "display"}`. Relative to the end, the shape also has
 //! `"relativeTo": "end"`. Unlike the keyed maps, `diff_alerts` replaces the
-//! whole property (like `keywords`), and its only gate is `maps_alerts` on
+//! whole property, and its only gate is `maps_alerts` on
 //! `current`. The edited side needs no gate, because `read_alert` only makes
 //! shapes that `drawn_alert` accepts. With these shapes, every alert maps, so
 //! the patch is a literal round trip with `edited.alerts`.
@@ -179,7 +179,7 @@
 //! values of `recurrence_rule`, because an `EXDATE` or `RDATE` line is written
 //! with or without an `RRULE`. Thus the generator needs no recurrence rule,
 //! only a set of `LocalDateTime` ids in the `arb_start` format.
-//! `diff_overrides` replaces the whole property, like `keywords` and `alerts`.
+//! `diff_overrides` replaces the whole property.
 //! Thus the patch is a literal round trip with `edited.recurrence_overrides`,
 //! and no third "expected" event is necessary. `diff` does not compare
 //! `timeZones` (the `patch` module doc says that it is "added to", never
@@ -1741,15 +1741,16 @@ proptest! {
     }
 
     #[test]
-    fn recurrence_overrides_left_alone_when_id_unspellable(
+    fn recurrence_override_left_alone_when_id_unspellable(
         mut overrides in arb_exclusions(),
         new in arb_exclusions(),
     ) {
-        overrides.insert(unspellable_override_id(), json!({"excluded": true}));
+        let unspellable = unspellable_override_id();
+        overrides.insert(unspellable.clone(), json!({"excluded": true}));
         let mut current = base();
         current.recurrence_overrides = Some(overrides);
         let mut new_event = base();
-        new_event.recurrence_overrides = (!new.is_empty()).then_some(new);
+        new_event.recurrence_overrides = (!new.is_empty()).then_some(new.clone());
         let edited = stable(new_event);
 
         let patch = diff(&current, &edited);
@@ -1759,7 +1760,11 @@ proptest! {
         apply_patch(&mut value, &patch);
         let applied: CalendarEvent =
             serde_json::from_value(value).expect("a patched CalendarEvent always parses");
-        prop_assert_eq!(applied.recurrence_overrides, current.recurrence_overrides);
+        // The instance that no `RECURRENCE-ID` can spell stays; each other
+        // instance is the one of the save.
+        let mut expected = new;
+        expected.insert(unspellable, json!({"excluded": true}));
+        prop_assert_eq!(applied.recurrence_overrides, Some(expected));
     }
 
     #[test]
@@ -1773,4 +1778,25 @@ proptest! {
         let edited = stable(new_event);
         round_trips(&current, &edited)?;
     }
+}
+
+/// libical sorts the lists of an `RRULE`, so another order is not an edit.
+#[test]
+fn a_rule_in_another_order_is_not_an_edit() {
+    let event = |rule: Value| -> CalendarEvent {
+        serde_json::from_value(json!({
+            "@type": "Event", "uid": "u", "start": "2026-01-15T13:00:00", "recurrenceRule": rule
+        }))
+        .unwrap()
+    };
+    let rule = |days: [&str; 2], months: [&str; 2], hours: [u32; 2]| {
+        event(json!({
+            "@type": "RecurrenceRule", "frequency": "yearly", "byMonth": months, "byHour": hours,
+            "byDay": days.map(|day| json!({ "@type": "NDay", "day": day }))
+        }))
+    };
+    let current = rule(["tu", "mo"], ["11", "3"], [13, 9]);
+    assert!(diff(&current, &rule(["mo", "tu"], ["3", "11"], [9, 13])).is_empty());
+    let other_day = diff(&current, &rule(["mo", "we"], ["3", "11"], [9, 13]));
+    assert!(other_day.contains_key("recurrenceRule"), "{other_day:?}");
 }

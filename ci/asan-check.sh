@@ -37,7 +37,7 @@ toolchain=${ASAN_TOOLCHAIN:-nightly-2026-10-18}
 DEFAULT_PACKAGES=(
     eds-sys
     jmap-mail
-    evolution-jmap-ical
+    jmap-ical
     jmap-config
     jmap-backend-core
     jmap-backend-book

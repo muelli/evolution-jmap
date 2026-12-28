@@ -113,11 +113,14 @@ use eds_sys::{
     camel_folder_summary_add, camel_folder_summary_check_uid, camel_folder_summary_count,
     camel_folder_summary_get, camel_folder_summary_get_type, camel_folder_summary_load,
     camel_folder_summary_lock, camel_folder_summary_remove_uid, camel_folder_summary_touch,
-    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_util_bdata_get_number,
+    camel_folder_summary_unlock, camel_folder_take_folder_summary, camel_message_info_clone,
+    camel_message_info_get_folder_flagged, camel_message_info_set_dirty,
+    camel_message_info_set_folder_flagged, camel_util_bdata_get_number,
     camel_util_bdata_get_string, camel_util_bdata_put_number, camel_util_bdata_put_string,
 };
 use glib_sys::{
-    GError, GFALSE, GTRUE, GType, g_free, g_string_free, g_string_new, gboolean, gchar,
+    GError, GFALSE, GTRUE, GType, g_clear_error, g_free, g_string_free, g_string_new, gboolean,
+    gchar,
 };
 use gobject_sys::g_object_new;
 use jmap_backend_core::instance::Slot;
@@ -131,8 +134,9 @@ use jmap_proto::{Id, State};
 use crate::changes::Changes;
 use crate::folder_info::{c_string, sanitized};
 use crate::message_info::{
-    clear_pending_write, message_info_type, new_message_info, pending_append, pending_filing,
-    update_listed_columns, update_message_info,
+    PendingAppend, clear_pending_write, drop_pending_filing, message_info_type, new_message_info,
+    pending_append, pending_filing, renew_blob_id, set_pending_append, update_listed_columns,
+    update_message_info,
 };
 
 /// The format number of the stored header. Increase it when the meaning of the
@@ -145,6 +149,10 @@ const HEADER_VERSION: i64 = 2;
 /// The format that stores the state only. It loads as a state with no origin.
 const HEADER_VERSION_STATE_ONLY: i64 = 1;
 
+/// The format that stores the origin, for rows whose state was removed. The
+/// number after the origin is 1 if a listing gave the rows.
+const HEADER_VERSION_ORIGIN_ONLY: i64 = 3;
+
 /// What the summary records about its rows: the state and the origin of the
 /// listing that gave them.
 ///
@@ -154,6 +162,11 @@ pub struct Recorded {
     state: Option<State>,
     /// The server and account that gave the rows (see [`adopt_origin`]).
     origin: Option<String>,
+    /// Whether the last load of the rows from the disk failed (see [`load_missed_rows`]).
+    not_loaded: bool,
+    /// Whether a listing gave the rows. It stays when the state goes, so that a
+    /// folder with no rows is known to be empty.
+    listed: bool,
 }
 
 /// The instance struct: the summary of Camel, plus the one fact about its rows
@@ -284,14 +297,33 @@ pub unsafe fn summary_origin(summary: *mut CamelFolderSummary) -> Option<String>
     recorded.origin.clone()
 }
 
+/// The result of [`adopt_origin`].
+pub enum Adopted {
+    /// The rows are from this origin.
+    Same,
+    /// The rows were from a different origin and are gone. The folder must
+    /// emit these removals.
+    Replaced(Changes),
+    /// Rows from a different origin are still there, because the cache refused
+    /// the removal or did not load. The caller must send nothing for a row.
+    Refused(Changes),
+}
+
 /// Makes `origin` the origin of the rows, and removes the rows of a different
-/// origin. Returns the removals for the folder to emit.
+/// origin.
 ///
-/// The origin names the server and the account (see [`crate::origin`]). An `Email` id is unique only in one account of one server. Two servers
-/// can give the same id to different messages. A row keeps its immutable
-/// columns at each refresh, so a row from the old server keeps its subject
-/// under the id of a different message. Thus a change of origin removes all
-/// rows and the state, and the next listing builds the rows again.
+/// The origin names the server and the account (see [`crate::origin`]). An
+/// `Email` id is unique only in one account of one server. Two servers can give
+/// the same id to different messages. A row keeps its immutable columns at each
+/// refresh, so a row from the old server keeps its subject under the id of a
+/// different message. A change that waits on such a row would go to that
+/// message. Thus a change of origin removes all rows and the state, and the
+/// next listing builds the rows again. Only a message that waits for its own
+/// upload stays, because no server has it. It then waits for `mailbox`, which
+/// is the mailbox of the folder on the new server.
+///
+/// If a row stays, the summary keeps the old origin, and the next call tries
+/// again.
 ///
 /// A summary with no origin adopts `origin` and keeps its rows. Such a summary
 /// was written before the header had an origin, and its rows are most likely
@@ -300,39 +332,86 @@ pub unsafe fn summary_origin(summary: *mut CamelFolderSummary) -> Option<String>
 /// # Safety
 ///
 /// `summary` must be NULL or point at a live `CamelFolderSummary`.
-pub unsafe fn adopt_origin(summary: *mut CamelFolderSummary, origin: &str) -> Changes {
-    let mut changes = Changes::new();
+pub unsafe fn adopt_origin(
+    summary: *mut CamelFolderSummary,
+    origin: &str,
+    mailbox: &Id,
+) -> Adopted {
     // SAFETY: the contract above, and `borrow` checks the type.
     let Some(slot) = (unsafe { JmapSummary::borrow(summary) }).and_then(|s| s.state.get()) else {
-        return changes;
+        return Adopted::Same;
+    };
+    let recorded = || {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     // SAFETY: the summary is live and of this type, by the borrow above. The
-    // summary lock is recursive, and the row removal takes it again.
+    // summary lock is recursive, and the row removal takes it again. No call
+    // into Camel runs while `recorded` is locked.
     unsafe {
         camel_folder_summary_lock(summary);
-        let replaced = {
-            let mut recorded = slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match recorded.origin.as_deref() {
-                Some(known) if crate::origin::same(known, origin) => None,
-                known => {
-                    let replaced = known.is_some();
-                    if replaced {
-                        recorded.state = None;
-                    }
-                    recorded.origin = Some(origin.to_owned());
-                    Some(replaced)
+        let (known, not_loaded) = {
+            let recorded = recorded();
+            (recorded.origin.clone(), recorded.not_loaded)
+        };
+        let adopted = match known {
+            Some(known) if crate::origin::same(&known, origin) => Adopted::Same,
+            None => {
+                recorded().origin = Some(origin.to_owned());
+                camel_folder_summary_touch(summary);
+                Adopted::Same
+            }
+            Some(_) => {
+                {
+                    let mut recorded = recorded();
+                    recorded.state = None;
+                    recorded.listed = false;
+                }
+                let changes = remove_foreign_rows(summary, mailbox);
+                camel_folder_summary_touch(summary);
+                if not_loaded || !changes.kept().is_empty() {
+                    tracing::warn!("could not remove the rows of another server from the cache");
+                    Adopted::Refused(changes)
+                } else {
+                    recorded().origin = Some(origin.to_owned());
+                    Adopted::Replaced(changes)
                 }
             }
         };
-        if replaced == Some(true) {
-            remove_absent(summary, &BTreeSet::new(), &mut changes);
-        }
-        if replaced.is_some() {
-            camel_folder_summary_touch(summary);
-        }
         camel_folder_summary_unlock(summary);
+        adopted
+    }
+}
+
+/// Removes each row, except a message that waits for its own upload. Such a row
+/// loses its queued filing, because the filing names mailboxes of the old server,
+/// and its upload goes to `mailbox`.
+///
+/// # Safety
+///
+/// `summary` must be live and locked.
+unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary, mailbox: &Id) -> Changes {
+    let mut changes = Changes::new();
+    // SAFETY: the contract above. `row_uids` copies the uids, and `Owned`
+    // releases the reference of each row.
+    unsafe {
+        for uid in row_uids(summary) {
+            let key = c_string(&uid);
+            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
+                && pending_append(info.as_ptr()).is_some()
+            {
+                let append = PendingAppend::into_mailbox(mailbox.clone());
+                set_pending_append(info.as_ptr(), Some(append));
+                camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                if drop_pending_filing(info.as_ptr()) {
+                    changes.change(&uid);
+                }
+            } else if remove_uid(summary, key.as_ptr()) {
+                changes.remove(&uid);
+            } else {
+                changes.keep(&uid);
+            }
+        }
     }
     changes
 }
@@ -359,6 +438,24 @@ pub unsafe fn summary_rows(summary: *mut CamelFolderSummary) -> usize {
     // summary's own lock.
     let count = unsafe { camel_folder_summary_count(summary) };
     usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// Whether a listing gave the rows of `summary` and they are all in memory. With
+/// no rows, the folder is then empty, not unknown.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub unsafe fn was_listed(summary: *mut CamelFolderSummary) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    unsafe { JmapSummary::borrow(summary) }
+        .and_then(|summary| summary.state.get())
+        .is_some_and(|slot| {
+            let recorded = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recorded.listed && !recorded.not_loaded
+        })
 }
 
 /// Records the state of one listing, and replaces the state that the summary
@@ -393,6 +490,7 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
             return;
         }
         slot.state = Some(state);
+        slot.listed = true;
     }
     // SAFETY: the summary is live and of this type, by the borrow above.
     unsafe { camel_folder_summary_touch(summary) };
@@ -403,6 +501,7 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
 /// since, so it lists the mailbox in full and reconciles the rows against
 /// what the server actually has.
 ///
+/// Also used for a queued append whose bytes are gone (`crate::append`).
 /// Used after a filing the server refused with `notFound`: the row left is
 /// removed on this folder's own say-so, not on a listing, so a hostile or
 /// buggy server that still lists the message would otherwise leave that row
@@ -502,15 +601,16 @@ unsafe extern "C" fn summary_header_save(
     })
 }
 
-/// Writes the state into the `bdata` of a record, for both vfuncs above.
+/// Writes the state and the origin into the `bdata` of a record, for both vfuncs above.
 ///
 /// It writes all of the field and does not append, because a header's `bdata`
 /// is not shared through the class chain (see the module documentation). It
 /// frees the old value of the field first: if a base class starts to use the
 /// field, a leak at each save would occur otherwise.
 ///
-/// A summary with no state stores nothing. Thus a mailbox that has never
-/// listed loads as a summary with no state, not as an empty-string state.
+/// A summary with no state stores only its origin. Its rows are still from that
+/// server, and [`adopt_origin`] must not give them to a different one. A
+/// mailbox that has never listed has neither, and stores nothing.
 ///
 /// # Safety
 ///
@@ -521,14 +621,23 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
     // string that the record takes ownership of. The record frees it on 3.52,
     // and `camel_store_db_folder_record_clear` frees it from 3.58.
     unsafe {
-        let Some(state) = summary_state(summary) else {
+        let state = summary_state(summary);
+        let origin = summary_origin(summary);
+        if state.is_none() && origin.is_none() {
             return;
-        };
-        let origin = summary_origin(summary).unwrap_or_default();
+        }
+        let only_origin = state.is_none();
         let bdata = g_string_new(ptr::null());
-        camel_util_bdata_put_number(bdata, HEADER_VERSION);
-        camel_util_bdata_put_string(bdata, c_string(state.as_str()).as_ptr());
-        camel_util_bdata_put_string(bdata, c_string(&origin).as_ptr());
+        if let Some(state) = state {
+            camel_util_bdata_put_number(bdata, HEADER_VERSION);
+            camel_util_bdata_put_string(bdata, c_string(state.as_str()).as_ptr());
+        } else {
+            camel_util_bdata_put_number(bdata, HEADER_VERSION_ORIGIN_ONLY);
+        }
+        camel_util_bdata_put_string(bdata, c_string(&origin.unwrap_or_default()).as_ptr());
+        if only_origin {
+            camel_util_bdata_put_number(bdata, i64::from(was_listed(summary)));
+        }
         g_free((*record).bdata.cast());
         (*record).bdata = g_string_free(bdata, GFALSE);
     }
@@ -560,34 +669,44 @@ unsafe extern "C" fn summary_header_load(
         // its `bdata` pointer that the reads below move through the string
         // without taking ownership of it; `get_string` gives a `g_malloc`ed
         // copy that this function frees.
-        let (stored, origin) = unsafe {
+        let (stored, origin, listed) = unsafe {
             let mut cursor = (*record).bdata;
             if cursor.is_null() {
                 return GTRUE;
             }
             let version = camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0);
-            if version != HEADER_VERSION && version != HEADER_VERSION_STATE_ONLY {
-                return GTRUE;
-            }
-            let Some(state) = take_string(ptr::addr_of_mut!(cursor)) else {
-                return GTRUE;
+            let state = match version {
+                HEADER_VERSION | HEADER_VERSION_STATE_ONLY => {
+                    let Some(state) = take_string(ptr::addr_of_mut!(cursor)) else {
+                        return GTRUE;
+                    };
+                    Some(state)
+                }
+                HEADER_VERSION_ORIGIN_ONLY => None,
+                _ => return GTRUE,
             };
-            let origin = if version == HEADER_VERSION {
-                take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
-            } else {
+            let origin = if version == HEADER_VERSION_STATE_ONLY {
                 None
+            } else {
+                take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
             };
-            (state, origin)
+            let listed = version == HEADER_VERSION_ORIGIN_ONLY
+                && camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0) == 1;
+            (state, origin, listed)
         };
 
         // SAFETY: `summary` is of this type, by the guard above.
         unsafe {
             if let Some(slot) = JmapSummary::borrow(summary).and_then(|s| s.state.get()) {
-                slot.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .origin = origin;
+                let mut recorded = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                recorded.origin = origin;
+                recorded.listed = listed;
             }
-            set_summary_state(summary, State::new(stored));
+            if let Some(stored) = stored {
+                set_summary_state(summary, State::new(stored));
+            }
         }
         GTRUE
     })
@@ -668,7 +787,8 @@ pub fn summary_type() -> GType {
 ///
 /// The construction is the same as in `camel_folder_summary_new` (the folder is
 /// a construct-only property), but this function does not call it, because
-/// this folder needs the subclass above. A load error is ignored.
+/// this folder needs the subclass above. A failed load is recorded, and the
+/// next refresh loads again (`load_missed_rows`).
 ///
 /// # Safety
 ///
@@ -686,12 +806,110 @@ pub unsafe fn attach_summary(folder: *mut CamelFolder) {
             ptr::null::<gchar>(),
         )
         .cast::<CamelFolderSummary>();
-        let mut error: *mut GError = ptr::null_mut();
-        camel_folder_summary_load(summary, ptr::addr_of_mut!(error));
-        if !error.is_null() {
-            glib_sys::g_error_free(error);
-        }
+        load_rows(summary);
         camel_folder_take_folder_summary(folder, summary);
+    }
+}
+
+/// Loads the stored rows of `summary`, and records whether that failed.
+/// Returns whether the load worked.
+///
+/// # Safety
+///
+/// `summary` must point at a live summary of this type.
+unsafe fn load_rows(summary: *mut CamelFolderSummary) -> bool {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: the contract above, and an out-parameter that is writable and
+    // NULL. The error is copied into the log and then freed.
+    let loaded = unsafe {
+        let loaded = camel_folder_summary_load(summary, &mut error) != GFALSE && error.is_null();
+        if !loaded {
+            tracing::warn!(
+                error = %crate::cache::describe(error),
+                "could not load the rows of a folder from the cache"
+            );
+        }
+        g_clear_error(&mut error);
+        loaded
+    };
+    // SAFETY: the contract above.
+    if let Some(slot) = unsafe { JmapSummary::borrow(summary) }.and_then(|s| s.state.get()) {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .not_loaded = !loaded;
+    }
+    loaded
+}
+
+/// The result of [`load_missed_rows`].
+pub(crate) enum Loaded {
+    /// The rows were loaded before.
+    Before,
+    /// This call loaded the rows, and these are new in memory.
+    Now(Changes),
+    /// The rows are still only on the disk.
+    No,
+}
+
+/// Loads the rows again if their last load failed.
+///
+/// A summary with no rows and a stored state looks like an empty mailbox. A
+/// delta from that state then removes no row that is only on the disk, and
+/// the next start shows it for good.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn load_missed_rows(summary: *mut CamelFolderSummary) -> Loaded {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let missed = unsafe { JmapSummary::borrow(summary) }
+        .and_then(|s| s.state.get())
+        .is_some_and(|slot| {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .not_loaded
+        });
+    if !missed {
+        return Loaded::Before;
+    }
+    // SAFETY: the contract above. The summary lock is recursive.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        let before = row_uids(summary);
+        let loaded = load_rows(summary);
+        let after = row_uids(summary);
+        camel_folder_summary_unlock(summary);
+        if !loaded {
+            return Loaded::No;
+        }
+        let mut changes = Changes::new();
+        for uid in after.difference(&before) {
+            changes.add(uid);
+        }
+        Loaded::Now(changes)
+    }
+}
+
+/// The uids of the rows of `summary`.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn row_uids(summary: *mut CamelFolderSummary) -> BTreeSet<String> {
+    // SAFETY: `summary_dup_uids` gives an array that this function owns, and
+    // each string in it lives as long as the array.
+    unsafe {
+        let array = summary_dup_uids(summary);
+        if array.is_null() {
+            return BTreeSet::new();
+        }
+        let uids = (0..(*array).len)
+            .map(|index| (*array).pdata.add(index as usize).read().cast::<gchar>())
+            .filter(|uid| !uid.is_null())
+            .map(|uid| CStr::from_ptr(uid).to_string_lossy().into_owned())
+            .collect();
+        summary_free_uids(array);
+        uids
     }
 }
 
@@ -735,8 +953,10 @@ pub struct ListedRow {
     uid: Id,
     flags: MessageFlags,
     tags: Vec<String>,
+    /// The blob id for a message that has a row.
+    blob_id: Option<Id>,
     /// The row for a message that the summary does not have. A message that
-    /// has a row needs only the flags and the labels above.
+    /// has a row needs only the columns above.
     row: Option<Owned<CamelMessageInfo>>,
 }
 
@@ -745,7 +965,7 @@ pub struct ListedRow {
 /// The function does not add the row to the summary and does not take the
 /// summary lock. Camel lets the setters of a row run before the row is in the
 /// summary. It makes no row for a message that the summary has a row for: a
-/// relist updates the flags and the labels of that row.
+/// relist updates the flags, the labels and the blob id of that row.
 ///
 /// # Safety
 ///
@@ -767,6 +987,7 @@ pub unsafe fn listed_row(summary: *mut CamelFolderSummary, message: &MessageSumm
         uid: message.uid.clone(),
         flags: message.flags,
         tags: message.tags.clone(),
+        blob_id: message.blob_id.clone().filter(|_| row.is_none()),
         row,
     }
 }
@@ -879,7 +1100,10 @@ unsafe fn remove_row(summary: *mut CamelFolderSummary, uid: &str, changes: &mut 
         {
             return;
         }
-        camel_folder_summary_remove_uid(summary, key.as_ptr());
+        if !remove_uid(summary, key.as_ptr()) {
+            changes.keep(uid);
+            return;
+        }
     }
     changes.remove(uid);
 }
@@ -934,15 +1158,82 @@ unsafe fn remove_absent(
             {
                 continue;
             }
-            camel_folder_summary_remove_uid(summary, uid);
+            let removed = remove_uid(summary, uid);
             // Report the removal under the name that Camel uses, when there is
             // one. A removal under a name that the message list does not have
             // leaves the line on the screen.
-            if let Ok(text) = text {
-                changes.remove(text);
+            match (removed, text) {
+                (true, Ok(text)) => changes.remove(text),
+                (true, Err(_)) => {}
+                (false, _) => changes.keep(&CStr::from_ptr(uid).to_string_lossy()),
             }
         }
         summary_free_uids(existing);
+    }
+}
+
+/// Removes the row of `uid` after a change that the server or the user made
+/// final. Returns whether the row went.
+///
+/// When the delete on disk fails, the row stays, and the summary forgets its
+/// state. No delta names a row that only this client has, so the next refresh
+/// lists the mailbox in full and removes the row then.
+///
+/// # Safety
+///
+/// `summary` must be live.
+pub(crate) unsafe fn remove_settled_row(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. The lock is recursive, so the caller can
+    // hold it already. A row that is not in memory is gone already.
+    unsafe {
+        camel_folder_summary_lock(summary);
+        let removed = camel_folder_summary_check_uid(summary, uid.as_ptr()) == GFALSE
+            || remove_uid(summary, uid.as_ptr());
+        camel_folder_summary_unlock(summary);
+        if !removed {
+            tracing::warn!(
+                "could not remove a row from the cache, the next refresh lists the mailbox"
+            );
+            clear_summary_state(summary);
+        }
+        removed
+    }
+}
+
+/// Removes the row of `uid`, in memory and on disk. Returns whether the row went.
+///
+/// Camel removes the row from memory first, and then from its database. When
+/// the delete on disk fails, the function puts a copy of the row back in
+/// memory. Else a later save stores a state that is newer than the row on disk,
+/// and the next start loads a row that no delta names again. The copy is
+/// necessary because the removal unlinks the row from the summary, and a row
+/// with no summary changes no count. A row that does not load stays, because
+/// nothing could go back after a failed delete.
+///
+/// The add marks the row as waiting for the server, so the function sets the
+/// mark back to its value before the removal.
+///
+/// # Safety
+///
+/// `summary` must be live and locked, and `uid` a live string.
+unsafe fn remove_uid(summary: *mut CamelFolderSummary, uid: *const gchar) -> bool {
+    // SAFETY: the contract above. `Owned` keeps a reference to the row past
+    // its removal, and `camel_folder_summary_add` takes its own reference.
+    unsafe {
+        let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid)) else {
+            return false;
+        };
+        let queued = camel_message_info_get_folder_flagged(row.as_ptr());
+        if camel_folder_summary_remove_uid(summary, uid) != GFALSE {
+            return true;
+        }
+        if camel_folder_summary_check_uid(summary, uid) == GFALSE
+            && let Some(copy) = Owned::from_raw(camel_message_info_clone(row.as_ptr(), summary))
+        {
+            camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
+            camel_message_info_set_folder_flagged(copy.as_ptr(), queued);
+        }
+        false
     }
 }
 
@@ -965,6 +1256,7 @@ unsafe fn apply_listed_row(
         if camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
             && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
         {
+            renew_blob_id(info.as_ptr(), listed.blob_id.as_ref());
             if update_listed_columns(info.as_ptr(), &listed.flags, &listed.tags) {
                 changes.change(listed.uid.as_str());
             }
@@ -1006,6 +1298,7 @@ unsafe fn apply_message(
         if camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
             && let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
         {
+            renew_blob_id(info.as_ptr(), message.blob_id.as_ref());
             // Report the row only when it changed. A refresh is a poll, so
             // almost all rows that it gets are unchanged. If the folder reported
             // all of them, the message list would redraw at each poll.
