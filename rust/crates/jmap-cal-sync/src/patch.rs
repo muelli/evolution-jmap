@@ -161,6 +161,7 @@ pub(crate) fn keep_unedited_occurrences(
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
     let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
+    let series_newer = newer.map(whole);
     let empty = Map::new();
     let Some(overrides) = restated.recurrence_overrides.as_mut() else {
         return edited_guests;
@@ -182,20 +183,28 @@ pub(crate) fn keep_unedited_occurrences(
         };
         let own = newer
             .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
-            .filter(|fields| !fields.contains_key(EXCLUDED))
-            .unwrap_or(before);
+            .filter(|fields| !fields.contains_key(EXCLUDED));
+        let (own, series_of_own) = match (own, &series_newer) {
+            (Some(own), Some(series)) => (own, series),
+            _ => (before, &series_was),
+        };
+        let differs =
+            |name: &str| value(before, &series_was, name) != value(stated, &series_stated, name);
+        // The start is a time in the zone, so both come from the same side.
+        let moved = differs(START) || differs(TIME_ZONE);
         let mut kept = Map::new();
         let names: BTreeSet<&str> = before
             .keys()
             .chain(stated.keys())
             .chain(own.keys())
             .map(String::as_str)
-            .chain([DURATION])
+            .chain([DURATION, START, TIME_ZONE])
             .collect();
         for name in names {
             let was = value(before, &series_was, name);
             let now = value(stated, &series_stated, name);
-            let unedited = was == now
+            let of_the_time = [START, TIME_ZONE].contains(&name);
+            let unedited = was == now && !(of_the_time && moved)
                 || (name == DURATION
                     && was.as_str().is_some_and(|length| {
                         occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
@@ -203,13 +212,13 @@ pub(crate) fn keep_unedited_occurrences(
             if unedited {
                 if let Some(own) = own.get(name) {
                     kept.insert(name.to_owned(), own.clone());
-                } else if name == TIME_ZONE
-                    && kept.contains_key(START)
-                    && now != value(&empty, &series_now, name)
-                {
-                    // A start of its own means a time in the old zone of the series.
+                } else if name == TIME_ZONE && kept.contains_key(START) {
+                    // A start of its own means a time in the zone that the series had with it.
                     // The names are in order, so the start is known here.
-                    kept.insert(name.to_owned(), now);
+                    let zone = value(own, series_of_own, name);
+                    if zone != value(&empty, &series_now, name) {
+                        kept.insert(name.to_owned(), zone);
+                    }
                 }
             } else {
                 if name == PARTICIPANTS {
@@ -1401,8 +1410,7 @@ const ORGANIZERS_VALUES: [&str; 8] = [
 ];
 
 /// The [`ORGANIZERS_VALUES`] that the occurrence `id` has different in `stated` than in
-/// `shown`. A new start also names the zone, and so does a new zone of the series beside a
-/// start of its own.
+/// `shown`. A new start also names the zone. A new zone beside a start of its own names both.
 fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BTreeSet<String> {
     let parts = |event: &CalendarEvent| {
         let overrides = event.recurrence_overrides.as_ref();
@@ -1422,7 +1430,7 @@ fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BT
         .collect();
     let zone = |own| occurrence_value(id, own, &series_now, TIME_ZONE);
     if names.contains(START) || (was.contains_key(START) && zone(&was) != zone(&now)) {
-        names.insert(TIME_ZONE.to_owned());
+        names.extend([START, TIME_ZONE].map(str::to_owned));
     }
     names
 }

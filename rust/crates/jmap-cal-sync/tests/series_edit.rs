@@ -1525,3 +1525,79 @@ fn a_declined_occurrence_follows_the_series_again_when_the_organizer_no_longer_s
     let after = declined_after_a_message(own, |shown| series_only(shown, "COMMENT:x\r\n"));
     assert_eq!(after, json!({DECLINED: "declined"}));
 }
+
+/// The occurrence `own` after `edit` of the document, while another client writes `theirs`.
+fn beside_another_client(
+    own: Value,
+    theirs: Value,
+    itip: Itip,
+    edit: impl Fn(&str) -> String,
+) -> Value {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, own);
+    let berlin = json!({
+        "organizerCalendarAddress": "mailto:dave@example.com",
+        "timeZone": "Europe/Berlin",
+    });
+    fixture.patch(&id, berlin);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, theirs);
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync.save_component_since(Some(base), &edit(&shown), Some(id.as_str()), itip)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+/// 11:00 in Berlin is 05:00 in New York. The server can state the time in the new zone of
+/// the series. The start of one side with the zone of the other side is a wrong time.
+#[test]
+fn a_new_zone_of_the_series_keeps_the_time_of_an_occurrence_that_the_server_already_changed() {
+    let received = Itip::Received { reply: false };
+    for (itip, answer) in [(received, true), (received, false), (Itip::Suppress, false)] {
+        let with_answer = |mut value: Value| {
+            if answer {
+                value[DECLINED] = json!("declined");
+            }
+            value
+        };
+        let start = "2026-01-20T11:00:00";
+        let theirs = with_answer(json!({"start": "2026-01-20T05:00:00"}));
+        let after = beside_another_client(
+            with_answer(json!({"start": start})),
+            json!({
+                "timeZone": "America/New_York",
+                format!("recurrenceOverrides/{MOVED}"): theirs,
+            }),
+            itip,
+            |shown| in_the_series(shown, "TZID=Europe/Berlin", "TZID=America/New_York"),
+        );
+        // The user did not change the occurrence, so it keeps the time of the server.
+        let expected = with_answer(match itip {
+            Itip::Suppress => json!({"start": "2026-01-20T05:00:00"}),
+            _ => json!({"start": start, "timeZone": "Europe/Berlin"}),
+        });
+        assert_eq!(after, expected, "{itip:?}");
+    }
+}
+
+#[test]
+fn a_new_zone_of_an_occurrence_goes_with_the_start_that_the_user_saw() {
+    let tokyo = |start: &str| json!({"start": start, "timeZone": "Asia/Tokyo"});
+    let after = beside_another_client(
+        tokyo("2026-01-20T11:00:00"),
+        json!({format!("recurrenceOverrides/{MOVED}"): tokyo("2026-01-20T12:00:00")}),
+        Itip::Suppress,
+        |shown| {
+            in_the_occurrence(
+                shown,
+                "DTSTART;TZID=Asia/Tokyo",
+                "DTSTART;TZID=Europe/Berlin",
+            )
+        },
+    );
+    assert_eq!(after, json!({"start": "2026-01-20T11:00:00"}));
+}

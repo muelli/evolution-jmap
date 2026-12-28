@@ -32,6 +32,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When one occurrence of a recurring meeting had a reply of its own and the
   organizer changed the time, the title or the place of that occurrence, the
   change was lost. Now it takes effect, and the reply stays.
+- When you changed the time zone of one occurrence and another device moved
+  that occurrence at the same moment, it got a time that nobody chose. Now it
+  gets the time and the zone that you saved.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
