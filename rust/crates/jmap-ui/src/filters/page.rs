@@ -97,6 +97,7 @@ use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::subclass::{InterfaceDecl, InterfaceImpl, ObjectSubclass, TypeSizes};
 use jmap_backend_core::trampoline::guard;
+use jmap_collection_sync::resources::visible_text;
 
 use crate::dispatch;
 use crate::filters::cache;
@@ -1368,7 +1369,7 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
                         } else {
                             String::new()
                         };
-                        (enabled, rule.name.clone())
+                        (enabled, shown_name(&rule.name))
                     })
                     .collect()
             })
@@ -2286,13 +2287,20 @@ unsafe extern "C" fn on_source_key_press(
     })
 }
 
+/// `name` as one line, with no character that changes the order of the text.
+/// Another client can write any name.
+fn shown_name(name: &str) -> String {
+    visible_text(name).unwrap_or_else(|| name.to_owned())
+}
+
 /// What the Name column shows: the script's name, and for the script the
 /// vacation responder owns, a note that this page does not change it.
 fn row_label(entry: &ScriptEntry) -> String {
+    let name = shown_name(&entry.name);
     if entry.protected {
-        translate_with(VACATION_NOTE, &[&entry.name])
+        translate_with(VACATION_NOTE, &[&name])
     } else {
-        entry.name.clone()
+        name
     }
 }
 
@@ -4576,6 +4584,7 @@ mod tests {
             "vacation (used by the Vacation Responder)"
         );
         assert_eq!(row_label(&form.entries()[1]), "work");
+        assert_eq!(shown_name("wo\u{202e}kr\nx"), "wokr x");
     }
 
     /// Item 180(e): with the popup closed, Right arrow is not a completion

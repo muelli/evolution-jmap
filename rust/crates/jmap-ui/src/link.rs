@@ -93,7 +93,7 @@ pub fn describe(error: &jmap_client::Error) -> String {
 }
 
 /// The reason to show when the server sent no visible text.
-fn no_reason() -> String {
+pub(crate) fn no_reason() -> String {
     // TRANSLATORS: the reason of a refused request when the server sent no readable reason.
     translate(c"the server gave no reason.")
 }

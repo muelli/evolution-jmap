@@ -10,6 +10,8 @@ use std::ffi::CStr;
 use jmap_backend_core::i18n::{N_, translate, translate_with};
 use jmap_client::sieve::{SieveCapability, SieveScript, SieveScriptSetRequest};
 use jmap_client::{expect_created, expect_destroyed, expect_updated};
+use jmap_collection_sync::resources::visible_text;
+use jmap_proto::error::SetError;
 use jmap_proto::mail::Mailbox;
 use jmap_proto::methods::SetRequest;
 use jmap_proto::{Id, State};
@@ -81,9 +83,17 @@ pub fn check(link: &AccountLink, text: &str) -> Result<Option<String>, String> {
     let validated = link
         .call(|client| client.sieve_script_validate(&account, uploaded.blob_id.clone()))
         .map_err(|error| link::describe(&error))?;
-    Ok(validated
-        .error
-        .map(|error| error.description.unwrap_or(error.error_type)))
+    Ok(validated.error.map(|error| objection(&error)))
+}
+
+/// What the server objects to in a script, as one line for display.
+fn objection(error: &SetError) -> String {
+    let texts = [error.description.as_deref(), Some(&error.error_type)];
+    texts
+        .into_iter()
+        .flatten()
+        .find_map(visible_text)
+        .unwrap_or_else(link::no_reason)
 }
 
 /// The separator between the names of a mailbox and its parent in the
@@ -272,11 +282,8 @@ pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
             .call(|client| client.sieve_script_validate(&account, uploaded.blob_id.clone()))
             .map_err(|error| link::describe(&error))?;
         if let Some(error) = validated.error {
-            let detail = error
-                .description
-                .clone()
-                .unwrap_or_else(|| error.error_type.clone());
-            return Err(format!("{name}: {detail}"));
+            let name = visible_text(name).unwrap_or_else(|| name.clone());
+            return Err(format!("{name}: {}", objection(&error)));
         }
         blob_ids.push(uploaded.blob_id);
     }
@@ -494,7 +501,7 @@ mod tests {
 
     use super::{
         ActivateOutcome, ActivationChange, ActivationTarget, Baseline, SCRIPTS_CHANGED, SavePlan,
-        ScriptWrite, activate_now, check, folders, load, save, translate,
+        ScriptWrite, SetError, activate_now, check, folders, load, objection, save, translate,
     };
     use crate::link::AccountLink;
     use crate::session_cache::AccountFeatures;
@@ -1444,6 +1451,16 @@ mod tests {
         assert_eq!(check(&link, "keep;\n"), Ok(None));
 
         assert!(load(&link).unwrap().scripts.is_empty());
+    }
+
+    /// A direction control in the text of the server must not reorder the
+    /// sentence of the page.
+    #[test]
+    fn an_objection_of_the_server_cannot_turn_the_text_around() {
+        let error = |text: &str| SetError::new("invalidSieve").with_description(text);
+        assert_eq!(objection(&error("line 3:\n\u{202e}dab")), "line 3: dab");
+        assert_eq!(objection(&error("\u{202e}")), "invalidSieve");
+        assert_eq!(objection(&SetError::new("")), "the server gave no reason.");
     }
 
     #[test]
