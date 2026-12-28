@@ -289,6 +289,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   a comma on the server, for example in `&amp;`. Now the description stays.
 - When you changed an event with an online meeting that has two or more features,
   for example audio and video, the server lost the list of features. Now it stays.
+- When a guest answered for one occurrence of a meeting, your later changes to
+  that occurrence were lost without an error. A deleted occurrence came back.
+  Now the change goes to the server, and the answer of the guest stays.
 
 ## 0.8.2 (unreleased)
 

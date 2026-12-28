@@ -4569,9 +4569,8 @@ fn an_occurrence_of_an_event_that_takes_the_default_reminders_keeps_its_own() {
     let fixture = Fixture::start();
     let (id, _) = reminded(&fixture, json!({"k1": quarter_of_an_hour_before()}));
     // The override renames the occurrence *and* states reminders for it, so the instance
-    // is drawn. The user then edits that title, so the save replaces
-    // `recurrenceOverrides` whole. If the reminders counted as covered, that replacement
-    // deletes them.
+    // is drawn. The user then edits that title, so the save writes the override again.
+    // If the reminders counted as covered, that write deletes them.
     let overrides = json!({
         "2026-01-22T09:00:00": {
             "title": "Standup (demo)",
@@ -4597,14 +4596,13 @@ fn an_occurrence_of_an_event_that_takes_the_default_reminders_keeps_its_own() {
     let edited = icalendar.replace("SUMMARY:Standup (demo)", "SUMMARY:Standup (demo, short)");
     sync.save_component(&edited, Some(id.as_str())).unwrap();
 
-    // No part of the override reaches the server, also not the user's rename. That is the
-    // cost of a property that goes whole or not at all: one entry that cannot be stated
-    // stops all others.
+    let mut renamed = overrides;
+    renamed["2026-01-22T09:00:00"]["title"] = json!("Standup (demo, short)");
     let stored = fixture.event(&id);
     assert_eq!(
         stored.recurrence_overrides,
-        Some(serde_json::from_value(overrides).unwrap()),
-        "a property nothing reads must not be written"
+        Some(serde_json::from_value(renamed).unwrap()),
+        "the reminders that nothing reads must stay"
     );
 }
 

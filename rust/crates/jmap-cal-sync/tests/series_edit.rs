@@ -376,3 +376,305 @@ fn an_edit_of_an_occurrence_copies_no_guests_of_a_meeting_without_an_owner() {
     let organizers = shown.matches("ORGANIZER:mailto:dave@example.com").count();
     assert_eq!(organizers, 2, "{shown}");
 }
+
+/// A series with an occurrence that the component shows only in part, because
+/// the server names a guest or a place of it by its own key.
+fn seed_shown_in_part(fixture: &Fixture, instance: Value) -> Id {
+    let id = seed(fixture, instance);
+    let bob = json!({
+        "@type": "Participant",
+        "calendarAddress": "mailto:bob@example.com",
+        "roles": {"attendee": true},
+        "participationStatus": "needs-action",
+        "scheduleSequence": 3,
+    });
+    fixture.patch(&id, json!({"participants/bob": bob}));
+    id
+}
+
+/// The occurrence on the server after `edit` of the document, saved with and without a base.
+fn after_an_edit(instance: &Value, edit: impl Fn(&str) -> String) -> Value {
+    let saved = [false, true].map(|with_base| {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, instance.clone());
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = edit(&shown);
+        assert_ne!(edited, shown);
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+        occurrence(&fixture, &id)
+    });
+    assert_eq!(saved[0], saved[1], "a base makes no difference here");
+    saved[0].clone()
+}
+
+const DECLINED: &str = "participants/bob/participationStatus";
+
+#[test]
+fn an_edit_of_an_occurrence_with_an_answer_of_its_own_keeps_the_answer() {
+    let after = after_an_edit(&json!({DECLINED: "declined"}), |shown| {
+        in_the_occurrence(shown, "SUMMARY:Standup", "SUMMARY:Review")
+    });
+
+    assert_eq!(after, json!({DECLINED: "declined", "title": "Review"}));
+}
+
+#[test]
+fn a_moved_occurrence_with_an_answer_of_its_own_moves() {
+    let after = after_an_edit(&json!({DECLINED: "declined", "title": "Own"}), |shown| {
+        in_the_occurrence(shown, "DTSTART:20260120T09", "DTSTART:20260120T14")
+    });
+
+    assert_eq!(
+        after,
+        json!({DECLINED: "declined", "title": "Own", "start": "2026-01-20T14:00:00"})
+    );
+}
+
+#[test]
+fn an_occurrence_with_an_answer_of_its_own_can_be_deleted() {
+    let after = after_an_edit(&json!({DECLINED: "declined"}), |shown| {
+        let occurrence = shown.rfind("BEGIN:VEVENT").expect("two components");
+        shown[..occurrence].replacen(
+            "END:VEVENT\r\n",
+            "EXDATE:20260120T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            1,
+        )
+    });
+
+    assert_eq!(after, json!({"excluded": true}));
+}
+
+#[test]
+fn a_new_answer_and_a_new_guest_reach_an_occurrence_with_an_answer_of_its_own() {
+    let after = after_an_edit(&json!({DECLINED: "declined"}), |shown| {
+        let edited = in_the_occurrence(shown, "PARTSTAT=DECLINED", "PARTSTAT=ACCEPTED");
+        in_the_occurrence(
+            &edited,
+            "END:VEVENT",
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com\r\nEND:VEVENT",
+        )
+    });
+
+    assert_eq!(after[DECLINED], json!("accepted"));
+    assert_eq!(
+        after["participants/p1"]["calendarAddress"],
+        json!("mailto:carol@example.com")
+    );
+    assert_eq!(after.as_object().unwrap().len(), 2, "{after}");
+}
+
+#[test]
+fn a_guest_can_leave_an_occurrence_with_an_answer_of_its_own() {
+    let after = after_an_edit(&json!({DECLINED: "declined"}), |shown| {
+        let shown = shown.replace("\r\n ", "");
+        let line = shown
+            .lines()
+            .rfind(|line| line.ends_with(":mailto:bob@example.com"))
+            .expect("the guest");
+        in_the_occurrence(&shown, &format!("{line}\r\n"), "")
+    });
+
+    assert_eq!(after, json!({"participants/bob": null}));
+}
+
+#[test]
+fn an_edit_of_an_occurrence_keeps_guests_that_the_override_states_whole() {
+    let own = json!({"bob": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:bob@example.com",
+        "roles": {"attendee": true},
+        "participationStatus": "declined",
+        "scheduleSequence": 4,
+    }});
+    let after = after_an_edit(&json!({"participants": own}), |shown| {
+        let edited = in_the_occurrence(shown, "PARTSTAT=DECLINED", "PARTSTAT=ACCEPTED");
+        in_the_occurrence(&edited, "SUMMARY:Standup", "SUMMARY:Review")
+    });
+
+    let mut wanted = json!({"participants": own, "title": "Review"});
+    wanted["participants"]["bob"]["participationStatus"] = json!("accepted");
+    assert_eq!(after, wanted);
+}
+
+#[test]
+fn an_edit_of_an_occurrence_keeps_a_place_with_more_than_a_name() {
+    let own = json!({"@type": "Location", "name": "Room C", "coordinates": "geo:48.1,11.5"});
+    let after = after_an_edit(&json!({"locations": {"c": own}}), |shown| {
+        in_the_occurrence(shown, "SUMMARY:Standup", "SUMMARY:Review")
+    });
+
+    assert_eq!(after, json!({"locations": {"c": own}, "title": "Review"}));
+}
+
+#[test]
+fn an_edit_of_an_occurrence_keeps_a_value_that_has_no_line() {
+    let after = after_an_edit(
+        &json!({"replyTo": {"imip": "mailto:x@example.com"}, "title": "Own"}),
+        |shown| in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Review"),
+    );
+
+    assert_eq!(
+        after,
+        json!({"replyTo": {"imip": "mailto:x@example.com"}, "title": "Review"})
+    );
+}
+
+/// Saves a new title of the occurrence from a copy that is older than `change`.
+fn after_a_change_since_the_base(instance: Value, change: Value) -> (Value, Value) {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, instance);
+    let sync = fixture.sync();
+    let base = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"recurrenceOverrides": {MOVED: change}}));
+    let edited = in_the_occurrence(&base, "SUMMARY:Own", "SUMMARY:Review");
+    let save = |on_conflict| {
+        let base = Base {
+            icalendar: &base,
+            on_conflict,
+        };
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
+    };
+
+    save(OnConflict::Fail).expect_err("both changed the occurrence");
+    let untouched = occurrence(&fixture, &id);
+    save(OnConflict::KeepLocal).unwrap();
+    (untouched, occurrence(&fixture, &id))
+}
+
+#[test]
+fn an_edit_from_an_older_copy_keeps_an_answer_that_came_later() {
+    let change = json!({"title": "Own", DECLINED: "declined"});
+    let (untouched, after) = after_a_change_since_the_base(json!({"title": "Own"}), change.clone());
+
+    assert_eq!(untouched, change);
+    assert_eq!(after, json!({"title": "Review", DECLINED: "declined"}));
+}
+
+#[test]
+fn an_edit_from_an_older_copy_keeps_a_newer_start_and_answer() {
+    let change = json!({
+        "title": "Own",
+        "start": "2026-01-20T16:00:00",
+        DECLINED: "accepted",
+    });
+    let (_, after) = after_a_change_since_the_base(
+        json!({"title": "Own", "start": "2026-01-20T11:00:00", DECLINED: "declined"}),
+        change,
+    );
+
+    assert_eq!(
+        after,
+        json!({"title": "Review", "start": "2026-01-20T16:00:00", DECLINED: "accepted"})
+    );
+}
+
+#[test]
+fn a_new_place_of_an_occurrence_replaces_a_path_into_the_place_of_the_series() {
+    let after = after_an_edit(
+        &json!({DECLINED: "declined", "locations/room/name": "Room C"}),
+        |shown| in_the_occurrence(shown, ":Room C", ":Room D"),
+    );
+
+    assert_eq!(after[DECLINED], json!("declined"));
+    let places = after["locations"].as_object().expect("a whole value");
+    assert_eq!(places.len(), 1, "{after}");
+    assert!(places.values().all(|place| place["name"] == "Room D"));
+    assert_eq!(after.as_object().unwrap().len(), 2, "{after}");
+}
+
+#[test]
+fn a_new_place_of_an_occurrence_replaces_a_place_with_a_hidden_value() {
+    let own = json!({"@type": "Location", "name": "Room C", "description": "Third floor"});
+    let after = after_an_edit(&json!({"locations": {"c": own}}), |shown| {
+        in_the_occurrence(shown, ":Room C", ":Room D")
+    });
+
+    let places = after["locations"].as_object().expect("a whole value");
+    assert!(places.values().all(|place| place["name"] == "Room D"));
+}
+
+#[test]
+fn the_answer_of_a_guest_that_only_the_occurrence_has_changes_in_its_entry() {
+    let carol = json!({
+        "@type": "Participant",
+        "calendarAddress": "mailto:carol@example.com",
+        "roles": {"attendee": true},
+        "participationStatus": "tentative",
+        "scheduleSequence": 5,
+    });
+    let after = after_an_edit(&json!({"participants/carol": carol}), |shown| {
+        in_the_occurrence(shown, "PARTSTAT=TENTATIVE", "PARTSTAT=ACCEPTED")
+    });
+
+    let mut wanted = carol;
+    wanted["participationStatus"] = json!("accepted");
+    assert_eq!(after, json!({"participants/carol": wanted}));
+}
+
+#[test]
+fn a_value_that_the_component_cannot_show_is_not_replaced() {
+    let after = after_an_edit(&json!({"status": "x-moved", "title": "Own"}), |shown| {
+        let edited = in_the_occurrence(shown, "STATUS:CONFIRMED", "STATUS:TENTATIVE");
+        in_the_occurrence(&edited, "SUMMARY:Own", "SUMMARY:Review")
+    });
+
+    assert_eq!(after, json!({"status": "x-moved", "title": "Review"}));
+}
+
+#[test]
+fn a_new_start_of_an_occurrence_replaces_a_zone_that_the_component_cannot_show() {
+    let after = after_an_edit(&json!({"timeZone": "no zone", "title": "Own"}), |shown| {
+        in_the_occurrence(shown, "DTSTART:20260120T09", "DTSTART:20260120T14")
+    });
+
+    assert_eq!(
+        after,
+        json!({"start": "2026-01-20T14:00:00", "title": "Own"})
+    );
+}
+
+#[test]
+fn a_received_message_leaves_an_occurrence_with_an_answer_of_its_own() {
+    let fixture = Fixture::start();
+    let own = json!({DECLINED: "declined"});
+    let id = seed_shown_in_part(&fixture, own.clone());
+    fixture.patch(
+        &id,
+        json!({"organizerCalendarAddress": "mailto:dave@example.com"}),
+    );
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "SUMMARY:Standup", "SUMMARY:Daily");
+    let edited = in_the_occurrence(&edited, "PARTSTAT=DECLINED", "PARTSTAT=NEEDS-ACTION");
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+
+    assert_eq!(fixture.event(&id).title.as_deref(), Some("Daily"));
+    assert_eq!(occurrence(&fixture, &id), own);
+}
+
+#[test]
+fn an_occurrence_with_no_place_and_no_guests_gets_both() {
+    let own = json!({"replyTo": null, "locations": null, "participants": null});
+    let after = after_an_edit(&own, |shown| {
+        in_the_occurrence(
+            shown,
+            "END:VEVENT",
+            "LOCATION:Room D\r\n\
+             ATTENDEE;PARTSTAT=ACCEPTED:mailto:carol@example.com\r\nEND:VEVENT",
+        )
+    });
+
+    let only = |name: &str| after[name].as_object().unwrap().values().next().unwrap();
+    assert_eq!(only("locations")["name"], json!("Room D"));
+    assert_eq!(
+        only("participants")["calendarAddress"],
+        json!("mailto:carol@example.com")
+    );
+}

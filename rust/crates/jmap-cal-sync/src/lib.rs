@@ -889,12 +889,15 @@ impl CalSync {
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
         if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-            let shown = match &kept_from {
-                Some(_) => None,
-                None => ical_to_event(&event_to_ical(&current)).ok(),
-            };
+            let shown = ical_to_event(&event_to_ical(&current)).ok();
             if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
-                patch::keep_unedited_occurrences(&mut restated, event, icalendar, earlier);
+                patch::keep_unedited_occurrences(
+                    &mut restated,
+                    event,
+                    icalendar,
+                    earlier,
+                    shown.as_ref(),
+                );
             }
         }
         // The retry below starts from the text again.
@@ -916,6 +919,10 @@ impl CalSync {
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
             None => patch::diff(&current, event),
         };
+        if matches!(itip, Itip::Received { .. }) {
+            // A received message does not replace the answers that an occurrence has.
+            patch::leave_shown_in_part(&mut patch, &current);
+        }
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }

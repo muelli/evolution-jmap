@@ -63,10 +63,11 @@
 //!   set of reminders, place or guest list (only when the instance's lines state
 //!   them whole). An override that only a bare `RDATE` can show comes back as the
 //!   empty patch and deletes what was not shown. Thus, if a server override fails
-//!   [`sends_recurrence_override`], the save does not touch that instance. The
-//!   same applies when an override from the *save* holds a value that the save
-//!   cannot send, as for the series' `timeZone`. The save patches each other
-//!   changed instance under its own key. See `diff_overrides`.
+//!   [`sends_recurrence_override`], the save writes only the properties that the
+//!   user changed into it. If an override from the *save* holds a value that the
+//!   save cannot send, as for the series' `timeZone`, the save does not touch that
+//!   instance. The save patches each other changed instance under its own key. See
+//!   `diff_overrides`.
 //! - **`timeZones` is not compared: the save only adds to it.** The map defines the
 //!   identifiers that the event uses. A server entry can hold a `url`, a
 //!   `validUntil` or `aliases`, and a `VTIMEZONE` has no space for them. Thus the
@@ -90,8 +91,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
-    drawn_alert, drawn_passthrough, geo_uri_position, known_privacy, safe_param_name,
-    uses_default_alerts,
+    drawn_alert, drawn_passthrough, draws_override_field, excluded, geo_uri_position,
+    known_privacy, override_fields, safe_param_name, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
@@ -142,6 +143,10 @@ pub(crate) fn with_restated_length(
 /// title or guest list. Those values are no edit: the occurrence keeps the fields
 /// that it has in `earlier`, and the rest comes from the changed series.
 ///
+/// `newer` is the server's event as a component shows it, if `earlier` is an
+/// older copy. An unchanged field then has the newer value, for example the
+/// answer of a guest that came after the copy.
+///
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
 /// with the length from [`with_restated_length`].
 pub(crate) fn keep_unedited_occurrences(
@@ -149,6 +154,7 @@ pub(crate) fn keep_unedited_occurrences(
     edited: &CalendarEvent,
     icalendar: &str,
     earlier: &CalendarEvent,
+    newer: Option<&CalendarEvent>,
 ) {
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
@@ -176,10 +182,15 @@ pub(crate) fn keep_unedited_occurrences(
             };
             fields.get(name).cloned().unwrap_or_else(inherited)
         };
+        let own = newer
+            .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
+            .filter(|fields| !fields.contains_key(EXCLUDED))
+            .unwrap_or(before);
         let mut kept = Map::new();
         let names: BTreeSet<&str> = before
             .keys()
             .chain(stated.keys())
+            .chain(own.keys())
             .map(String::as_str)
             .chain([DURATION])
             .collect();
@@ -192,7 +203,7 @@ pub(crate) fn keep_unedited_occurrences(
                         occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
                     }));
             if unedited {
-                if let Some(own) = before.get(name) {
+                if let Some(own) = own.get(name) {
                     kept.insert(name.to_owned(), own.clone());
                 } else if name == TIME_ZONE
                     && kept.contains_key(START)
@@ -1217,7 +1228,9 @@ fn sorted_parts(rule: &RecurrenceRule) -> RecurrenceRule {
 }
 
 /// Patches the separately named instances one instance at a time. The function
-/// does not touch an instance that the component cannot carry on either side.
+/// does not touch an instance of the save that the server can refuse. Into a
+/// server override that the component shows only in part, it writes only the
+/// properties that the user changed (see [`OccurrenceEdit`]).
 ///
 /// The main use is the deletion of one occurrence of a recurring event. It reaches
 /// EDS as an `EXDATE` on the component and must reach the server as an `excluded`
@@ -1231,10 +1244,7 @@ fn diff_overrides(
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
-    // Check the server's overrides as above: the save must not replace an
-    // override that the component shows only in part.
-    //
-    // Check the save's overrides too, for the same reason as the series'
+    // Check the save's overrides, for the same reason as the series'
     // `timeZone`. An instance states its zone with a `TZID`, which RFC 8984 §1.4.8
     // does not always accept as a name. The save skips such an instance, so that
     // the server does not refuse the whole save.
@@ -1242,19 +1252,13 @@ fn diff_overrides(
     // Use [`sends_recurrence_override`], not `maps_recurrence_override`, because
     // this save *can* send a zone definition: [`diff_time_zones`] adds a
     // `timeZones` entry for each custom identifier in the patch. Thus §1.4.8
-    // accepts an instance in a zone that the document defines. Each side uses its
-    // own definitions (the server's for its overrides, the document's for the
-    // save's), so each answer is about the correct event.
-    let blocked: BTreeSet<&String> = [current, edited]
-        .into_iter()
-        .flat_map(|event| {
-            event
-                .recurrence_overrides
-                .iter()
-                .flatten()
-                .filter(|(id, instance)| !sends_recurrence_override(event, id, instance))
-                .map(|(id, _)| id)
-        })
+    // accepts an instance in a zone that the document defines.
+    let blocked: BTreeSet<&String> = edited
+        .recurrence_overrides
+        .iter()
+        .flatten()
+        .filter(|(id, instance)| !sends_recurrence_override(edited, id, instance))
+        .map(|(id, _)| id)
         .collect();
     let edited_overrides = overrides_to_send(current, edited);
     let was = non_empty_map(baseline.recurrence_overrides.as_ref());
@@ -1267,13 +1271,193 @@ fn diff_overrides(
     for key in keys.into_iter().filter(|key| !blocked.contains(key)) {
         let before = was.and_then(|map| map.get(key));
         let after = now.and_then(|map| map.get(key));
-        if before != after {
-            patch.insert(
-                format!("{OVERRIDES}/{}", escaped(key)),
-                after.cloned().unwrap_or(Value::Null),
-            );
+        if before == after {
+            continue;
+        }
+        let value = match shown_in_part(current, key) {
+            None => after.cloned().unwrap_or(Value::Null),
+            Some(held) => {
+                let edit = OccurrenceEdit {
+                    current,
+                    baseline,
+                    edited,
+                    before,
+                    after,
+                };
+                match edit.merged_into(held) {
+                    Some(merged) if merged != *held => merged,
+                    _ => continue,
+                }
+            }
+        };
+        patch.insert(format!("{OVERRIDES}/{}", escaped(key)), value);
+    }
+}
+
+/// The server's override `id`, if the component shows it only in part. An
+/// example is an override with the answer of one guest.
+fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
+    let held = current.recurrence_overrides.as_ref()?.get(id)?;
+    (!sends_recurrence_override(current, id, held)).then_some(held)
+}
+
+/// Removes the entries for the overrides that the component shows only in part.
+pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &CalendarEvent) {
+    for id in current.recurrence_overrides.iter().flat_map(BTreeMap::keys) {
+        if shown_in_part(current, id).is_some() {
+            patch.remove(&format!("{OVERRIDES}/{}", escaped(id)));
         }
     }
+}
+
+/// An edit of an occurrence whose override the component shows only in part.
+struct OccurrenceEdit<'a> {
+    current: &'a CalendarEvent,
+    baseline: &'a CalendarEvent,
+    edited: &'a CalendarEvent,
+    /// The override in `baseline` and in `edited`.
+    before: Option<&'a Value>,
+    after: Option<&'a Value>,
+}
+
+impl OccurrenceEdit<'_> {
+    /// The server's override `held` with only the properties that the user
+    /// changed. `None` if the edit has no safe form.
+    fn merged_into(&self, held: &Value) -> Option<Value> {
+        let after = self.after?;
+        if excluded(after) || excluded(held) {
+            return Some(after.clone());
+        }
+        let (before, after) = (self.before?.as_object()?, after.as_object()?);
+        // Each property that `held` names, as a whole value.
+        let shown = override_fields(self.current, held)?;
+        let mut merged = held.as_object()?.clone();
+        let names: BTreeSet<&str> = before
+            .keys()
+            .chain(after.keys())
+            .map(String::as_str)
+            .chain([TIME_ZONE])
+            .collect();
+        let moved = before.get(START) != after.get(START);
+        for name in names {
+            // A new start is a time in the zone that the save states.
+            let in_new_zone = name == TIME_ZONE && moved;
+            if before.get(name) == after.get(name) && !in_new_zone {
+                continue;
+            }
+            if name == PARTICIPANTS {
+                self.merge_guests(&mut merged, &shown);
+                continue;
+            }
+            let hidden = shown.get(name).is_some_and(|value| match name {
+                LOCATIONS => serde_json::from_value::<Option<_>>(value.clone())
+                    .map_or(true, |places| {
+                        places.is_some_and(|places| !maps_locations(&places))
+                    }),
+                TIME_ZONE => false,
+                _ => !draws_override_field(self.current, name, value),
+            });
+            if hidden {
+                continue;
+            }
+            let below = format!("{name}/");
+            merged.retain(|key, _| key != name && !key.starts_with(&below));
+            if let Some(value) = after.get(name) {
+                merged.insert(name.to_owned(), value.clone());
+            }
+        }
+        Some(Value::Object(merged))
+    }
+
+    /// Writes the changed guests into `merged`, under the keys of the server.
+    /// `shown` has the properties of the server's override as whole values.
+    fn merge_guests(&self, merged: &mut Map<String, Value>, shown: &Map<String, Value>) {
+        let guests = |fields: Option<&Value>, series: &CalendarEvent| {
+            let own = fields.and_then(|fields| fields.get(PARTICIPANTS));
+            let mut event = CalendarEvent::default();
+            event.participants = match own {
+                Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
+                None => series.participants.clone(),
+            };
+            event
+        };
+        let mut held = CalendarEvent::default();
+        held.participants = match shown.get(PARTICIPANTS) {
+            Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
+            None => self.current.participants.clone(),
+        };
+        let mut changes = Map::new();
+        diff_participants(
+            &mut changes,
+            &held,
+            &guests(self.before, self.baseline),
+            &guests(self.after, self.edited),
+        );
+        // The whole value stays whole, and each other change is a path below
+        // the guests of the series.
+        if let Some(whole) = merged.get_mut(PARTICIPANTS) {
+            let mut now = held.participants.unwrap_or_default();
+            apply_to_guests(&mut now, changes);
+            *whole = match now.is_empty() {
+                true => Value::Null,
+                false => Value::Object(now.into_iter().collect()),
+            };
+            return;
+        }
+        for (path, value) in changes {
+            let below = format!("{path}/");
+            // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
+            merged.retain(|key, _| !key.starts_with(&below));
+            let whole = path
+                .rsplit_once('/')
+                .and_then(|(guest, member)| Some((merged.get_mut(guest)?, member)));
+            match whole {
+                Some((Value::Object(guest), member)) => set_member(guest, member, value),
+                _ => {
+                    merged.insert(path, value);
+                }
+            }
+        }
+    }
+}
+
+/// Applies the paths of [`diff_participants`] to `guests`.
+fn apply_to_guests(guests: &mut BTreeMap<String, Value>, changes: Map<String, Value>) {
+    for (path, value) in changes {
+        let mut segments = path.split('/').skip(1);
+        let Some(key) = segments.next().map(unescaped) else {
+            continue;
+        };
+        match (segments.next(), value) {
+            (None, Value::Null) => {
+                guests.remove(&key);
+            }
+            (None, guest) => {
+                guests.insert(key, guest);
+            }
+            (Some(member), value) => {
+                if let Some(Value::Object(guest)) = guests.get_mut(&key) {
+                    set_member(guest, member, value);
+                }
+            }
+        }
+    }
+}
+
+fn set_member(guest: &mut Map<String, Value>, member: &str, value: Value) {
+    match value {
+        Value::Null => {
+            guest.remove(member);
+        }
+        value => {
+            guest.insert(member.to_owned(), value);
+        }
+    }
+}
+
+/// The key that [`escaped`] gave the segment for.
+fn unescaped(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
 }
 
 const OVERRIDES: &str = "recurrenceOverrides";
@@ -1303,6 +1487,7 @@ pub(crate) fn complete(
 const ALERTS: &str = "alerts";
 const KEYWORDS: &str = "keywords";
 const PARTICIPANTS: &str = "participants";
+const LOCATIONS: &str = "locations";
 
 /// Replaces the entries that remove each server entry of the map `property`
 /// with one `null` for the property, its default (an empty map).

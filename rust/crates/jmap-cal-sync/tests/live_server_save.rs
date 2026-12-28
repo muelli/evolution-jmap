@@ -1947,3 +1947,94 @@ fn the_real_server_makes_the_account_organizer_of_a_meeting_imported_with_none()
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
+
+/// Stores the answer of a guest for one occurrence, then renames and deletes
+/// that occurrence as Evolution does. The server must take both changes, and the
+/// rename must keep the answer.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn an_occurrence_with_an_answer_is_renamed_and_deleted_on_the_real_server() {
+    const OCCURRENCE: &str = "2026-09-24T13:00:00";
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id);
+    let suffix = unique_suffix();
+    let vera = format!("mailto:vera-{suffix}@agent-guests.test");
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:agent-answer-{suffix}@localhost\r\n\
+         SUMMARY:agent-answer-{suffix}\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\n\
+         DURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=5\r\n\
+         ORGANIZER:mailto:olga-{suffix}@agent-guests.test\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:{vera}\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync.save_component(&icalendar, None).expect("created");
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    let held = || {
+        let mut found = sync
+            .client()
+            .event_get(&account_id, std::slice::from_ref(&id))
+            .unwrap();
+        found.list.remove(0)
+    };
+    let guests = held().participants.expect("the guest list");
+    let (key, _) = guests
+        .iter()
+        .find(|(_, guest)| guest["calendarAddress"].as_str() == Some(vera.as_str()))
+        .expect("Vera was invited");
+    let answer = format!("participants/{key}/participationStatus");
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        "recurrenceOverrides".to_owned(),
+        serde_json::json!({ OCCURRENCE: { answer: "declined" } }),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the answer");
+    let own = || held().recurrence_overrides.expect("overrides")[OCCURRENCE].clone();
+    eprintln!("the answer: {}", own());
+
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let at = shown.rfind("BEGIN:VEVENT").expect("the occurrence");
+    let (series, occurrence) = shown.split_at(at);
+    assert!(occurrence.contains("PARTSTAT=DECLINED"), "{shown}");
+    let renamed = occurrence.replacen("SUMMARY:", "SUMMARY:Renamed ", 1);
+    sync.save_component(&format!("{series}{renamed}"), Some(&saved.uid))
+        .expect("renamed");
+    eprintln!("after the rename: {}", own());
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let (series, occurrence) = shown.split_at(shown.rfind("BEGIN:VEVENT").unwrap());
+    assert!(occurrence.contains("SUMMARY:Renamed "), "{shown}");
+    assert!(occurrence.contains("PARTSTAT=DECLINED"), "{shown}");
+
+    let deleted = series.replacen(
+        "END:VEVENT\r\n",
+        "EXDATE;TZID=Europe/Berlin:20260924T130000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        1,
+    );
+    sync.save_component(&deleted, Some(&saved.uid))
+        .expect("deleted");
+    assert_eq!(own()["excluded"], true, "{}", own());
+
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
