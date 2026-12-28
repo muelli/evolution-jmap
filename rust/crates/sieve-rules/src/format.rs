@@ -87,10 +87,12 @@ impl<'a> Format<'a> {
 
     /// Reads the rules back from a script of [`Format::write`].
     ///
-    /// Gives the rules only if the script is byte for byte the script that the
-    /// rules give. Thus a change by hand is never lost without notice. It makes
-    /// no difference whether [`Format::mailboxid`] was on when the script was
-    /// written.
+    /// Gives the rules only if the script is byte for byte the script that
+    /// [`Format::write`] gives for them, with [`Format::mailboxid`] on or off.
+    /// Each other change by hand gives [`ReadError::Changed`].
+    ///
+    /// A script from which a user removed each `:mailboxid` argument and its
+    /// `require` thus reads as not changed. The next write can add them again.
     pub fn read(&self, script: &str) -> Result<Vec<Rule>, ReadError> {
         let mut lines = script.lines();
         for expected in [self.note, self.marker] {

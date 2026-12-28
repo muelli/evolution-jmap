@@ -7,7 +7,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## `src/event.rs`
 
-- `crates/jmap-ical/src/event.rs:174:23: replace > with >= in fold_overlong_lines`: `cut` is of type `usize` so `cut >= 0` is always true; when `cut == 0`, `!rest.is_char_boundary(0)` is always false, terminating the loop identically.
 - `crates/jmap-ical/src/event.rs:2083:9: delete field show_without_time from struct CalendarEvent expression in modified_instance`: `show_without_time` on recurrence override instances is never read during iCalendar rendering (instance date formatting is governed by `as_a_date` derived from the parent event's `shows_without_time`).
 - `crates/jmap-ical/src/event.rs:2117:9: delete field color from struct CalendarEvent expression in modified_instance`: `color` (RFC 8984 Section 4.1.7) has no mapping to RFC 5545 components and is never inspected or emitted during override instance rendering.
 - `crates/jmap-ical/src/event.rs:2118:9: delete field locale from struct CalendarEvent expression in modified_instance`: `locale` (RFC 8984 Section 4.1.8) has no mapping to RFC 5545 components and is never inspected or emitted during override instance rendering.
