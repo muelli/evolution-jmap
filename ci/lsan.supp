@@ -56,6 +56,8 @@ leak:e_cal_cache_get_component
 # exported, so the symbolizer names the nearest exported symbol instead:
 # FcPatternRemove in the Ubuntu 26.04 package (2.17.1-3ubuntu1). The
 # FcPattern struct comes from FcPatternCreate, so a real leak still shows.
-# The upstream issue is open.
-# not-fixed: fontconfig 2.17.1
+# Fixed upstream in commit d959fbe6 ("Store direct pointers in dynamic
+# FcPattern and FcCharSet"), included in fontconfig 2.19.0; issue #355 is
+# closed. Remove this entry when the CI image has fontconfig 2.19.0 or later.
+# fixed-in: fontconfig 2.19.0
 leak:FcPatternRemove

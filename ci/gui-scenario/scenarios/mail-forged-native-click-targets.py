@@ -70,13 +70,11 @@ rendered and the click waits for the attachment's part to register; an
 earlier session's probe of the real button failed for an unrelated reason,
 not a harness click-delivery gap. A forged button with `value=""`, placed
 in the message body away from the real vCard's own render, opens the same
-"Select destination" address-book picker: a real upstream finding
-(Evolution's own code, not ours), written to `upstream-drafts/` (operator
-files; this repository does not contact upstream). A forged button with no
-`value` attribute at all is worse: confirmed live this session to crash
-Evolution (a NULL `element_value` reaches the unchecked `strstr`), also
-written up, but not exercised here, since a routine CI scenario should not
-crash the real process it drives.
+"Select destination" address-book picker: an upstream defect in Evolution's
+own code, not in this plugin. A forged button with no `value` attribute at
+all crashes Evolution (a NULL `element_value` reaches the unchecked
+`strstr`), so this scenario does not exercise it: a routine CI scenario must
+not crash the Evolution process it drives.
 """
 
 import base64
@@ -162,9 +160,8 @@ ITIP_BUTTON_TEXT = "Forged Itip Button"
 # `elem.getAttribute("value")` answer JS `null` (`data/webkit/e-web-view.js`'s
 # own `res["elem-value"] = elem.getAttribute("value")`), and the native side
 # passes that straight to `strstr(part_id, element_value)` with no NULL
-# check, a crash confirmed live this session (reproducer and upstream draft
-# in the harness, not exercised here: a routine CI scenario should not
-# crash the real Evolution process it drives).
+# check, which crashes Evolution (not exercised here: a routine CI scenario
+# must not crash the real Evolution process it drives).
 VCARD_SUBJECT = "Forged native click targets (vcard)"
 VCARD_BUTTON_TEXT = "Forged Vcard Save Button"
 VCARD_HTML_BODY = (
