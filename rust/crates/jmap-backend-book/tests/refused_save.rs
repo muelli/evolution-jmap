@@ -22,7 +22,7 @@ use eds_sys::{
     E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
     e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
-    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state,
+    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state, e_cache_sqlite_exec,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
@@ -1209,6 +1209,67 @@ fn a_list_waits_until_the_server_can_take_its_contact() {
     fixture.upload_and_refresh();
 
     fixture.assert_dora_is_in_the_list("after the server was unavailable");
+}
+
+impl Fixture {
+    fn run_sql(&self, statement: &str) {
+        let statement = CString::new(statement).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let done = unsafe {
+            e_cache_sqlite_exec(
+                self.backend.cache.cast(),
+                statement.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(done, GTRUE, "{statement:?}");
+    }
+
+    /// Makes each write fail that marks a row as uploaded or removes it.
+    fn refuse_to_change_rows(&self) {
+        for event in ["UPDATE OF bdata", "DELETE"] {
+            self.run_sql(&format!(
+                "CREATE TRIGGER \"refuse {event}\" BEFORE {event} ON ECacheObjects \
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"
+            ));
+        }
+    }
+
+    fn permit_to_change_rows(&self) {
+        for event in ["UPDATE OF bdata", "DELETE"] {
+            self.run_sql(&format!("DROP TRIGGER \"refuse {event}\""));
+        }
+    }
+}
+
+/// The server has the contact, but its row in the cache does not show that.
+#[test]
+fn a_contact_gets_one_card_when_the_cache_cannot_mark_it_as_uploaded() {
+    for with_list in [true, false] {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        fixture.refuse_to_change_rows();
+        if with_list {
+            fixture
+                .backend
+                .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+                .expect("the server made the list");
+        } else {
+            fixture.upload_and_refresh();
+        }
+        fixture.only_dora();
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+        fixture.permit_to_change_rows();
+
+        fixture.upload_and_refresh();
+
+        fixture.only_dora();
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+        if with_list {
+            fixture.assert_dora_is_in_the_list("the row was not marked");
+        }
+    }
 }
 
 /// The user saves a list while the upload of its contact runs.

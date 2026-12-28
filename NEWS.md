@@ -509,6 +509,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   editor was open when the computer went online, the save could fail with
   "already exists", or the upload could undo your change. Now the server has
   one event, with your change.
+- A contact that you added offline could be on the server two times when the
+  disk was full or busy at the end of its upload. Now it is there one time.
 
 ## 0.8.2 (2026-12-28)
 
