@@ -124,8 +124,17 @@ pub struct JmapCalBackend {
     pending_decline_removals: Slot<Mutex<BTreeSet<String>>>,
     /// A save of a new event holds this lock.
     new_event_saves: Slot<Mutex<()>>,
-    /// The server id of each new event that this process uploaded, by its offline uid.
-    uploaded: Slot<Mutex<HashMap<String, String>>>,
+    /// The server copy of each new event that this process uploaded, by its offline uid.
+    uploaded: Slot<Mutex<HashMap<String, Uploaded>>>,
+}
+
+/// The server copy of a new event.
+#[derive(Clone)]
+struct Uploaded {
+    id: String,
+    /// Whether the server had the event before, such as an invitation. Then the upload
+    /// was an edit, and the deletion of the new event must keep the event.
+    is_older: bool,
 }
 
 /// Class struct holding vfunc pointers.
@@ -1140,7 +1149,7 @@ unsafe extern "C" fn save_component_sync(
                     && !has_row(cache.as_ptr(), row)
                     && {
                         drop(lock_new_event_saves(meta_backend));
-                        server_id_of(meta_backend, row).is_some()
+                        uploaded_event(meta_backend, row).is_some()
                     } =>
             {
                 if !ClientSave::runs() {
@@ -1236,7 +1245,15 @@ unsafe extern "C" fn save_component_sync(
                 }
                 note_uploaded(meta_backend, cal_cache, &row, instances, cancellable);
                 // `remove_uploaded_events` needs the text in the row before the id.
-                note_server_id(meta_backend, &row, read_string(*out_new_uid));
+                let copy = read_string(*out_new_uid).map(|id| Uploaded {
+                    // The extra has the text of an earlier upload.
+                    is_older: sent.is_none()
+                        && (extra.is_null()
+                            || uploaded_event(meta_backend, &row)
+                                .is_some_and(|copy| copy.is_older)),
+                    id,
+                });
+                note_uploaded_event(meta_backend, &row, copy);
                 if !ClientSave::runs() && !has_row(cal_cache, &row) {
                     // The user deleted the event during the upload. With no new uid, EDS
                     // does not store the server copy, and the deletion goes on.
@@ -1319,31 +1336,35 @@ unsafe fn lock_new_event_saves<'a>(
     backend.new_event_saves.get().map(lock)
 }
 
-/// The server id of the event that this process uploaded from the row `row`.
+/// The event that this process uploaded from the row `row`.
 ///
 /// # Safety
 ///
 /// `meta_backend` must be NULL or an instance of this type.
-unsafe fn server_id_of(meta_backend: *mut ECalMetaBackend, row: &str) -> Option<String> {
+unsafe fn uploaded_event(meta_backend: *mut ECalMetaBackend, row: &str) -> Option<Uploaded> {
     // SAFETY: the contract of this function.
     let backend = unsafe { instance(meta_backend) }?;
     lock(backend.uploaded.get()?).get(row).cloned()
 }
 
-/// Sets the answer of [`server_id_of`].
+/// Sets the answer of [`uploaded_event`].
 ///
 /// # Safety
 ///
-/// As [`server_id_of`].
-unsafe fn note_server_id(meta_backend: *mut ECalMetaBackend, row: &str, id: Option<String>) {
+/// As [`uploaded_event`].
+unsafe fn note_uploaded_event(
+    meta_backend: *mut ECalMetaBackend,
+    row: &str,
+    copy: Option<Uploaded>,
+) {
     // SAFETY: the contract of this function.
     let Some(uploaded) = unsafe { instance(meta_backend) }.and_then(|one| one.uploaded.get())
     else {
         return;
     };
     let mut uploaded = lock(uploaded);
-    match id {
-        Some(id) => uploaded.insert(row.to_owned(), id),
+    match copy {
+        Some(copy) => uploaded.insert(row.to_owned(), copy),
         None => uploaded.remove(row),
     };
 }
@@ -2758,7 +2779,7 @@ struct NewEvent {
     /// The place in the list of the deletion.
     index: usize,
     row: String,
-    /// The answer of [`server_id_of`] that is from an earlier event with the same uid.
+    /// The id of an earlier [`uploaded_event`] with the same uid.
     earlier_id: Option<String>,
 }
 
@@ -2789,7 +2810,8 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
             }
             // A row with no text had no save, so the id is from an earlier event with this uid.
             // A save writes the text before the id, so read them in the other order.
-            let earlier_id = server_id_of(meta_backend, &row)
+            let earlier_id = uploaded_event(meta_backend, &row)
+                .map(|copy| copy.id)
                 .filter(|_| component_extra(cache.as_ptr(), &row).is_none());
             events.push(NewEvent {
                 index,
@@ -2834,7 +2856,9 @@ unsafe fn remove_uploaded_events(
                 continue;
             }
             drop(lock_new_event_saves(meta_backend));
-            let Some(id) = server_id_of(meta_backend, &event.row)
+            let Some(id) = uploaded_event(meta_backend, &event.row)
+                .filter(|copy| !copy.is_older)
+                .map(|copy| copy.id)
                 .filter(|id| event.earlier_id.as_ref() != Some(id) && !saved.contains(id))
             else {
                 continue;
@@ -2857,7 +2881,7 @@ unsafe fn remove_uploaded_events(
                 &mut failure,
             );
             if removed != GFALSE {
-                note_server_id(meta_backend, &event.row, None);
+                note_uploaded_event(meta_backend, &event.row, None);
                 // The upload stored the server copy if the user deleted the row after it.
                 if has_row(cache.as_ptr(), &id) {
                     reconcile_components(meta_backend, &[id], ptr::null_mut(), cancellable);

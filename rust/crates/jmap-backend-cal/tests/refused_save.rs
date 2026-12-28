@@ -62,6 +62,8 @@ struct Refused {
     unusable_reads: bool,
     /// How long each create takes to reach the server.
     create_delay: Duration,
+    /// How long each update takes to reach the server.
+    update_delay: Duration,
     /// The `sendSchedulingMessages` of each deletion.
     deletions: Vec<Value>,
 }
@@ -94,6 +96,10 @@ impl Refuse for Refusal {
         let call = &request["methodCalls"][0];
         if call[1]["create"].is_object() {
             let delay = self.0.lock().unwrap().create_delay;
+            thread::sleep(delay);
+        }
+        if call[1]["update"].is_object() {
+            let delay = self.0.lock().unwrap().update_delay;
             thread::sleep(delay);
         }
         let mut refused = self.0.lock().unwrap();
@@ -1550,4 +1556,63 @@ fn an_upload_of_an_event_that_the_user_deletes_gives_no_server_id() {
     assert_eq!(id, None);
     assert_eq!(deleted, Ok(()));
     assert_eq!(fixture.events_on_the_server(), [""; 0]);
+}
+
+/// A new event with the uid of an event that the server has already, as after an offline
+/// answer to an invitation. The upload changes the event of the server.
+fn new_event_that_the_server_has() -> (Fixture, Id) {
+    let fixture = Fixture::start();
+    let mut meeting = CalendarEvent::simple(
+        fixture.calendar_id.clone(),
+        "Dinner",
+        "2026-12-30T10:00:00",
+        "PT1H",
+    );
+    meeting.uid = Some("local-1".into());
+    fixture.create(&meeting);
+    fixture.upload_and_refresh();
+    let dinner = fixture.create_offline();
+    (fixture, dinner)
+}
+
+#[test]
+fn the_deletion_during_an_upload_keeps_an_event_that_the_server_had_before() {
+    let (fixture, dinner) = new_event_that_the_server_has();
+    fixture.refusal.0.lock().unwrap().update_delay = Duration::from_millis(400);
+
+    let deleted = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.delete(&dinner)
+    });
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+    assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+}
+
+/// The second save finds the text of the first one in the row.
+#[test]
+fn the_deletion_after_two_saves_keeps_only_an_event_that_the_server_had_before() {
+    for had_it_before in [true, false] {
+        let (fixture, dinner) = if had_it_before {
+            new_event_that_the_server_has()
+        } else {
+            let fixture = Fixture::start();
+            let dinner = fixture.create_offline();
+            (fixture, dinner)
+        };
+        let ical = fixture.cached(dinner.as_str());
+        let id = fixture.save_only(&ical, false, false);
+        let edited = fixture.save_only(&ical.replace(BAD, "corrected"), true, true);
+        assert_eq!(edited, id);
+
+        let deleted = fixture.delete(&dinner);
+
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(fixture.server_has(&["corrected"]), had_it_before);
+        assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+    }
 }
