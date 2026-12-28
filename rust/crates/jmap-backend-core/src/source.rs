@@ -440,6 +440,19 @@ pub fn ascii_host(host: &str) -> Cow<'_, str> {
         .map_or(Cow::Borrowed(host), Cow::Owned)
 }
 
+/// The email address `address` with its domain in the form of [`ascii_host`].
+///
+/// Camel converts the addresses of a send in the same way before a transport
+/// gets them.
+pub fn ascii_address(address: &str) -> Cow<'_, str> {
+    match address.rsplit_once('@') {
+        Some((local, domain)) if !domain.is_ascii() => {
+            Cow::Owned(format!("{local}@{}", ascii_host(domain)))
+        }
+        _ => Cow::Borrowed(address),
+    }
+}
+
 /// Decides the [`ConnectTarget`] for a JMAP client, and refuses the two ways
 /// an account can point it to an incorrect destination.
 ///
@@ -732,6 +745,26 @@ mod tests {
         }
         for value in ["0", " 0 ", "false", "FALSE", "no", "OFF"] {
             assert!(!websocket_enabled(Some(value)), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_domain_of_an_address_becomes_ascii() {
+        for (address, ascii) in [
+            ("bob@b\u{fc}cher.example", "bob@xn--bcher-kva.example"),
+            (
+                "b\u{f6}b@B\u{dc}CHER.example",
+                "b\u{f6}b@xn--bcher-kva.example",
+            ),
+            ("b\u{f6}b@Example.com", "b\u{f6}b@Example.com"),
+            (
+                "\"a@b\"@b\u{fc}cher.example",
+                "\"a@b\"@xn--bcher-kva.example",
+            ),
+            ("b\u{fc}cher", "b\u{fc}cher"),
+            ("bob@", "bob@"),
+        ] {
+            assert_eq!(ascii_address(address), ascii);
         }
     }
 

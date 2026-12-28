@@ -28,6 +28,7 @@ use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::object_data::ObjectData;
+use jmap_backend_core::source::ascii_address;
 use jmap_backend_core::trampoline::guard;
 use jmap_mail_sync::identity::{CHOICE_HEADER, Choice, choices_for};
 use jmap_proto::mail::Identity;
@@ -173,7 +174,7 @@ pub(crate) unsafe fn settle(composer: *mut GObject) -> Settled {
     };
     let choices = known
         .as_deref()
-        .map(|identities| choices_for(identities, &address));
+        .map(|identities| choices_for(identities, &ascii_address(&address)));
     if matches!(choices, Some(None)) {
         return Settled::Proceed(None);
     }

@@ -49,6 +49,7 @@ use eds_sys::{
 };
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use jmap_backend_core::source::ascii_address;
 use jmap_client::{Client, Credentials};
 use jmap_mail::transport::transport_type;
 use jmap_mail_sync::identity::{CHOICE_HEADER, Choice};
@@ -735,6 +736,26 @@ fn a_choice_for_a_different_address_does_not_count() {
 
     assert!(!outcome.sent);
     assert!(fixture.outbox_is_empty());
+}
+
+/// Camel converts the domain of the sender before the transport gets it. The
+/// composer writes the choice in the same form.
+#[test]
+fn a_choice_for_an_internationalised_sender_counts() {
+    let (fixture, _) = strict_account();
+    let transport = fixture.transport();
+    let choice = alice_for(&ascii_address("mallory@b\u{fc}cher.example"));
+
+    let outcome = send(
+        &transport,
+        &from_mallory(Some(&choice)),
+        &Addresses::of(&[("Mallory", "mallory@b\u{fc}cher.example")]),
+        &Addresses::of(&[("Bob", "bob@example.com")]),
+    );
+
+    assert!(outcome.sent, "the send failed: {:?}", outcome.message());
+    let (_, _, envelope) = fixture.only_submission();
+    assert_eq!(envelope.mail_from.email, "alice@example.com");
 }
 
 /// Evolution saves the same message object to the Outbox after a failure, and

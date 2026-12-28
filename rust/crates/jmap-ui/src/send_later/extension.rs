@@ -74,6 +74,7 @@ use jmap_backend_core::i18n::{N_, translate, translate_static, translate_with};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::mime::write_message;
 use jmap_backend_core::object_data::ObjectData;
+use jmap_backend_core::source::ascii_address;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_mail_sync::identity::{self, CHOICE_HEADER};
@@ -1238,14 +1239,15 @@ unsafe fn envelope_of(message: *mut CamelMimeMessage) -> Result<Envelope, &'stat
                 if camel_internet_address_get(list, index, &mut name, &mut address) != GFALSE
                     && let Some(address) = read_string(address)
                 {
-                    recipients.push(EnvelopeAddress::new(address));
+                    recipients.push(EnvelopeAddress::new(ascii_address(&address)));
                 }
             }
         }
         if recipients.is_empty() {
             return Err(NO_RECIPIENTS);
         }
-        Ok(Envelope::new(EnvelopeAddress::new(mail_from), recipients))
+        let mail_from = EnvelopeAddress::new(ascii_address(&mail_from));
+        Ok(Envelope::new(mail_from, recipients))
     }
 }
 
@@ -1576,6 +1578,23 @@ mod tests {
                         "dave@example.org".to_owned(),
                         "erin@example.net".to_owned(),
                     ],
+                ))
+            );
+        }
+
+        /// Camel does this conversion for Send, but not for Send Later.
+        #[test]
+        fn an_internationalised_domain_goes_out_in_ascii() {
+            let envelope = envelope(
+                "From: Vera <vera@m\u{fc}nchen.example>\r\n\
+                 To: Bob <bob@b\u{fc}cher.example>\r\n\
+                 Subject: Later\r\n\r\nBody\r\n",
+            );
+            assert_eq!(
+                envelope,
+                Ok((
+                    "vera@xn--mnchen-3ya.example".to_owned(),
+                    vec!["bob@xn--bcher-kva.example".to_owned()],
                 ))
             );
         }

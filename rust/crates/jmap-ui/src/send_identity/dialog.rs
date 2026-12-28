@@ -28,6 +28,7 @@ use gobject_sys::GObject;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::i18n::{N_, translate_static, translate_with};
 use jmap_backend_core::object_data::ObjectData;
+use jmap_backend_core::source::ascii_address;
 use jmap_collection_sync::resources::visible_text;
 use jmap_mail_sync::identity::{Choice, choices_for};
 use jmap_proto::mail::Identity;
@@ -57,7 +58,9 @@ const TEXT_WIDTH_CHARS: c_int = 56;
 
 /// The state of one dialog, as qdata on it.
 struct Ui {
-    /// The sender address of the message.
+    /// The sender address as the user wrote it.
+    shown: String,
+    /// The sender address as the transport gets it.
     address: String,
     /// The identities from before the dialog, for a fetch that fails.
     known: Option<Vec<Identity>>,
@@ -190,7 +193,8 @@ unsafe fn build(
         UI.set(
             dialog.cast(),
             RefCell::new(Ui {
-                address: address.to_owned(),
+                shown: address.to_owned(),
+                address: ascii_address(address).into_owned(),
                 known,
                 offered: Vec::new(),
                 headline,
@@ -251,7 +255,7 @@ unsafe fn show(dialog: *mut GObject, outcome: Result<Vec<Identity>, String>) {
         return;
     }
 
-    let address = visible_text(&ui.address).unwrap_or_default();
+    let address = visible_text(&ui.shown).unwrap_or_default();
     let headline = cstring_lossy(&translate_with(NO_IDENTITY, &[&address]));
     let consequence = cstring_lossy(&translate_with(CONSEQUENCE, &[&address]));
     // SAFETY: the widgets are children of the live dialog, and the calls copy
@@ -307,7 +311,9 @@ mod tests {
     use std::sync::mpsc;
 
     use evo_sys::{gtk_dialog_get_widget_for_response, gtk_label_get_text};
-    use glib_sys::{G_SOURCE_CONTINUE, G_SOURCE_REMOVE, g_idle_add, gboolean, gpointer};
+    use glib_sys::{
+        G_SOURCE_CONTINUE, G_SOURCE_REMOVE, g_idle_add, g_idle_remove_by_data, gboolean, gpointer,
+    };
     use jmap_proto::Id;
 
     use super::*;
@@ -371,6 +377,16 @@ mod tests {
         fetched: Result<Vec<Identity>, String>,
         act: Option<Act>,
     ) -> Option<Settled> {
+        asked_for(FROM, known, fetched, act)
+    }
+
+    /// [`asked`] for a message from `address`.
+    fn asked_for(
+        address: &'static str,
+        known: Option<Vec<Identity>>,
+        fetched: Result<Vec<Identity>, String>,
+        act: Option<Act>,
+    ) -> Option<Settled> {
         let (result, wait) = mpsc::channel();
         crate::gtk_test_main::run(move || {
             // SAFETY: GTK stays on this thread, and `act` outlives the dialog.
@@ -383,7 +399,11 @@ mod tests {
                 if let Some(act) = &act {
                     g_idle_add(Some(act_on_dialog), ptr::from_ref(act) as gpointer);
                 }
-                let settled = ask(ptr::null_mut(), FROM, known, move || fetched);
+                let settled = ask(ptr::null_mut(), address, known, move || fetched);
+                if let Some(act) = &act {
+                    // An `act` that found no question still waits.
+                    g_idle_remove_by_data(ptr::from_ref(act) as gpointer);
+                }
                 result.send(Some(settled)).unwrap();
             }
         });
@@ -478,6 +498,36 @@ mod tests {
         identities.push(identity("", FROM));
         if let Some(settled) = asked(Some(two()), Ok(identities), None) {
             assert_eq!(settled, Settled::Proceed(None));
+        }
+    }
+
+    /// The transport gets the address with its domain in ASCII.
+    #[test]
+    fn an_internationalised_domain_is_the_same_address_in_both_forms() {
+        let typed = "vera@m\u{fc}nchen.example";
+        let ascii = "vera@xn--mnchen-3ya.example";
+        let covered = vec![identity("Vera", ascii)];
+        // A question is a failure: Cancel ends it.
+        let act: Act = |_, ui| (!ui.offered.is_empty()).then_some(GTK_RESPONSE_CANCEL);
+        if let Some(settled) = asked_for(typed, None, Ok(covered), Some(act)) {
+            assert_eq!(settled, Settled::Proceed(None));
+        }
+        let settled = asked_for(
+            typed,
+            None,
+            Ok(two()),
+            Some(|_, ui| {
+                (!ui.offered.is_empty()).then(|| {
+                    assert!(text_of(ui.headline).contains("vera@m\u{fc}nchen.example"));
+                    GTK_RESPONSE_OK
+                })
+            }),
+        );
+        if let Some(settled) = settled {
+            let Settled::Proceed(Some(choice)) = settled else {
+                panic!("no choice: {settled:?}");
+            };
+            assert_eq!(choice.address, ascii);
         }
     }
 
