@@ -30,7 +30,8 @@
 # Before the tests, ci/suppression_check.py compares the version line of each
 # entry with the installed library. After the tests, it lists the entries
 # that matched nothing. Some reports do not come in every run, so that list
-# is for information only.
+# is for information only. An entry with the line "each-run" must match in a
+# run of all packages, else this script fails.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -86,5 +87,8 @@ status=0
 python3 ci/suppression_check.py unused ci/lsan.supp "$log"
 if [ "$status" -ne 0 ]; then
     exit "$status"
+fi
+if [ "$#" -eq 0 ]; then
+    python3 ci/suppression_check.py each-run ci/lsan.supp "$log"
 fi
 echo "== no leaks in ${packages[*]} =="

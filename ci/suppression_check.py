@@ -12,6 +12,8 @@ comment that names the library and a version:
 A fix that is on the master branch of the library but in no release is
 "not-fixed". The comment above the line names the commit.
 
+A report that comes in every full run also has the line "# each-run".
+
 Usage:
   suppression_check.py format FILE...
       Fail when an entry has no such line. Needs no library.
@@ -23,11 +25,14 @@ Usage:
   suppression_check.py unused FILE LOG
       List the entries that matched nothing in the sanitizer output in LOG.
       For information only: this mode never fails.
+  suppression_check.py each-run FILE LOG
+      Fail when an entry with the line "# each-run" matched nothing in LOG.
+      Use the log of a full run.
 
 The script reads the installed version with pkg-config. It compares upstream
 versions, not distribution revisions.
 Known limit: a distribution can backport a fix without a new upstream
-version. This script does not see such a fix.
+version. Only the mode "each-run" sees such a fix.
 """
 
 import re
@@ -46,6 +51,7 @@ LIBRARIES = {
 }
 
 TAG = re.compile(r"^#\s*(fixed-in|not-fixed):\s*(\S+)\s+(\S+)\s*$")
+EACH_RUN = re.compile(r"^#\s*each-run\s*$")
 VERSION = re.compile(r"^\d+(\.\d+)*")
 ENTRY = re.compile(r"^([a-z_]+):(.+)$")
 
@@ -73,6 +79,7 @@ class Group:
     path: str
     entries: list = field(default_factory=list)
     tags: list = field(default_factory=list)
+    each_run: bool = False
 
     @property
     def tag(self):
@@ -111,6 +118,8 @@ def parse(text, path):
                     tag = TAG.match(text_line)
                     if tag:
                         group.tags.append(Tag(*tag.groups(), tag_line))
+                    if EACH_RUN.match(text_line):
+                        group.each_run = True
                 groups.append(group)
                 comment = []
             group.entries.append(Entry(kind, pattern, number))
@@ -223,8 +232,17 @@ def unused_entries(groups, log):
     return [e for g in groups for e in g.entries if (e.kind, e.pattern) not in used]
 
 
+def check_each_run(groups, log):
+    unused = unused_entries([g for g in groups if g.each_run], log)
+    return [
+        f"{groups[0].path}:{e.line}: {e} matched nothing in a full run:"
+        f" if the library has the fix, remove the entry"
+        for e in unused
+    ]
+
+
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("format", "versions", "unused"):
+    if len(argv) < 2 or argv[0] not in ("format", "versions", "unused", "each-run"):
         print(__doc__, file=sys.stderr)
         return 2
     mode, paths = argv[0], argv[1:]
@@ -247,9 +265,18 @@ def main(argv):
             print(f"-- every entry of {supp} matched a report in this run")
         return 0
     errors = []
-    for name in paths:
-        groups = parse(Path(name).read_text(), name)
-        errors += check_format(groups) if mode == "format" else check_versions(groups)
+    if mode == "each-run":
+        if len(paths) != 2:
+            print(__doc__, file=sys.stderr)
+            return 2
+        supp = paths.pop(0)
+        log = Path(paths.pop()).read_text(errors="replace")
+        errors = check_each_run(parse(Path(supp).read_text(), supp), log)
+        paths = [supp]
+    else:
+        for name in paths:
+            groups = parse(Path(name).read_text(), name)
+            errors += check_format(groups) if mode == "format" else check_versions(groups)
     for error in errors:
         print(f"FAIL: {error}", file=sys.stderr)
     if errors:

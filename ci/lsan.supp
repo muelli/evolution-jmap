@@ -7,8 +7,9 @@
 # function of this project. Give the reason for each entry. Give each group
 # of entries one line that ci/suppression_check.py reads: "fixed-in:" and the
 # library and the first version with the fix, or "not-fixed:" and the library
-# and the version that was last checked. A new entry needs the maintainer's
-# approval.
+# and the version that was last checked. Add the line "each-run" when the
+# report comes in every full run. The leak check then fails when the entry
+# matches nothing. A new entry needs the maintainer's approval.
 
 # A real EDS leak, in EDS 3.56 and EDS master. The dispose of an
 # ESourceRegistry frees the main context of its manager thread first. Then it

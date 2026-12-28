@@ -8,10 +8,11 @@ Run: python3 -m unittest discover -s ci -p 'test_*.py'
 import io
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from suppression_check import (
+    check_each_run,
     check_format,
     check_versions,
     parse,
@@ -190,6 +191,33 @@ class Unused(unittest.TestCase):
     def test_a_log_with_all_entries_matched_lists_nothing(self):
         text = "# not-fixed: fontconfig 2.17.1\nleak:FcPatternRemove\n"
         self.assertEqual(unused_entries(parse(text, "test.supp"), LSAN_LOG), [])
+
+
+class EachRun(unittest.TestCase):
+    TEXT = "# not-fixed: fontconfig 2.17.1\n# each-run\nleak:FcPatternRemove\n"
+
+    def test_an_entry_that_matched_passes(self):
+        self.assertEqual(check_each_run(parse(self.TEXT, "test.supp"), LSAN_LOG), [])
+
+    def test_an_entry_that_matched_nothing_fails_and_says_to_remove_it(self):
+        errors = check_each_run(parse(self.TEXT, "test.supp"), TSAN_LOG)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("test.supp:3: leak:FcPatternRemove", errors[0])
+        self.assertIn("remove", errors[0])
+
+    def test_an_entry_without_the_line_can_match_nothing(self):
+        self.assertEqual(check_each_run(parse(SUPP, "test.supp"), "no reports\n"), [])
+
+    def test_the_command_fails_for_an_entry_that_matched_nothing(self):
+        from suppression_check import main
+
+        with tempfile.TemporaryDirectory() as scratch:
+            supp, log = Path(scratch) / "test.supp", Path(scratch) / "run.log"
+            supp.write_text(self.TEXT)
+            for text, status in ((LSAN_LOG, 0), (TSAN_LOG, 1)):
+                log.write_text(text)
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(["each-run", str(supp), str(log)]), status)
 
 
 class CommandLine(unittest.TestCase):
