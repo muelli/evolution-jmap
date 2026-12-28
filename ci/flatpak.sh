@@ -161,6 +161,9 @@ check() {
 				;;
 			esac
 		done
+		# The modules load this library at run time, so ldd does not name it.
+		ls /usr/lib/*/libgnutls.so.30 /app/lib/libgnutls.so.30 2>/dev/null |
+			grep -q . || echo "MISSING libgnutls.so.30"
 		echo DONE
 	' sh "${prefix}" "${expected_files[@]}")" ||
 		fail "could not run a shell inside the ${app_id} sandbox"

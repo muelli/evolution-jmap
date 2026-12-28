@@ -59,6 +59,7 @@ pub mod extension;
 pub mod factory;
 pub mod flatpak;
 pub mod forever;
+pub mod gnutls_trust;
 pub mod i18n;
 pub mod instance;
 pub mod invoke;

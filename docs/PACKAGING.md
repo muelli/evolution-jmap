@@ -201,6 +201,10 @@ extensions. It builds with cargo offline.
    flatpak kill org.gnome.Evolution
    ```
 
+In the sandbox, the modules read the certificate authorities of the host with
+the GnuTLS library of the runtime (`libgnutls.so.30`). They load it at run time,
+so no package depends on it. Without it, they use the list of the runtime.
+
 `ci/flatpak.sh` does steps 1 to 3 with one command. It uses a private Flatpak
 installation in `build-flatpak/installation`, so it does not change your own
 installation. It then checks in the sandbox of `org.gnome.Evolution` that

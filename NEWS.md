@@ -472,6 +472,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - In a Flatpak, the bar about different versions after an upgrade named a
   command that does not stop the services. Now the bar and the log name
   `flatpak kill org.gnome.Evolution`. The bar is also in German now.
+- In a Flatpak, an account on a server with a certificate from a private CA
+  did not connect, also when the CA was installed on the computer. Now it
+  connects, as an IMAP account does.
 
 ## 0.8.2 (2026-12-28)
 
