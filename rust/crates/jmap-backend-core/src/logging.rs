@@ -35,6 +35,7 @@
 //! after a module calls [`init`]. Structured fields for each call site are
 //! later work.
 
+use std::io::IsTerminal;
 use std::sync::OnceLock;
 
 use tracing_subscriber::EnvFilter;
@@ -168,9 +169,21 @@ fn install(directive: &str) {
             let _ = registry.with(FieldsInMessage(layer)).try_init();
         }
         Err(_) => {
-            let fallback = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
-            let _ = registry.with(fallback).try_init();
+            let _ = registry.with(stderr_layer()).try_init();
         }
+    }
+}
+
+/// The layer that writes to stderr.
+fn stderr_layer<S>() -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    if std::io::stderr().is_terminal() {
+        layer
+    } else {
+        layer.with_ansi(false)
     }
 }
 
@@ -286,6 +299,27 @@ mod tests {
             filter.to_string().contains("evolution_jmap::version=info"),
             "{filter}"
         );
+    }
+
+    /// The user sends stderr to a file for a bug report.
+    #[test]
+    fn a_log_that_goes_to_a_file_has_no_colour_codes() {
+        const CHILD: &str = "JMAP_LOGGING_STDERR_CHILD";
+        const NAME: &str = "logging::tests::a_log_that_goes_to_a_file_has_no_colour_codes";
+        if std::env::var_os(CHILD).is_some() {
+            let subscriber = tracing_subscriber::registry().with(stderr_layer());
+            tracing::subscriber::with_default(subscriber, || tracing::warn!("a line for the log"));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .env_remove("NO_COLOR")
+            .output()
+            .unwrap();
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("a line for the log"), "{log}");
+        assert!(!log.contains('\u{1b}'), "{log:?}");
     }
 
     #[test]
