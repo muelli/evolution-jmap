@@ -17,19 +17,21 @@ use std::time::Duration;
 
 use common::live::LiveBookBackend;
 use eds_sys::{
-    E_CACHE_IS_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_CREATED,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
-    E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
+    E_CACHE_IS_OFFLINE, E_CACHE_IS_ONLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
+    EBookBackend, EBookBackendSync, ECacheOfflineFlag, EOfflineState,
+    e_book_backend_schedule_custom_operation, e_book_backend_sync_remove_contacts,
     e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
     e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state, e_cache_set_key,
     e_cache_sqlite_exec,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
+use glib_sys::{GError, GFALSE, GTRUE, g_error_free, g_free, g_slist_free_full, gchar, gpointer};
 use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_book::marshal;
-use jmap_backend_core::marshal::take_string;
+use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_book_sync::BookSync;
 use jmap_client::transport::{
@@ -78,6 +80,8 @@ struct Refused {
     unusable_reads: bool,
     /// How long each create takes to reach the server.
     create_delay: Duration,
+    /// Whether the server refuses each deletion.
+    deletes: bool,
     /// How often the client looked for a contact with a given `uid`.
     uid_queries: usize,
     /// The number of `ContactCard/set` requests.
@@ -132,12 +136,18 @@ impl Refusal {
         if call[0] != "ContactCard/set" {
             return None;
         }
-        let (kind, objects) = [("notCreated", "create"), ("notUpdated", "update")]
-            .into_iter()
-            .find_map(|(kind, name)| Some((kind, call[1][name].as_object()?)))?;
-        let (key, _) = objects
-            .iter()
-            .find(|(_, object)| object.to_string().contains(BAD))?;
+        let destroyed = call[1]["destroy"][0].as_str().filter(|_| refused.deletes);
+        let (kind, key) = if let Some(id) = destroyed {
+            ("notDestroyed", id)
+        } else {
+            let (kind, objects) = [("notCreated", "create"), ("notUpdated", "update")]
+                .into_iter()
+                .find_map(|(kind, name)| Some((kind, call[1][name].as_object()?)))?;
+            let (key, _) = objects
+                .iter()
+                .find(|(_, object)| object.to_string().contains(BAD))?;
+            (kind, key.as_str())
+        };
         refused.answers += 1;
         if refused.unavailable {
             return Some((503, Vec::new()));
@@ -319,6 +329,10 @@ impl Fixture {
 
     /// Saves `vcard` as EDS does it for the user with no connection.
     fn save_offline(&self, vcard: &str, extra: Option<&str>) {
+        self.put(vcard, extra, E_CACHE_IS_OFFLINE);
+    }
+
+    fn put(&self, vcard: &str, extra: Option<&str>, flag: ECacheOfflineFlag) {
         let contact = marshal::contact_from_vcard(vcard);
         assert!(!contact.is_null(), "not a vCard: {vcard}");
         let extra = extra.map(|extra| CString::new(extra).unwrap());
@@ -329,7 +343,7 @@ impl Fixture {
                 contact,
                 extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr()),
                 0,
-                E_CACHE_IS_OFFLINE,
+                flag,
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
@@ -2116,5 +2130,116 @@ fn a_member_that_the_user_removes_after_the_refresh_does_not_stay() {
         let kept = fixture.card_with("Person Two")["uid"].clone();
         let members = &fixture.card_with("Friends")["members"];
         assert_eq!(members[kept.as_str().unwrap()] == true, left == 1);
+    }
+}
+
+impl Fixture {
+    /// Deletes the contacts `uids` as a client does it, with a connection.
+    fn delete(&self, uids: &[&str]) -> Result<(), String> {
+        let uids: Vec<_> = uids.iter().map(|uid| CString::new(*uid).unwrap()).collect();
+        let mut array: Vec<_> = uids.iter().map(|uid| uid.as_ptr()).collect();
+        array.push(ptr::null());
+        let (mut removed, mut error) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a live backend, a NULL-terminated array and writable out-parameters.
+        // This function owns the list and the error.
+        unsafe {
+            let ok = e_book_backend_sync_remove_contacts(
+                self.backend.raw.cast::<EBookBackendSync>(),
+                array.as_ptr().cast(),
+                0,
+                &mut removed,
+                ptr::null_mut(),
+                &mut error,
+            );
+            g_slist_free_full(removed, Some(g_free));
+            assert_eq!(ok != GFALSE, error.is_null());
+            let Some(failure) = error.as_ref() else {
+                return Ok(());
+            };
+            let message = read_string(failure.message).unwrap_or_default();
+            g_error_free(error);
+            Err(message)
+        }
+    }
+
+    fn assert_dora_is_gone(&self) {
+        for _ in 0..2 {
+            assert_eq!(self.cards_on_the_server(), [""; 0]);
+            assert!(self.backend.cached_contacts().is_empty());
+            self.upload_and_refresh();
+        }
+    }
+}
+
+#[test]
+fn a_new_contact_that_the_user_deletes_during_its_upload_stays_deleted() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        let vcard = fixture.cached(dora);
+        fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+        let (id, deleted) = thread::scope(|scope| {
+            let upload = scope.spawn(|| fixture.upload_only(&vcard));
+            thread::sleep(Duration::from_millis(200));
+            let deleted = fixture.delete(&[dora]);
+            (upload.join().unwrap(), deleted)
+        });
+
+        assert_eq!(deleted, Ok(()));
+        // Else EDS stores the server copy, and can do so after the deletion.
+        assert_eq!(id, None);
+        fixture.assert_dora_is_gone();
+    }
+}
+
+/// The save made the card, and EDS did not remove the row yet.
+#[test]
+fn a_new_contact_that_the_user_deletes_after_its_upload_stays_deleted() {
+    for (uid, has_the_server_copy) in [(LOCAL_UIDS[0], false), (LOCAL_UIDS[1], true)] {
+        let (fixture, id) = upload_and_keep_the_row(uid);
+        if has_the_server_copy {
+            let copy = fixture.cached(uid).replace(uid, id.as_str());
+            fixture.put(&copy, None, E_CACHE_IS_ONLINE);
+        }
+
+        assert_eq!(fixture.delete(&[uid]), Ok(()));
+
+        fixture.assert_dora_is_gone();
+    }
+}
+
+#[test]
+fn a_refused_deletion_of_uploaded_contacts_gives_the_error_to_the_client() {
+    let (fixture, _) = upload_and_keep_the_row(LOCAL_UIDS[0]);
+    fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.upload_only(&fixture.cached(LOCAL_UIDS[1]));
+    fixture.refusal.refuse("forbidden", "locked");
+    fixture.refusal.0.lock().unwrap().deletes = true;
+
+    let deleted = fixture.delete(&LOCAL_UIDS);
+
+    let reason = deleted.expect_err("the server refuses the deletion");
+    assert!(reason.contains("locked"), "{reason}");
+    assert_eq!(fixture.refusal.answers(), 2);
+    // The cards are on the server, so the user sees them again.
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.backend.cached_contacts().len(), 2);
+}
+
+/// The user imports a contact again and deletes this copy before it reaches the server.
+#[test]
+fn the_deletion_of_a_new_contact_keeps_an_earlier_contact_with_the_same_uid() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        fixture.create_offline_as(uid);
+        fixture.upload_and_refresh();
+        let before = fixture.cards_on_the_server();
+        assert_eq!(before.len(), 1);
+
+        fixture.create_offline_as(uid);
+
+        assert_eq!(fixture.delete(&[uid]), Ok(()));
+        assert_eq!(fixture.cards_on_the_server(), before);
     }
 }

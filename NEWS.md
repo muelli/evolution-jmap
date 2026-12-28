@@ -23,6 +23,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution could delete that message for good. Now it stays, and shows again.
 - When you deleted a new event while its upload ran, it came back, also on the
   server. Now it stays deleted, and the server tells the guests.
+- When you deleted a new contact while its upload ran, it came back, also on the
+  server. Now it stays deleted.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this

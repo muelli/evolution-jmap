@@ -15,24 +15,25 @@ use std::time::Duration;
 
 use eds_sys::{
     E_CACHE_IS_ONLINE, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL, E_CONTACT_ADDRESS,
-    E_CONTACT_ADDRESS_HOME, E_CONTACT_ADDRESS_LABEL_HOME, E_CONTACT_ADDRESS_LABEL_OTHER,
-    E_CONTACT_ADDRESS_LABEL_WORK, E_CONTACT_ADDRESS_OTHER, E_CONTACT_ADDRESS_WORK,
-    E_CONTACT_ANNIVERSARY, E_CONTACT_ASSISTANT, E_CONTACT_BIRTH_DATE, E_CONTACT_BLOG_URL,
-    E_CONTACT_CALENDAR_URI, E_CONTACT_CATEGORIES, E_CONTACT_CATEGORY_LIST, E_CONTACT_EMAIL,
-    E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2, E_CONTACT_EMAIL_3, E_CONTACT_EMAIL_4,
-    E_CONTACT_FAMILY_NAME, E_CONTACT_FILE_AS, E_CONTACT_FREEBUSY_URL, E_CONTACT_FULL_NAME,
-    E_CONTACT_GIVEN_NAME, E_CONTACT_HOMEPAGE_URL, E_CONTACT_IM_AIM, E_CONTACT_IM_AIM_HOME_1,
-    E_CONTACT_IM_AIM_HOME_2, E_CONTACT_IM_AIM_HOME_3, E_CONTACT_IM_AIM_WORK_1,
-    E_CONTACT_IM_AIM_WORK_2, E_CONTACT_IM_AIM_WORK_3, E_CONTACT_IM_GADUGADU,
-    E_CONTACT_IM_GADUGADU_HOME_1, E_CONTACT_IM_GADUGADU_HOME_2, E_CONTACT_IM_GADUGADU_HOME_3,
-    E_CONTACT_IM_GADUGADU_WORK_1, E_CONTACT_IM_GADUGADU_WORK_2, E_CONTACT_IM_GADUGADU_WORK_3,
-    E_CONTACT_IM_GOOGLE_TALK, E_CONTACT_IM_GOOGLE_TALK_HOME_1, E_CONTACT_IM_GOOGLE_TALK_HOME_2,
-    E_CONTACT_IM_GOOGLE_TALK_HOME_3, E_CONTACT_IM_GOOGLE_TALK_WORK_1,
-    E_CONTACT_IM_GOOGLE_TALK_WORK_2, E_CONTACT_IM_GOOGLE_TALK_WORK_3, E_CONTACT_IM_GROUPWISE,
-    E_CONTACT_IM_GROUPWISE_HOME_1, E_CONTACT_IM_GROUPWISE_HOME_2, E_CONTACT_IM_GROUPWISE_HOME_3,
-    E_CONTACT_IM_GROUPWISE_WORK_1, E_CONTACT_IM_GROUPWISE_WORK_2, E_CONTACT_IM_GROUPWISE_WORK_3,
-    E_CONTACT_IM_ICQ, E_CONTACT_IM_ICQ_HOME_1, E_CONTACT_IM_ICQ_HOME_2, E_CONTACT_IM_ICQ_HOME_3,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_FAIL,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_CONTACT_ADDRESS, E_CONTACT_ADDRESS_HOME,
+    E_CONTACT_ADDRESS_LABEL_HOME, E_CONTACT_ADDRESS_LABEL_OTHER, E_CONTACT_ADDRESS_LABEL_WORK,
+    E_CONTACT_ADDRESS_OTHER, E_CONTACT_ADDRESS_WORK, E_CONTACT_ANNIVERSARY, E_CONTACT_ASSISTANT,
+    E_CONTACT_BIRTH_DATE, E_CONTACT_BLOG_URL, E_CONTACT_CALENDAR_URI, E_CONTACT_CATEGORIES,
+    E_CONTACT_CATEGORY_LIST, E_CONTACT_EMAIL, E_CONTACT_EMAIL_1, E_CONTACT_EMAIL_2,
+    E_CONTACT_EMAIL_3, E_CONTACT_EMAIL_4, E_CONTACT_FAMILY_NAME, E_CONTACT_FILE_AS,
+    E_CONTACT_FREEBUSY_URL, E_CONTACT_FULL_NAME, E_CONTACT_GIVEN_NAME, E_CONTACT_HOMEPAGE_URL,
+    E_CONTACT_IM_AIM, E_CONTACT_IM_AIM_HOME_1, E_CONTACT_IM_AIM_HOME_2, E_CONTACT_IM_AIM_HOME_3,
+    E_CONTACT_IM_AIM_WORK_1, E_CONTACT_IM_AIM_WORK_2, E_CONTACT_IM_AIM_WORK_3,
+    E_CONTACT_IM_GADUGADU, E_CONTACT_IM_GADUGADU_HOME_1, E_CONTACT_IM_GADUGADU_HOME_2,
+    E_CONTACT_IM_GADUGADU_HOME_3, E_CONTACT_IM_GADUGADU_WORK_1, E_CONTACT_IM_GADUGADU_WORK_2,
+    E_CONTACT_IM_GADUGADU_WORK_3, E_CONTACT_IM_GOOGLE_TALK, E_CONTACT_IM_GOOGLE_TALK_HOME_1,
+    E_CONTACT_IM_GOOGLE_TALK_HOME_2, E_CONTACT_IM_GOOGLE_TALK_HOME_3,
+    E_CONTACT_IM_GOOGLE_TALK_WORK_1, E_CONTACT_IM_GOOGLE_TALK_WORK_2,
+    E_CONTACT_IM_GOOGLE_TALK_WORK_3, E_CONTACT_IM_GROUPWISE, E_CONTACT_IM_GROUPWISE_HOME_1,
+    E_CONTACT_IM_GROUPWISE_HOME_2, E_CONTACT_IM_GROUPWISE_HOME_3, E_CONTACT_IM_GROUPWISE_WORK_1,
+    E_CONTACT_IM_GROUPWISE_WORK_2, E_CONTACT_IM_GROUPWISE_WORK_3, E_CONTACT_IM_ICQ,
+    E_CONTACT_IM_ICQ_HOME_1, E_CONTACT_IM_ICQ_HOME_2, E_CONTACT_IM_ICQ_HOME_3,
     E_CONTACT_IM_ICQ_WORK_1, E_CONTACT_IM_ICQ_WORK_2, E_CONTACT_IM_ICQ_WORK_3, E_CONTACT_IM_JABBER,
     E_CONTACT_IM_JABBER_HOME_1, E_CONTACT_IM_JABBER_HOME_2, E_CONTACT_IM_JABBER_HOME_3,
     E_CONTACT_IM_JABBER_WORK_1, E_CONTACT_IM_JABBER_WORK_2, E_CONTACT_IM_JABBER_WORK_3,
@@ -63,14 +64,14 @@ use eds_sys::{
     e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
     e_book_cache_remove_contact, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_get_type,
     e_book_meta_backend_inline_local_photos_sync, e_book_meta_backend_ref_cache,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
-    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
-    e_contact_field_name, e_contact_get_const,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_remove_contact_sync,
+    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_get_offline_state,
+    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
-    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_free, gboolean, gchar, gpointer,
-    guint16, guint32,
+    GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_free, g_propagate_error,
+    gboolean, gchar, gpointer, guint16, guint32,
 };
 use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
@@ -260,6 +261,7 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         // overwritten by a save that loaded an older server version before locking.
         vfuncs.parent_class.create_contacts_sync = Some(create_contacts_sync);
         vfuncs.parent_class.modify_contacts_sync = Some(modify_contacts_sync);
+        vfuncs.parent_class.remove_contacts_sync = Some(remove_contacts_sync);
         // Override EBookBackendClass::impl_get_backend_property for supported-fields and required-fields.
         vfuncs.parent_class.parent_class.impl_get_backend_property = Some(get_backend_property);
         // Hold the view updates of a refresh until EDS releases the cache.
@@ -910,7 +912,15 @@ unsafe extern "C" fn save_contact_sync(
                 if pending == Pending::Created {
                     let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
                     create_attempts::finish(book_cache, &uid, id.as_deref());
-                    if let Some(id) = id {
+                    if id.is_some()
+                        && !ClientSave::runs()
+                        && create_attempts::row(book_cache, &uid) == Row::Gone
+                    {
+                        // The user deleted the contact during the upload. With no new uid,
+                        // EDS does not store the server copy, and the deletion goes on.
+                        g_free((*out_new_uid).cast());
+                        *out_new_uid = ptr::null_mut();
+                    } else if let Some(id) = id {
                         note_imported(meta_backend, &uid, id, waits.clone(), out_new_extra);
                     }
                 }
@@ -1380,17 +1390,156 @@ unsafe extern "C" fn modify_contacts_sync(
     }
 }
 
-/// Counts the vcards in a NULL-terminated array, for a vfunc entry trace.
+/// Wraps `EBookMetaBackend::remove_contacts_sync`. For a new contact, EDS removes only
+/// the row, so this function removes the card that an upload made in the meantime.
+unsafe extern "C" fn remove_contacts_sync(
+    backend: *mut EBookBackendSync,
+    uids: *const *const gchar,
+    opflags: guint32,
+    out_removed_uids: *mut *mut GSList,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: a live backend, a NULL-terminated array and valid out-parameters, by the
+    // contract of `EBookBackendSyncClass`.
+    unsafe {
+        guard_bool("remove_contacts_sync", error, || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.remove_contacts_sync)
+            else {
+                return fail_offline(error);
+            };
+            let mut new_contacts = new_contacts_in(backend.cast(), uids);
+            let ok = parent(backend, uids, opflags, out_removed_uids, cancellable, error);
+            let removed: Vec<String> = out_removed_uids.as_ref().map_or_else(Vec::new, |list| {
+                std::iter::successors(list.as_ref(), |link| link.next.as_ref())
+                    .filter_map(|link| read_string(link.data.cast()))
+                    .collect()
+            });
+            new_contacts.retain(|contact| removed.contains(&contact.uid));
+            let failure =
+                remove_uploaded_contacts(backend.cast(), &new_contacts, opflags, cancellable);
+            if failure.is_null() {
+                return ok;
+            }
+            if ok == GFALSE {
+                // The error of EDS stays.
+                g_error_free(failure);
+            } else {
+                g_propagate_error(error, failure);
+            }
+            GFALSE
+        })
+    }
+}
+
+/// An offline contact before its deletion.
+struct NewContact {
+    uid: String,
+    /// The server id of an earlier contact with the same uid.
+    earlier_id: Option<String>,
+}
+
+/// The contacts in the NULL-terminated array `uids` that the cache has as "locally
+/// created". An upload of them can run at this moment.
 ///
 /// # Safety
 ///
-/// `vcards` must be NULL or a NULL-terminated array of valid pointers.
-unsafe fn vcard_count(vcards: *const *const gchar) -> usize {
-    if vcards.is_null() {
+/// `meta_backend` must be a live instance, and `uids` a valid array or NULL.
+unsafe fn new_contacts_in(
+    meta_backend: *mut EBookMetaBackend,
+    uids: *const *const gchar,
+) -> Vec<NewContact> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return Vec::new();
+        };
+        let mut contacts = Vec::new();
+        for index in 0..string_count(uids) {
+            let Some(uid) = read_string(*uids.add(index)) else {
+                continue;
+            };
+            if refused_uploads::pending(cache.as_ptr().cast(), &uid) != Some(Pending::Created) {
+                continue;
+            }
+            // A row with no uploaded content had no save, so the id is an earlier one.
+            let has_no_save =
+                create_attempts::row(cache.as_ptr(), &uid) == (Row::Waits { uploaded: None });
+            let earlier_id =
+                create_attempts::server_id(cache.as_ptr().cast(), &uid).filter(|_| has_no_save);
+            contacts.push(NewContact { uid, earlier_id });
+        }
+        contacts
+    }
+}
+
+/// Removes the card of each contact in `contacts` that a save sent before or while the
+/// user deleted the row. Gives the first error, which the caller owns, or NULL.
+///
+/// # Safety
+///
+/// As [`remove_contacts_sync`], after the deletion of the rows.
+unsafe fn remove_uploaded_contacts(
+    meta_backend: *mut EBookMetaBackend,
+    contacts: &[NewContact],
+    opflags: guint32,
+    cancellable: *mut GCancellable,
+) -> *mut GError {
+    let mut first: *mut GError = ptr::null_mut();
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return first;
+        };
+        for contact in contacts {
+            drop(lock_creates(meta_backend));
+            let Some(id) = create_attempts::server_id(cache.as_ptr().cast(), &contact.uid)
+                .filter(|id| contact.earlier_id.as_ref() != Some(id))
+            else {
+                continue;
+            };
+            tracing::debug!(
+                uid = id.as_str(),
+                "the user deleted this contact during its upload"
+            );
+            let mut failure: *mut GError = ptr::null_mut();
+            let removed = e_book_meta_backend_remove_contact_sync(
+                meta_backend,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                cstring_lossy(&id).as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                opflags,
+                cancellable,
+                &mut failure,
+            );
+            if removed == GFALSE {
+                if first.is_null() {
+                    first = failure;
+                } else {
+                    g_clear_error(&mut failure);
+                }
+            } else if create_attempts::row(cache.as_ptr(), &id) != Row::Gone {
+                // The upload stored the server copy before the user deleted the row.
+                reconcile_contacts(meta_backend, &[id], ptr::null_mut(), cancellable);
+            }
+        }
+    }
+    first
+}
+
+/// Counts the strings in a NULL-terminated array.
+///
+/// # Safety
+///
+/// `strings` must be NULL or a NULL-terminated array of valid pointers.
+unsafe fn string_count(strings: *const *const gchar) -> usize {
+    if strings.is_null() {
         return 0;
     }
     let mut count = 0;
-    let mut cursor = vcards;
+    let mut cursor = strings;
     // SAFETY: the caller guarantees a NULL-terminated array.
     unsafe {
         while !(*cursor).is_null() {
@@ -1418,7 +1567,7 @@ unsafe fn run_write_with_reconcile(
 ) -> gboolean {
     // SAFETY: `backend` is a live `JmapBookBackend` instance; parent class is registered.
     unsafe {
-        tracing::trace!(context, count = vcard_count(vcards), "vfunc entered");
+        tracing::trace!(context, count = string_count(vcards), "vfunc entered");
         guard_bool(context, error, || {
             let meta_backend = backend.cast::<EBookMetaBackend>();
             let before = refresh_generation(meta_backend);
