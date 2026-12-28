@@ -344,3 +344,52 @@ fn an_unsent_copy_in_another_folder_does_not_stop_the_send() {
     assert_eq!(setup.imports(), 2);
     assert!(sent.saved);
 }
+
+/// Evolution keeps the `Message-ID` when the user redirects a message. Two
+/// redirects then have the same size when the addresses have the same length.
+#[test]
+fn a_redirect_to_a_second_address_of_the_same_length_goes_out() {
+    let setup = setup();
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    for recipient in ["ann@example.com", "tom@example.com"] {
+        let resent = format!("Resent-From: alice@example.com\r\nResent-To: {recipient}\r\n");
+        let source = [resent.as_bytes(), MESSAGE].concat();
+        let envelope = Envelope::new(
+            EnvelopeAddress::new("alice@example.com"),
+            [EnvelopeAddress::new(recipient)],
+        );
+        transport
+            .send_message(source, envelope)
+            .unwrap_or_else(|error| panic!("the redirect failed: {error:?}"));
+    }
+
+    assert_eq!(setup.submissions(), 2, "the second redirect did not go out");
+}
+
+/// Only the bytes show if the message went out. With no bytes, the message
+/// stays in the Outbox: it is not lost and does not go out two times.
+#[test]
+fn a_sent_message_that_does_not_read_fails_the_next_try() {
+    let setup = setup();
+    setup.send_and_lose_the_answer(MESSAGE);
+    let blobs = setup
+        .server
+        .with_account_mut(setup.account_id.clone(), |account| {
+            std::mem::take(&mut account.blobs)
+        });
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport.send_message(MESSAGE.to_vec(), envelope());
+    assert!(sent.is_err(), "the message is reported as sent");
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+
+    setup
+        .server
+        .with_account_mut(setup.account_id.clone(), |account| account.blobs = blobs);
+    transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the third send failed: {error:?}"));
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+}

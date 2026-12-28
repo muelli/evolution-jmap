@@ -29,6 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the connection was lost during a send, and you moved or deleted the sent
   copy before Evolution tried again, the message went out a second time. Now it
   goes out one time.
+- When you redirected a message to two people, one after the other, and their
+  addresses had the same length, the second redirect did not go out. Evolution
+  showed no error. Now both go out.
 - In a shared folder where you may change only the read state, a message that
   you read and starred at the same time stayed unread on the server. Now the
   read state goes to the server.

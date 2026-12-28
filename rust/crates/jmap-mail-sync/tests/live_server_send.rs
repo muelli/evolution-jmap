@@ -383,6 +383,12 @@ fn an_unfinished_send_is_found_again_on_the_real_server() {
     let found = sync.find_earlier_send(&outgoing).expect("found");
     assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
 
+    // A redirect can have the same `Message-ID` and size as the sent message.
+    let sent = outgoing.source.clone();
+    outgoing.source[text] = b'B';
+    assert_eq!(sync.find_earlier_send(&outgoing).expect("found"), None);
+    outgoing.source = sent;
+
     // The user deletes the sent message before the next try.
     let (_, tree) = sync.folder_tree().expect("the folders");
     let trash = tree.role(FolderRole::Trash).expect("a trash").id.clone();

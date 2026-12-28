@@ -1882,8 +1882,8 @@ impl MailSync {
     /// in the Outbox and sends it again. Call this before the import of a send,
     /// so the message does not go out two times and leaves no second draft.
     ///
-    /// A match has the same size and `Message-ID`. With no `Message-ID`, the
-    /// answer is `None`. A sent match can be in any mailbox: the user can move
+    /// A match has the same `Message-ID` and the same bytes. With no
+    /// `Message-ID`, the answer is `None`. A sent match can be in any mailbox: the user can move
     /// or delete it before the next try. A draft must be in the staging mailbox.
     pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<EarlierSend>, SyncError> {
         let source = &outgoing.source;
@@ -1911,7 +1911,7 @@ impl MailSync {
         if copies.is_empty() {
             return Ok(None);
         }
-        if let Some(submitted) = self.submitted_copy(&copies)? {
+        if let Some(submitted) = self.submitted_copy(source, &copies)? {
             return Ok(Some(EarlierSend::Submitted(submitted)));
         }
         Ok(self
@@ -1919,9 +1919,13 @@ impl MailSync {
             .map(EarlierSend::Staged))
     }
 
-    /// The first of `copies` with a submission that is not canceled (RFC 8621
-    /// Section 7.3).
-    fn submitted_copy(&self, copies: &[Id]) -> Result<Option<Id>, SyncError> {
+    /// The first of `copies` with the exact bytes of `source` and a submission
+    /// that is not canceled (RFC 8621 Section 7.3).
+    ///
+    /// The size and the `Message-ID` are not sufficient here: Evolution keeps
+    /// the `Message-ID` in a redirect, and a second redirect would not go out.
+    /// An error of the download is an error of the send, so no message is lost.
+    fn submitted_copy(&self, source: &[u8], copies: &[Id]) -> Result<Option<Id>, SyncError> {
         let submissions = self.client.email_submission_query(
             &self.account_id,
             EmailSubmissionQueryFilter::new().with_email_ids(copies.iter().cloned()),
@@ -1932,11 +1936,32 @@ impl MailSync {
         let submissions = self
             .client
             .email_submission_get(&self.account_id, submissions)?;
-        Ok(submissions
+        let submitted: BTreeSet<Id> = submissions
             .into_iter()
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
             .map(|submission| submission.email_id)
-            .find(|email| copies.contains(email)))
+            .filter(|email| copies.contains(email))
+            .collect();
+        if submitted.is_empty() {
+            return Ok(None);
+        }
+        let submitted = Vec::from_iter(submitted);
+        let found = self
+            .client
+            .email_get(&self.account_id, &submitted, Some(&["id", "blobId"]))?;
+        for email in found {
+            let (Some(id), Some(blob)) = (email.id, email.blob_id) else {
+                continue;
+            };
+            let limit = source.len() as u64;
+            let bytes = self
+                .client
+                .download_blob(&self.account_id, &blob, id.as_str(), limit)?;
+            if bytes == source {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// The first of `copies` that is a draft in the staging mailbox with the
