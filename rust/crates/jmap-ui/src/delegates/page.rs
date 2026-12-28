@@ -2088,10 +2088,8 @@ mod tests {
         });
     }
 
-    /// A page whose initial load never finished (offline from a cold start,
-    /// a load that failed, or a server that does not offer the feature) has
-    /// no link, so a later shell online/offline change must not touch it.
-    /// Needs a display; skips without one.
+    /// A page whose first load failed has no link, so a later change of the
+    /// shell state must not touch it. Needs a display; skips without one.
     #[test]
     fn a_page_with_no_link_ignores_a_shell_online_change() {
         crate::gtk_test_main::run(|| {
@@ -2101,31 +2099,29 @@ mod tests {
                 return;
             }
             // SAFETY: see the tests above; the same stand-in instance works
-            // here. No network call happens: `LoadOutcome::Offline` is applied
+            // here. No network call happens: `LoadOutcome::Failed` is applied
             // directly.
             unsafe {
                 let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
                 build_widgets(page.cast());
 
-                let _shell = crate::link::ShellOffline::set(true);
-                apply_outcome(page.cast(), LoadOutcome::Offline);
-
                 let cell = state(page.cast()).unwrap();
-                apply_offline_change(page.cast(), true);
-                assert!(
-                    !cell.borrow().offline,
-                    "a page with no link must not record a shell offline change"
-                );
+                let label = cell.borrow().status.label();
+                let text =
+                    || read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default();
+                let online = crate::link::ShellOffline::set(false);
+                let failed = LoadOutcome::Failed("no route to host".to_owned());
+                apply_outcome(page.cast(), failed);
+                drop(online);
+                let shown = text();
+                assert!(shown.contains("no route to host"), "{shown}");
 
-                let text = read_string(evo_sys::gtk_label_get_text(
-                    state(page.cast()).unwrap().borrow().status.label().cast(),
-                ))
-                .unwrap_or_default();
-                assert_eq!(
-                    text,
-                    translate(OFFLINE),
-                    "the cold-start offline message changed"
-                );
+                for offline in [true, false] {
+                    let _shell = crate::link::ShellOffline::set(offline);
+                    apply_offline_change(page.cast(), offline);
+                    assert!(!cell.borrow().offline, "a page with no link has no lock");
+                    assert_eq!(text(), shown, "the message changed: offline = {offline}");
+                }
 
                 gtk_widget_destroy(page);
             }
@@ -2836,38 +2832,20 @@ mod tests {
     }
 
     /// A page destroyed while a nested dialog runs, the way the shell
-    /// destroys every window on quit: the probes below record the order.
+    /// destroys every window on quit.
     mod modal {
-        use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use glib_sys::{G_SOURCE_REMOVE, GList, g_idle_add, g_list_free};
-        use gobject_sys::g_object_set_data_full;
 
         use super::*;
+        use crate::gtk_test_main::{PAGE_KEPT_AND_NO_WRITE, close_editor_during_dialog};
 
         unsafe extern "C" {
             fn gtk_window_new(kind: c_int) -> *mut GtkWidget;
             fn gtk_window_list_toplevels() -> *mut GList;
             fn gtk_dialog_response(dialog: *mut GtkWidget, response: c_int);
             fn gtk_container_get_children(container: *mut GtkWidget) -> *mut GList;
-        }
-
-        static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-        fn note(event: &'static str) {
-            EVENTS.lock().unwrap().push(event);
-        }
-
-        unsafe extern "C" fn page_finalized(_data: gpointer) {
-            note("page finalized");
-        }
-
-        unsafe extern "C" fn close_window(window: gpointer) -> glib_sys::gboolean {
-            // SAFETY: the test window is live until this call destroys it.
-            unsafe { gtk_widget_destroy(window.cast()) };
-            note("window destroyed");
-            G_SOURCE_REMOVE
         }
 
         /// The first `GtkEntry` below `widget`, or NULL.
@@ -2915,7 +2893,6 @@ mod tests {
                         if !entry.is_null() && widget::get_text(entry.cast()).is_empty() {
                             widget::set_text(entry.cast(), "P-carol");
                         }
-                        note("dialog answered");
                         gtk_dialog_response(window, GTK_RESPONSE_OK);
                     }
                     node = (*node).next;
@@ -2925,15 +2902,12 @@ mod tests {
             G_SOURCE_REMOVE
         }
 
-        /// Puts a loaded page with one selected delegate into a shown window
-        /// that owns the page's only reference, as the account editor does,
-        /// and queues the destroy and the answer for the dialog's own loop.
-        /// Then runs `act` on the page. `None` without a display.
+        /// Runs `act` on a loaded page with one selected delegate, and destroys
+        /// its window during the dialog. `None` without a display.
         fn destroy_during_dialog(act: unsafe fn(*mut GObject)) -> Option<Vec<&'static str>> {
             use jmap_client::{Client, Credentials};
             use jmap_mock::MockServer;
 
-            EVENTS.lock().unwrap().clear();
             // SAFETY: no arguments. GTK stays on this thread for the whole test.
             if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
                 eprintln!("skipped: no display for GTK");
@@ -2955,20 +2929,12 @@ mod tests {
                 labels: Default::default(),
             };
             // SAFETY: the window sinks the floating page and owns its only
-            // reference. Both idles run inside the dialog's nested loop.
+            // reference.
             unsafe {
                 let window = gtk_window_new(0);
                 let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
                 build_widgets(page.cast());
                 apply_outcome(page.cast(), LoadOutcome::Loaded((link, loaded)));
-                // GObject frees qdata in finalize, not in dispose. A NULL value
-                // would remove the key, so the probe stores a dummy one.
-                g_object_set_data_full(
-                    page.cast(),
-                    c"probe".as_ptr(),
-                    page.cast(),
-                    Some(page_finalized),
-                );
                 gtk_container_add(window.cast(), page);
                 gtk_widget_show_all(window);
                 let view = state(page.cast()).unwrap().borrow().view;
@@ -2976,26 +2942,21 @@ mod tests {
                 evo_sys::gtk_tree_view_set_cursor(view.cast(), path, ptr::null_mut(), GFALSE);
                 evo_sys::gtk_tree_path_free(path);
 
-                g_idle_add(Some(close_window), window.cast());
-                g_idle_add(Some(answer_ok), ptr::null_mut());
-                act(page.cast());
+                let page: *mut GObject = page.cast();
+                Some(close_editor_during_dialog(
+                    window,
+                    page,
+                    || act(page),
+                    answer_ok,
+                ))
             }
-            note("action returned");
-            Some(EVENTS.lock().unwrap().clone())
         }
-
-        const KEPT_UNTIL_THE_ACTION_ENDS: [&str; 4] = [
-            "window destroyed",
-            "dialog answered",
-            "page finalized",
-            "action returned",
-        ];
 
         #[test]
         fn destroying_the_page_during_the_change_dialog_keeps_it_until_the_action_ends() {
             crate::gtk_test_main::run(|| {
                 if let Some(events) = destroy_during_dialog(act_change) {
-                    assert_eq!(events, KEPT_UNTIL_THE_ACTION_ENDS);
+                    assert_eq!(events, PAGE_KEPT_AND_NO_WRITE);
                 }
             });
         }
@@ -3557,7 +3518,7 @@ mod tests {
             }
             crate::gtk_test_main::run(|| {
                 if let Some(events) = destroy_during_dialog(add) {
-                    assert_eq!(events, KEPT_UNTIL_THE_ACTION_ENDS);
+                    assert_eq!(events, PAGE_KEPT_AND_NO_WRITE);
                 }
             });
         }

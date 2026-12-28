@@ -3939,13 +3939,14 @@ mod tests {
         G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GList, GLogLevelFlags,
         g_idle_add, g_list_free, g_log_set_default_handler, g_main_context_iteration,
     };
-    use gobject_sys::{g_object_get, g_object_new_with_properties, g_object_set_data_full};
+    use gobject_sys::{g_object_get, g_object_new_with_properties};
     use jmap_backend_core::marshal::read_string;
     use jmap_backend_core::subclass::register_static;
     use jmap_tracing_capture::{capture, has};
     use tracing::Level;
 
     use super::*;
+    use crate::gtk_test_main::{PAGE_KEPT_AND_NO_WRITE, close_editor_during_dialog};
     use crate::tree_list::{GTK_TREE_VIEW_COLUMN_FIXED, TEXT_COLUMN_WIDTH as NAME_COLUMN_WIDTH};
     use jmap_proto::Id;
 
@@ -3959,23 +3960,6 @@ mod tests {
         fn gtk_text_view_get_editable(view: *mut GtkWidget) -> gboolean;
     }
 
-    static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-    fn note(event: &'static str) {
-        EVENTS.lock().unwrap().push(event);
-    }
-
-    unsafe extern "C" fn page_finalized(_data: gpointer) {
-        note("page finalized");
-    }
-
-    unsafe extern "C" fn close_window(window: gpointer) -> gboolean {
-        // SAFETY: the test window is live until this call destroys it.
-        unsafe { gtk_widget_destroy(window.cast()) };
-        note("window destroyed");
-        G_SOURCE_REMOVE
-    }
-
     unsafe extern "C" fn answer_ok(_data: gpointer) -> gboolean {
         // SAFETY: the list and its windows are live on this thread. The
         // list is freed below; GTK owns the windows.
@@ -3986,7 +3970,6 @@ mod tests {
             while !node.is_null() {
                 let window = (*node).data;
                 if g_type_check_instance_is_a(window.cast(), dialog_type) != GFALSE {
-                    note("dialog answered");
                     gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
                 }
                 node = (*node).next;
@@ -5034,48 +5017,39 @@ mod tests {
         );
     }
 
-    /// The shell destroys the account editor while the name dialog of Add
-    /// runs. The page must stay alive until the action ends, and the action
-    /// must not continue on the destroyed page. Needs a display; skips
-    /// without one.
+    /// The shell destroys the account editor while a dialog runs. The page must
+    /// stay alive until the action ends, and the action must not write or
+    /// touch the destroyed page. Needs a display; skips without one.
     #[test]
-    fn destroying_the_page_during_the_name_dialog_keeps_it_until_the_action_ends() {
+    fn destroying_the_page_during_a_dialog_keeps_it_until_the_action_ends() {
+        type Case = (unsafe fn(gpointer), Idle);
+        type Idle = unsafe extern "C" fn(gpointer) -> gboolean;
+
+        unsafe fn edit_rule(page: gpointer) {
+            // SAFETY: the caller passes the live page.
+            unsafe { act_rule(page, RuleAction::Edit) }
+        }
         crate::gtk_test_main::run(|| {
-            // Other tests answer their own dialogs through `answer_ok`, which
-            // notes into the same list. This test reads the whole list, so it
-            // starts from an empty one.
-            EVENTS.lock().unwrap().clear();
             // SAFETY: no arguments. GTK stays on this thread for the whole test.
             if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
                 eprintln!("skipped: no display for GTK");
                 return;
             }
-            let gtype = register_static::<FiltersPage>();
-            // SAFETY: the type is registered. The window sinks the floating page
-            // and owns its only reference, as the account editor does.
-            unsafe {
-                let window = gtk_window_new(0);
-                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
-                // GObject frees qdata in finalize, not in dispose. A NULL value
-                // would remove the key, so the probe stores a dummy one.
-                g_object_set_data_full(page, c"probe".as_ptr(), page.cast(), Some(page_finalized));
-                gtk_container_add(window.cast(), page.cast());
-                gtk_widget_show_all(window);
-                // Both run inside the nested main loop of the dialog, in order.
-                g_idle_add(Some(close_window), window.cast());
-                g_idle_add(Some(answer_ok), ptr::null_mut());
-                add_now(page.cast());
+            let cases: [(&str, Case); 3] = [
+                ("add", (add_now, answer_rename)),
+                ("rename", (rename_now, answer_rename)),
+                ("edit rule", (edit_rule, answer_ok)),
+            ];
+            for (name, (act, answer)) in cases {
+                let server = jmap_mock::MockServer::builder().start();
+                // SAFETY: the window owns the only reference to the page.
+                let events = unsafe {
+                    let (window, page, _) = shown_page_in_rules_mode(&server);
+                    let act = || act(page.cast());
+                    close_editor_during_dialog(window, page, act, answer)
+                };
+                assert_eq!(events, PAGE_KEPT_AND_NO_WRITE, "{name}");
             }
-            note("action returned");
-            assert_eq!(
-                *EVENTS.lock().unwrap(),
-                [
-                    "window destroyed",
-                    "dialog answered",
-                    "page finalized",
-                    "action returned"
-                ]
-            );
         });
     }
 
@@ -5833,9 +5807,7 @@ mod tests {
                 gtk_tree_path_free(path);
 
                 // Runs inside the dialog's own nested main loop: types a new
-                // name, then answers OK, the way
-                // `destroying_the_page_during_the_name_dialog_keeps_it_until_
-                // the_action_ends` answers Add's dialog.
+                // name, then answers OK.
                 g_idle_add(Some(answer_rename), ptr::null_mut());
                 rename_now(page.cast());
 
@@ -8595,11 +8567,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// A page whose initial load never finished (offline from a cold start,
-    /// or a load that failed) has no link, so a later shell online/offline
-    /// change must not touch it: showing the last loaded scripts read-only
-    /// from a cold start is a separate, still open, slice (item 180(c)).
-    /// Needs a display; skips without one.
+    /// A page whose first load failed has no link, so a later change of the
+    /// shell state must not touch it. Needs a display; skips without one.
     #[test]
     fn a_page_with_no_link_ignores_a_shell_online_change() {
         crate::gtk_test_main::run(|| {
@@ -8610,29 +8579,26 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             }
             let gtype = register_static::<FiltersPage>();
             // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
-            // No network call happens: `LoadOutcome::Offline` is applied directly.
+            // No network call happens: `LoadOutcome::Failed` is applied directly.
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
 
-                let _shell = crate::link::ShellOffline::set(true);
-                apply_outcome(page, LoadOutcome::Offline, None);
-
                 let cell = state(page).unwrap();
-                apply_offline_change(page, true);
-                assert!(
-                    !cell.borrow().offline,
-                    "a page with no link must not record a shell offline change"
-                );
+                let label = cell.borrow().status.label();
+                let text = || read_string(gtk_label_get_text(label.cast())).unwrap_or_default();
+                let online = crate::link::ShellOffline::set(false);
+                let failed = LoadOutcome::Failed("no route to host".to_owned());
+                apply_outcome(page, failed, None);
+                drop(online);
+                let shown = text();
+                assert!(shown.contains("no route to host"), "{shown}");
 
-                let text = read_string(gtk_label_get_text(
-                    state(page).unwrap().borrow().status.label().cast(),
-                ))
-                .unwrap_or_default();
-                assert_eq!(
-                    text,
-                    translate(OFFLINE),
-                    "the cold-start offline message changed"
-                );
+                for offline in [true, false] {
+                    let _shell = crate::link::ShellOffline::set(offline);
+                    apply_offline_change(page, offline);
+                    assert!(!cell.borrow().offline, "a page with no link has no lock");
+                    assert_eq!(text(), shown, "the message changed: offline = {offline}");
+                }
 
                 gtk_widget_destroy(page.cast());
             }
