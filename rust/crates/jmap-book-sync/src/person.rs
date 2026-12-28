@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tells whether a contact list member and a card are the same person.
+//! Tells whether a contact list member or a contact from a file is the person of a card.
 //!
-//! A list from another account names its members by the ids of that account.
+//! A file from another account names its contacts by the ids of that account.
 //! Server ids can be short, so such an id can name a different person here.
 
 use jmap_proto::contacts::ContactCard;
-use jmap_vcard::{card_to_vcard, vcard_to_card};
+use jmap_vcard::{card_to_vcard, states_group_kind, vcard_to_card};
 use serde_json::{Value, json};
 
-use crate::{NamedMember, default_file_as};
+use crate::{NamedMember, content_key, default_file_as};
 
 /// Whether `card` is a different person than the member `detail`, its name and address.
 ///
@@ -25,15 +25,11 @@ pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
     let Ok(shown) = vcard_to_card(&card_to_vcard(&default_file_as(card))) else {
         return false;
     };
-    let mut addresses = shown.emails.iter().flatten().map(|(_, email)| email);
-    if addresses.any(|email| is_same_address(&email.address, address)) {
+    if has_address(&shown, address) {
         return false;
     }
-    let file_as = crate::stated_file_as(&shown).map(|(_, name)| name);
-    let full = shown.name.and_then(|name| name.full);
-    let names: Vec<String> = full.into_iter().chain(file_as).collect();
     match text("name") {
-        Some(name) => !names.iter().any(|known| known.trim() == name.trim()),
+        Some(name) => !names(&shown).iter().any(|known| known == name.trim()),
         None => shown.emails.is_some(),
     }
 }
@@ -42,6 +38,45 @@ pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
 pub fn is_other_than_member(vcard: &str, member: &NamedMember) -> bool {
     let detail = json!({ "name": member.name, "email": member.address });
     vcard_to_card(vcard).is_ok_and(|card| is_other_person(&card, &detail))
+}
+
+/// Whether the vCards `a` and `b`, which have the same `UID`, are different contacts.
+///
+/// One equal name or address is enough for the same contact, because each can change
+/// after an export. For two contact lists, only the name counts.
+pub fn is_other_contact(a: &str, b: &str) -> bool {
+    let (Ok(card_a), Ok(card_b)) = (vcard_to_card(a), vcard_to_card(b)) else {
+        return false;
+    };
+    let is_list = |card: &ContactCard| states_group_kind(card.kind.as_deref());
+    if is_list(&card_a) != is_list(&card_b) {
+        return true;
+    }
+    if content_key(a) == content_key(b) {
+        return false;
+    }
+    let known = names(&card_a);
+    if names(&card_b).iter().any(|name| known.contains(name)) {
+        return false;
+    }
+    let mut addresses = card_b.emails.iter().flatten().map(|(_, email)| email);
+    is_list(&card_a) || !addresses.any(|email| has_address(&card_a, &email.address))
+}
+
+/// The names of `card`, a card from a vCard: the full name and the file-as.
+fn names(card: &ContactCard) -> Vec<String> {
+    let file_as = crate::stated_file_as(card).map(|(_, name)| name);
+    let full = card.name.as_ref().and_then(|name| name.full.as_deref());
+    full.map(|name| name.trim().to_owned())
+        .into_iter()
+        .chain(file_as)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn has_address(card: &ContactCard, address: &str) -> bool {
+    let mut emails = card.emails.iter().flatten().map(|(_, email)| email);
+    emails.any(|email| is_same_address(&email.address, address))
 }
 
 /// Compares two addresses, each also in the form `Name <address>`.
@@ -103,5 +138,37 @@ mod tests {
             assert!(!is_same_address(a, b), "{a} {b}");
             assert!(!is_same_address(b, a), "{b} {a}");
         }
+    }
+
+    /// Each case has the `UID` of the contact that is here already.
+    #[test]
+    fn a_contact_from_a_file_is_a_different_one_without_an_equal_name_or_address() {
+        let vcard = |lines: &str| {
+            format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:C1\r\n{lines}\r\nEND:VCARD\r\n")
+        };
+        let here = vcard("FN:Dora Dean\r\nEMAIL:dora@example.com");
+        for (lines, is_other) in [
+            ("FN:Dora Dean\r\nEMAIL:dora@example.com", false),
+            ("FN:Dora Dean\r\nEMAIL:new@example.com", false),
+            ("FN:Dora Smith\r\nEMAIL:Dora@example.com", false),
+            ("FN:Eve Evans\r\nEMAIL:eve@example.com", true),
+            ("FN:Eve Evans", true),
+            ("TEL:123", true),
+            (
+                "FN:Friends\r\nX-EVOLUTION-LIST:TRUE\r\nEMAIL:dora@example.com",
+                true,
+            ),
+        ] {
+            assert_eq!(is_other_contact(&here, &vcard(lines)), is_other, "{lines}");
+        }
+        let phone = vcard("TEL:123");
+        assert!(!is_other_contact(&phone, &phone));
+        let list = |name: &str| {
+            vcard(&format!(
+                "FN:{name}\r\nX-EVOLUTION-LIST:TRUE\r\nEMAIL:dora@example.com"
+            ))
+        };
+        assert!(is_other_contact(&list("Friends"), &list("Colleagues")));
+        assert!(!is_other_contact(&list("Friends"), &list("Friends")));
     }
 }

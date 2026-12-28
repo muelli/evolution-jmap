@@ -20,7 +20,7 @@ pub mod error;
 pub mod patch;
 mod person;
 
-pub use person::is_other_than_member;
+pub use person::{is_other_contact, is_other_than_member};
 
 use std::collections::{BTreeMap, BTreeSet};
 

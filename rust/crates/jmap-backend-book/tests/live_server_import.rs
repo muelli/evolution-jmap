@@ -74,6 +74,12 @@ fn an_imported_list_keeps_its_contacts_on_the_real_server() {
          EMAIL;X-EVOLUTION-DEST-CONTACT-UID={}:Dora Dean <dora@example.com>\r\nEND:VCARD\r\n",
         imported[1].as_ref().map_or("", |entry| entry.0.as_str())
     ));
+    // A contact from another account with the id of Person One.
+    let dora = backend.create_contact(&format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{}\r\nFN:Dora Dean\r\n\
+         EMAIL:dora@example.com\r\nEND:VCARD\r\n",
+        imported[1].as_ref().map_or("", |entry| entry.0.as_str())
+    ));
     backend.refresh();
 
     let contacts = backend.cached_contacts();
@@ -90,6 +96,10 @@ fn an_imported_list_keeps_its_contacts_on_the_real_server() {
         let link = format!("X-EVOLUTION-DEST-CONTACT-UID={id}");
         assert_eq!(list.matches(&link).count(), 1, "{list}");
     }
+    let dora = dora.unwrap().0;
+    assert!(contacts[&dora].contains("Dora Dean"));
     let foreign = &contacts[&foreign.unwrap().0];
-    assert!(!foreign.contains("DEST-CONTACT-UID"), "{foreign}");
+    let link = format!("X-EVOLUTION-DEST-CONTACT-UID={dora}");
+    assert_eq!(foreign.matches("DEST-CONTACT-UID").count(), 1, "{foreign}");
+    assert!(foreign.contains(&link), "{foreign}");
 }

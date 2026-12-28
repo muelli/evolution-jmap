@@ -499,10 +499,27 @@ impl VcardArray {
 ///
 /// # Safety
 ///
-/// `vcards` must be NULL or a NULL-terminated array of valid strings that outlives the result.
+/// As [`with_changes`].
 pub unsafe fn with_readable_local_photos(
     vcards: *const *const gchar,
     cache_dir: Option<&Path>,
+) -> Option<VcardArray> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_changes(vcards, |vcard| {
+            without_unreadable_local_photos(vcard, cache_dir)
+        })
+    }
+}
+
+/// `vcards` with each text that `change` gives for a card, or `None` when no card changes.
+///
+/// # Safety
+///
+/// `vcards` must be NULL or a NULL-terminated array of valid strings that outlives the result.
+pub unsafe fn with_changes(
+    vcards: *const *const gchar,
+    mut change: impl FnMut(&str) -> Option<String>,
 ) -> Option<VcardArray> {
     if vcards.is_null() {
         return None;
@@ -514,9 +531,7 @@ pub unsafe fn with_readable_local_photos(
     unsafe {
         while !(*cursor).is_null() {
             let original = *cursor;
-            match read_string(original)
-                .and_then(|vcard| without_unreadable_local_photos(&vcard, cache_dir))
-            {
+            match read_string(original).and_then(|vcard| change(&vcard)) {
                 Some(changed) => {
                     let text = c_string(&changed);
                     pointers.push(text.as_ptr());

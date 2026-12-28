@@ -68,7 +68,7 @@ use eds_sys::{
     e_book_meta_backend_refresh_sync, e_book_meta_backend_remove_contact_sync,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
     e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
-    e_contact_field_name, e_contact_get_const,
+    e_contact_field_name, e_contact_get_const, e_util_generate_uid,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -101,7 +101,8 @@ use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
 use jmap_book_sync::{
-    BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_other_than_member,
+    BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_other_contact,
+    is_other_than_member,
 };
 use jmap_client::Credentials;
 
@@ -808,10 +809,14 @@ unsafe extern "C" fn save_contact_sync(
         });
         // Read these before the save. A refresh can hold the cache lock after it.
         let (has_earlier_id, waits) = guard("read_import", (false, Vec::new()), || match &row {
-            Some((cache, uid, pending)) if *pending != Some(Pending::Modified) => (
-                create_attempts::server_id(cache.as_ptr().cast(), uid).is_some(),
-                members_to_wait_for(cache.as_ptr(), contact),
-            ),
+            Some((cache, uid, pending))
+                if overwrite_existing == GFALSE || *pending == Some(Pending::Created) =>
+            {
+                (
+                    create_attempts::server_id(cache.as_ptr().cast(), uid).is_some(),
+                    members_to_wait_for(cache.as_ptr(), contact, &known_members),
+                )
+            }
             _ => (false, Vec::new()),
         });
         let is_uploaded = matches!(uploaded, Uploaded::As { .. });
@@ -1132,17 +1137,45 @@ unsafe fn names_other_person(cache: *mut EBookCache, id: &str, member: &ListMemb
     known.is_some_and(|known| is_other_than_member(&known, &member.named()))
 }
 
-/// The members of the list `contact` that the server does not have.
+/// The uid of each member in `members` that names a different person in the cache.
+///
+/// # Safety
+///
+/// As [`names_other_person`].
+unsafe fn members_with_other_uid(
+    cache: *mut EBookCache,
+    members: &[ListMember],
+) -> BTreeSet<String> {
+    // SAFETY: the contract of this function.
+    let is_other = |member: &&ListMember| unsafe {
+        !member.is_unique && names_other_person(cache, &member.uid, member)
+    };
+    let others = members.iter().filter(is_other);
+    others.map(|member| member.uid.clone()).collect()
+}
+
+/// The members of the new list `contact` that the server does not have.
+///
+/// `known_members` has server ids whose contacts can still be missing in the cache.
 ///
 /// # Safety
 ///
 /// `cache` must be a live `EBookCache`, and `contact` NULL or a valid `EContact`.
-unsafe fn members_to_wait_for(cache: *mut EBookCache, contact: *mut EContact) -> Vec<ListMember> {
+unsafe fn members_to_wait_for(
+    cache: *mut EBookCache,
+    contact: *mut EContact,
+    known_members: &BTreeSet<String>,
+) -> Vec<ListMember> {
     // SAFETY: the contract of this function.
     unsafe {
         let mut members = marshal::list_members(contact);
+        let others = members_with_other_uid(cache, &members);
         // The uid of a contact in the cache is its server id, so the list has that contact.
-        members.retain(|member| create_attempts::row(cache, &member.uid) == Row::Gone);
+        members.retain(|member| {
+            !known_members.contains(&member.uid)
+                && (others.contains(&member.uid)
+                    || create_attempts::row(cache, &member.uid) == Row::Gone)
+        });
         members
     }
 }
@@ -1175,8 +1208,8 @@ unsafe fn note_imported(
         {
             marshal::note_kept_addresses(&vcard, &mut waits);
         }
-        imported.wait(id.clone(), waits);
-        if imported.note(uid.to_owned(), id) {
+        let is_complete = imported.wait(id.clone(), waits);
+        if imported.note(uid.to_owned(), id) || is_complete {
             schedule_refresh(meta_backend.cast());
         }
     }
@@ -1394,6 +1427,9 @@ unsafe fn restore_refused_removal(
 
 /// Wraps `EBookMetaBackend::create_contacts_sync` to reconcile if a refresh
 /// ran concurrently with the create's unlocked save and load round trips.
+///
+/// EDS refuses a contact whose `UID` is in the cache, and the importer of Evolution
+/// ignores that error. Thus such a contact gets a new `UID` (see [`with_free_uid`]).
 unsafe extern "C" fn create_contacts_sync(
     backend: *mut EBookBackendSync,
     vcards: *const *const gchar,
@@ -1413,11 +1449,68 @@ unsafe extern "C" fn create_contacts_sync(
             cancellable,
             error,
             |parent, vcards| {
+                let renamed =
+                    marshal::with_changes(vcards, |vcard| with_free_uid(backend.cast(), vcard));
+                let vcards = renamed.as_ref().map_or(vcards, marshal::VcardArray::as_ptr);
                 parent
                     .create_contacts_sync
                     .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
             },
         )
+    }
+}
+
+/// `vcard`, a contact from a file, with a new `UID` if its `UID` can name a different
+/// contact in the cache. `None` if nothing changes.
+///
+/// A list then names each contact of the file by the new `UID` of that contact.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type.
+unsafe fn with_free_uid(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Option<String> {
+    // SAFETY: the contract of this function. This function owns `cache` and `contact`.
+    unsafe {
+        let backend = instance(meta_backend)?;
+        let imported = backend.imported.get()?;
+        let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+        let contact = Owned::from_raw(marshal::contact_from_vcard(vcard))?;
+        // The new uid of a contact that waits for its upload, if it is the person of the member.
+        let new_uid = |member: &ListMember| {
+            let new = imported.new_uid(&member.uid)?;
+            let waits = create_attempts::content(cache.as_ptr(), &new)?;
+            (!is_other_than_member(&waits, &member.named())).then_some(new)
+        };
+        let mut changed = false;
+        for member in members_to_wait_for(cache.as_ptr(), contact.as_ptr(), &BTreeSet::new()) {
+            if let Some(new) = new_uid(&member) {
+                marshal::replace_member_uid(contact.as_ptr(), &member.uid, &new);
+                changed = true;
+            }
+        }
+        let uid = marshal::contact_uid(contact.as_ptr()).filter(|uid| {
+            match create_attempts::content(cache.as_ptr(), uid) {
+                Some(known) => is_other_contact(&known, vcard),
+                // The contact can wait for its upload. If the server gives this id to a
+                // different contact in the meantime, EDS replaces the row that waits.
+                None => !backend.is_connected() && marshal::can_be_server_id(uid),
+            }
+        });
+        if let Some(uid) = uid {
+            let new = take_string(e_util_generate_uid())?;
+            tracing::debug!(
+                uid,
+                new,
+                "a new contact gets a UID that no other contact has"
+            );
+            marshal::set_contact_uid(contact.as_ptr(), &new);
+            imported.rename(uid, new);
+            changed = true;
+        }
+        if !changed {
+            return None;
+        }
+        marshal::vcard_from_contact(contact.as_ptr())
     }
 }
 

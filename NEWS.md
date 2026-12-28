@@ -31,6 +31,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the connection broke while a new contact went to the server, and you then
   deleted the contact, it could come back. Now it stays deleted, also when you
   deleted it offline or closed Evolution in between.
+- When you imported contacts from another JMAP account, for example from an
+  exported file, some could be missing with no message: the file names each
+  contact by its id in the other account, and a different contact could have
+  that id here. Now all of them are imported, and contact lists in the file keep
+  their contacts.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this

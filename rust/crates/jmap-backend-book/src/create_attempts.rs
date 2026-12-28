@@ -49,6 +49,10 @@ struct Imported {
     ids: HashMap<String, String>,
     /// The lists that came before a contact of theirs, by their server id.
     lists: HashMap<String, WaitingList>,
+    /// The `UID` that each contact had in its file, by the `UID` that it got here.
+    renamed: HashMap<String, String>,
+    /// The entries of `renamed` in the other direction.
+    new_uids: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -67,20 +71,40 @@ impl ImportedContacts {
     /// Gives `true` if this was the last contact that a list waited for.
     pub fn note(&self, uid: String, id: String) -> bool {
         let mut imported = lock(&self.0);
+        // A list can also name the contact by its `UID` in the file.
+        let in_file = imported.renamed.remove(&uid);
         let mut complete = false;
-        for list in imported.lists.values_mut() {
-            if let Some(mut member) = list.waits.remove(&uid) {
-                member.uid.clone_from(&id);
-                list.found.push(member);
-                list.grows = true;
-                complete |= list.waits.is_empty();
+        for uid in in_file.into_iter().chain([uid]) {
+            for list in imported.lists.values_mut() {
+                if let Some(mut member) = list.waits.remove(&uid) {
+                    member.uid.clone_from(&id);
+                    list.found.push(member);
+                    list.grows = true;
+                    complete |= list.waits.is_empty();
+                }
             }
+            if imported.ids.len() >= MAX_IMPORTED {
+                imported.ids.clear();
+            }
+            imported.ids.insert(uid, id.clone());
         }
-        if imported.ids.len() >= MAX_IMPORTED {
-            imported.ids.clear();
-        }
-        imported.ids.insert(uid, id);
         complete
+    }
+
+    /// Notes that the contact `uid` of a file gets the `UID` `new` here.
+    pub fn rename(&self, uid: String, new: String) {
+        let mut imported = lock(&self.0);
+        if imported.renamed.len() >= MAX_IMPORTED {
+            imported.renamed.clear();
+            imported.new_uids.clear();
+        }
+        imported.new_uids.insert(uid.clone(), new.clone());
+        imported.renamed.insert(new, uid);
+    }
+
+    /// The `UID` that the last contact with the `UID` `uid` in its file got here.
+    pub fn new_uid(&self, uid: &str) -> Option<String> {
+        lock(&self.0).new_uids.get(uid).cloned()
     }
 
     /// The server id of the contact that was added as `uid`.
@@ -95,10 +119,11 @@ impl ImportedContacts {
 
     /// Notes that the list `list` on the server does not name `members`.
     ///
-    /// Each member has the `UID` of a contact that can still come.
-    pub fn wait(&self, list: String, members: Vec<ListMember>) {
+    /// Each member has the `UID` of a contact that can still come. Gives `true` if all of
+    /// them came already.
+    pub fn wait(&self, list: String, members: Vec<ListMember>) -> bool {
         if members.is_empty() {
-            return;
+            return false;
         }
         let mut imported = lock(&self.0);
         let mut waiting = WaitingList::default();
@@ -116,7 +141,9 @@ impl ImportedContacts {
         if imported.lists.len() >= MAX_WAITING_LISTS {
             imported.lists.clear();
         }
+        let is_complete = waiting.waits.is_empty();
         imported.lists.insert(list, waiting);
+        is_complete
     }
 
     /// Takes the members that came after their list, by the server id of the list.

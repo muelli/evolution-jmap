@@ -20,12 +20,13 @@ use eds_sys::{
     E_CACHE_IS_OFFLINE, E_CACHE_IS_ONLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
     E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
     E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
-    EBookBackend, EBookBackendSync, ECacheOfflineFlag, EOfflineState,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBookBackend, EBookBackendSync, ECacheOfflineFlag,
+    EOfflineState, e_backend_get_source, e_backend_set_online,
     e_book_backend_schedule_custom_operation, e_book_backend_sync_remove_contacts,
     e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
     e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
     e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state, e_cache_set_key,
-    e_cache_sqlite_exec,
+    e_cache_sqlite_exec, e_source_authentication_set_port, e_source_get_extension,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_error_free, g_free, g_slist_free_full, gchar, gpointer};
@@ -311,24 +312,29 @@ impl Fixture {
         // An earlier backend of this process can have had the same address.
         let address = backend.raw as usize;
         NOTICES.lock().unwrap().retain(|(of, _)| *of != address);
-        let refusal = Refusal::default();
-        let client = Client::builder()
-            .transport(RefusingTransport {
-                inner: UreqTransport::default(),
-                refusal: refusal.clone(),
-            })
-            .connect(server.origin(), Credentials::none())
-            .expect("client connect");
-        let sync = BookSync::new(client, server.account_id(), book_id.clone());
-        // SAFETY: a live instance of `JmapBookBackend`.
-        unsafe { (*backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
-        Self {
+        let fixture = Self {
             client: Client::connect(server.origin(), Credentials::none()).expect("client connect"),
             server,
             book_id,
             backend,
-            refusal,
-        }
+            refusal: Refusal::default(),
+        };
+        fixture.connect();
+        fixture
+    }
+
+    /// Gives the backend a connection through the refusing transport.
+    fn connect(&self) {
+        let client = Client::builder()
+            .transport(RefusingTransport {
+                inner: UreqTransport::default(),
+                refusal: self.refusal.clone(),
+            })
+            .connect(self.server.origin(), Credentials::none())
+            .expect("client connect");
+        let sync = BookSync::new(client, self.server.account_id(), self.book_id.clone());
+        // SAFETY: a live instance of `JmapBookBackend`.
+        unsafe { (*self.backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
     }
 
     fn add_contact(&self, name: &str) -> Id {
@@ -1315,22 +1321,31 @@ fn an_imported_list_keeps_a_contact_that_changed_after_its_import() {
 /// Two files of different accounts can use one short id for different persons.
 #[test]
 fn an_imported_list_does_not_name_a_person_of_another_file() {
-    for list_first in [false, true] {
-        let fixture = Fixture::start();
-        let mut files = [
-            exported("C7", "Eve Evans", "eve@example.com"),
-            list_vcard("list-1", &[("C7", "dora@example.com")]),
-        ];
-        if list_first {
-            files.reverse();
-        }
-        for entry in &files {
-            fixture.backend.create_contact(entry).unwrap();
-        }
+    for offline in [false, true] {
+        for list_first in [false, true] {
+            let fixture = Fixture::start();
+            if offline {
+                fixture.set_online(false);
+            }
+            let mut files = [
+                exported("C7", "Eve Evans", "eve@example.com"),
+                list_vcard("list-1", &[("C7", "dora@example.com")]),
+            ];
+            if list_first {
+                files.reverse();
+            }
+            for entry in &files {
+                fixture.backend.create_contact(entry).unwrap();
+            }
+            if offline {
+                fixture.set_online(true);
+            }
 
-        fixture.upload_and_refresh();
+            fixture.upload_and_refresh();
 
-        assert_eq!(fixture.list_sizes(), (0, 1), "list first: {list_first}");
+            let case = format!("offline: {offline}, list first: {list_first}");
+            assert_eq!(fixture.list_sizes(), (0, 1), "{case}");
+        }
     }
 }
 
@@ -1339,6 +1354,124 @@ fn exported(uid: &str, name: &str, address: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{address}\r\nEND:VCARD\r\n"
     )
+}
+
+impl Fixture {
+    /// Goes online or offline, and waits until the backend knows it.
+    fn set_online(&self, online: bool) {
+        // EDS goes online again at once if it can reach the port of the server.
+        let address = self.server.origin();
+        let port = address.rsplit(':').next().unwrap().trim_end_matches('/');
+        let port = if online { port.parse().unwrap() } else { 1 };
+        // SAFETY: a live backend, which owns its source.
+        unsafe {
+            let source = e_backend_get_source(self.backend.raw.cast());
+            let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
+            e_source_authentication_set_port(e_source_get_extension(source, name).cast(), port);
+            e_backend_set_online(self.backend.raw.cast(), online.into());
+        }
+        self.run_queued_refreshes();
+        if online {
+            self.connect();
+        }
+    }
+}
+
+/// The ids of the other account name different persons here, before or during the import.
+#[test]
+fn an_import_from_another_account_loses_no_contact_and_no_list_member() {
+    // Alice is `C1`. The next ids are `C2`, `C3` and `C4`.
+    // Stalwart is such a server with no vendor properties.
+    for ([dora, eve, friends], no_vendor_properties) in
+        [(["C1", "C2", "C3"], false), (["C3", "C2", "C4"], true)]
+    {
+        let file = [
+            exported(dora, "Dora Dean", "dora@example.com"),
+            exported(eve, "Eve Evans", "eve@example.com"),
+            list_vcard(
+                friends,
+                &[(dora, "dora@example.com"), (eve, "eve@example.com")],
+            ),
+        ];
+        for offline in [false, true] {
+            for list_first in [false, true] {
+                let file = file.clone();
+                import_from_another_account(file, offline, no_vendor_properties, list_first);
+            }
+        }
+    }
+}
+
+fn import_from_another_account(
+    mut file: [String; 3],
+    offline: bool,
+    no_vendor_properties: bool,
+    list_first: bool,
+) {
+    let case = format!(
+        "offline: {offline}, no vendor properties: {no_vendor_properties}, \
+         list first: {list_first}, {file:?}"
+    );
+    let fixture = Fixture::start();
+    fixture.refusal.0.lock().unwrap().no_vendor_properties = no_vendor_properties;
+    assert_eq!(fixture.add_contact("Alice Adams").as_str(), "C1");
+    fixture.upload_and_refresh();
+    if list_first {
+        file.rotate_right(1);
+    }
+    if offline {
+        fixture.set_online(false);
+    }
+
+    let uids: Vec<String> = file
+        .iter()
+        .map(|entry| fixture.backend.create_contact(entry))
+        .map(|imported| imported.unwrap_or_else(|error| panic!("{case}: {error}")).0)
+        .collect();
+    if offline {
+        assert_eq!(fixture.cards_on_the_server().len(), 1, "{case}");
+        // The row then keeps its contacts also after a restart.
+        let list = fixture.cached(&uids[2]);
+        assert!(list_first || uids[..2].iter().all(|uid| list.contains(uid)));
+        fixture.set_online(true);
+    }
+    if offline {
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+    } else {
+        // The import itself queues the refresh that completes the list.
+        fixture.run_queued_refreshes();
+    }
+
+    assert_eq!(fixture.cards_on_the_server().len(), 4, "{case}");
+    assert_eq!(fixture.list_sizes(), (2, 0), "{case}");
+    let list = fixture.card_with("Friends");
+    for name in ["Dora Dean", "Eve Evans"] {
+        let person = fixture.card_with(&format!(r#""full":"{name}""#));
+        let uid = person["uid"].as_str().unwrap();
+        assert_eq!(list["members"][uid], true, "{case}, {name}: {list:#}");
+    }
+}
+
+/// The importer of Evolution ignores the error, so a second import adds nothing.
+#[test]
+fn a_second_import_of_the_same_contact_makes_no_second_card() {
+    let fixture = Fixture::start();
+    let dora = exported("other", "Dora Dean", "dora@example.com");
+    let (id, _) = fixture.backend.create_contact(&dora).unwrap();
+
+    for (name, address) in [
+        ("Dora Dean", "dora@example.com"),
+        ("Dora Dean", "new@example.com"),
+        ("Dora Smith", "dora@example.com"),
+    ] {
+        let again = fixture
+            .backend
+            .create_contact(&exported(&id, name, address));
+        assert!(again.is_err(), "{name} {address}");
+    }
+
+    assert_eq!(fixture.cards_on_the_server().len(), 1);
 }
 
 impl Fixture {
