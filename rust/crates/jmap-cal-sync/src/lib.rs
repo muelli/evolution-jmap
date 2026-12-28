@@ -669,8 +669,12 @@ impl CalSync {
             Some(event) => event,
             None => self.fetch(uid)?,
         };
-        let downloaded =
-            attachments::download_attachments_detailed(&self.client, &self.account_id, &event)?;
+        let downloaded = attachments::download_attachments_detailed(
+            &self.client,
+            &self.account_id,
+            &event,
+            &[],
+        )?;
         let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
         let info = ComponentInfo::render_with_files(&event, &files, kept)?;
         Ok(LoadedComponent { info, retry_files })

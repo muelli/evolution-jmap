@@ -484,3 +484,75 @@ fn failing_downloads_still_count_against_the_per_event_attachment_limit() {
     );
     assert!(loaded.retry_files);
 }
+
+/// The limit counts in key order, so a new link with an early key pushes a shown file over it.
+/// `edit` changes the lines of the last file that the user sees.
+fn save_after_an_early_link(
+    edit: impl Fn(&str) -> Option<String>,
+) -> (Fixture, Id, String, ComponentInfo) {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, _fault) = event_with_many_links(&fixture, limit, 0);
+    let shown = sync.load_component(id.as_str()).unwrap();
+    let last = format!("a{:02}", limit - 1);
+    let blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"early".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({"links/a": {
+            "@type": "Link",
+            "blobId": blob.as_str(),
+            "contentType": "text/plain",
+            "title": "early.txt",
+            "rel": "enclosure"
+        }}),
+    );
+    let marker = format!("X-JMAP-KEY={last}");
+    let edited: Vec<String> = shown
+        .icalendar
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .filter_map(|line| match line.contains(&marker) {
+            true => edit(line),
+            false => Some(line.to_owned()),
+        })
+        .collect();
+    let base = Base {
+        icalendar: &shown.icalendar,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    let saved = sync
+        .save_component_since(
+            Some(base),
+            &edited.join("\r\n"),
+            Some(id.as_str()),
+            Itip::Suppress,
+        )
+        .unwrap();
+    (fixture, id, last, saved)
+}
+
+#[test]
+fn a_removed_file_that_is_now_over_the_limit_goes_on_the_server() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let (fixture, id, last, _) = save_after_an_early_link(|_| None);
+
+    let links = fixture.event(&id).links.unwrap();
+    assert!(!links.contains_key(&last), "the user removed {last}");
+    assert_eq!(links.len(), limit, "no other file goes");
+}
+
+#[test]
+fn a_replaced_file_that_is_now_over_the_limit_does_not_stay_twice() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let (fixture, id, _, _) = save_after_an_early_link(|line| {
+        let (head, _) = line.rsplit_once(':').unwrap();
+        Some(format!("{head}:bmV3"))
+    });
+
+    let links = fixture.event(&id).links.unwrap();
+    assert_eq!(links.len(), limit + 1, "{:?}", links.keys());
+}

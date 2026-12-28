@@ -89,15 +89,19 @@ pub fn download_attachments(
     account_id: &Id,
     event: &CalendarEvent,
 ) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
-    let out = download_attachments_detailed(client, account_id, event)?;
+    let out = download_attachments_detailed(client, account_id, event, &[])?;
     Ok((out.files, out.later))
 }
 
 /// As [`download_attachments`], also reporting which link keys failed to download.
+///
+/// This also downloads each file of `shown` over the limit. Without it, a save
+/// cannot tell what the user did with that file.
 pub(crate) fn download_attachments_detailed(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
+    shown: &[InlineAttachment],
 ) -> Result<DownloadedAttachments, SyncError> {
     let max_bytes = client
         .session()
@@ -106,31 +110,28 @@ pub(crate) fn download_attachments_detailed(
         .clamp(MIN_DOWNLOAD_BYTES, HARD_MAX_DOWNLOAD_BYTES);
 
     let uid = event.id.as_ref().map_or("", |id| id.as_str());
-    let total_blobs = event
-        .links
-        .iter()
-        .flatten()
-        .filter(|(_, link)| has_blob_id(link))
-        .count();
-    if total_blobs > MAX_ATTACHMENTS_PER_EVENT {
+    let blobs = || {
+        let links = event.links.iter().flatten();
+        links.filter(|(_, link)| has_blob_id(link))
+    };
+    let is_shown = |key: &str| shown.iter().any(|file| file.key.as_deref() == Some(key));
+    let links: Vec<(&str, &Value)> = blobs()
+        .enumerate()
+        .filter(|(at, (key, _))| *at < MAX_ATTACHMENTS_PER_EVENT || is_shown(key))
+        .map(|(_, (key, link))| (key.as_str(), link))
+        .collect();
+    let total_blobs = blobs().count();
+    if total_blobs > links.len() {
         tracing::warn!(
             account_id = account_id.as_str(),
             uid,
             count = total_blobs,
             limit = MAX_ATTACHMENTS_PER_EVENT,
-            skipped = total_blobs - MAX_ATTACHMENTS_PER_EVENT,
+            skipped = total_blobs - links.len(),
             "event has more file attachments than the per-event download limit; skipping the rest"
         );
     }
 
-    let links: Vec<(&str, &Value)> = event
-        .links
-        .iter()
-        .flatten()
-        .filter(|(_, link)| has_blob_id(link))
-        .take(MAX_ATTACHMENTS_PER_EVENT)
-        .map(|(key, link)| (key.as_str(), link))
-        .collect();
     let titles: Vec<(&str, String)> = links
         .iter()
         .map(|(key, link)| {
@@ -574,11 +575,11 @@ pub(crate) fn patch_attachments_with_downloaded(
         return Ok((None, Vec::new()));
     }
 
-    let mut downloaded = download_attachments_detailed(client, account_id, current)?;
     let base_inline = base
         .map(|base| read_inline_attachments(base.icalendar))
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
+    let mut downloaded = download_attachments_detailed(client, account_id, current, shown)?;
     restore_overwritten(&mut edited_inline, shown);
     restore_links(&mut edited_inline, shown, &downloaded.files);
 
