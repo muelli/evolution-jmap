@@ -86,6 +86,7 @@
 //! "The function should return TRUE even if it didn't populate anything."
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::Arc;
@@ -431,6 +432,21 @@ unsafe extern "C" fn get_folder_info_sync(
     }
 }
 
+thread_local! {
+    /// Whether [`get_folder_sync`] opens a folder on this thread only from the
+    /// cache.
+    static CACHE_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `open`, which opens folders on this thread without a first listing.
+/// A folder that was never listed does not open there.
+pub(crate) fn from_cache<T>(open: impl FnOnce() -> T) -> T {
+    let before = CACHE_ONLY.replace(true);
+    let opened = open();
+    CACHE_ONLY.set(before);
+    opened
+}
+
 /// Opens one folder of the store: the vfunc of `camel_store_get_folder_sync`.
 ///
 /// This function must *not* keep the folder. `CamelStore` owns a
@@ -503,7 +519,11 @@ unsafe extern "C" fn get_folder_sync(
             // (`forget_saved_state`). Refresh the folder at the open, so that
             // the first view shows messages.
             let summary = camel_folder_get_folder_summary(folder.as_ptr());
-            if summary_state(summary).is_none() {
+            if summary_state(summary).is_none() && CACHE_ONLY.get() {
+                if summary_rows(summary) == 0 && !was_listed(summary) {
+                    return fail(error, &StoreError::NoFolder(path), StoreError::to_gerror);
+                }
+            } else if summary_state(summary).is_none() {
                 let ok = refresh_info_sync(folder.as_ptr(), cancellable, error);
                 if ok == GFALSE {
                     if summary_rows(summary) == 0 && !was_listed(summary) {

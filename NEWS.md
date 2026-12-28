@@ -36,7 +36,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   reason, and the message stays in Drafts. When the server refuses only some
   recipients, a warning names them. `Send Later` does the same.
 - When you copied a message to a folder while offline and then moved the
-  original to a shared account, the copy could be lost. Now it stays.
+  original to a shared account, the copy could be lost. Now it stays, also
+  when you move the original after the connection came back.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
 - When you saved an event with files, Evolution downloaded each file one more

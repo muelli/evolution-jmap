@@ -235,6 +235,7 @@ use crate::connect::StoreError;
 use crate::folder::{
     JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
 };
+use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
     copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
@@ -863,11 +864,17 @@ unsafe fn file_settled(
         let unsent = waits_for_upload(summary, uid);
         let filed = match crosses {
             true => {
+                // Offline, the move is held, and [`replay_filing`] sends the
+                // copies before it.
+                let copies = match moving && !unsent && store.is_connected() {
+                    true => land_other_arrivals(walk, folder, uid),
+                    false => Ok(()),
+                };
                 let sent = match unsent {
                     true => Err(StoreError::Disconnected),
-                    false => {
+                    false => copies.and_then(|()| {
                         store.transfer_between_accounts(&Id::new(text), owner.as_ref(), filing)
-                    }
+                    }),
                 };
                 match sent {
                     Ok(arrived) => Filed::Transferred(arrived),
@@ -2004,6 +2011,36 @@ unsafe fn land_other_arrivals(
     folder: *mut CamelFolder,
     uid: &CStr,
 ) -> Result<(), StoreError> {
+    let others = match walk.cached.take() {
+        Some(others) => others,
+        // SAFETY: the contract above.
+        None => unsafe { cached_siblings(folder) }?,
+    };
+    // SAFETY: the contract above. `Owned` keeps each folder, thus also its
+    // summary, alive for the calls.
+    let landed = others.iter().try_for_each(|other| unsafe {
+        let summary = camel_folder_get_folder_summary(other.as_ptr());
+        if summary.is_null() || waits_for_upload(summary, uid) {
+            return Ok(());
+        }
+        land_arrival_first(walk, other.as_ptr(), summary, uid)?;
+        match arrives_here(other.as_ptr(), summary, uid) {
+            true => Err(StoreError::Disconnected),
+            false => Ok(()),
+        }
+    });
+    walk.cached = Some(others);
+    landed
+}
+
+/// The other folders of the account of `folder` that were listed on this
+/// computer. A folder that was never listed has no queued copy, and a listing
+/// of it only for this question can be long.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn cached_siblings(folder: *mut CamelFolder) -> Result<Vec<Owned<CamelFolder>>, StoreError> {
     // SAFETY: the contract above.
     let here = unsafe { JmapFolder::borrow(folder) };
     let owner = here.and_then(JmapFolder::owner);
@@ -2011,27 +2048,13 @@ unsafe fn land_other_arrivals(
     // SAFETY: the contract above.
     let store = unsafe { parent_store(folder) }.ok_or(StoreError::Disconnected)?;
     let tree = store.folders(0)?;
-    let others = tree
+    // SAFETY: the contract above.
+    let open = |mailbox| unsafe { open_folder(folder, mailbox, owner.as_ref()) };
+    Ok(tree
         .iter()
-        .filter(|other| other.account_id == owner && Some(&other.id) != mailbox.as_ref());
-    for other in others {
-        // SAFETY: the contract above. `Owned` keeps the folder, thus also its
-        // summary, alive for the calls.
-        unsafe {
-            let Some(opened) = open_folder(folder, &other.id, owner.as_ref()) else {
-                continue;
-            };
-            let summary = camel_folder_get_folder_summary(opened.as_ptr());
-            if summary.is_null() || waits_for_upload(summary, uid) {
-                continue;
-            }
-            land_arrival_first(walk, opened.as_ptr(), summary, uid)?;
-            if arrives_here(opened.as_ptr(), summary, uid) {
-                return Err(StoreError::Disconnected);
-            }
-        }
-    }
-    Ok(())
+        .filter(|other| other.account_id == owner && Some(&other.id) != mailbox.as_ref())
+        .filter_map(|other| from_cache(|| open(&other.id)))
+        .collect())
 }
 
 /// Whether the row waits for the filing that brings its message here.

@@ -130,6 +130,9 @@ pub(crate) struct JunkWalk {
     settings: Option<Arc<JunkFolders>>,
     refreshed: bool,
     others: Vec<OtherFolder>,
+    /// The other folders of the account that were listed before, open
+    /// for this walk. `None` until a move into a different account needs them.
+    pub(crate) cached: Option<Vec<Owned<CamelFolder>>>,
     in_refresh: bool,
     /// The filings that landed, for [`crate::transfer::settle_other_rows`].
     pub(crate) landed: Vec<(CString, Filing)>,
@@ -143,6 +146,7 @@ impl JunkWalk {
             settings: None,
             refreshed: false,
             others: Vec::new(),
+            cached: None,
             in_refresh: true,
             landed: Vec::new(),
         }

@@ -14,6 +14,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
 
@@ -276,6 +277,17 @@ impl Fixture {
                     .collect();
                 (print(&raw), keywords)
             })
+            .collect()
+    }
+
+    /// The mailboxes of each message in the own account.
+    fn own_mailboxes(&self) -> Vec<BTreeMap<Id, bool>> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let own = state.account(&self.own_account).unwrap();
+        own.emails
+            .iter()
+            .map(|(_, email)| email.mailbox_ids.clone().unwrap_or_default())
             .collect()
     }
 
@@ -918,6 +930,117 @@ fn a_held_move_into_a_shared_mailbox_waits_when_a_queued_copy_does_not_land() {
 
     assert!(synchronize(fixture.own_inbox));
     assert_eq!(landed(), (1, 1));
+}
+
+/// The user moves the original online, before a queued copy goes out. One of
+/// the two copies waits only on the row of its own folder.
+#[test]
+fn a_move_into_a_shared_mailbox_sends_the_queued_copies_first() {
+    for copies in 1..=2 {
+        let fixture = Fixture::start();
+        let later = open(&fixture.account, "Later");
+        assert!(fixture.account.jmap().drop_connection());
+        for to in [fixture.own_archive, later].into_iter().take(copies) {
+            fixture
+                .transfer_straight(fixture.own_inbox, to, &fixture.own_uid, false)
+                .expect_ok();
+        }
+
+        fixture.reconnect();
+        fixture
+            .transfer_straight(
+                fixture.own_inbox,
+                fixture.shared_archive,
+                &fixture.own_uid,
+                true,
+            )
+            .expect_ok();
+        let kept = fixture.own_mailboxes();
+        let rows = [fixture.own_inbox, fixture.own_archive, later].map(|f| listed(f).len());
+        let shared = fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id);
+        // SAFETY: the reference that `open` took.
+        unsafe { g_object_unref(later.cast()) };
+
+        assert_eq!(kept.len(), 1, "{copies} copies: the message is lost");
+        assert!(kept[0].contains_key(&fixture.own_archive_id));
+        assert_eq!(kept[0].len(), copies);
+        assert_eq!(rows, [0, 1, copies - 1]);
+        assert_eq!(shared.len(), 1);
+    }
+}
+
+/// The server fails while the queued copy goes out. The move reports it and
+/// changes nothing, and the next try does both.
+#[test]
+fn a_move_into_a_shared_mailbox_fails_when_a_queued_copy_does_not_land() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(
+            fixture.own_inbox,
+            fixture.own_archive,
+            &fixture.own_uid,
+            false,
+        )
+        .expect_ok();
+
+    fixture.reconnect();
+    let to_shared = || {
+        fixture.transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+    };
+    let landed = || {
+        let own = fixture.in_mailbox(&fixture.own_account, &fixture.own_archive_id);
+        let shared = fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id);
+        (own.len(), shared.len())
+    };
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(!to_shared().ok);
+    assert_eq!(landed(), (0, 0));
+    assert_eq!(listed(fixture.own_inbox).len(), 1);
+
+    to_shared().expect_ok();
+    assert_eq!(landed(), (1, 1));
+}
+
+/// The look at the other folders does not list a folder that was never open,
+/// also for a move that waited for the connection.
+#[test]
+fn a_move_into_a_shared_mailbox_lists_no_other_folder() {
+    for offline in [false, true] {
+        let fixture = Fixture::start();
+        if offline {
+            assert!(fixture.account.jmap().drop_connection());
+        }
+        let listings = || {
+            let calls = fixture.server.method_calls();
+            calls.iter().filter(|call| *call == "Email/query").count()
+        };
+        let before = listings();
+        fixture
+            .transfer_straight(
+                fixture.own_inbox,
+                fixture.shared_archive,
+                &fixture.own_uid,
+                true,
+            )
+            .expect_ok();
+        if offline {
+            fixture.reconnect();
+            assert!(synchronize(fixture.own_inbox));
+        }
+        let shared = fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id);
+        assert_eq!(shared.len(), 1);
+        // The held move looks one time for a copy that already landed.
+        let own = usize::from(offline);
+        assert_eq!(listings(), before + own, "offline: {offline}");
+    }
 }
 
 /// The copy that waits on the row is refused after the reconnect. A new
