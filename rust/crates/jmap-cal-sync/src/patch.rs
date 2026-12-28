@@ -1824,6 +1824,15 @@ pub(crate) fn changes_a_participation_status(patch: &Map<String, Value>) -> bool
         .any(|path| path.ends_with("/participationStatus"))
 }
 
+/// Removes from `patch` each change of a guest's answer back to "no answer yet".
+pub(crate) fn keep_given_answers(patch: &mut Map<String, Value>) {
+    patch.retain(|path, value| {
+        !(path.starts_with("participants/")
+            && path.ends_with("/participationStatus")
+            && (value.is_null() || value == "needs-action"))
+    });
+}
+
 /// States who actually answered for a guest, when this save changes a guest's
 /// `participationStatus` and the guest's address is not one of `own` (a save on a
 /// shared or delegated account, item 261(a)). `acting` is the address of the

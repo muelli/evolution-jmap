@@ -29,23 +29,23 @@ use eds_sys::{
     e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
-    e_cal_cache_search_with_callback, e_cal_client_error_create, e_cal_component_clone,
-    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_id,
-    e_cal_component_get_uid, e_cal_component_has_attachments, e_cal_component_id_free,
-    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_is_instance,
-    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
-    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
-    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
-    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
-    i_cal_component_get_first_property, i_cal_component_get_method,
-    i_cal_component_get_next_component, i_cal_component_get_next_property,
-    i_cal_component_get_summary, i_cal_component_get_uid, i_cal_component_isa,
-    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
+    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
+    e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_component_is_instance, e_cal_meta_backend_dup_sync_tag,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
+    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_summary, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
@@ -710,6 +710,31 @@ unsafe fn occurrence_rows(cache: *mut ECalCache, uid: &str) -> Vec<String> {
     rows
 }
 
+/// Keeps `sent`, the text of an upload with no answer, as the extra of the new event `uid`.
+///
+/// The next upload compares with it. EDS keeps the extra when the user edits the event.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn note_sent_create(cache: *mut ECalCache, uid: &str, sent: &str) {
+    let (uid, sent) = (cstring_lossy(uid), cstring_lossy(sent));
+    // SAFETY: a live cache and NUL-terminated strings.
+    let stored = unsafe {
+        e_cal_cache_set_component_extra(
+            cache,
+            uid.as_ptr(),
+            ptr::null(),
+            sent.as_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if stored == GFALSE {
+        tracing::warn!("could not note the upload of a new event");
+    }
+}
+
 /// The key of `component` in the cache: the uid, and the recurrence id of an occurrence.
 ///
 /// # Safety
@@ -845,6 +870,7 @@ unsafe extern "C" fn save_component_sync(
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
+        let mut sent = None;
         let saved = with_connection(
             "save_component_sync",
             meta_backend,
@@ -926,6 +952,7 @@ unsafe extern "C" fn save_component_sync(
                     out_new_uid,
                     out_new_extra,
                     &mut refused,
+                    &mut sent,
                     error,
                 );
                 if !cloned.is_null() {
@@ -952,6 +979,12 @@ unsafe extern "C" fn save_component_sync(
                 refused_uploads::forget(cache, &row);
             });
             return saved;
+        }
+        // The server can have the event although its answer got lost.
+        if let Some(sent) = sent {
+            guard("note_sent_create", (), || {
+                note_sent_create(cache.cast(), &row, &sent)
+            });
         }
         if ClientSave::runs() {
             return saved;

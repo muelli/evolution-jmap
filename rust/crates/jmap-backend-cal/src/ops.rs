@@ -374,6 +374,8 @@ unsafe fn give_component(
 /// replaces the event.
 ///
 /// `refused` gets the reason if a later try of the same save gets the same answer.
+/// `sent` gets the text of a new event before its create goes to the server. If the save
+/// then fails, the caller gives this text as the `extra` of the next try.
 ///
 /// # Safety
 ///
@@ -391,6 +393,7 @@ pub unsafe fn save_component(
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
     refused: &mut Option<RefusedSave>,
+    sent: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -436,7 +439,7 @@ pub unsafe fn save_component(
     };
 
     // SAFETY: the caller guarantees a valid string or NULL.
-    let extra = unsafe { read_string(extra) };
+    let mut extra = unsafe { read_string(extra) };
     // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
         (None, _) => None,
@@ -473,7 +476,20 @@ pub unsafe fn save_component(
         "saving component"
     );
 
-    let info = match sync.save_component_since(base, &icalendar, existing_uid.as_deref(), itip) {
+    let saved = match &existing_uid {
+        Some(uid) => sync.save_component_since(base, &icalendar, Some(uid), itip),
+        None => {
+            // The row of a new event has no server version, only the text of an upload with no answer.
+            let earlier = match itip {
+                Itip::Received { .. } => None,
+                Itip::Send | Itip::Suppress => extra.take(),
+            };
+            sync.save_new_component(earlier.as_deref(), &icalendar, itip, &mut || {
+                *sent = Some(icalendar.clone());
+            })
+        }
+    };
+    let info = match saved {
         Ok(info) => info,
         Err(failure) => {
             tracing::debug!(

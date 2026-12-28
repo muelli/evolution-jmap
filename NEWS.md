@@ -318,6 +318,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the Undo of a deleted calendar or address book could not be saved, the
   Undo button was gone, and the delete went on. Now the button shows again for
   the time that is left.
+- When the connection broke while a new event that you made offline went to
+  the server, the next upload could set the answer of a guest back to "no
+  answer", and replace what another person had changed in the event since
+  then. Now the next upload sends only what you changed.
 
 ## 0.8.2 (unreleased)
 

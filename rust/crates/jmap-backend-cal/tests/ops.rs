@@ -386,6 +386,7 @@ fn saving_a_new_component_creates_it_under_the_identifier_the_server_assigns() {
             &mut new_uid,
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
 
@@ -438,6 +439,7 @@ fn an_event_colour_is_created_changed_and_cleared_on_the_server() {
             Itip::Send,
             &mut new_uid,
             ptr::null_mut(),
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -512,6 +514,7 @@ fn saving_an_existing_component_patches_it_rather_than_adding_a_second() {
             &mut new_uid,
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
 
@@ -558,6 +561,7 @@ fn an_edit_without_an_identifier_is_refused_rather_than_duplicating() {
             &mut new_uid,
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
 
@@ -599,6 +603,7 @@ fn saving_instances_with_no_master_is_an_invalid_argument() {
             ptr::null_mut(),
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GFALSE);
@@ -623,6 +628,7 @@ fn saving_instances_with_no_master_is_an_invalid_argument() {
             Itip::Send,
             ptr::null_mut(),
             ptr::null_mut(),
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -1006,6 +1012,7 @@ fn save_edit(
             itip,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -1922,6 +1929,7 @@ fn create_meeting_with_uid(sync: &CalSync, itip: Itip, uid: &str) -> String {
             &mut new_uid,
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -2303,6 +2311,7 @@ fn saving_empty_instances_is_an_invalid_argument() {
             &mut new_uid,
             ptr::null_mut(),
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GFALSE);
@@ -2466,6 +2475,7 @@ fn ops_report_errors_when_server_connection_fails() {
                 &mut new_uid,
                 &mut new_extra,
                 &mut None,
+                &mut None,
                 &mut error,
             ),
             GFALSE
@@ -2543,6 +2553,7 @@ fn unrelated_edit_that_rewrites_duration_as_dtend_across_dst_preserves_server_du
                 &mut new_uid,
                 &mut new_extra,
                 &mut None,
+                &mut None,
                 &mut error,
             );
             assert_eq!(ok, GTRUE);
@@ -2612,6 +2623,7 @@ fn creating_zoned_series_with_utc_exdate_rdate_and_recurrence_id_stores_series_l
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -2754,6 +2766,7 @@ fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_
             &mut new_uid,
             &mut new_extra,
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -2817,6 +2830,7 @@ fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -2935,6 +2949,7 @@ fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
             &mut new_uid,
             &mut new_extra,
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -3027,6 +3042,7 @@ fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -3215,6 +3231,7 @@ fn multi_location_event_renders_main_location_id_and_preserves_it_on_edit() {
             &mut new_uid,
             &mut new_extra,
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -3277,6 +3294,7 @@ END:VEVENT\r\n";
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -3342,6 +3360,7 @@ END:VEVENT\r\n";
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );
@@ -3549,6 +3568,7 @@ fn recurring_event_draws_server_keyed_participant_and_rich_location_overrides_an
             &mut new_uid,
             &mut new_extra,
             &mut None,
+            &mut None,
             &mut error,
         );
         assert_eq!(ok, GTRUE);
@@ -3620,6 +3640,7 @@ fn create_preserves_delegation_uri_filename_and_multi_display_through_mock() {
             Itip::Suppress,
             &mut new_uid,
             &mut new_extra,
+            &mut None,
             &mut None,
             &mut error,
         );

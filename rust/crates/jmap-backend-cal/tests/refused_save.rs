@@ -945,6 +945,121 @@ fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
     }
 }
 
+/// Adds a weekly meeting with a guest offline. The server makes it, but its answer gets lost.
+fn meeting_with_a_lost_answer() -> (Fixture, Id) {
+    let fixture = Fixture::start();
+    fixture.save_offline(
+        "BEGIN:VEVENT\r\nUID:local-1\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261230T100000Z\r\nDTEND:20261230T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Planning\r\n\
+         ORGANIZER;CN=Olga:mailto:olga@example.com\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:olga@example.com\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:vera@example.com\r\nEND:VEVENT\r\n",
+        None,
+    );
+    fixture.refusal.0.lock().unwrap().lose_create_answers = true;
+    fixture.upload_and_refresh();
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+    let events = fixture
+        .client
+        .events(&fixture.server.account_id())
+        .expect("the server answers");
+    let [event] = events.as_slice() else {
+        panic!("not one event: {events:?}");
+    };
+    let id = event.id.clone().expect("the event has an id");
+    (fixture, id)
+}
+
+/// Before the second upload, the guest answers and another client changes the event.
+#[test]
+fn a_second_upload_of_a_new_event_sends_only_what_the_user_changed_after_the_first() {
+    for edited in [false, true] {
+        let (fixture, id) = meeting_with_a_lost_answer();
+        let account_id = fixture.server.account_id();
+        let read = || {
+            let event = fixture
+                .client
+                .event_get(&account_id, std::slice::from_ref(&id))
+                .expect("the server answers")
+                .list
+                .remove(0);
+            serde_json::to_value(event).unwrap()
+        };
+        let participants = read()["participants"].clone();
+        let (vera, _) = participants
+            .as_object()
+            .expect("the meeting has guests")
+            .iter()
+            .find(|(_, guest)| guest["calendarAddress"] == "mailto:vera@example.com")
+            .expect("Vera is a guest");
+        let patch = json!({
+            "title": "Planning, room 2",
+            format!("participants/{vera}/participationStatus"): "accepted",
+            "recurrenceOverrides/2027-01-06T10:00:00": { "excluded": true },
+        });
+        fixture
+            .client
+            .event_update(&account_id, &id, patch)
+            .unwrap();
+        let before = read();
+        if edited {
+            fixture.save_offline(
+                &with_line(&fixture.cached("local-1"), "LOCATION:Roma"),
+                fixture.extra("local-1").as_deref(),
+            );
+        }
+
+        fixture.upload_and_refresh();
+
+        let after = read();
+        for name in ["title", "participants", "recurrenceOverrides"] {
+            assert_eq!(after[name], before[name], "{name}, edited: {edited}");
+        }
+        assert_eq!(after.to_string().contains("Roma"), edited);
+        assert_eq!(edited, after != before);
+        let cached = fixture.backend.cached_components();
+        assert!(
+            cached.values().all(|ical| ical.contains("room 2")),
+            "{cached:?}"
+        );
+    }
+}
+
+/// The first upload does not get to the server, so its text is no base for the next one.
+#[test]
+fn an_upload_after_a_create_that_did_not_land_sends_the_new_text() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.refusal.refuse("serverFail", "try again");
+    fixture.refusal.be_unavailable();
+    fixture.upload_and_refresh();
+    assert_eq!(
+        fixture.offline_state(&dinner),
+        E_OFFLINE_STATE_LOCALLY_CREATED
+    );
+    assert!(fixture.events_on_the_server().is_empty());
+
+    // The second upload lands with a new title, and its answer gets lost.
+    let first = fixture.cached("local-1");
+    let second = first.replace("SUMMARY:Dinner", "SUMMARY:Supper");
+    fixture.save_offline(&second, fixture.extra("local-1").as_deref());
+    *fixture.refusal.0.lock().unwrap() = Refused {
+        lose_create_answers: true,
+        ..Refused::default()
+    };
+    fixture.upload_and_refresh();
+    assert!(fixture.server_has(&["Supper"]));
+
+    // The user takes the first title again.
+    fixture.save_offline(&first, fixture.extra("local-1").as_deref());
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert!(fixture.server_has(&["Dinner"]));
+}
+
 /// The standup, the lunch and the review in the cache, with the account changed to `new` after that.
 ///
 /// Three other events on the new server have the same ids and the same state.

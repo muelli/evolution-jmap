@@ -706,6 +706,39 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<ComponentInfo, SyncError> {
+        self.save(base, icalendar, existing_uid, itip, &mut || ())
+    }
+
+    /// [`CalSync::save_component_with`] for a new event whose earlier upload can have
+    /// landed with no answer.
+    ///
+    /// `sent` is the text of that upload. If the event is on the server, only the
+    /// difference to `sent` goes there, as an edit. Thus a guest's answer and a
+    /// change of a different client stay. A property that both changed gets the user's value.
+    ///
+    /// `on_create` runs before the request that creates the event.
+    pub fn save_new_component(
+        &self,
+        sent: Option<&str>,
+        icalendar: &str,
+        itip: Itip,
+        on_create: &mut dyn FnMut(),
+    ) -> Result<ComponentInfo, SyncError> {
+        let base = sent.map(|icalendar| Base {
+            icalendar,
+            on_conflict: OnConflict::KeepLocal,
+        });
+        self.save(base, icalendar, None, itip, on_create)
+    }
+
+    fn save(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        existing_uid: Option<&str>,
+        itip: Itip,
+        on_create: &mut dyn FnMut(),
+    ) -> Result<ComponentInfo, SyncError> {
         tracing::trace!(existing_uid, icalendar, "iCalendar text from EDS");
         // An answer about occurrences of a series that this calendar holds, as
         // EDS creates it for an accepted occurrence: only the user's status changes.
@@ -819,6 +852,7 @@ impl CalSync {
             tracing::debug!(account_id, calendar_id, schedule, "creating calendar event");
             let set = SetRequest::new(self.account_id.clone()).create("new", event.clone());
             let request = CalendarEventSetRequest::new(set).send_scheduling_messages(schedule);
+            on_create();
             let outcome = self
                 .client
                 .event_set_and_get(&request)
@@ -922,6 +956,9 @@ impl CalSync {
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
             patch::leave_shown_in_part(&mut patch, &current);
+        } else if base.is_none() {
+            // With no base, "no answer yet" in the text can be older than the answer of the guest.
+            patch::keep_given_answers(&mut patch);
         }
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());

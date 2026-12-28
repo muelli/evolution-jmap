@@ -19,6 +19,7 @@ use jmap_cal_sync::{CalSync, Itip, SyncError, Unscheduled};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
+use serde_json::json;
 
 const OLGA: &str = "mailto:olga@example.com";
 const VERA: &str = "mailto:vera@example.com";
@@ -130,6 +131,85 @@ fn with_the_switch_on_creating_a_meeting_has_the_server_invite_the_guests() {
         .save_component(&meeting(&[VERA, IDA]), None)
         .expect("the meeting is created");
     assert_eq!(fixture.sent(), vec![request(IDA), request(VERA)]);
+}
+
+/// The answer to the create did not arrive, so EDS sends the same new event again.
+#[test]
+fn a_create_that_goes_again_keeps_the_answer_of_a_guest_and_mails_nobody() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let created = sync
+        .save_component(&meeting(&[VERA, IDA]), None)
+        .expect("the meeting is created");
+    let answer = |status: &str| {
+        let client = Client::connect(fixture.server.origin(), Credentials::none()).unwrap();
+        let id = Id::from(created.uid.as_str());
+        let event = client
+            .event_get(&fixture.account_id, std::slice::from_ref(&id))
+            .unwrap()
+            .list
+            .remove(0);
+        let participants = event.participants.expect("the meeting has guests");
+        let (key, _) = participants
+            .iter()
+            .find(|(_, guest)| guest["calendarAddress"] == VERA)
+            .expect("Vera is a guest");
+        let patch = json!({ format!("participants/{key}/participationStatus"): status });
+        client
+            .event_update(&fixture.account_id, &id, patch)
+            .expect("the answer is stored");
+    };
+    for status in ["accepted", "declined", "tentative"] {
+        answer(status);
+        let sent = fixture.sent();
+
+        let again = sync
+            .save_component(&meeting(&[VERA, IDA]), None)
+            .expect("the second upload finds the meeting");
+
+        assert_eq!(again.uid, created.uid);
+        assert_eq!(fixture.stored(), 1);
+        let partstat = format!("PARTSTAT={}", status.to_uppercase());
+        let unfolded = again.icalendar.replace("\r\n ", "");
+        assert!(
+            unfolded
+                .lines()
+                .any(|line| line.contains(VERA) && line.contains(&partstat)),
+            "the answer {status} is lost: {unfolded}"
+        );
+        assert_eq!(fixture.sent(), sent, "{status}");
+    }
+}
+
+/// The user and another client both change the title after an upload with no answer.
+#[test]
+fn a_create_that_goes_again_keeps_the_title_of_the_user() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let sent = meeting(&[VERA]);
+    let created = sync
+        .save_component(&sent, None)
+        .expect("the meeting is created");
+    sync.client()
+        .event_update(
+            &fixture.account_id,
+            &Id::from(created.uid.as_str()),
+            json!({ "title": "Room 2" }),
+        )
+        .unwrap();
+    let mut creates = 0;
+
+    let again = sync
+        .save_new_component(
+            Some(&sent),
+            &sent.replace("Planning", "Review"),
+            Itip::Send,
+            &mut || creates += 1,
+        )
+        .expect("the second upload finds the meeting");
+
+    assert!(again.icalendar.contains("SUMMARY:Review"));
+    assert_eq!((fixture.stored(), creates), (1, 0));
 }
 
 #[test]
