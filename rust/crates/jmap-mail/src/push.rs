@@ -212,7 +212,7 @@ struct Inner {
     weak: WeakStore,
     runs: Mutex<Runs>,
     appends: Mutex<Appends>,
-    /// Signals the end of the last running append.
+    /// Signals the end of an append, and [`Appends::closed`].
     append_ended: Condvar,
     /// One pass, which gets the [`Work`] that it must do. It is injected, so
     /// the tests in this module can test the merge on a plain `GObject`,
@@ -238,6 +238,8 @@ struct Runs {
 struct Appends {
     running: usize,
     last_end: Option<Instant>,
+    /// The [`FolderRefresh`] is gone, so the store disconnected.
+    closed: bool,
 }
 
 /// A running append. Its drop tells the worker that the append ended.
@@ -250,6 +252,13 @@ impl Drop for RunningAppend {
         appends.running -= 1;
         appends.last_end = Some(Instant::now());
         self.0.append_ended.notify_all();
+    }
+}
+
+impl Drop for FolderRefresh {
+    fn drop(&mut self) {
+        lock(&self.inner.appends).closed = true;
+        self.inner.append_ended.notify_all();
     }
 }
 
@@ -365,7 +374,11 @@ impl Inner {
     /// permanent justifies a `catch_unwind`.
     fn run(&self, mut work: Work) {
         loop {
-            self.wait_for_appends();
+            if !self.wait_for_appends() {
+                *lock(&self.runs) = Runs::default();
+                tracing::debug!("the mail store disconnected; stopping its folder refresh");
+                return;
+            }
             // The pass reads the server after this line, so it also answers
             // the pushes that arrived during the wait.
             work = work.union(std::mem::take(&mut lock(&self.runs).pending));
@@ -400,18 +413,24 @@ impl Inner {
     /// Returns when no append ran for [`APPEND_QUIET`], or after
     /// [`APPEND_WAIT`]. The worker holds no store and no folder here, so the
     /// appends and a disconnect do not wait for it.
-    fn wait_for_appends(&self) {
+    ///
+    /// Gives `false` if the store disconnected during the wait. A pass would
+    /// connect it again, and the next connect refreshes the folders.
+    fn wait_for_appends(&self) -> bool {
         let latest = Instant::now() + APPEND_WAIT;
         let mut appends = lock(&self.appends);
         loop {
             let until = match appends.last_end {
                 _ if appends.running > 0 => latest,
                 Some(end) => latest.min(end + APPEND_QUIET),
-                None => return,
+                None => return true,
             };
+            if appends.closed {
+                return false;
+            }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return;
+                return true;
             }
             appends = self
                 .append_ended
@@ -1111,6 +1130,29 @@ mod tests {
             vec![ANY_WORK.union(folder_list)],
             "one pass answers both pushes"
         );
+
+        // SAFETY: this releases the last reference, which this test owns.
+        unsafe { g_object_unref(object) };
+    }
+
+    /// A refresh connects a store that is not connected. So a pass that waits
+    /// must not start after the disconnect; the next connect refreshes.
+    #[test]
+    fn a_pass_that_waits_for_appends_does_not_start_after_the_disconnect() {
+        let object = plain_object();
+        let (gate, pass) = gated();
+        // SAFETY: a new object, and this test holds one reference.
+        let refresh = unsafe { FolderRefresh::new(object, pass) };
+        let append = refresh.append_started();
+        refresh.request(ANY_WORK);
+        let inner = Arc::clone(&refresh.inner);
+
+        drop(refresh);
+        drop(append);
+        thread::sleep(APPEND_QUIET * 2);
+
+        assert_eq!(gate.passes(), 0, "a pass started after the disconnect");
+        assert!(!lock(&inner.runs).running, "the worker still waits");
 
         // SAFETY: this releases the last reference, which this test owns.
         unsafe { g_object_unref(object) };
