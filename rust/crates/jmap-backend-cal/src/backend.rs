@@ -553,6 +553,12 @@ unsafe extern "C" fn get_changes_sync(
             error,
             |sync, error| {
                 list_instead = false;
+                // The request that follows gets the changes of each push up
+                // to now. Clear the flag here, not on vfunc entry: a session
+                // lost before this point must leave a pending push pending.
+                if let Some(backend) = instance(meta_backend) {
+                    backend.push_pending.store(false, Ordering::Release);
+                }
                 match settle_origin(meta_backend, sync) {
                     Rows::OfThisServer => {}
                     Rows::Forgotten => {
@@ -560,12 +566,6 @@ unsafe extern "C" fn get_changes_sync(
                         return GTRUE;
                     }
                     Rows::Wait => return GTRUE,
-                }
-                // The request that follows gets the changes of each push up
-                // to now. Clear the flag here, not on vfunc entry: a session
-                // lost before this point must leave a pending push pending.
-                if let Some(backend) = instance(meta_backend) {
-                    backend.push_pending.store(false, Ordering::Release);
                 }
                 let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
                     ops::get_changes(
