@@ -1320,7 +1320,7 @@ pub(crate) unsafe fn replay_filing(
     let result = match (store, crosses) {
         (Some(store), false) => store.file_message(&Id::new(text), owner.as_ref(), &filing),
         (Some(store), true) => store
-            .transfer_between_accounts(&Id::new(text), owner.as_ref(), &filing)
+            .replay_transfer_between_accounts(&Id::new(text), owner.as_ref(), &filing)
             .map(drop),
         (None, _) => Err(StoreError::Disconnected),
     };

@@ -25,7 +25,7 @@
 //! together with the connection. The docs of that module tell why there are
 //! two.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::ptr;
@@ -174,6 +174,10 @@ pub struct JmapStore {
     /// The size of each queued append that was too large for the server, by its
     /// local uid. The store keeps it, because Camel closes and opens folders.
     oversized: Slot<Mutex<HashMap<String, u64>>>,
+    /// Each transfer between accounts that started and did not succeed yet, as
+    /// the account and the id of the message, and the filing. The server can
+    /// have the copy.
+    unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
 }
 
 impl JmapStore {
@@ -1327,16 +1331,55 @@ impl JmapStore {
     /// different account, and gives the id that the message has there.
     ///
     /// `filing` names that account ([`Filing::other_account`]). The server
-    /// copies the message; [`MailSync::transfer_as`] has the details.
+    /// copies the message; [`MailSync::transfer_as`] has the details. After a
+    /// failure, the next call for the same filing uses
+    /// [`MailSync::resume_transfer_as`], so that it makes no second copy.
     pub fn transfer_between_accounts(
         &self,
         uid: &Id,
         owner: Option<&Id>,
         filing: &Filing,
     ) -> Result<Id, StoreError> {
+        self.transfer(uid, owner, filing, false)
+    }
+
+    /// [`Self::transfer_between_accounts`] for a filing that waited on its
+    /// row. An earlier process can have sent it, so this always looks for the
+    /// copy of an earlier try.
+    pub fn replay_transfer_between_accounts(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+    ) -> Result<Id, StoreError> {
+        self.transfer(uid, owner, filing, true)
+    }
+
+    fn transfer(
+        &self,
+        uid: &Id,
+        owner: Option<&Id>,
+        filing: &Filing,
+        tried_before: bool,
+    ) -> Result<Id, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
-        self.retried(&sync, || sync.transfer_as(&account, uid, filing))
-            .map_err(StoreError::from)
+        let unfinished = self
+            .unfinished_transfers
+            .get()
+            .ok_or(StoreError::Disconnected)?;
+        let transfer = (account.clone(), uid.clone(), filing.clone());
+        // The mark comes before the request. Thus the second attempt after a
+        // 401 also looks for the copy of the first one.
+        let arrived = self.retried(&sync, || {
+            let first_try = lock(unfinished).insert(transfer.clone());
+            if first_try && !tried_before {
+                sync.transfer_as(&account, uid, filing)
+            } else {
+                sync.resume_transfer_as(&account, uid, filing)
+            }
+        })?;
+        lock(unfinished).remove(&transfer);
+        Ok(arrived)
     }
 
     /// The ids of the messages in `mailbox` that match `filter`, as the server
@@ -1946,6 +1989,7 @@ impl JmapStore {
         store.persisted.init(Mutex::new(0));
         store.transition.init(Mutex::new(()));
         store.oversized.init(Mutex::new(HashMap::new()));
+        store.unfinished_transfers.init(Mutex::default());
         store
     }
 
@@ -2129,6 +2173,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).persisted.init(Mutex::new(0));
             (*instance).transition.init(Mutex::new(()));
             (*instance).oversized.init(Mutex::new(HashMap::new()));
+            (*instance).unfinished_transfers.init(Mutex::default());
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2183,6 +2228,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).persisted.clear();
             (*instance).transition.clear();
             (*instance).oversized.clear();
+            (*instance).unfinished_transfers.clear();
         };
     }
 }

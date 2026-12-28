@@ -206,6 +206,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   used the network. Now each one tells you that you are offline, and sends
   nothing. The text of a filter script that you changed before that is saved
   after the reconnect.
+- When the connection dropped while you moved or copied a message to a
+  folder of a different account, a second try could make a second copy
+  there. Now the second try finds the first copy. A sign-in that ends
+  during the move makes no second copy any more.
 
 ## 0.8.2 (unreleased)
 

@@ -948,19 +948,12 @@ impl MailSync {
     /// connection or of the sign-in ends the transfer.
     ///
     /// The steps are not one transaction. A failure after the copy leaves
-    /// the message in the two accounts.
+    /// the message in the two accounts. After a failure, call
+    /// [`Self::resume_transfer_as`], which makes no second copy.
     ///
     /// Call this only for a filing with [`Filing::other_account`].
     pub fn transfer_as(&self, account: &Id, uid: &Id, filing: &Filing) -> Result<Id, SyncError> {
-        let into_account = match filing.other_account() {
-            Some(OtherAccount::Shared(id)) => id.clone(),
-            Some(OtherAccount::Own) => self.account_id.clone(),
-            None => {
-                return Err(SyncError::protocol(
-                    "a transfer between accounts needs a filing into a different account",
-                ));
-            }
-        };
+        let into_account = self.account_into(filing)?;
         let from_account = account.to_string();
         let to_account = into_account.to_string();
         let message_uid = uid.to_string();
@@ -1022,6 +1015,139 @@ impl MailSync {
                 tracing::warn!(from_account, to_account, uid = message_uid, %error, "message transfer failed");
                 Err(not_found(error))
             }
+        }
+    }
+
+    /// The account that `filing` goes into, when it is a different one.
+    fn account_into(&self, filing: &Filing) -> Result<Id, SyncError> {
+        match filing.other_account() {
+            Some(OtherAccount::Shared(id)) => Ok(id.clone()),
+            Some(OtherAccount::Own) => Ok(self.account_id.clone()),
+            None => Err(SyncError::protocol(
+                "a transfer between accounts needs a filing into a different account",
+            )),
+        }
+    }
+
+    /// [`Self::transfer_as`] after an earlier try that failed.
+    ///
+    /// The server can copy the message and lose the answer, or refuse the
+    /// sign-in after the copy. This first looks for that copy in the
+    /// destination mailbox. If it is there, a move only removes the original.
+    /// Otherwise the transfer starts again.
+    pub fn resume_transfer_as(
+        &self,
+        account: &Id,
+        uid: &Id,
+        filing: &Filing,
+    ) -> Result<Id, SyncError> {
+        let into_account = self.account_into(filing)?;
+        let (original, state) = self.email_with_state_as(
+            account,
+            uid,
+            &["id", "blobId", "size", "receivedAt", "mailboxIds"],
+        )?;
+        let Some(arrived) =
+            self.earlier_transfer(account, &original, &into_account, filing.into_mailbox())?
+        else {
+            return self.transfer_as(account, uid, filing);
+        };
+        tracing::debug!(
+            uid = uid.as_str(),
+            arrived = arrived.as_str(),
+            "an earlier try made the copy already"
+        );
+        if let Some(out_of) = filing.out_of_mailbox() {
+            if original.mailbox_ids.is_none() {
+                return Err(SyncError::protocol(format!(
+                    "Email/get returned {uid} without mailboxIds"
+                )));
+            }
+            let filed = filed_mailboxes(uid, &original)?;
+            self.remove_original_as(account, uid, out_of, filed, state)?;
+        }
+        Ok(arrived)
+    }
+
+    /// The copy of `original` that an earlier transfer made in `mailbox` of
+    /// `into_account`, or `None`.
+    ///
+    /// A match has the same `receivedAt` second and the same bytes. The size
+    /// and the `Message-ID` are not sufficient: two versions of a draft can
+    /// share both, and a move then destroys the only copy of a text.
+    fn earlier_transfer(
+        &self,
+        account: &Id,
+        original: &Email,
+        into_account: &Id,
+        mailbox: &Id,
+    ) -> Result<Option<Id>, SyncError> {
+        let received = original
+            .received_at
+            .as_ref()
+            .and_then(|date| date::epoch_seconds(date.as_str()));
+        let (Some(blob), Some(size), Some(received)) = (&original.blob_id, original.size, received)
+        else {
+            return Ok(None);
+        };
+        let (Some(after), Some(before)) = (date::utc_date(received), date::utc_date(received + 1))
+        else {
+            return Ok(None);
+        };
+        let condition = EmailQueryFilter::in_mailbox(mailbox.clone())
+            .min_size(size)
+            .max_size(size.saturating_add(1))
+            .after(UtcDate::new(after))
+            .before(UtcDate::new(before));
+        let candidates = self.client.email_query_then_get(
+            into_account,
+            Filter::condition(condition),
+            None,
+            Some(&["id", "blobId", "size"]),
+        )?;
+        let mut wanted = None;
+        for candidate in candidates {
+            let (Some(id), Some(copy), true) = (
+                candidate.id,
+                candidate.blob_id,
+                candidate.size == Some(size),
+            ) else {
+                continue;
+            };
+            if wanted.is_none() {
+                wanted = self.blob_if_readable(account, blob, size)?;
+            }
+            let Some(wanted) = &wanted else {
+                return Ok(None);
+            };
+            if self.blob_if_readable(into_account, &copy, size)?.as_ref() == Some(wanted) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The bytes of a message, or `None` when the server does not give them.
+    /// Each other failure is an error, because a later try can read them.
+    fn blob_if_readable(
+        &self,
+        account: &Id,
+        blob: &Id,
+        size: u64,
+    ) -> Result<Option<Vec<u8>>, SyncError> {
+        match self.client.download_blob(account, blob, "message", size) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(
+                error @ (jmap_client::Error::Http {
+                    status: 403 | 404 | 410,
+                    ..
+                }
+                | jmap_client::Error::ResponseTooLarge { .. }),
+            ) => {
+                tracing::debug!(blob = blob.as_str(), %error, "cannot compare a message");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
         }
     }
 
