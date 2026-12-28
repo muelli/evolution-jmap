@@ -24,7 +24,6 @@ use jmap_backend_core::source::{ConnectTarget, SourceConfig};
 use jmap_book_sync::{BookSync, SyncError};
 use jmap_client::{Client, Credentials, Error as ClientError};
 use jmap_proto::contacts::AddressBook;
-use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_CONTACTS, CAPABILITY_PRINCIPALS};
 use serde_json::json;
 
@@ -119,15 +118,14 @@ fn shared_address_book_opens_in_backend_as_read_only_then_writable_as_grant_wide
         .primary_account(CAPABILITY_CONTACTS)
         .expect("the write-test account needs the contacts capability");
 
-    let recipient_principal_id = owner
-        .principal_query(
-            &owner_account_id,
-            PrincipalQueryFilter::email(&recipient_address),
-        )
-        .expect("Principal/query failed against the real server")
-        .into_iter()
-        .next()
-        .expect("the owner cannot resolve the recipient principal id by email");
+    // The administrator can disable `Principal/query`, so the recipient gives its own id.
+    let recipient_account_id = recipient
+        .primary_account(CAPABILITY_PRINCIPALS)
+        .expect("the recipient has an account for principals");
+    let recipient_principal_id = recipient
+        .current_user_principal_id(&recipient_account_id)
+        .expect("Principal/get failed against the real server")
+        .expect("the session of the recipient names its principal");
 
     let suffix = unique_suffix();
     let book_name = format!("agent-backend-book-shared-{suffix}");
