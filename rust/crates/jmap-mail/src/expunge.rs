@@ -312,12 +312,14 @@ unsafe fn walk_rows(
     let move_into = trash.filter(|_| !in_trash);
 
     let mut changes = Changes::new();
+    let mut offline = false;
     if destroys && walk != Walk::Expunge {
         // SAFETY: the live summary of the folder.
         match unsafe { take_back_changed(store, summary, owner.as_ref(), &work) } {
             // Offline: each request stays on its row.
             Err(StoreError::Disconnected) if only_requested => return Ok(()),
-            Ok(()) | Err(StoreError::Disconnected) => {}
+            Ok(()) => {}
+            Err(StoreError::Disconnected) => offline = true,
             Err(problem) => return Err(problem),
         }
     }
@@ -346,6 +348,12 @@ unsafe fn walk_rows(
     };
     let limit = store.changes_per_request();
     let mut work = work.into_iter();
+    if offline {
+        // A connect after the question must not send a removal without it.
+        work.by_ref()
+            .filter(|(uid, marked)| wanted(uid, *marked))
+            .for_each(|(uid, marked)| wait(&uid, marked));
+    }
     loop {
         let mut batch: Vec<(Id, bool)> = Vec::new();
         while batch.len() < limit
