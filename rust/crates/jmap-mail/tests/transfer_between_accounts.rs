@@ -18,10 +18,11 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
-use common::race::{DelayedDeliveryTransport, Gate};
+use common::race::{DelayedDeliveryTransport, GATE_TIMEOUT, Gate};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
@@ -41,6 +42,7 @@ use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::error::method::UNKNOWN_METHOD;
 use jmap_proto::mail::{MailboxRights, role};
+use jmap_test_support::FaultTransport;
 
 /// The body is large, so that an upload of the message shows in the byte
 /// count of the server.
@@ -802,6 +804,82 @@ fn a_queued_copy_that_a_move_sends_during_a_refresh_keeps_its_row() {
 
     moved.expect_ok();
     assert_eq!(listed(fixture.own_archive), [fixture.own_uid.as_str()]);
+}
+
+/// The same with a refresh that starts when the copy is on its way, and gets its
+/// answer before the server has the copy.
+#[test]
+fn a_refresh_that_starts_while_a_move_sends_the_queued_copy_keeps_its_row() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    let file =
+        |to, moves| fixture.transfer_straight(fixture.own_inbox, to, &fixture.own_uid, moves);
+    file(fixture.own_archive, false).expect_ok();
+    // SAFETY: the summary of a live folder. The refresh then lists.
+    unsafe { clear_summary_state(camel_folder_get_folder_summary(fixture.own_archive)) };
+
+    let _push = fixture.server.hold_event_source();
+    let transport = FaultTransport::new();
+    let faults = transport.handle();
+    let answers = faults.swap_answers("Email/query", "Email/set");
+    let client = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.own_account.clone()));
+    // An address, because a raw pointer does not go to another thread.
+    let archive = fixture.own_archive as usize;
+    let refreshing = std::thread::spawn(move || {
+        let deadline = Instant::now() + GATE_TIMEOUT;
+        while faults.calls_seen("Email/set") == 0 {
+            assert!(Instant::now() < deadline, "the copy did not go out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        refresh(archive as *mut CamelFolder);
+    });
+    let moved = file(fixture.shared_archive, true);
+    answers.release_first();
+    refreshing.join().expect("the refresh");
+
+    moved.expect_ok();
+    assert_eq!(listed(fixture.own_archive), [fixture.own_uid.as_str()]);
+}
+
+/// The Archive refreshes while the server refuses the queued copy. The changes
+/// do not name the message, so only a full listing takes the row away.
+#[test]
+fn a_queued_copy_refused_during_a_refresh_does_not_leave_its_row() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    let file =
+        |to, moves| fixture.transfer_straight(fixture.own_inbox, to, &fixture.own_uid, moves);
+    file(fixture.own_archive, false).expect_ok();
+
+    let _push = fixture.server.hold_event_source();
+    let gate = Arc::new(Gate::default());
+    let client = Client::builder()
+        .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/changes"))
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.own_account.clone()));
+    // An address, because a raw pointer does not go to another thread.
+    let archive = fixture.own_archive as usize;
+    let refreshing = std::thread::spawn(move || refresh(archive as *mut CamelFolder));
+    gate.wait_for_start();
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.own_uid.clone(), "forbidden");
+    let moved = file(fixture.shared_archive, true);
+    gate.release();
+    refreshing.join().expect("the refresh");
+
+    assert!(!moved.ok, "the move went out without the copy");
+    refresh(fixture.own_archive);
+    assert_eq!(listed(fixture.own_archive), [""; 0]);
 }
 
 /// A copy into a shared mailbox waits on the row while the store has no

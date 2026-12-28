@@ -1744,6 +1744,11 @@ pub(crate) unsafe fn replay_filing(
                     walk.arrive(folder, summary, uid, &filing, false);
                 }
             }
+            if arrived {
+                // A refresh of this folder can have started during the request.
+                // SAFETY: the contract above.
+                unsafe { settled_elsewhere(summary, uid) };
+            }
             // A filing into a different account starts no chain: the message
             // has a new id there, so no later filing amends this one.
             let settled = match crosses {
@@ -1808,6 +1813,10 @@ pub(crate) unsafe fn replay_filing(
                     walk.restore_twin(folder, uid, &filing, out_of);
                 } else if by_mark && leaves_here {
                     walk.drop_twin(folder, uid, &filing, filing.into_mailbox());
+                }
+                if arrived {
+                    // The answer of a refresh can leave out this row.
+                    settled_elsewhere(summary, uid);
                 }
             }
             // SAFETY: `info` is still the live row.
@@ -1987,7 +1996,6 @@ unsafe fn land_arrival_first(
         if !arrives_here(folder, summary, uid) {
             return Ok(());
         }
-        settled_elsewhere(summary, uid);
         let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
         if let Some(sent) = replay.landed {
             settle_other_rows(folder, vec![(uid.to_owned(), sent)]);

@@ -476,6 +476,9 @@ pub unsafe fn was_listed(summary: *mut CamelFolderSummary) -> bool {
 /// It does nothing for a summary that is not of this type. The result is the
 /// same as `None`: a folder that cannot keep a state does a full listing.
 ///
+/// It also does nothing when a different folder settled a row during the
+/// refresh. A later delta does not always name that row.
+///
 /// # Safety
 ///
 /// `summary` must be NULL or point at a live `CamelFolderSummary`.
@@ -491,6 +494,9 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
         let mut slot = slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.settled.as_ref().is_some_and(|rows| !rows.is_empty()) {
+            return;
+        }
         if slot.state.as_ref() == Some(&state) {
             // This is the usual result for a mailbox with no writes. If this
             // marked the summary as changed, Camel would write the database at
