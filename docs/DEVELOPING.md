@@ -33,6 +33,10 @@ ctest --test-dir build
 `ci/checks.sh` runs all checks of a push: formatting, lints, REUSE, the
 tests, the package checks and `cargo deny`. CI runs the same script.
 
+The tests of the dialogs and the settings pages need a display. Without one,
+they skip and report success. `ci/display-tests.sh` runs them under Xvfb, and
+fails when one skips.
+
 ## Build the package
 
 The build installs all modules as one Debian package:

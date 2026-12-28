@@ -61,6 +61,9 @@ jobs:
           shared-key: build
           workspaces: rust
       - run: ci/build.sh
+      - run: ci/display-tests.sh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/build/cargo-target
       - uses: actions/upload-artifact@v4
         with:
           name: rust-artifacts
