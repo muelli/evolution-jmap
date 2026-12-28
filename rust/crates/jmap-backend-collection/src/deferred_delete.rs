@@ -21,10 +21,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use eds_sys::{ESource, e_source_ref_main_context, e_source_set_enabled};
+use eds_sys::{ESource, e_source_get_enabled, e_source_ref_main_context, e_source_set_enabled};
 use glib_sys::{GFALSE, GTRUE, g_main_context_unref};
-use gobject_sys::g_signal_emit_by_name;
-use jmap_backend_core::invoke::call_in;
+use gobject_sys::{g_object_ref, g_signal_emit_by_name};
+use jmap_backend_core::invoke::{call_in, invoke_in};
+use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::log_critical_for_resource;
 use jmap_collection_sync::pending::{Due, Pending, decide};
 
@@ -85,6 +86,54 @@ pub unsafe fn restore(child: *mut ESource) {
     }
 }
 
+/// Removes the due time of `child` on the thread of its main context, if `child`
+/// did not change before. Does not wait, so a caller can hold a lock.
+///
+/// # Safety
+///
+/// `child` must be a valid `ESource`.
+pub unsafe fn clear_due(child: *mut ESource) {
+    /// The enabled state and the due time.
+    ///
+    /// # Safety
+    ///
+    /// `child` must be a valid `ESource`.
+    unsafe fn state_of(child: *mut ESource) -> (bool, Option<Due>) {
+        // SAFETY: the contract of this function.
+        unsafe {
+            (
+                e_source_get_enabled(child) != GFALSE,
+                jmap_config::pending_delete::read(child),
+            )
+        }
+    }
+
+    struct Held(Owned<ESource>);
+    // SAFETY: the reference count is atomic, and only the closure uses the source.
+    unsafe impl Send for Held {}
+
+    // SAFETY: a valid source. The closure keeps its own reference.
+    unsafe {
+        let seen = state_of(child);
+        let Some(held) = Owned::from_raw(g_object_ref(child.cast()).cast()) else {
+            return;
+        };
+        let held = Held(held);
+        let context = e_source_ref_main_context(child);
+        invoke_in(context, "clear_due", move || {
+            let held = held;
+            let child = held.0.as_ptr();
+            // A new delete can come first. It needs its due time.
+            if state_of(child) == seen {
+                jmap_config::pending_delete::write(child, None);
+                // As in `change_in_one_step`.
+                g_signal_emit_by_name(child.cast(), c"changed".as_ptr());
+            }
+        });
+        g_main_context_unref(context);
+    }
+}
+
 /// Disables `child` and stores the due time of a delete that starts at `now`.
 /// `login` is the [`login_name`](crate::collection_source::Server::login_name) of
 /// the account, or empty if the account names no server.
@@ -117,7 +166,8 @@ pub trait PendingChild {
     fn enabled(&self) -> bool;
     /// The stored due time, or `None` for no pending delete.
     fn due(&self) -> Option<Due>;
-    /// Removes the stored due time.
+    /// Removes the stored due time, as [`clear_due`]. Runs with a lock that the main
+    /// thread takes, so it must not wait for that thread.
     fn clear_due(&self);
     /// Shows the source again: enables it and removes the due time, as [`restore`].
     fn restore(&self);

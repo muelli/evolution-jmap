@@ -15,12 +15,12 @@ use eds_sys::{
     e_source_set_enabled,
 };
 use glib_sys::{
-    GFALSE, GMainContext, g_main_context_acquire, g_main_context_iteration, g_main_context_new,
-    g_main_context_release, g_main_context_unref, gboolean, gpointer,
+    GFALSE, GMainContext, GTRUE, g_main_context_acquire, g_main_context_iteration,
+    g_main_context_new, g_main_context_release, g_main_context_unref, gboolean, gpointer,
 };
 use gobject_sys::{g_object_unref, g_signal_connect_data};
 use jmap_backend_collection::deferred_delete::{
-    PendingChild, Settled, defer, delete_later, restore, retry, settle, watch,
+    PendingChild, Settled, clear_due, defer, delete_later, restore, retry, settle, watch,
 };
 use jmap_backend_collection::delete_resource::DeleteError;
 use jmap_collection_sync::DeleteFailure;
@@ -68,6 +68,16 @@ impl Source {
     fn due(&self) -> Option<Due> {
         // SAFETY: a live source.
         unsafe { jmap_config::pending_delete::read(self.0) }
+    }
+
+    /// Handles all that waits on the main thread of the source.
+    fn iterate(&self) {
+        // SAFETY: a live source. This thread owns its context.
+        unsafe {
+            let context = e_source_ref_main_context(self.0);
+            while g_main_context_iteration(context, GFALSE) != GFALSE {}
+            g_main_context_unref(context);
+        }
     }
 }
 
@@ -429,8 +439,7 @@ impl Registry {
         // SAFETY: a live source. This thread owns its context.
         let context = unsafe { e_source_ref_main_context(source.0) };
         // Earlier changes of the source must not store it a second time.
-        // SAFETY: this thread owns the context.
-        while unsafe { g_main_context_iteration(context, GFALSE) } != GFALSE {}
+        source.iterate();
         let registry = Box::new(Self {
             context,
             source: source.0,
@@ -454,12 +463,6 @@ impl Registry {
             g_idle_add_in(context, read_again, data);
         }
         registry
-    }
-
-    /// Handles all that waits on the main thread.
-    fn iterate(&self) {
-        // SAFETY: this thread owns the context.
-        while unsafe { g_main_context_iteration(self.context, GFALSE) } != GFALSE {}
     }
 }
 
@@ -523,18 +526,18 @@ unsafe fn state_of(source: *mut ESource) -> (bool, Option<Due>) {
 
 /// Runs `change` on a worker thread, as EDS runs the vfunc, while this thread is
 /// the main thread of the registry. The worker gets a head start.
-fn change_from_a_worker(registry: &Registry, change: impl FnOnce() + Send) {
+fn change_from_a_worker(source: &Source, change: impl FnOnce() + Send) {
     std::thread::scope(|scope| {
         let worker = scope.spawn(change);
         let start = Instant::now();
         while !worker.is_finished() {
             if start.elapsed() > Duration::from_millis(300) {
-                registry.iterate();
+                source.iterate();
             }
             std::thread::sleep(Duration::from_millis(5));
         }
     });
-    registry.iterate();
+    source.iterate();
 }
 
 /// The vfunc runs on a worker thread. A late callback of EDS on the main thread
@@ -543,11 +546,11 @@ fn change_from_a_worker(registry: &Registry, change: impl FnOnce() + Send) {
 fn a_delete_survives_a_late_read_of_the_stored_source() {
     with_timeout(|| {
         let source = Source::new();
-        let registry = Registry::new(&source);
+        let _registry = Registry::new(&source);
         let now = SystemTime::now();
         let at = source.0 as usize;
 
-        change_from_a_worker(&registry, move || {
+        change_from_a_worker(&source, move || {
             let child = Fake::pending(Due::after_window(now));
             // SAFETY: a live source, and the fake stands for it.
             unsafe { delete_later(at as *mut ESource, "", child, now) };
@@ -566,16 +569,70 @@ fn a_restore_survives_a_late_read_of_the_stored_source() {
         let source = Source::new();
         // SAFETY: a live source.
         unsafe { defer(source.0, "", SystemTime::now()) };
-        let registry = Registry::new(&source);
+        let _registry = Registry::new(&source);
         let at = source.0 as usize;
 
-        change_from_a_worker(&registry, move || {
+        change_from_a_worker(&source, move || {
             // SAFETY: a live source.
             unsafe { restore(at as *mut ESource) };
         });
 
         assert!(source.enabled(), "the source stays hidden");
         assert_eq!(source.due(), None);
+        drop(source);
+    });
+}
+
+/// A due time that comes back after an Undo deletes the collection later, if the
+/// source is disabled for a different reason.
+#[test]
+fn a_cleared_due_time_survives_a_late_read_of_the_stored_source() {
+    with_timeout(|| {
+        let source = Source::new();
+        // SAFETY: a live source. The undo of the user enables it.
+        unsafe {
+            defer(source.0, "", SystemTime::now());
+            e_source_set_enabled(source.0, GTRUE);
+        }
+        let _registry = Registry::new(&source);
+        let at = source.0 as usize;
+
+        change_from_a_worker(&source, move || {
+            // SAFETY: a live source.
+            unsafe { clear_due(at as *mut ESource) };
+        });
+
+        assert!(source.enabled());
+        assert_eq!(source.due(), None, "the due time came back");
+        drop(source);
+    });
+}
+
+/// A new delete can come before the main thread clears the old due time.
+#[test]
+fn a_late_clear_keeps_the_due_time_of_a_new_delete() {
+    with_timeout(|| {
+        let source = Source::new();
+        let start = SystemTime::now();
+        // SAFETY: a live source. The undo of the user enables it.
+        unsafe {
+            defer(source.0, "", start);
+            e_source_set_enabled(source.0, GTRUE);
+        }
+        let at = source.0 as usize;
+        std::thread::spawn(move || {
+            // SAFETY: a live source.
+            unsafe { clear_due(at as *mut ESource) };
+        })
+        .join()
+        .unwrap();
+
+        // SAFETY: a live source.
+        let due = unsafe { defer(source.0, "", start + Duration::from_secs(5)) };
+        source.iterate();
+
+        assert_eq!(source.due(), Some(due));
+        assert!(!source.enabled());
         drop(source);
     });
 }

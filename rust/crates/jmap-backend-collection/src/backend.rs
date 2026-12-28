@@ -973,7 +973,7 @@ impl PendingChild for LiveChild {
 
     fn clear_due(&self) {
         // SAFETY: a live source.
-        unsafe { jmap_config::pending_delete::write(self.child, None) };
+        unsafe { deferred_delete::clear_due(self.child) };
     }
 
     fn restore(&self) {
