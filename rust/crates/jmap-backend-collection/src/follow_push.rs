@@ -54,10 +54,19 @@
 //! accounts or other credentials. New credentials need a new subscription,
 //! because the subscription on the shared socket uses the credentials of its
 //! client.
+//!
+//! ## No subscription while offline
+//!
+//! EDS runs no populate for most changes from offline to online (see
+//! [`crate::source_changed`]). Thus the follower stops the push when the
+//! backend goes offline, keeps the client and the [`Watch`], and starts the
+//! push again when the backend is online. The first connect of the new
+//! subscription gives the fan-out that finds the changes of the offline time.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use eds_sys::{EBackend, e_backend_get_online};
@@ -66,9 +75,10 @@ use glib_sys::{
     g_timeout_add_full, gboolean, gpointer,
 };
 use gobject_sys::{
-    GWeakRef, g_object_get_qdata, g_object_set_qdata_full, g_object_unref, g_weak_ref_clear,
-    g_weak_ref_get, g_weak_ref_init,
+    GParamSpec, GWeakRef, g_object_get_qdata, g_object_set_qdata_full, g_object_unref,
+    g_signal_connect_data, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
 };
+use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::push::PushRefresh;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
@@ -243,8 +253,20 @@ impl Drop for LocalChange<'_> {
 /// subscription stops before its client closes the shared socket.
 struct Subscription {
     watch: Watch,
-    _push: PushRefresh,
-    _client: Client,
+    /// `None` while the backend is offline.
+    push: Option<PushRefresh>,
+    client: Client,
+}
+
+impl Subscription {
+    /// Stops the push and closes the shared socket. The client stays usable.
+    fn pause(&mut self) {
+        if let Some(mut push) = self.push.take() {
+            push.stop();
+            // After the stop: a push that runs connects again.
+            push.drop_connection();
+        }
+    }
 }
 
 /// The follower of one backend, in its qdata.
@@ -252,6 +274,14 @@ struct Subscription {
 struct Follower {
     follow: Follow,
     subscription: Mutex<Option<Subscription>>,
+}
+
+impl Follower {
+    fn subscription(&self) -> MutexGuard<'_, Option<Subscription>> {
+        self.subscription
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 // The qdata is a raw pointer, so the compiler does not check this. The push
@@ -283,8 +313,19 @@ pub unsafe fn install(backend: *mut EBackend) {
             follower_key(),
             follower.cast(),
             Some(free_follower),
-        )
-    };
+        );
+        // GObject removes the handler when it finalizes the backend.
+        g_signal_connect_data(
+            backend.cast(),
+            c"notify::online".as_ptr(),
+            gcallback(
+                on_online_changed as unsafe extern "C" fn(*mut EBackend, *mut GParamSpec, gpointer),
+            ),
+            std::ptr::null_mut(),
+            None,
+            0,
+        );
+    }
 }
 
 /// The follower of `backend`, or `None` before [`install`].
@@ -324,7 +365,8 @@ pub unsafe fn follow_of<'a>(backend: *mut EBackend) -> Option<&'a Follow> {
 }
 
 /// Subscribes `backend` to the pushes that `watch` names, on `client`. Keeps
-/// the running subscription when its watch is equal.
+/// the running subscription when its watch is equal. While the backend is
+/// offline, the subscription starts later (see the module documentation).
 ///
 /// # Safety
 ///
@@ -335,20 +377,44 @@ pub unsafe fn follow(backend: *mut EBackend, client: Client, watch: Watch) {
     let Some(follower) = (unsafe { follower(backend) }) else {
         return;
     };
-    let mut subscription = follower
-        .subscription
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if subscription.as_ref().is_some_and(|old| old.watch == watch) {
+    let mut subscription = follower.subscription();
+    if subscription
+        .as_ref()
+        .is_some_and(|old| old.watch == watch && old.push.is_some())
+    {
         return;
     }
     // Stop the old subscription before the new one starts.
     *subscription = None;
+    // Read this under the lock: `apply_online` reads it again after a change.
+    // SAFETY: the contract above.
+    let online = unsafe { e_backend_get_online(backend) } != GFALSE;
+    let push = if online {
+        // SAFETY: the contract above.
+        unsafe { subscribe(backend, &client, &watch) }
+    } else {
+        None
+    };
+    if push.is_some() || !online {
+        *subscription = Some(Subscription {
+            watch,
+            push,
+            client,
+        });
+    }
+}
+
+/// Starts the push of `watch` on `client`, with [`pushed`] as its action.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+unsafe fn subscribe(backend: *mut EBackend, client: &Client, watch: &Watch) -> Option<PushRefresh> {
     // SAFETY: the contract above. The weak reference does not keep the
     // backend alive.
     let weak = unsafe { WeakBackend::new(backend.cast()) };
     let push = PushRefresh::start_for_client_accounts(
-        &client,
+        client,
         &watch.accounts,
         &watch.types,
         move |_types: &[String]| {
@@ -363,11 +429,66 @@ pub unsafe fn follow(backend: *mut EBackend, client: Client, watch: Watch) {
         subscribed = push.is_some(),
         "the collection follows calendar and address book pushes"
     );
-    *subscription = push.map(|push| Subscription {
-        watch,
-        _push: push,
-        _client: client,
+    push
+}
+
+/// Ends the subscription of `backend`, for an account that has contacts and
+/// calendars both off.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+pub unsafe fn unfollow(backend: *mut EBackend) {
+    // SAFETY: the contract above.
+    let old = unsafe { follower(backend) }.and_then(|follower| follower.subscription().take());
+    if let Some(old) = old {
+        // The stop can wait for the network, and the caller is the main thread.
+        thread::spawn(move || drop(old));
+    }
+}
+
+/// The `notify::online` handler of [`install`].
+unsafe extern "C" fn on_online_changed(
+    backend: *mut EBackend,
+    _pspec: *mut GParamSpec,
+    _data: gpointer,
+) {
+    guard("collection push online change", (), || {
+        // SAFETY: GObject emits the signal on a live backend.
+        let weak = unsafe { WeakBackend::new(backend.cast()) };
+        // A stop can wait for the network, and EDS emits this on the main thread.
+        thread::spawn(move || {
+            weak.with_strong(|object| {
+                // SAFETY: a strong reference to the backend, held for the call.
+                unsafe { apply_online(object.cast()) }
+            });
+        });
     });
+}
+
+/// Pauses or starts the push, by the online state that the backend has now.
+/// Thus the order of two calls does not matter.
+///
+/// # Safety
+///
+/// `backend` must be a live `EBackend`.
+unsafe fn apply_online(backend: *mut EBackend) {
+    // SAFETY: the contract above.
+    let Some(follower) = (unsafe { follower(backend) }) else {
+        return;
+    };
+    let mut guard = follower.subscription();
+    let Some(subscription) = guard.as_mut() else {
+        return;
+    };
+    // SAFETY: the contract above.
+    if unsafe { e_backend_get_online(backend) } == GFALSE {
+        subscription.pause();
+    } else if subscription.push.is_none() {
+        // SAFETY: the contract above.
+        subscription.push =
+            unsafe { subscribe(backend, &subscription.client, &subscription.watch) };
+    }
 }
 
 /// The push action: the first push of a burst starts a timer.

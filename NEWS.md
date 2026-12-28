@@ -183,6 +183,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the message goes back to the flags and labels that the server has, and an
   error tells you the reason one time. A deleted message that the server
   does not let you delete shows again in the same way.
+- While an account was offline, the background service still tried to connect
+  to its server for news about calendars and address books. Now it stops, and
+  it connects again when the account is online. It also stops when you turn
+  off both the contacts and the calendars of the account.
 
 ## 0.8.2 (unreleased)
 

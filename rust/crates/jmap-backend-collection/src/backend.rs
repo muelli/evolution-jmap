@@ -302,6 +302,10 @@ unsafe extern "C" fn populate(backend: *mut ECollectionBackend) {
         // `None` means that a different populate of this account is running.
         // That populate does the work.
         let Some(report) = report else { return };
+        if !report.creatable {
+            // SAFETY: the backend on which EDS dispatched this vfunc.
+            unsafe { crate::follow_push::unfollow(backend.cast()) };
+        }
 
         if report.unidentified > 0 {
             // EDS caches only a source for which `dup_resource_id` gave an id.
