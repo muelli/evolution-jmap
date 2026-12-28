@@ -486,8 +486,10 @@ fn failing_downloads_still_count_against_the_per_event_attachment_limit() {
 }
 
 /// The limit counts in key order, so a new link with an early key pushes a shown file over it.
-/// `edit` changes the lines of the last file that the user sees.
+/// `edit` changes the lines of the last file that the user sees, and `title` is its new
+/// title from another client.
 fn save_after_an_early_link(
+    title: Option<&str>,
     edit: impl Fn(&str) -> Option<String>,
 ) -> (Fixture, Id, String, ComponentInfo) {
     let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
@@ -510,6 +512,9 @@ fn save_after_an_early_link(
             "rel": "enclosure"
         }}),
     );
+    if let Some(title) = title {
+        fixture.patch(&id, json!({format!("links/{last}/title"): title}));
+    }
     let marker = format!("X-JMAP-KEY={last}");
     let edited: Vec<String> = shown
         .icalendar
@@ -538,7 +543,7 @@ fn save_after_an_early_link(
 #[test]
 fn a_removed_file_that_is_now_over_the_limit_goes_on_the_server() {
     let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
-    let (fixture, id, last, _) = save_after_an_early_link(|_| None);
+    let (fixture, id, last, _) = save_after_an_early_link(None, |_| None);
 
     let links = fixture.event(&id).links.unwrap();
     assert!(!links.contains_key(&last), "the user removed {last}");
@@ -546,13 +551,86 @@ fn a_removed_file_that_is_now_over_the_limit_goes_on_the_server() {
 }
 
 #[test]
+fn a_removed_file_over_the_limit_goes_also_with_a_new_title() {
+    let (fixture, id, last, _) = save_after_an_early_link(Some("renamed.txt"), |_| None);
+
+    let links = fixture.event(&id).links.unwrap();
+    assert!(!links.contains_key(&last), "the user removed {last}");
+}
+
+#[test]
 fn a_replaced_file_that_is_now_over_the_limit_does_not_stay_twice() {
     let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
-    let (fixture, id, _, _) = save_after_an_early_link(|line| {
+    let (fixture, id, _, _) = save_after_an_early_link(None, |line| {
         let (head, _) = line.rsplit_once(':').unwrap();
         Some(format!("{head}:bmV3"))
     });
 
     let links = fixture.event(&id).links.unwrap();
     assert_eq!(links.len(), limit + 1, "{:?}", links.keys());
+}
+
+/// The text of the event with `count` files and no link keys, as its organizer sends it.
+fn invitation_with_files(fixture: &Fixture, id: &Id, count: usize) -> String {
+    let files: Vec<_> = (0..count)
+        .map(|i| {
+            let name = format!("file-{i:02}.txt");
+            let data = format!("file {i}").into_bytes();
+            jmap_ical::ResolvedAttachment::new(format!("a{i:02}"), name, data)
+        })
+        .collect();
+    jmap_ical::event_to_ical_with_attachments(&fixture.event(id), &files)
+        .replace("\r\n ", "")
+        .lines()
+        .map(|line| match line.split_once(";X-JMAP-KEY=") {
+            Some((head, rest)) => {
+                let end = rest.find([';', ':']).unwrap();
+                format!("{head}{}\r\n", &rest[end..])
+            }
+            None => format!("{line}\r\n"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_received_update_does_not_add_the_files_over_the_limit_again() {
+    let count = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT + 8;
+    let fixture = Fixture::start();
+    let (id, sync, _fault) = event_with_many_links(&fixture, count, 0);
+    let update = invitation_with_files(&fixture, &id, count);
+    assert!(update.contains("ATTACH") && !update.contains("X-JMAP-KEY"));
+
+    for _ in 0..2 {
+        sync.save_component_since(
+            None,
+            &update,
+            Some(id.as_str()),
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    }
+
+    let links = fixture.event(&id).links.unwrap();
+    assert_eq!(links.len(), count, "{:?}", links.keys());
+}
+
+/// A server with many files of one name does not make a save download all of them.
+#[test]
+fn a_file_name_matches_only_one_link_over_the_limit() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let count = limit + 20;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, count, 0);
+    let mut patch = serde_json::Map::new();
+    for i in 0..count {
+        patch.insert(format!("links/a{i:02}/title"), json!("file-00.txt"));
+    }
+    fixture.patch(&id, patch.into());
+    let edited = invitation_with_files(&fixture, &id, 1);
+    fault.reset_downloads();
+
+    sync.save_component_since(None, &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(fault.downloads(), limit);
 }

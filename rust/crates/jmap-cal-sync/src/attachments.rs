@@ -53,6 +53,12 @@ pub fn has_blob_id(link: &Value) -> bool {
         .is_some_and(|id| !id.is_empty())
 }
 
+/// The sanitized title of `link`.
+fn title_of(link: &Value) -> String {
+    let title = link.get("title").and_then(Value::as_str);
+    sanitize_filename(title.unwrap_or_default())
+}
+
 /// Result of downloading an event's attachment blobs.
 pub(crate) struct DownloadedAttachments {
     /// Blobs that downloaded successfully, in link-key order.
@@ -95,13 +101,14 @@ pub fn download_attachments(
 
 /// As [`download_attachments`], also reporting which link keys failed to download.
 ///
-/// This also downloads each file of `shown` over the limit. Without it, a save
-/// cannot tell what the user did with that file.
+/// This also downloads each file over the limit that has the key or the title of
+/// a file in `known`. Without it, a save cannot tell what the user did with that
+/// file, and adds it again. Only one link for each file in `known` can match by title.
 pub(crate) fn download_attachments_detailed(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
-    shown: &[InlineAttachment],
+    known: &[&InlineAttachment],
 ) -> Result<DownloadedAttachments, SyncError> {
     let max_bytes = client
         .session()
@@ -114,10 +121,20 @@ pub(crate) fn download_attachments_detailed(
         let links = event.links.iter().flatten();
         links.filter(|(_, link)| has_blob_id(link))
     };
-    let is_shown = |key: &str| shown.iter().any(|file| file.key.as_deref() == Some(key));
+    let has_key = |key: &str| known.iter().any(|file| file.key.as_deref() == Some(key));
+    let mut names: Vec<String> = known.iter().map(|file| file.effective_filename()).collect();
+    let mut has_name = |link: &Value| {
+        let title = title_of(link);
+        let at = names.iter().position(|name| *name == title);
+        at.map(|at| names.swap_remove(at)).is_some()
+    };
     let links: Vec<(&str, &Value)> = blobs()
         .enumerate()
-        .filter(|(at, (key, _))| *at < MAX_ATTACHMENTS_PER_EVENT || is_shown(key))
+        .filter(|(at, (key, link))| {
+            // Each link takes its name, also a link below the limit.
+            let named = has_name(link);
+            *at < MAX_ATTACHMENTS_PER_EVENT || has_key(key) || named
+        })
         .map(|(_, (key, link))| (key.as_str(), link))
         .collect();
     let total_blobs = blobs().count();
@@ -134,10 +151,7 @@ pub(crate) fn download_attachments_detailed(
 
     let titles: Vec<(&str, String)> = links
         .iter()
-        .map(|(key, link)| {
-            let title = link.get("title").and_then(Value::as_str);
-            (*key, sanitize_filename(title.unwrap_or_default()))
-        })
+        .map(|(key, link)| (*key, title_of(link)))
         .collect();
 
     let mut files = Vec::new();
@@ -579,7 +593,8 @@ pub(crate) fn patch_attachments_with_downloaded(
         .map(|base| read_inline_attachments(base.icalendar))
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
-    let mut downloaded = download_attachments_detailed(client, account_id, current, shown)?;
+    let known: Vec<&InlineAttachment> = shown.iter().chain(&edited_inline).collect();
+    let mut downloaded = download_attachments_detailed(client, account_id, current, &known)?;
     restore_overwritten(&mut edited_inline, shown);
     restore_links(&mut edited_inline, shown, &downloaded.files);
 
