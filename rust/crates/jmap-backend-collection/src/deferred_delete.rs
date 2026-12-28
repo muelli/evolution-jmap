@@ -248,7 +248,7 @@ fn destroy(child: &impl PendingChild) -> Settled {
                 "pending delete: the collection cannot be deleted, so the source is shown again: {failure}"
             ),
         );
-        child.restore(&failure.to_string());
+        child.restore(&failure.reason());
         return Settled::Restored;
     }
     if let Err(reason) = child.remove() {

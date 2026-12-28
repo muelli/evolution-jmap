@@ -196,6 +196,7 @@ impl PendingChild for RecipientChild {
 
     fn restore(&self, reason: &str) {
         self.side.undo();
+        self.clear_due();
         // SAFETY: a live source.
         unsafe { jmap_config::delete_refused::write(self.side.source, Some(reason)) };
     }

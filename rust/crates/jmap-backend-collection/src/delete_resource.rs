@@ -91,7 +91,7 @@ use std::fmt;
 
 use eds_sys::{ESource, e_server_side_source_set_remote_deletable, e_source_get_uid};
 use glib_sys::{GError, GTRUE};
-use jmap_backend_core::error::{invalid_arg_gerror, to_gerror};
+use jmap_backend_core::error::{invalid_arg_gerror, refusal, to_gerror};
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::source::{self, ConnectTarget};
@@ -218,6 +218,16 @@ impl DeleteError {
             },
             Self::NotOurs | Self::Server(_) | Self::OtherLogin | Self::Stale(_) => false,
         }
+    }
+
+    /// The reason for the user: the words of the server if it refused the
+    /// delete, or else the text of this error.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Server(DeleteFailure::Client(error)) => refusal(error).map(str::to_owned),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.to_string())
     }
 
     /// Returns the `GError` that the vfunc uses to report this error.
@@ -392,6 +402,17 @@ mod permits_retry_tests {
 
     fn problem() -> Option<RequestError> {
         Some(serde_json::from_str(r#"{"type":"about:blank"}"#).expect("problem details"))
+    }
+
+    #[test]
+    fn the_reason_is_the_text_of_the_server_or_of_the_error() {
+        let refused = SetError::new(set::FORBIDDEN).with_description("Only the owner may do this.");
+        let refused: DeleteError = Error::Set(refused).into();
+        assert_eq!(refused.reason(), "Only the owner may do this.");
+        assert_eq!(
+            DeleteError::OtherLogin.reason(),
+            DeleteError::OtherLogin.to_string()
+        );
     }
 
     #[test]
