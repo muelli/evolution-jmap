@@ -678,6 +678,7 @@ impl CalSync {
     /// Renders the event that a save just wrote, with the `iCalendar` member from `kept`.
     ///
     /// `read` is the event that the request of the save read. Without one, this loads the event.
+    /// The save already has the files in `contents`, so this does not download them.
     /// Any attachment link still present on the server whose download fails keeps its copy from
     /// `base_files` while still flagging a transient failure for retry on the next refresh.
     fn load_saved(
@@ -686,16 +687,21 @@ impl CalSync {
         read: Option<CalendarEvent>,
         kept: Kept<'_>,
         base_files: &[jmap_ical::InlineAttachment],
+        mut contents: attachments::FileContents,
     ) -> Result<LoadedComponent, SyncError> {
         let event = match read {
             Some(event) => event,
-            None => self.fetch(uid)?,
+            None => {
+                contents.forget_written();
+                self.fetch(uid)?
+            }
         };
         let downloaded = attachments::download_attachments_detailed(
             &self.client,
             &self.account_id,
             &event,
             &[],
+            &contents,
         )?;
         let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
         let info = ComponentInfo::render_with_files(&event, &files, kept)?;
@@ -990,7 +996,8 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return match self.load_saved(&id, read, Kept::Held(&event), &[]) {
+            let contents = attachments::contents_of(&uploaded);
+            return match self.load_saved(&id, read, Kept::Held(&event), &[], contents) {
                 Ok(loaded) => Ok(loaded),
                 Err(error) => {
                     tracing::warn!(
@@ -1099,7 +1106,7 @@ impl CalSync {
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }
-        let (downloaded, base_files) = attachments::patch_attachments_with_downloaded(
+        let files = attachments::patch_attachments_with_downloaded(
             &self.client,
             &self.account_id,
             uid,
@@ -1144,10 +1151,10 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return match downloaded {
+            return match files.unchanged {
                 Some(downloaded) => {
                     let (files, retry_files) =
-                        attachments::keep_failed_from_base(downloaded, &base_files);
+                        attachments::keep_failed_from_base(downloaded, &files.base);
                     let info = ComponentInfo::render_with_files(&current, &files, kept)?;
                     Ok(LoadedComponent { info, retry_files })
                 }
@@ -1181,7 +1188,13 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(uid)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(uid, read, kept, &base_files),
+            Ok(read) => {
+                let mut contents = files.contents;
+                if let Some(unchanged) = files.unchanged {
+                    contents.add_downloaded(unchanged, &current);
+                }
+                self.load_saved(uid, read, kept, &files.base, contents)
+            }
             Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
                 uid,
                 base,
@@ -1357,7 +1370,7 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(id)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(id, read, Kept::Earlier(None), &[]),
+            Ok(read) => self.load_saved(id, read, Kept::Earlier(None), &[], Default::default()),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_answers(id, occurrences, reply, tries - 1)
             }

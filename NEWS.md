@@ -28,6 +28,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   recipients, a warning names them. `Send Later` does the same.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
+- When you saved an event with files, Evolution downloaded each file one more
+  time after the save. Now it uses the copy that it already has, so the save of
+  an event with a large file is faster.
 - When a meeting was in two of your calendars and the organizer cancelled it,
   the cancellation deleted it from one calendar only. Now it goes from both.
 - An import or a copy of many messages into a JMAP folder is now about two

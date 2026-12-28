@@ -241,12 +241,12 @@ fn a_changed_event_is_read_back_one_time() {
 }
 
 #[test]
-fn a_new_attachment_is_downloaded_one_time() {
+fn a_new_attachment_is_not_downloaded() {
     let fixture = Fixture::start();
 
     fixture.save(&lunch(ATTACHMENT), true);
 
-    assert_eq!(fixture.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.downloads.load(Ordering::SeqCst), 0);
     let (_, ical) = fixture.cached();
     let ical = ical.replace("\r\n ", "").replace("\n ", "");
     assert!(ical.contains("ATTACH"), "{ical}");

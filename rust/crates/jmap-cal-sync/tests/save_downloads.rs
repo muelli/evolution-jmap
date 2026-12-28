@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A save knows the content of each file that it uploaded or read. It does not
+//! download that file again to give the stored event to EDS.
+
+mod common;
+
+use common::Fixture;
+use common::blob_faults::{BlobFault, blob_client};
+use jmap_cal_sync::{Base, CalSync, ComponentInfo, Itip, OnConflict};
+use jmap_ical::read_inline_attachments;
+use jmap_proto::Id;
+use serde_json::json;
+
+fn sync(fixture: &Fixture) -> (CalSync, BlobFault) {
+    let fault = BlobFault::default();
+    let sync = fixture.sync_with(blob_client(fixture.server.origin(), &fault));
+    (sync, fault)
+}
+
+/// An `ATTACH` line with the text `hello` or `world`.
+fn attach(name: &str, base64: &str) -> String {
+    format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FMTTYPE=text/plain;FILENAME={name}:{base64}")
+}
+
+const HELLO: &str = "aGVsbG8=";
+const WORLD: &str = "d29ybGQ=";
+
+/// The text of a new event with the given `ATTACH` lines.
+fn new_event(files: &[String]) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:new@localhost\r\n\
+         SUMMARY:Budget\r\nDTSTART:20261210T100000Z\r\n{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        files.join("\r\n")
+    )
+}
+
+/// Saves `shown` after `edit` changed its lines.
+fn save(
+    sync: &CalSync,
+    shown: &ComponentInfo,
+    edit: impl Fn(String) -> Option<String>,
+) -> ComponentInfo {
+    let text = shown.icalendar.replace("\r\n ", "");
+    let edited: Vec<String> = text
+        .split("\r\n")
+        .filter_map(|line| edit(line.to_owned()))
+        .collect();
+    let base = Base {
+        icalendar: &shown.icalendar,
+        on_conflict: OnConflict::Fail,
+    };
+    sync.save_component_since(
+        Some(base),
+        &edited.join("\r\n"),
+        Some(&shown.uid),
+        Itip::Suppress,
+    )
+    .unwrap()
+}
+
+/// The name and the content of each file in `info`.
+fn files(info: &ComponentInfo) -> Vec<(String, String)> {
+    let mut files: Vec<_> = read_inline_attachments(&info.icalendar)
+        .unwrap()
+        .into_iter()
+        .map(|file| {
+            let name = file.effective_filename();
+            (name, String::from_utf8(file.data).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn named(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    let own = |(name, data): &(&str, &str)| (name.to_string(), data.to_string());
+    files.iter().map(own).collect()
+}
+
+#[test]
+fn a_new_event_does_not_download_the_files_that_it_uploaded() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let saved = sync.save_component(&text, None).unwrap();
+
+    assert_eq!(
+        files(&saved),
+        named(&[("a.txt", "hello"), ("b.txt", "world")])
+    );
+    assert_eq!(fault.downloads(), 0);
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    assert_eq!(saved.icalendar, loaded.icalendar);
+}
+
+#[test]
+fn an_edit_of_the_title_downloads_each_file_only_once() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    fault.reset_downloads();
+
+    let saved = save(&sync, &shown, |line| {
+        Some(line.replace("SUMMARY:Budget", "SUMMARY:Costs"))
+    });
+
+    assert!(saved.icalendar.contains("SUMMARY:Costs"));
+    assert_eq!(
+        files(&saved),
+        named(&[("a.txt", "hello"), ("b.txt", "world")])
+    );
+    assert_eq!(fault.downloads(), 2);
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    assert_eq!(saved.icalendar, loaded.icalendar);
+}
+
+#[test]
+fn a_file_that_the_user_adds_is_not_downloaded() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    fault.reset_downloads();
+
+    let saved = save(&sync, &shown, |line| match line.as_str() {
+        "END:VEVENT" => Some(format!("{}\r\n{line}", attach("b.txt", WORLD))),
+        _ => Some(line),
+    });
+
+    assert_eq!(
+        files(&saved),
+        named(&[("a.txt", "hello"), ("b.txt", "world")])
+    );
+    assert_eq!(fault.downloads(), 1, "only the file that was there before");
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    assert_eq!(saved.icalendar, loaded.icalendar);
+}
+
+#[test]
+fn a_removed_file_does_not_come_back_from_the_files_that_the_save_read() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    fault.reset_downloads();
+
+    let saved = save(&sync, &shown, |line| {
+        (!line.contains("FILENAME=a.txt")).then_some(line)
+    });
+
+    assert_eq!(files(&saved), named(&[("b.txt", "world")]));
+    assert_eq!(fault.downloads(), 2);
+}
+
+/// Another client gives a link new content. It has another blob, so its content counts.
+#[test]
+fn a_link_with_a_new_blob_shows_the_content_of_the_server() {
+    let fixture = Fixture::start();
+    let (sync, _) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    let id = Id::from(shown.uid.as_str());
+    let links = fixture.event(&id).links.unwrap();
+    let (key, _) = links.iter().next().unwrap();
+    let blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"changed".to_vec())
+        });
+    fixture.patch(&id, json!({format!("links/{key}/blobId"): blob.as_str()}));
+
+    let saved = save(&sync, &shown, |line| {
+        Some(line.replace("SUMMARY:Budget", "SUMMARY:Costs"))
+    });
+
+    assert_eq!(files(&saved), named(&[("a.txt", "changed")]));
+}
+
+/// Stalwart gives an uploaded blob a new id when it stores the event.
+#[test]
+fn a_file_with_a_new_blob_id_in_the_stored_event_is_not_downloaded() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    fault.rename_stored_blobs();
+
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    assert_eq!(files(&shown), named(&[("a.txt", "hello")]));
+    assert_eq!(fault.downloads(), 0);
+
+    let saved = save(&sync, &shown, |line| match line.as_str() {
+        "END:VEVENT" => Some(format!("{}\r\n{line}", attach("b.txt", WORLD))),
+        _ => Some(line),
+    });
+
+    let both = [("a.txt", "hello"), ("b.txt", "world")];
+    assert_eq!(files(&saved), named(&both));
+    assert_eq!(fault.downloads(), 1, "only the file that was there before");
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    assert_eq!(saved.icalendar, loaded.icalendar);
+}
+
+/// The server can store something else than the upload, for example a picture with no
+/// position data. Then its size tells that the upload is not what the event has.
+#[test]
+fn a_file_that_the_server_changed_is_downloaded() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    fault.rename_stored_blobs();
+    fault.shrink_stored_files();
+
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    sync.save_component(&text, None).unwrap();
+
+    assert_eq!(fault.downloads(), 1);
+}

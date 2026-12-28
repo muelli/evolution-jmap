@@ -35,11 +35,14 @@
 //! The tests skip when `JMAP_LIVE_SERVER_WRITE_USER` is unset. When that
 //! variable is set, a missing `_WRITE_PASSWORD` or `JMAP_LIVE_SERVER_URL` causes a panic.
 
+mod common;
+
+use common::blob_faults::{BlobFault, blob_builder};
 use jmap_cal_sync::{CalSync, Itip};
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::session::CAPABILITY_CALENDARS;
-use jmap_test_support::{connect_for_write, unique_suffix};
+use jmap_test_support::{LiveAccount, connect_for_write, unique_suffix};
 use serde_json::json;
 
 /// Saves a new iCalendar VEVENT with `CalSync::save_component` and confirms it
@@ -904,6 +907,47 @@ fn an_unrelated_edit_leaves_an_events_attach_unchanged() {
 
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// The server gives back the `blobId` of an uploaded file, so a save of a new event
+/// downloads nothing, and an edit of the title downloads the file one time.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_save_does_not_download_its_own_file_again() {
+    let Some(account) = LiveAccount::write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let fault = BlobFault::default();
+    let client = account.connect_with(blob_builder(&fault));
+    let account_id = client.primary_account(CAPABILITY_CALENDARS).unwrap();
+    let calendars = client.calendars(&account_id).unwrap();
+    let calendar_id = calendars[0].id.clone().unwrap();
+    let sync = CalSync::new(client, account_id, calendar_id);
+    let summary = format!("agent-calsync-file-{}", unique_suffix());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{summary}@localhost\r\n\
+         SUMMARY:{summary}\r\nDTSTART;TZID=Europe/Berlin:20260922T130000\r\nDURATION:PT1H\r\n\
+         ATTACH;VALUE=BINARY;ENCODING=BASE64;FMTTYPE=text/plain;FILENAME=a.txt:aGVsbG8=\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+
+    let saved = sync.save_component(&icalendar, None).unwrap();
+    let after_create = fault.downloads();
+    fault.reset_downloads();
+    let title = format!("SUMMARY:{summary}");
+    let edited = saved.icalendar.replace(&title, &format!("{title}-2"));
+    let changed = sync.save_component(&edited, Some(&saved.uid)).unwrap();
+    let after_edit = fault.downloads();
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    sync.remove_component(&saved.uid).unwrap();
+
+    let files = jmap_ical::read_inline_attachments(&loaded.icalendar).unwrap();
+    assert_eq!(files.len(), 1, "{}", loaded.icalendar);
+    assert_eq!(files[0].data, b"hello");
+    assert!(changed.icalendar.contains(&format!("{title}-2")));
+    assert_eq!(changed.icalendar, loaded.icalendar);
+    assert_eq!((after_create, after_edit), (0, 1));
 }
 
 /// Saves a `VEVENT` with one `ATTACH`, then saves an edit that changes only the

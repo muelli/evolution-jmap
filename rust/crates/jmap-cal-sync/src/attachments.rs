@@ -53,6 +53,13 @@ pub fn has_blob_id(link: &Value) -> bool {
         .is_some_and(|id| !id.is_empty())
 }
 
+/// The `blobId` of `link`.
+fn blob_id(link: &Value) -> Option<String> {
+    link.get("blobId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// The sanitized title of `link`.
 fn title_of(link: &Value) -> String {
     let title = link.get("title").and_then(Value::as_str);
@@ -67,6 +74,67 @@ pub(crate) struct DownloadedAttachments {
     pub failed: Vec<FailedAttachment>,
     /// First failure that can succeed on a later try (`can_download_later`).
     pub later: Option<jmap_client::Error>,
+}
+
+/// The content of the files that a save uploaded or downloaded.
+#[derive(Default)]
+pub(crate) struct FileContents {
+    /// By `blobId`. A blob never changes (RFC 8620 section 6).
+    by_blob: BTreeMap<String, Vec<u8>>,
+    /// The links that the save writes, by key.
+    written: BTreeMap<String, Value>,
+}
+
+impl FileContents {
+    /// Adds the files that `event` had when they were downloaded.
+    pub fn add_downloaded(&mut self, downloaded: DownloadedAttachments, event: &CalendarEvent) {
+        for file in downloaded.files {
+            let link = event.links.as_ref().and_then(|links| links.get(&file.key));
+            if let Some(blob) = link.and_then(blob_id) {
+                self.by_blob.insert(blob, file.data);
+            }
+        }
+    }
+
+    fn add_uploaded(&mut self, key: &str, link: &Value, data: Vec<u8>) {
+        if let Some(blob) = blob_id(link) {
+            self.by_blob.insert(blob, data);
+            self.written.insert(key.to_owned(), link.clone());
+        }
+    }
+
+    /// Forgets which links the save writes. Call this if the event was not read in the
+    /// request of the write, because another client can have changed a link since.
+    pub fn forget_written(&mut self) {
+        self.written.clear();
+    }
+
+    /// The content of the stored `link` with this `key`.
+    ///
+    /// Stalwart gives an uploaded blob a new id when it stores the event, so a written
+    /// link also counts if only its `blobId` differs.
+    fn get(&self, key: &str, link: &Value) -> Option<&Vec<u8>> {
+        let same = |written: &&Value| {
+            ["size", "title", "contentType"]
+                .iter()
+                .all(|name| written.get(name) == link.get(name))
+        };
+        self.by_blob.get(&blob_id(link)?).or_else(|| {
+            let written = self.written.get(key).filter(same)?;
+            self.by_blob.get(&blob_id(written)?)
+        })
+    }
+}
+
+/// What [`patch_attachments_with_downloaded`] learned about the files of an event.
+#[derive(Default)]
+pub(crate) struct SavedFiles {
+    /// The files on the server, if the save does not change them.
+    pub unchanged: Option<DownloadedAttachments>,
+    /// The files that the user saw before the edit.
+    pub base: Vec<InlineAttachment>,
+    /// The content of the files after the save, if the save changes them.
+    pub contents: FileContents,
 }
 
 /// Metadata of a link whose blob download failed, used to keep an existing
@@ -95,7 +163,8 @@ pub fn download_attachments(
     account_id: &Id,
     event: &CalendarEvent,
 ) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
-    let out = download_attachments_detailed(client, account_id, event, &[])?;
+    let out =
+        download_attachments_detailed(client, account_id, event, &[], &FileContents::default())?;
     Ok((out.files, out.later))
 }
 
@@ -104,11 +173,14 @@ pub fn download_attachments(
 /// This also downloads each file over the limit that has the key or the title of
 /// a file in `known`. Without it, a save cannot tell what the user did with that
 /// file, and adds it again. Only one link for each file in `known` can match by title.
+///
+/// A file in `contents` is not downloaded.
 pub(crate) fn download_attachments_detailed(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
     known: &[&InlineAttachment],
+    contents: &FileContents,
 ) -> Result<DownloadedAttachments, SyncError> {
     let max_bytes = client
         .session()
@@ -167,7 +239,15 @@ pub(crate) fn download_attachments_detailed(
             .get("contentType")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        match client.download_blob(account_id, &Id::from(blob_id), &filename, max_bytes) {
+        // A file over the limit does not download at the next refresh, so do not show it now.
+        let held = contents
+            .get(key, link)
+            .filter(|data| data.len() as u64 <= max_bytes);
+        let data = match held {
+            Some(data) => Ok(data.clone()),
+            None => client.download_blob(account_id, &Id::from(blob_id), &filename, max_bytes),
+        };
+        match data {
             Ok(data) => {
                 let mut attachment = ResolvedAttachment::new(key, filename, data);
                 attachment.content_type = content_type;
@@ -372,10 +452,11 @@ fn is_format(c: char) -> bool {
 
 /// One attachment that [`upload_for_create_keeping`] uploaded for a new event.
 ///
-/// Kept so a create whose follow-up read fails can still render its inline
-/// `ATTACH` lines locally without downloading the blobs back.
+/// Kept so a create can render its inline `ATTACH` lines without downloading the
+/// blobs back, also when its follow-up read fails.
 pub(crate) struct UploadedAttachment {
     key: String,
+    link: Value,
     title: String,
     content_type: String,
     data: Vec<u8>,
@@ -411,15 +492,25 @@ pub(crate) fn upload_for_create_keeping(
         let content_type = content_type_for(&attachment);
         let link = upload_one(client, account_id, &attachment)?;
         let key = alloc_link_key(attachment.key.as_deref(), &mut used_keys);
-        links.insert(key.clone(), link);
+        links.insert(key.clone(), link.clone());
         uploaded.push(UploadedAttachment {
             key,
+            link,
             title,
             content_type,
             data: attachment.data,
         });
     }
     Ok(uploaded)
+}
+
+/// The content of the files in `uploaded`.
+pub(crate) fn contents_of(uploaded: &[UploadedAttachment]) -> FileContents {
+    let mut contents = FileContents::default();
+    for file in uploaded {
+        contents.add_uploaded(&file.key, &file.link, file.data.clone());
+    }
+    contents
 }
 
 /// Builds [`ResolvedAttachment`] entries for `uploaded` using the same local
@@ -565,9 +656,9 @@ pub fn patch_attachments(
     .map(|_| ())
 }
 
-/// As [`patch_attachments`], returning the downloaded attachments and base files
-/// when no attachment changes were needed so a no-change save can render without
-/// re-downloading or losing cached files whose download failed.
+/// As [`patch_attachments`], returning the files that it read and uploaded, so that the
+/// save can render the event without a second download and without the loss of a cached
+/// file whose download failed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn patch_attachments_with_downloaded(
     client: &Client,
@@ -578,7 +669,7 @@ pub(crate) fn patch_attachments_with_downloaded(
     edited_icalendar: &str,
     received: bool,
     patch: &mut Map<String, Value>,
-) -> Result<(Option<DownloadedAttachments>, Vec<InlineAttachment>), SyncError> {
+) -> Result<SavedFiles, SyncError> {
     let mut edited_inline = read_inline_attachments(edited_icalendar)?;
     let has_server_blobs = current
         .links
@@ -586,7 +677,7 @@ pub(crate) fn patch_attachments_with_downloaded(
         .flatten()
         .any(|(_, link)| has_blob_id(link));
     if edited_inline.is_empty() && !has_server_blobs {
-        return Ok((None, Vec::new()));
+        return Ok(SavedFiles::default());
     }
 
     let base_inline = base
@@ -594,7 +685,13 @@ pub(crate) fn patch_attachments_with_downloaded(
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
     let known: Vec<&InlineAttachment> = shown.iter().chain(&edited_inline).collect();
-    let mut downloaded = download_attachments_detailed(client, account_id, current, &known)?;
+    let mut downloaded = download_attachments_detailed(
+        client,
+        account_id,
+        current,
+        &known,
+        &FileContents::default(),
+    )?;
     restore_overwritten(&mut edited_inline, shown);
     restore_links(&mut edited_inline, shown, &downloaded.files);
 
@@ -626,7 +723,11 @@ pub(crate) fn patch_attachments_with_downloaded(
     }
 
     if to_remove.is_empty() && to_add.is_empty() {
-        return Ok((Some(downloaded), base_inline.unwrap_or_default()));
+        return Ok(SavedFiles {
+            unchanged: Some(downloaded),
+            base: base_inline.unwrap_or_default(),
+            contents: FileContents::default(),
+        });
     }
 
     // Upload all new attachments before emitting any patch entries so an upload
@@ -653,12 +754,21 @@ pub(crate) fn patch_attachments_with_downloaded(
             // RFC 6901 §4: decode `~1` before `~0`.
             .map(|segment| segment.replace("~1", "/").replace("~0", "~")),
     );
+    let mut contents = FileContents::default();
+    contents.add_downloaded(downloaded, current);
     let mut uploaded: Vec<(String, Value)> = Vec::with_capacity(to_add.len());
     for att in to_add {
         let link = upload_one(client, account_id, att)?;
         let key = alloc_link_key(att.key.as_deref(), &mut used_keys);
+        contents.add_uploaded(&key, &link, att.data.clone());
         uploaded.push((key, link));
     }
+
+    let saved = SavedFiles {
+        unchanged: None,
+        base: base_inline.unwrap_or_default(),
+        contents,
+    };
 
     // The diff can already write the whole property. RFC 8620 section 5.3 forbids a
     // path next to its prefix, so add the files into that value.
@@ -672,7 +782,7 @@ pub(crate) fn patch_attachments_with_downloaded(
             true => Value::Null,
             false => Value::Object(links),
         };
-        return Ok((None, base_inline.unwrap_or_default()));
+        return Ok(saved);
     }
     // RFC 8620 section 5.3: the parent of a patch path must exist.
     if current.links.is_some() {
@@ -689,7 +799,7 @@ pub(crate) fn patch_attachments_with_downloaded(
         let links_obj: Map<String, Value> = uploaded.into_iter().collect();
         patch.insert("links".to_owned(), Value::Object(links_obj));
     }
-    Ok((None, base_inline.unwrap_or_default()))
+    Ok(saved)
 }
 
 /// Uploads one inline attachment and builds its JSCalendar `Link` JSON object.
@@ -1017,6 +1127,22 @@ mod tests {
         assert_eq!(local_name("notes.pdf", " (a1)", 100), "notes (a1).pdf");
         let long = format!("{}.{}", "s".repeat(10), "e".repeat(29));
         assert_eq!(local_name(&long, " (a1)", 100), format!("{long} (a1)"));
+    }
+
+    #[test]
+    fn a_written_link_counts_only_in_the_read_of_its_write() {
+        let link = |blob: &str, title: &str| json!({"blobId": blob, "size": 5, "title": title, "contentType": "text/plain"});
+        let mut contents = FileContents::default();
+        contents.add_uploaded("a1", &link("up", "a.txt"), b"hello".to_vec());
+        let hello = b"hello".to_vec();
+        assert_eq!(contents.get("a1", &link("stored", "a.txt")), Some(&hello));
+        assert_eq!(contents.get("a2", &link("stored", "a.txt")), None);
+        assert_eq!(contents.get("a1", &link("stored", "b.txt")), None);
+
+        contents.forget_written();
+
+        assert_eq!(contents.get("a1", &link("stored", "a.txt")), None);
+        assert_eq!(contents.get("a2", &link("up", "b.txt")), Some(&hello));
     }
 
     #[test]
