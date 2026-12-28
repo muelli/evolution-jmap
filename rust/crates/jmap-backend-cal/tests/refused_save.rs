@@ -906,10 +906,11 @@ fn an_offline_edit_of_a_version_that_the_cache_does_not_keep_waits() {
     }
 }
 
-/// The server makes the event, but the backend does not learn its id.
+/// The server makes the event, and either the create answer is lost or the read after it fails.
 #[test]
 fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
-    // With a lost answer, the second upload finds the event. With no reads, no upload can end.
+    // With a lost answer, the next upload finds the event. With unusable reads, the create ends
+    // at once because `CalendarEvent/set` already returned the server id.
     for (lost, uploads) in [(true, 1), (false, 3)] {
         let fixture = Fixture::start();
         let dinner = fixture.create_offline();
@@ -919,19 +920,24 @@ fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
             refused.unusable_reads = !lost;
         }
 
+        let expected_state = if lost {
+            E_OFFLINE_STATE_LOCALLY_CREATED
+        } else {
+            E_OFFLINE_STATE_UNKNOWN
+        };
         for _ in 0..uploads {
             fixture.upload_and_refresh();
             assert_eq!(fixture.events_on_the_server().len(), 1, "lost: {lost}");
-            assert_eq!(
-                fixture.offline_state(&dinner),
-                E_OFFLINE_STATE_LOCALLY_CREATED
-            );
+            assert_eq!(fixture.offline_state(&dinner), expected_state);
         }
 
-        // The user goes on with the event before the answer arrives.
+        // The user goes on with the event.
+        let cached = fixture.backend.cached_components();
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        let uid = cached.keys().next().unwrap().trim().to_owned();
         fixture.save_offline(
-            &with_line(&fixture.cached("local-1"), "LOCATION:Roma"),
-            fixture.extra("local-1").as_deref(),
+            &with_line(&fixture.cached(&uid), "LOCATION:Roma"),
+            fixture.extra(&uid).as_deref(),
         );
         *fixture.refusal.0.lock().unwrap() = Refused::default();
         fixture.upload_and_refresh();

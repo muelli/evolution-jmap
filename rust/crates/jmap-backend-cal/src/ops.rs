@@ -272,6 +272,8 @@ pub unsafe fn load_component(
 /// Loads the component that a save just read, for `load_component_sync`.
 ///
 /// `extra` is the one that the save returned. Its most recent version is the server copy.
+/// When `reload` is true (a refresh ran since the save), this tries the server first and
+/// falls back to the saved copy on any error other than `NotFound`.
 ///
 /// # Safety
 ///
@@ -280,6 +282,7 @@ pub unsafe fn load_saved_component(
     sync: &CalSync,
     uid: *const gchar,
     extra: *const gchar,
+    reload: bool,
     out_component: *mut *mut ICalComponent,
     out_extra: *mut *mut gchar,
     error: *mut *mut GError,
@@ -293,21 +296,43 @@ pub unsafe fn load_saved_component(
         // SAFETY: as this function's own contract.
         return unsafe { load_component(sync, uid, extra, out_component, out_extra, error) };
     };
-    let info = ComponentInfo {
-        uid: id,
-        revision: edit_base::revision_of(&icalendar),
-        icalendar,
+    let info = if reload {
+        match sync.load_component_with_earlier(&id, Some(&icalendar)) {
+            Ok(info) => Ok(info),
+            Err(failure @ SyncError::NotFound(_)) => Err(failure),
+            Err(failure) => {
+                tracing::warn!(
+                    uid = id.as_str(),
+                    ?failure,
+                    "reloading just-saved component after concurrent refresh failed; using saved copy"
+                );
+                Ok(ComponentInfo {
+                    uid: id,
+                    revision: edit_base::revision_of(&icalendar),
+                    icalendar,
+                })
+            }
+        }
+    } else {
+        Ok(ComponentInfo {
+            uid: id,
+            revision: edit_base::revision_of(&icalendar),
+            icalendar,
+        })
     };
     // SAFETY: the out-parameters satisfy the contract by this function's own.
     unsafe {
-        give_component(
-            sync,
-            &info,
-            previous.as_deref(),
-            out_component,
-            out_extra,
-            error,
-        )
+        match info {
+            Ok(info) => give_component(
+                sync,
+                &info,
+                previous.as_deref(),
+                out_component,
+                out_extra,
+                error,
+            ),
+            Err(failure) => fail_bool(error, &failure, to_gerror),
+        }
     }
 }
 

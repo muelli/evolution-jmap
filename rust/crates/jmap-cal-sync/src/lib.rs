@@ -847,7 +847,12 @@ impl CalSync {
                 event.created = created;
                 event.sequence = sequence;
             }
-            attachments::upload_for_create(&self.client, &self.account_id, icalendar, &mut event)?;
+            let uploaded = attachments::upload_for_create_keeping(
+                &self.client,
+                &self.account_id,
+                icalendar,
+                &mut event,
+            )?;
             let account_id = self.account_id().to_string();
             let calendar_id = self.calendar_id().to_string();
             tracing::debug!(account_id, calendar_id, schedule, "creating calendar event");
@@ -879,7 +884,9 @@ impl CalSync {
             // that it set itself, so `stored` can contain only `id` (a real
             // deployment does this, see `tests/terse_create.rs`). Thus render
             // from a read, not from `stored`, so that EDS gets what the
-            // server filed, not only what the server echoed.
+            // server filed, not only what the server echoed. If that read
+            // fails, the event is already on the server, so return the sent
+            // event with its server id rather than reporting a failure.
             let id = stored
                 .id
                 .as_ref()
@@ -887,7 +894,19 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return self.load_saved(&id, read, Kept::Held(&event));
+            return match self.load_saved(&id, read, Kept::Held(&event)) {
+                Ok(info) => Ok(info),
+                Err(error) => {
+                    tracing::warn!(
+                        account_id,
+                        calendar_id,
+                        id,
+                        %error,
+                        "reading back created calendar event failed; rendering sent event"
+                    );
+                    render_created_event(event, stored, &uploaded)
+                }
+            };
         };
 
         self.write_update(uid, base, &event, icalendar, itip, schedule, WRITE_TRIES)
@@ -1513,6 +1532,46 @@ impl CalSync {
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((event, state))
     }
+}
+
+/// Renders a newly created event from what was sent and what `CalendarEvent/set`
+/// echoed, without any further server requests.
+///
+/// Used when `CalendarEvent/set` already created the event and returned its `id`,
+/// so the save does not report a failure when only the follow-up read fails.
+fn render_created_event(
+    mut sent: CalendarEvent,
+    stored: CalendarEvent,
+    uploaded: &[attachments::UploadedAttachment],
+) -> Result<ComponentInfo, SyncError> {
+    let id = stored
+        .id
+        .clone()
+        .expect("caller verified CalendarEvent/set returned an id");
+    sent.id = Some(id.clone());
+    if stored.uid.is_some() {
+        sent.uid = stored.uid;
+    }
+    if stored.version.is_some() {
+        sent.version = stored.version;
+    }
+    if stored.created.is_some() {
+        sent.created = stored.created;
+    }
+    if stored.updated.is_some() {
+        sent.updated = stored.updated;
+    }
+    if stored.sequence.is_some() {
+        sent.sequence = stored.sequence;
+    }
+    if stored.is_origin.is_some() {
+        sent.is_origin = stored.is_origin;
+    }
+    if sent.organizer_calendar_address.is_none() && stored.organizer_calendar_address.is_some() {
+        sent.organizer_calendar_address = stored.organizer_calendar_address;
+    }
+    let files = attachments::resolved_from_uploaded(id.as_str(), uploaded);
+    ComponentInfo::render_with_files(&sent, &files, Kept::Held(&sent))
 }
 
 /// The components that `earlier` has for the events in `unparsed`, as EDS shows them now.

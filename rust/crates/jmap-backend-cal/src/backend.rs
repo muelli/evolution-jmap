@@ -70,11 +70,10 @@ pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
 use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
-use jmap_backend_core::poison::{read, write};
+use jmap_backend_core::poison::{lock, read, write};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
-use jmap_backend_core::saved_answer::SavedAnswer;
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
@@ -106,7 +105,51 @@ pub struct JmapCalBackend {
     /// Whether a push arrived that no `get_changes_sync` call has started after.
     push_pending: AtomicBool,
     /// The server copy of the last save, for the load that follows it.
-    saved_answer: Slot<SavedAnswer>,
+    saved_answer: Slot<SavedState>,
+}
+
+/// How a load matches the last save of this backend.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SavedMatch {
+    /// No refresh ran since the save: `extra` holds the current server copy.
+    Fresh,
+    /// A refresh ran since the save: try the server first, and keep `extra` on read failure.
+    Stale,
+    /// Not the saved answer.
+    None,
+}
+
+/// Last saved answer for this backend.
+#[derive(Default)]
+struct SavedState(Mutex<Option<SavedCopy>>);
+
+struct SavedCopy {
+    uid: String,
+    extra: String,
+    generation: u64,
+}
+
+impl SavedState {
+    fn note_save(&self, uid: String, extra: String, generation: u64) {
+        *lock(&self.0) = Some(SavedCopy {
+            uid,
+            extra,
+            generation,
+        });
+    }
+
+    fn take_save(&self, uid: &str, extra: &str, generation: u64) -> SavedMatch {
+        match lock(&self.0).take() {
+            Some(saved) if saved.uid == uid && saved.extra == extra => {
+                if saved.generation == generation {
+                    SavedMatch::Fresh
+                } else {
+                    SavedMatch::Stale
+                }
+            }
+            _ => SavedMatch::None,
+        }
+    }
 }
 
 /// Class struct holding vfunc pointers.
@@ -133,7 +176,7 @@ impl JmapCalBackend {
         backend.last_known_color.init(RwLock::new(None));
         backend.cal_email_address.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
-        backend.saved_answer.init(SavedAnswer::default());
+        backend.saved_answer.init(SavedState::default());
         backend
     }
 
@@ -238,7 +281,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).last_known_color.init(RwLock::new(None));
             (*instance).cal_email_address.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
-            (*instance).saved_answer.init(SavedAnswer::default());
+            (*instance).saved_answer.init(SavedState::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -774,12 +817,29 @@ unsafe extern "C" fn load_component_sync(
             cancellable,
             error,
             |sync, error| {
-                let load = if is_saved_answer(meta_backend, uid, extra) {
-                    ops::load_saved_component
-                } else {
-                    ops::load_component
+                let loaded = match saved_answer_state(meta_backend, uid, extra) {
+                    SavedMatch::Fresh => ops::load_saved_component(
+                        sync,
+                        uid,
+                        extra,
+                        false,
+                        out_component,
+                        out_extra,
+                        error,
+                    ),
+                    SavedMatch::Stale => ops::load_saved_component(
+                        sync,
+                        uid,
+                        extra,
+                        true,
+                        out_component,
+                        out_extra,
+                        error,
+                    ),
+                    SavedMatch::None => {
+                        ops::load_component(sync, uid, extra, out_component, out_extra, error)
+                    }
                 };
-                let loaded = load(sync, uid, extra, out_component, out_extra, error);
                 if loaded == GFALSE || out_component.is_null() || (*out_component).is_null() {
                     return loaded;
                 }
@@ -2765,20 +2825,20 @@ unsafe fn note_saved_answer(
     if let (Some(answer), Some(uid), Some(extra)) =
         (this.and_then(|this| this.saved_answer.get()), uid, extra)
     {
-        answer.note(uid, extra, generation);
+        answer.note_save(uid, extra, generation);
     }
 }
 
-/// Whether `extra` is the answer of the last save, with no refresh since then.
+/// How `extra` matches the answer of the last save.
 ///
 /// # Safety
 ///
 /// As [`instance`]. `uid` and `extra` must be NULL or valid strings.
-unsafe fn is_saved_answer(
+unsafe fn saved_answer_state(
     meta_backend: *mut ECalMetaBackend,
     uid: *const gchar,
     extra: *const gchar,
-) -> bool {
+) -> SavedMatch {
     // SAFETY: by this function's contract.
     let (this, uid, extra, generation) = unsafe {
         (
@@ -2789,8 +2849,8 @@ unsafe fn is_saved_answer(
         )
     };
     match (this.and_then(|this| this.saved_answer.get()), uid, extra) {
-        (Some(answer), Some(uid), Some(extra)) => answer.take(&uid, &extra, generation),
-        _ => false,
+        (Some(answer), Some(uid), Some(extra)) => answer.take_save(&uid, &extra, generation),
+        _ => SavedMatch::None,
     }
 }
 

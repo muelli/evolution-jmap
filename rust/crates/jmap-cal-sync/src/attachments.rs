@@ -255,24 +255,83 @@ fn is_format(c: char) -> bool {
 
 /// Uploads inline binary attachments from `icalendar` and adds them to `event.links`
 /// for a `CalendarEvent/set` create.
+/// One attachment that [`upload_for_create_keeping`] uploaded for a new event.
+///
+/// Kept so a create whose follow-up read fails can still render its inline
+/// `ATTACH` lines locally without downloading the blobs back.
+pub(crate) struct UploadedAttachment {
+    key: String,
+    title: String,
+    content_type: String,
+    data: Vec<u8>,
+}
+
+/// Uploads inline attachments of `icalendar` and records their links on `event`.
 pub fn upload_for_create(
     client: &Client,
     account_id: &Id,
     icalendar: &str,
     event: &mut CalendarEvent,
 ) -> Result<(), SyncError> {
+    upload_for_create_keeping(client, account_id, icalendar, event).map(|_| ())
+}
+
+/// As [`upload_for_create`], returning the uploaded bytes and metadata for local fallback rendering.
+pub(crate) fn upload_for_create_keeping(
+    client: &Client,
+    account_id: &Id,
+    icalendar: &str,
+    event: &mut CalendarEvent,
+) -> Result<Vec<UploadedAttachment>, SyncError> {
     let inline = read_inline_attachments(icalendar)?;
     if inline.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let links = event.links.get_or_insert_with(BTreeMap::new);
     let mut used_keys: BTreeSet<String> = links.keys().cloned().collect();
-    for attachment in &inline {
-        let link = upload_one(client, account_id, attachment)?;
+    let mut uploaded = Vec::with_capacity(inline.len());
+    for attachment in inline {
+        let title = attachment.effective_filename();
+        let content_type = content_type_for(&attachment);
+        let link = upload_one(client, account_id, &attachment)?;
         let key = alloc_link_key(attachment.key.as_deref(), &mut used_keys);
-        links.insert(key, link);
+        links.insert(key.clone(), link);
+        uploaded.push(UploadedAttachment {
+            key,
+            title,
+            content_type,
+            data: attachment.data,
+        });
     }
-    Ok(())
+    Ok(uploaded)
+}
+
+/// Builds [`ResolvedAttachment`] entries for `uploaded` using the same local
+/// filename rules as [`download_attachments`].
+pub(crate) fn resolved_from_uploaded(
+    uid: &str,
+    uploaded: &[UploadedAttachment],
+) -> Vec<ResolvedAttachment> {
+    if uploaded.is_empty() {
+        return Vec::new();
+    }
+    let titles: Vec<(&str, String)> = uploaded
+        .iter()
+        .map(|item| (item.key.as_str(), sanitize_filename(&item.title)))
+        .collect();
+    let names = local_names(uid, &titles);
+    uploaded
+        .iter()
+        .zip(&titles)
+        .zip(names)
+        .map(|((item, (_, title)), filename)| {
+            let mut attachment =
+                ResolvedAttachment::new(item.key.clone(), filename, item.data.clone());
+            attachment.content_type = Some(item.content_type.clone());
+            attachment.title = (*title != attachment.filename).then(|| title.clone());
+            attachment
+        })
+        .collect()
 }
 
 /// Gives each unchanged file the link key and the title that EDS dropped, and
