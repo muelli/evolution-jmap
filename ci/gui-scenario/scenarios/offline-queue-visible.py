@@ -311,7 +311,7 @@ def _run():
             f"{LIVE_DELETE_SUBJECT!r} moved to {trash_name!r}",
         )
         say("server: the offline delete reached the trash on reconnect")
-        expect_log(r"trashing message", "the deferred trash move")
+        expect_log(f'removing message .*mailbox_id="{inbox_id}"', "the deferred trash move")
 
     select_folder(ACCOUNT, "Inbox")
     gone_from(move_subject, "Inbox")
