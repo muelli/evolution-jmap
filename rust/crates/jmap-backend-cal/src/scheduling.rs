@@ -150,7 +150,7 @@ const RECEIVED: ECalOperationFlags = 1 << 30;
 /// restore. Such a change never earns a reply, whatever the other flags say.
 const IMPORTED: ECalOperationFlags = 1 << 29;
 
-/// Marks a received change from a CANCEL (RFC 5546 3.2.5).
+/// Marks a received change from a CANCEL of the meeting ([`is_cancellation`]).
 const CANCELLED: ECalOperationFlags = 1 << 28;
 
 /// Determines whether an operation sends iTIP messages to guests.

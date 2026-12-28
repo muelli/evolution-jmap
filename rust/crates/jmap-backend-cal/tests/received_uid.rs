@@ -346,10 +346,24 @@ fn a_cancellation_deletes_the_event_from_each_calendar() {
     let (server, backend) = series(&[TEAM]);
     in_a_second_calendar(&server);
 
-    let error = receive(&backend, &message("CANCEL", &event(TEAM)));
+    let cancel = event(TEAM).replace("SUMMARY", "STATUS:CANCELLED\r\nSUMMARY");
+    let error = receive(&backend, &message("CANCEL", &cancel));
     assert_no_gerror(error, "receive_objects CANCEL");
 
     assert_eq!(on_server(&server), [""; 0]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_guest_who_is_taken_off_the_list_keeps_the_event_in_the_other_calendar() {
+    // RFC 5546 3.2.5: a CANCEL without `STATUS` removes the guest. The meeting takes place.
+    let (server, backend) = series(&[TEAM]);
+    in_a_second_calendar(&server);
+
+    let error = receive(&backend, &message("CANCEL", &event(TEAM)));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [TEAM]);
     assert_eq!(backend.cached_components(), BTreeMap::new());
 }
 

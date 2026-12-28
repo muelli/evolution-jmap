@@ -254,7 +254,10 @@ fn the_received_mark_is_one_bit_outside_the_eds_flags() {
 
 #[test]
 fn only_a_received_cancel_removes_the_event_from_each_calendar() {
-    let cancel = REQUEST.replace("REQUEST", "cancel");
+    let cancel = REQUEST.replace(
+        "REQUEST\r\n",
+        "cancel\r\nBEGIN:VEVENT\r\nSTATUS:cancelled\r\nEND:VEVENT\r\n",
+    );
     let flags = received(E_CAL_OPERATION_FLAG_NONE, &cancel);
     assert_eq!(removal(flags), Removal::Cancelled);
     // The save of a series without one cancelled date needs the received mark.

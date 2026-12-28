@@ -189,9 +189,28 @@ pub fn is_import(icalendar: &str) -> bool {
     method(icalendar).is_none_or(|method| method.eq_ignore_ascii_case("PUBLISH"))
 }
 
-/// Whether `icalendar`'s top-level `METHOD` is `CANCEL` (RFC 5546 3.2.5).
+/// Whether `icalendar` is a `CANCEL` that says of each event that it does not take place.
+///
+/// Without `STATUS:CANCELLED`, a `CANCEL` can only take the user off the guest
+/// list (RFC 5546 3.2.5), and the meeting still takes place.
 pub fn is_cancellation(icalendar: &str) -> bool {
-    method(icalendar).is_some_and(|method| method.eq_ignore_ascii_case("CANCEL"))
+    if !method(icalendar).is_some_and(|method| method.eq_ignore_ascii_case("CANCEL")) {
+        return false;
+    }
+    let Ok(calendar) = jmap_ical::event::parse_ical(icalendar) else {
+        return false;
+    };
+    let mut events = calendar
+        .components
+        .iter()
+        .filter(|component| component.component_type.as_str() == "VEVENT")
+        .peekable();
+    events.peek().is_some()
+        && events.all(|event| {
+            jmap_ical::event::component_entry(event, "STATUS").is_some_and(|entry| {
+                jmap_ical::event::entry_text(entry).eq_ignore_ascii_case("CANCELLED")
+            })
+        })
 }
 
 /// The top-level `METHOD` of `icalendar`.

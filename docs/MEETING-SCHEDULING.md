@@ -189,7 +189,9 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
    - A cancelled event that is in more than one calendar goes out of each of
      them, because the meeting does not take place. If the server refuses that
      with `forbidden`, the event goes out of this calendar only. A declined
-     invitation always goes out of this calendar only.
+     invitation always goes out of this calendar only. The same applies to a
+     CANCEL without `STATUS:CANCELLED`, because it can mean that the organizer
+     removed only this guest (RFC 5546, section 3.2.5).
    - A cancelled series, or a declined series that EDS deletes or does not
      create: the backend removes the moved dates of that series from the
      message. EDS removes them with the series.
