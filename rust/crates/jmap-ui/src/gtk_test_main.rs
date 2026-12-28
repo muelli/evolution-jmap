@@ -107,15 +107,25 @@ where
     }
 }
 
-/// The answer that [`submit`] waits for: the error text, or `None` for a save.
-type SubmitAnswer = std::cell::RefCell<Option<Option<String>>>;
+/// `submit_finish` of a page.
+type SubmitFinish = unsafe extern "C" fn(
+    *mut evo_sys::EMailConfigPage,
+    *mut gio_sys::GAsyncResult,
+    *mut *mut glib_sys::GError,
+) -> glib_sys::gboolean;
+
+/// What [`submit`] waits for: the error text, or `None` for a save.
+struct SubmitAnswer {
+    finish: SubmitFinish,
+    text: std::cell::RefCell<Option<Option<String>>>,
+}
 
 /// Submits `page` as the account editor does, and waits for the answer.
 /// Returns the error text, or `None` when the save worked.
 ///
 /// # Safety
 ///
-/// `page` must be a live page with this `submit`. Call from a test body of [`run`].
+/// `page` must be a live page with this `submit` and `finish`. Call from a test body of [`run`].
 pub(crate) unsafe fn submit(
     submit: unsafe extern "C" fn(
         *mut evo_sys::EMailConfigPage,
@@ -123,24 +133,19 @@ pub(crate) unsafe fn submit(
         gio_sys::GAsyncReadyCallback,
         gpointer,
     ),
+    finish: SubmitFinish,
     page: *mut gobject_sys::GObject,
 ) -> Option<String> {
-    unsafe extern "C" {
-        fn e_mail_config_page_submit_finish(
-            page: *mut evo_sys::EMailConfigPage,
-            result: *mut gio_sys::GAsyncResult,
-            error: *mut *mut glib_sys::GError,
-        ) -> glib_sys::gboolean;
-    }
     unsafe extern "C" fn record(
         page: *mut gobject_sys::GObject,
         result: *mut gio_sys::GAsyncResult,
         answer: gpointer,
     ) {
+        let answer = answer.cast::<SubmitAnswer>();
         let mut error = ptr::null_mut();
         // SAFETY: `result` is the task of the submit, and `answer` outlives the pump.
         unsafe {
-            e_mail_config_page_submit_finish(page.cast(), result, &mut error);
+            ((*answer).finish)(page.cast(), result, &mut error);
             let text = (!error.is_null()).then(|| {
                 let text = std::ffi::CStr::from_ptr((*error).message);
                 text.to_string_lossy().into_owned()
@@ -148,10 +153,13 @@ pub(crate) unsafe fn submit(
             if !error.is_null() {
                 glib_sys::g_error_free(error);
             }
-            (*answer.cast::<SubmitAnswer>()).replace(Some(text));
+            (*answer).text.replace(Some(text));
         }
     }
-    let answer = SubmitAnswer::new(None);
+    let answer = SubmitAnswer {
+        finish,
+        text: std::cell::RefCell::new(None),
+    };
     // SAFETY: the page is live, per the contract. `answer` outlives the pump.
     unsafe {
         submit(
@@ -161,8 +169,8 @@ pub(crate) unsafe fn submit(
             ptr::from_ref(&answer).cast_mut().cast(),
         );
     }
-    pump_until(|| answer.borrow().is_some());
-    answer.into_inner().expect("the submit gave no answer")
+    pump_until(|| answer.text.borrow().is_some());
+    answer.text.into_inner().expect("the submit gave no answer")
 }
 
 /// Iterates the main context until `done`, at most ten seconds. Returns

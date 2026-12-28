@@ -6590,7 +6590,7 @@ mod tests {
             hold.release();
         });
         // SAFETY: a live page, per the contract.
-        let answer = unsafe { crate::gtk_test_main::submit(submit, page) };
+        let answer = unsafe { crate::gtk_test_main::submit(submit, submit_finish, page) };
         release.join().unwrap();
         answer
     }
@@ -8912,7 +8912,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     Duration::from_secs(5),
                 );
                 let saving = cell.borrow().saving_text;
-                let submitted = crate::gtk_test_main::submit(submit, page);
+                let submitted = crate::gtk_test_main::submit(submit, submit_finish, page);
                 let sent = server.api_requests() - before;
                 let note = status_text(cell);
 

@@ -2031,16 +2031,16 @@ mod tests {
                 let shell = ShellOffline::set(true);
                 apply_offline_change(page, true);
                 let before = server.api_requests();
-                let unchanged = crate::gtk_test_main::submit(submit, page);
+                let unchanged = crate::gtk_test_main::submit(submit, submit_finish, page);
                 let subject = cell.borrow().subject;
                 set_text(subject.cast(), "Away");
-                let changed = crate::gtk_test_main::submit(submit, page);
+                let changed = crate::gtk_test_main::submit(submit, submit_finish, page);
                 let sent = server.api_requests() - before;
 
                 drop(shell);
                 let _shell = ShellOffline::set(false);
                 apply_offline_change(page, false);
-                let online = crate::gtk_test_main::submit(submit, page);
+                let online = crate::gtk_test_main::submit(submit, submit_finish, page);
                 gtk_widget_destroy(page.cast());
                 assert_eq!(unchanged, None, "a page with no change stopped the save");
                 assert_eq!(changed, Some(translate(OFFLINE)));
