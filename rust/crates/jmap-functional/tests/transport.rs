@@ -422,10 +422,12 @@ fn camel_sends_through_the_transport_the_identity_names() {
             "the transport never asked for {method}; it asked for {calls:?}\n{report}"
         );
     }
+    // After the submission, the client only reads which recipients the server refused.
+    let last_write = calls.iter().rfind(|call| !call.ends_with("/get"));
     assert_eq!(
-        calls.last().map(String::as_str),
+        last_write.map(String::as_str),
         Some("EmailSubmission/set"),
-        "the submission is not the last thing the send did: {calls:?}\n{report}"
+        "the submission is not the last write of the send: {calls:?}\n{report}"
     );
 }
 
