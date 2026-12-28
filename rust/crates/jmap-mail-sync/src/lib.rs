@@ -1089,7 +1089,7 @@ impl MailSync {
             received_at: None,
             delete_original: filing.out_of_mailbox().is_some(),
         };
-        match self.client.transfer_email_between_accounts(&transfer) {
+        match self.writer().transfer_email_between_accounts(&transfer) {
             Ok(outcome) => {
                 tracing::debug!(
                     from_account,
@@ -2196,7 +2196,7 @@ impl MailSync {
         let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
             return Ok(true);
         };
-        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, refusal);
+        let filed = send::file_sent(&self.writer(), &self.account_id, uid, patch, refusal);
         // With no destination, the message is already in its last mailbox.
         Ok(filed || outgoing.destination.is_none())
     }
@@ -2234,7 +2234,7 @@ impl MailSync {
             return Ok(is_filed);
         };
         let reason = "an earlier send lost its answer";
-        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, reason);
+        let filed = send::file_sent(&self.writer(), &self.account_id, uid, patch, reason);
         Ok(filed || is_filed)
     }
 
