@@ -352,3 +352,27 @@ fn a_shorter_occurrence_of_a_series_that_starts_before_a_clock_change_keeps_its_
         json!({"title": "Hills", "duration": "PT23H"})
     );
 }
+
+/// Only `organizerCalendarAddress` names the organizer. The occurrence shows it
+/// too. Without it, the guests of the occurrence look different from the series.
+#[test]
+fn an_edit_of_an_occurrence_copies_no_guests_of_a_meeting_without_an_owner() {
+    let fixture = Fixture::start();
+    let id = seed(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(
+        &id,
+        json!({"organizerCalendarAddress": "mailto:dave@example.com"}),
+    );
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "SUMMARY:Standup", "SUMMARY:Review");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T11:00:00", "title": "Review"})
+    );
+    let organizers = shown.matches("ORGANIZER:mailto:dave@example.com").count();
+    assert_eq!(organizers, 2, "{shown}");
+}

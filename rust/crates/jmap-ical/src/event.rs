@@ -2930,8 +2930,9 @@ fn inherited_instance(event: &CalendarEvent, id: &str) -> CalendarEvent {
     instance.links = event.links.clone();
     instance.keywords = event.keywords.clone();
     instance.alerts = event.alerts.clone();
-    // Inherit participants from the series.
+    // Inherit participants and the organizer from the series.
     instance.participants = event.participants.clone();
+    instance.organizer_calendar_address = event.organizer_calendar_address.clone();
     // Inherit unmodeled properties and alert settings from the series.
     instance.use_default_alerts = event.use_default_alerts;
     instance.color = event.color.clone();
