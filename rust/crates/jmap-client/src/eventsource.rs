@@ -10,7 +10,7 @@
 //! [`expand_url`] resolves `eventSourceUrl` templates (RFC 8620 Section 7.3).
 //! [`EventSourceSubscription::start`] connects and processes SSE frames.
 //! Parsed `event: state` payloads are forwarded as [`StateChange`] events.
-//! Keep-alive `ping` events are discarded.
+//! A `ping` event tells how long a live stream can be silent. After that time, the reader connects again.
 //! Reconnections use exponential backoff until cancelled.
 //! Dropping a subscription cancels the loop and shuts down the active socket.
 
@@ -42,7 +42,7 @@ const MAX_LINE_BYTES: usize = 1 << 20;
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The default time limit for the request and the response head.
 pub const DEFAULT_READ_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// The default time limit between two reads of the event stream.
+/// The default time limit between two reads of the event stream. The `ping` events of the server can shorten it.
 pub const DEFAULT_STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeouts configured for an [`EventSourceSubscription`].
@@ -53,6 +53,7 @@ pub struct EventSourceTimeouts {
     /// Maximum duration allowed for reading the initial HTTP response head.
     pub read_head: Duration,
     /// Maximum duration allowed between SSE events while streaming.
+    /// After a `ping` event, the limit is two times its interval if that is shorter.
     pub stream_read: Duration,
 }
 
@@ -626,13 +627,20 @@ fn connect_and_stream(
         send_item(sender, ctx.on_item.as_deref(), EventSourceItem::Connected);
     }
 
+    // The timeout belongs to the socket, so it applies to each clone.
+    let ping_socket = socket.try_clone()?;
+    let on_ping = |interval: Duration| {
+        let silence = interval.saturating_mul(2).min(timeouts.stream_read);
+        ping_socket.set_read_timeout(Some(silence))
+    };
     let mut body = BufReader::new(ChunkedBody::new(reader));
-    stream_events_with_wake(
+    read_events(
         &mut body,
         cancel,
         sender,
         &ctx.last_id_slot,
         ctx.on_item.as_deref(),
+        on_ping,
     )
 }
 
@@ -938,25 +946,34 @@ fn read_response_head(reader: &mut impl BufRead) -> io::Result<()> {
     }
 }
 
-/// Stream SSE frames from the response body (RFC 8620 Section 7.3).
-///
-/// Forwards parsed `StateChange` records to `sender`.
-/// Returns `Ok(())` when reading stops due to end-of-stream or cancellation.
+/// The interval in the data of a `ping` event. Zero is no interval.
+fn ping_interval(data: &str) -> Option<Duration> {
+    let data: serde_json::Value = serde_json::from_str(data).ok()?;
+    let seconds = data.get("interval")?.as_u64()?;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// [`read_events`] for a reader with no timeout.
 fn stream_events(
     reader: &mut impl BufRead,
     cancel: &CancelFlag,
     sender: &Sender<EventSourceItem>,
     last_id_slot: &Arc<Mutex<Option<String>>>,
 ) -> io::Result<()> {
-    stream_events_with_wake(reader, cancel, sender, last_id_slot, None)
+    read_events(reader, cancel, sender, last_id_slot, None, |_| Ok(()))
 }
 
-fn stream_events_with_wake(
+/// Stream SSE frames from the response body (RFC 8620 Section 7.3).
+///
+/// Forwards parsed `StateChange` records to `sender`, and the interval of each `ping` to `on_ping`.
+/// Returns `Ok(())` when reading stops due to end-of-stream or cancellation.
+fn read_events(
     reader: &mut impl BufRead,
     cancel: &CancelFlag,
     sender: &Sender<EventSourceItem>,
     last_id_slot: &Arc<Mutex<Option<String>>>,
     on_item: Option<&(dyn Fn() + Send + Sync)>,
+    on_ping: impl Fn(Duration) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut event = String::new();
     let mut data = String::new();
@@ -983,6 +1000,11 @@ fn stream_events_with_wake(
                 && !send_item(sender, on_item, EventSourceItem::State(change))
             {
                 return Ok(());
+            }
+            if event == "ping"
+                && let Some(interval) = ping_interval(&data)
+            {
+                on_ping(interval)?;
             }
             event.clear();
             data.clear();
@@ -1492,6 +1514,77 @@ mod tests {
         drop(server.join());
         assert_eq!(read, Some(Some(timeouts.stream_read)));
         assert_eq!(write, Some(Some(timeouts.connect)));
+    }
+
+    /// Accept connections on a new port. Send `frame` on each, then nothing more.
+    fn serve_one_frame(frame: &'static str) -> (String, mpsc::Receiver<TcpStream>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/es", listener.local_addr().expect("addr"));
+        let (accepted, connections) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).expect("request") > 2 {
+                    line.clear();
+                }
+                let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+                let body = format!("{:x}\r\n{frame}\r\n", frame.len());
+                let _ = stream.write_all(format!("{head}{body}").as_bytes());
+                if accepted.send(stream).is_err() {
+                    return;
+                }
+            }
+        });
+        (url, connections)
+    }
+
+    #[test]
+    fn a_stream_with_no_more_pings_reconnects() {
+        let (url, connections) = serve_one_frame("event: ping\ndata: {\"interval\":1}\n\n");
+        let subscription = EventSourceSubscription::start(
+            url,
+            SharedHeaders::new(Vec::new()),
+            CancelFlag::default(),
+        );
+        let _first = connections
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first connection");
+        let _second = connections
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the dead stream was not found");
+        drop(subscription);
+    }
+
+    #[test]
+    fn a_ping_sets_the_longest_silence_of_the_stream() {
+        // The state event after the ping shows that the client has read the ping.
+        for (ping, silence) in [
+            ("{\"interval\":30}", 60),
+            ("{\"interval\":200}", 300),
+            ("{\"interval\":18446744073709551615}", 300),
+            ("{\"interval\":0}", 300),
+            ("{\"interval\":-5}", 300),
+            ("{}", 300),
+            ("no json", 300),
+        ] {
+            let state = serde_json::to_string(&changed("a1", "Mailbox", "s1")).expect("json");
+            let frame = format!("event: ping\ndata: {ping}\n\nevent: state\ndata: {state}\n\n");
+            let (url, _connections) = serve_one_frame(frame.leak());
+            let subscription = EventSourceSubscription::start(
+                url,
+                SharedHeaders::new(Vec::new()),
+                CancelFlag::default(),
+            );
+            assert!(subscription.recv_timeout(Duration::from_secs(10)).is_some());
+            let read = {
+                let socket = subscription.socket.lock().expect("lock");
+                let socket = socket.as_ref().expect("connected");
+                socket.read_timeout().expect("the timeout")
+            };
+            assert_eq!(read, Some(Duration::from_secs(silence)), "{ping}");
+        }
     }
 
     /// A hostile server picks the bearer token and the `eventSourceUrl`. With

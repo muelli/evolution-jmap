@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request after a suspend does not use an idle HTTP connection from before it,
   if the suspend was longer than the idle limit of 15 seconds.
   Before, it waited for the timeout, and a write failed.
+- An EventSource stream ends after two ping intervals with no data, if the server
+  sends pings. Before, a dead stream ended after 5 minutes. The fallback of the
+  WebSocket now asks for a ping each 30 seconds, not each 120 seconds.
 - The WebSocket keepalive counts each part of an answer. Before, it closed a
   connection on which one large answer took longer than the ping timeout.
 - A request that the server refuses because of `maxConcurrentRequests` or

@@ -10,6 +10,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - After the computer woke up from a suspend, the first save could wait for 30
   seconds and then fail, because the old connection to the server was dead.
   Now the save uses a new connection at once.
+- With a server or a proxy that offers no WebSocket, a change on the server
+  could stay unseen for up to 5 minutes after a suspend or a change of the
+  network. Now it is at most about one minute.
 - On a slow connection, a large answer of the server could end the connection
   while it still arrived, and a save that ran at that time could fail. Now the
   connection stays open for as long as data arrives.

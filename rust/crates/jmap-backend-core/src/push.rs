@@ -79,13 +79,9 @@ const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 /// How often to ask the server for a `ping` event (RFC 8620 §7.3).
 ///
-/// Nothing reads the pings ([`jmap_client::eventsource`] discards them). But
-/// they are the only thing that makes an idle stream *write*. A write is how
-/// either end learns that the connection silently died (a NAT rebinding, a
-/// dropped VPN), instead of an infinite wait on a socket that will never
-/// deliver data. Two minutes is safely shorter than the shortest NAT idle
-/// timeouts in common use.
-const PING_SECONDS: u32 = 120;
+/// Two missed pings end a dead stream ([`jmap_client::eventsource`]), for
+/// example after a suspend. The WebSocket also sends a ping each 30 seconds.
+const PING_SECONDS: u32 = 30;
 
 /// How long [`PushRefresh::stop`] waits for the subscription to close after
 /// the pump has dropped the action.

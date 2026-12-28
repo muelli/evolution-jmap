@@ -68,7 +68,7 @@ impl Default for WebSocketTransportConfig {
             limits: WebSocketLimits::default(),
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
-            event_source_ping_seconds: 120,
+            event_source_ping_seconds: 30,
         }
     }
 }
