@@ -8743,4 +8743,37 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             }
         });
     }
+
+    /// A text that the user typed and that has a problem stays in the editor.
+    /// The page sends nothing. Needs a display; skips without one.
+    #[test]
+    fn a_typed_text_with_a_problem_is_not_sent() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let _shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let buffer = cell.borrow().buffer;
+                let mut end = GtkTextIter::default();
+                gtk_text_buffer_get_end_iter(buffer, &mut end);
+                gtk_text_buffer_insert(buffer, &mut end, c"if {\n".as_ptr(), -1);
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let saving = cell.borrow().saving_text;
+                gtk_widget_destroy(window);
+                assert!(!saving, "a script with a problem was sent");
+            }
+        });
+    }
 }
