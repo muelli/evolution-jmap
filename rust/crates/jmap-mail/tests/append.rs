@@ -1826,6 +1826,33 @@ fn the_user_is_told_when_the_bytes_of_a_queued_append_are_gone() {
     assert!(alerts(&context).is_empty(), "the alert came again");
 }
 
+/// A queued move hides the row in the same way as a deletion, but the user did
+/// not delete the message.
+#[test]
+fn the_user_is_told_when_the_bytes_of_a_queued_append_with_a_queued_move_are_gone() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Projects");
+    fixture.reconnect();
+    let projects = open(&fixture.account, "Projects");
+    watch_alerts(fixture.account.store);
+    fixture.account.jmap().drop_connection();
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    fixture.file(projects, &local_uid, true).expect_ok();
+    fixture.lose_pending_append_bytes(&local_uid);
+    fixture.reconnect();
+
+    fixture.synchronize_ok();
+
+    let alerts = alerts(&context);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("“Lunch?”"), "{alerts:?}");
+    // SAFETY: the reference `camel_store_get_folder_sync` handed over.
+    unsafe { g_object_unref(projects.cast()) };
+}
+
 /// The stored bytes of a queued append, made to fail each read for a time.
 struct UnreadableEntry {
     entry: PathBuf,

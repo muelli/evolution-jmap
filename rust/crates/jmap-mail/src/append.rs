@@ -473,6 +473,8 @@ pub(crate) unsafe fn replay_append(
                 set_pending_append(info.as_ptr(), None);
                 clear_pending_write(info.as_ptr());
                 clear_summary_state(summary);
+                // A queued move hides the row, and the user did not delete it.
+                drop_pending_filing(info.as_ptr());
                 warn_about(folder, info.as_ptr(), |subject, folder| {
                     translate_with(
                         // TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder.
