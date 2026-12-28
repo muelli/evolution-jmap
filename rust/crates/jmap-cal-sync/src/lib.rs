@@ -942,6 +942,7 @@ impl CalSync {
                 event.created = created;
                 event.sequence = sequence;
             }
+            patch::override_guests_as_paths(&mut event);
             let uploaded = attachments::upload_for_create_keeping(
                 &self.client,
                 &self.account_id,
@@ -1042,18 +1043,23 @@ impl CalSync {
             patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
-        if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-            let shown = ical_to_event(&event_to_ical(&current)).ok();
-            if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
-                patch::keep_unedited_occurrences(
-                    &mut restated,
-                    event,
-                    icalendar,
-                    earlier,
-                    shown.as_ref(),
-                );
-            }
-        }
+        let edited_guest_overrides =
+            if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
+                let shown = ical_to_event(&event_to_ical(&current)).ok();
+                if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
+                    patch::keep_unedited_occurrences(
+                        &mut restated,
+                        event,
+                        icalendar,
+                        earlier,
+                        shown.as_ref(),
+                    )
+                } else {
+                    BTreeSet::new()
+                }
+            } else {
+                BTreeSet::new()
+            };
         // The retry below starts from the text again.
         let (stated, event) = (event, &restated);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
@@ -1076,9 +1082,12 @@ impl CalSync {
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
             patch::leave_shown_in_part(&mut patch, &current);
-        } else if base.is_none() {
-            // With no base, "no answer yet" in the text can be older than the answer of the guest.
-            patch::keep_given_answers(&mut patch);
+        } else {
+            patch::propagate_new_series_guests(&mut patch, &current, &edited_guest_overrides);
+            if base.is_none() {
+                // With no base, "no answer yet" in the text can be older than the answer of the guest.
+                patch::keep_given_answers(&mut patch);
+            }
         }
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());

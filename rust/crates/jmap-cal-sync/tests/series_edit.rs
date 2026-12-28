@@ -886,3 +886,418 @@ fn a_new_title_of_the_series_does_not_write_an_occurrence() {
     assert_eq!(fixture.event(&id).title.as_deref(), Some("Daily"));
     assert_eq!(occurrence(&fixture, &id), own);
 }
+
+#[test]
+fn an_occurrence_given_an_answer_from_evolution_still_gets_a_new_guest_of_the_series() {
+    for prior in [None, Some(json!({"start": "2026-01-20T11:00:00"}))] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        let mut init = json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "participants": {
+                "ann": {
+                    "@type": "Participant",
+                    "name": "Ann",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"attendee": true},
+                },
+                "bob": {
+                    "@type": "Participant",
+                    "name": "Bob",
+                    "calendarAddress": "mailto:bob@example.com",
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action",
+                    "scheduleSequence": 3,
+                },
+            },
+        });
+        if let Some(instance) = &prior {
+            init["recurrenceOverrides"] = json!({MOVED: instance});
+        }
+        fixture.patch(&id, init);
+        let sync = fixture.sync();
+
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = if prior.is_some() {
+            in_the_occurrence(&shown, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED")
+        } else {
+            let detached = format!(
+                "BEGIN:VEVENT\r\n\
+                 UID:{id}\r\n\
+                 RECURRENCE-ID:20260120T090000Z\r\n\
+                 DTSTART:20260120T090000Z\r\n\
+                 DTEND:20260120T100000Z\r\n\
+                 STATUS:CONFIRMED\r\n\
+                 SUMMARY:Standup\r\n\
+                 ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+                 ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.com\r\n\
+                 END:VEVENT\r\n\
+                 END:VCALENDAR\r\n"
+            );
+            shown.replacen("END:VCALENDAR\r\n", &detached, 1)
+        };
+        let shown = sync
+            .save_component(&edited, Some(id.as_str()))
+            .unwrap()
+            .icalendar;
+
+        let mut expected = prior
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        expected.insert(DECLINED.to_owned(), json!("declined"));
+        assert_eq!(occurrence(&fixture, &id), Value::Object(expected));
+
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(
+            unfolded.matches("mailto:carol@example.com").count(),
+            2,
+            "{unfolded}"
+        );
+        assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+    }
+}
+
+#[test]
+fn an_edited_occurrence_with_p1_keys_keeps_its_answer_as_a_path_and_gets_a_new_guest() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "participants": {
+                "p1": {
+                    "@type": "Participant",
+                    "name": "Ann",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"attendee": true},
+                },
+                "p2": {
+                    "@type": "Participant",
+                    "name": "Bob",
+                    "calendarAddress": "mailto:bob@example.com",
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action",
+                },
+            },
+            "recurrenceOverrides": {
+                MOVED: {"participants/p2/participationStatus": "declined"},
+            },
+        }),
+    );
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "SUMMARY:Standup", "SUMMARY:Review");
+    let shown = sync
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"participants/p2/participationStatus": "declined", "title": "Review"})
+    );
+
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+}
+
+#[test]
+fn a_created_series_with_a_declined_occurrence_gives_it_a_new_guest_of_the_series() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let icalendar = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        PRODID:-//Test//Test//EN\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:created-declined-1\r\n\
+        DTSTART:20260115T090000Z\r\n\
+        DTEND:20260115T100000Z\r\n\
+        RRULE:FREQ=DAILY\r\n\
+        STATUS:CONFIRMED\r\n\
+        SUMMARY:Standup\r\n\
+        ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:created-declined-1\r\n\
+        RECURRENCE-ID:20260120T090000Z\r\n\
+        DTSTART:20260120T090000Z\r\n\
+        DTEND:20260120T100000Z\r\n\
+        STATUS:CONFIRMED\r\n\
+        SUMMARY:Standup\r\n\
+        ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let created = sync.save_component(icalendar, None).unwrap();
+    let id = Id::from(created.uid.as_str());
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"participants/p2/participationStatus": "declined"})
+    );
+
+    let edited = in_the_series(&created.icalendar, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+}
+
+#[test]
+fn an_occurrence_with_a_whole_guest_list_containing_the_series_guests_gets_a_new_guest() {
+    for with_base in [false, true] {
+        let fixture = Fixture::start();
+        let own = json!({
+            "ann": {
+                "@type": "Participant",
+                "name": "Ann",
+                "calendarAddress": "mailto:ann@example.com",
+                "roles": {"attendee": true},
+            },
+            "bob": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:bob@example.com",
+                "roles": {"attendee": true},
+                "participationStatus": "declined",
+                "scheduleSequence": 4,
+            },
+        });
+        let id = seed_shown_in_part(&fixture, json!({"participants": own}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync
+            .save_component_since(base, &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(
+            unfolded.matches("mailto:carol@example.com").count(),
+            2,
+            "{unfolded}"
+        );
+        let stored = occurrence(&fixture, &id);
+        assert_eq!(
+            stored["participants"]["bob"]["participationStatus"],
+            "declined"
+        );
+        assert_eq!(stored["participants"]["bob"]["scheduleSequence"], 4);
+    }
+}
+
+#[test]
+fn an_occurrence_whose_series_had_no_guests_gets_a_new_guest_of_the_series() {
+    let fixture = Fixture::start();
+    let carol = json!({
+        "@type": "Participant",
+        "calendarAddress": "mailto:carol@example.com",
+        "roles": {"attendee": true},
+    });
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "recurrenceOverrides": {MOVED: {"participants": {"c": carol}}},
+        }),
+    );
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("dave"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:dave@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}
+
+#[test]
+fn an_occurrence_with_a_reduced_whole_guest_list_or_no_guests_keeps_its_own_list() {
+    let reduced = json!({"participants": {"bob": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:bob@example.com",
+        "roles": {"attendee": true},
+        "participationStatus": "declined",
+    }}});
+    for own in [reduced, json!({"participants": null})] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, own.clone());
+        let sync = fixture.sync();
+
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+        assert_eq!(occurrence(&fixture, &id), own);
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(unfolded.matches("mailto:carol@example.com").count(), 1);
+    }
+
+    // A received message states each occurrence in full and must not inject the series guest.
+    let fixture = Fixture::start();
+    let own = json!({"participants": {
+        "ann": {
+            "@type": "Participant",
+            "name": "Ann",
+            "calendarAddress": "mailto:ann@example.com",
+            "roles": {"attendee": true},
+        },
+        "bob": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:bob@example.com",
+            "roles": {"attendee": true},
+            "participationStatus": "declined",
+            "scheduleSequence": 4,
+        },
+    }});
+    let id = seed_shown_in_part(&fixture, own.clone());
+    fixture.patch(
+        &id,
+        json!({"organizerCalendarAddress": "mailto:dave@example.com"}),
+    );
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    assert_eq!(occurrence(&fixture, &id), own);
+}
+
+#[test]
+fn a_new_guest_of_the_series_and_of_an_occurrence_in_one_save_take_different_keys() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({DECLINED: "declined"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let edited = in_the_occurrence(&edited, "END:VEVENT", &guest_line("dave"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:dave@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}
+
+#[test]
+fn restoring_an_answer_on_an_occurrence_clears_its_participant_path() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own", DECLINED: "declined"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "PARTSTAT=DECLINED", "PARTSTAT=NEEDS-ACTION");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Own"}));
+}
+
+#[test]
+fn adding_and_removing_an_occurrence_only_guest_leaves_no_stale_null_path() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let added = in_the_occurrence(&shown, "END:VEVENT", &guest_line("carol"));
+    let shown = sync
+        .save_component(&added, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+    assert!(
+        occurrence(&fixture, &id).get("participants").is_none(),
+        "occurrence-only guest must use a pointer path"
+    );
+
+    let unfolded = shown.replace("\r\n ", "");
+    let line = unfolded
+        .lines()
+        .rfind(|line| line.ends_with(":mailto:carol@example.com"))
+        .expect("carol on the occurrence");
+    let removed = in_the_occurrence(&unfolded, &format!("{line}\r\n"), "");
+    sync.save_component(&removed, Some(id.as_str())).unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Own"}));
+}
+
+#[test]
+fn a_whole_guest_list_keeps_an_occurrence_only_guest_when_its_key_matches_the_series() {
+    let fixture = Fixture::start();
+    let own = json!({
+        "ann": {
+            "@type": "Participant",
+            "name": "Ann",
+            "calendarAddress": "mailto:ann@example.com",
+            "roles": {"attendee": true},
+        },
+        "bob": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:bob@example.com",
+            "roles": {"attendee": true},
+            "participationStatus": "declined",
+        },
+        "p1": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:eve@example.com",
+            "roles": {"attendee": true},
+        },
+    });
+    let id = seed_shown_in_part(&fixture, json!({"participants": own}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:eve@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}

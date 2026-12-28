@@ -148,20 +148,22 @@ pub(crate) fn with_restated_length(
 /// answer of a guest that came after the copy.
 ///
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
-/// with the length from [`with_restated_length`].
+/// with the length from [`with_restated_length`]. Returns the override ids whose
+/// `participants` field was edited by the user in this save.
 pub(crate) fn keep_unedited_occurrences(
     restated: &mut CalendarEvent,
     edited: &CalendarEvent,
     icalendar: &str,
     earlier: &CalendarEvent,
     newer: Option<&CalendarEvent>,
-) {
+) -> BTreeSet<String> {
+    let mut edited_guests = BTreeSet::new();
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
     let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
     let empty = Map::new();
     let Some(overrides) = restated.recurrence_overrides.as_mut() else {
-        return;
+        return edited_guests;
     };
     for (id, after) in overrides {
         let before = earlier
@@ -213,12 +215,18 @@ pub(crate) fn keep_unedited_occurrences(
                     // The names are in order, so the start is known here.
                     kept.insert(name.to_owned(), now);
                 }
-            } else if now != value(&empty, &series_now, name) {
-                kept.insert(name.to_owned(), now);
+            } else {
+                if name == PARTICIPANTS {
+                    edited_guests.insert(id.clone());
+                }
+                if now != value(&empty, &series_now, name) {
+                    kept.insert(name.to_owned(), now);
+                }
             }
         }
         *after = Value::Object(kept);
     }
+    edited_guests
 }
 
 const DURATION: &str = "duration";
@@ -379,8 +387,8 @@ fn diff_from(
     diff_keywords(&mut patch, current, baseline, edited);
     diff_alerts(&mut patch, current, baseline, edited);
     diff_recurrence(&mut patch, current, baseline, edited);
-    diff_overrides(&mut patch, current, baseline, edited);
     diff_participants(&mut patch, current, baseline, edited);
+    diff_overrides(&mut patch, current, baseline, edited);
     patch
 }
 
@@ -1284,24 +1292,41 @@ fn diff_overrides(
         .chain(now)
         .flat_map(BTreeMap::keys)
         .collect();
+    let series_guests = series_guests_after(current, patch);
+    let empty = Value::Object(Map::new());
     for key in keys.into_iter().filter(|key| !blocked.contains(key)) {
         let before = was.and_then(|map| map.get(key));
         let after = now.and_then(|map| map.get(key));
         if before == after {
             continue;
         }
-        let value = match shown_in_part(current, key) {
-            None => after.cloned().unwrap_or(Value::Null),
-            Some(held) => {
+        let current_held = current
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|map| map.get(key));
+        let value = match after {
+            None => {
+                if shown_in_part(current, key).is_some() {
+                    continue;
+                }
+                Value::Null
+            }
+            Some(after_val) if excluded(after_val) => after_val.clone(),
+            Some(_) => {
+                let held = current_held
+                    .filter(|held| !excluded(held))
+                    .unwrap_or(&empty);
+                let before_obj = before.filter(|before| !excluded(before)).unwrap_or(&empty);
                 let edit = OccurrenceEdit {
                     current,
                     baseline,
                     edited,
-                    before,
+                    before: Some(before_obj),
                     after,
+                    series_guests: &series_guests,
                 };
                 match edit.merged_into(held) {
-                    Some(merged) if merged != *held => merged,
+                    Some(merged) if Some(&merged) != current_held => merged,
                     _ => continue,
                 }
             }
@@ -1329,7 +1354,8 @@ pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &Cale
     drop_answers_of_removed_guests(patch, current);
 }
 
-/// An edit of an occurrence whose override the component shows only in part.
+/// An edit of an occurrence, merged into its server override so hidden fields
+/// and participant pointer patches stay intact.
 struct OccurrenceEdit<'a> {
     current: &'a CalendarEvent,
     baseline: &'a CalendarEvent,
@@ -1337,6 +1363,8 @@ struct OccurrenceEdit<'a> {
     /// The override in `baseline` and in `edited`.
     before: Option<&'a Value>,
     after: Option<&'a Value>,
+    /// The series `participants` after applying the series-level patch.
+    series_guests: &'a BTreeMap<String, Value>,
 }
 
 impl OccurrenceEdit<'_> {
@@ -1366,8 +1394,14 @@ impl OccurrenceEdit<'_> {
                 continue;
             }
             if name == PARTICIPANTS {
-                self.merge_guests(&mut merged, &shown);
-                continue;
+                let plain_without_series = self.series_guests.is_empty()
+                    && shown.get(PARTICIPANTS).is_none_or(|value| {
+                        draws_override_field(self.current, PARTICIPANTS, value)
+                    });
+                if !plain_without_series {
+                    self.merge_guests(&mut merged, &shown);
+                    continue;
+                }
             }
             let hidden = shown.get(name).is_some_and(|value| match name {
                 LOCATIONS => serde_json::from_value::<Option<_>>(value.clone())
@@ -1406,28 +1440,70 @@ impl OccurrenceEdit<'_> {
             Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
             None => self.current.participants.clone(),
         };
+        let mut extra_taken: BTreeSet<String> = self.series_guests.keys().cloned().collect();
+        for path in merged.keys() {
+            if let Some(segment) = guest_segment(path) {
+                extra_taken.insert(unescaped(segment));
+            }
+        }
         let mut changes = Map::new();
-        diff_participants(
+        diff_participants_with_taken(
             &mut changes,
             &held,
             &guests(self.before, self.baseline),
             &guests(self.after, self.edited),
+            &extra_taken,
         );
         // The whole value stays whole, and each other change is a path below
         // the guests of the series.
         if let Some(whole) = merged.get_mut(PARTICIPANTS) {
             let mut now = held.participants.unwrap_or_default();
             apply_to_guests(&mut now, changes);
-            *whole = match now.is_empty() {
-                true => Value::Null,
-                false => Value::Object(now.into_iter().collect()),
-            };
+            if now.is_empty() && self.series_guests.is_empty() {
+                merged.remove(PARTICIPANTS);
+            } else {
+                *whole = match now.is_empty() {
+                    true => Value::Null,
+                    false => Value::Object(now.into_iter().collect()),
+                };
+            }
             return;
         }
+        let old_series = self.current.participants.as_ref();
         for (path, value) in changes {
+            // If this guest was also just added to the series in the same save,
+            // inherit it from the series rather than duplicating it in the override.
+            if !value.is_null()
+                && guest_segment(&path)
+                    .is_some_and(|seg| path.len() == PARTICIPANTS.len() + 1 + seg.len())
+                && let Some(address) = calendar_address(&value)
+                && !old_series.is_some_and(|held| holds(held, address))
+                && let Some(series_key) = servers_key(self.series_guests, address)
+            {
+                let mut diff = Map::new();
+                diff_participant(
+                    &mut diff,
+                    series_key,
+                    &self.series_guests[series_key],
+                    &self.series_guests[series_key],
+                    &value,
+                );
+                for (member_path, member_value) in diff {
+                    merged.insert(member_path, member_value);
+                }
+                continue;
+            }
             let below = format!("{path}/");
             // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
             merged.retain(|key, _| !key.starts_with(&below));
+            if value.is_null()
+                && let Some(segment) = guest_segment(&path)
+                && path.len() == PARTICIPANTS.len() + 1 + segment.len()
+                && !self.series_guests.contains_key(&unescaped(segment))
+            {
+                merged.remove(&path);
+                continue;
+            }
             let whole = path
                 .rsplit_once('/')
                 .and_then(|(guest, member)| Some((merged.get_mut(guest)?, member)));
@@ -1438,7 +1514,180 @@ impl OccurrenceEdit<'_> {
                 }
             }
         }
+        prune_redundant_guest_paths(merged, self.series_guests);
+        if self.series_guests.is_empty() {
+            whole_map(merged, PARTICIPANTS);
+        }
     }
+}
+
+/// Drops participant member paths in `merged` that now match the series value.
+fn prune_redundant_guest_paths(
+    merged: &mut Map<String, Value>,
+    series_guests: &BTreeMap<String, Value>,
+) {
+    merged.retain(|path, value| {
+        let Some(rest) = path.strip_prefix("participants/") else {
+            return true;
+        };
+        let Some((segment, member)) = rest.split_once('/') else {
+            return true;
+        };
+        if member.contains('/') {
+            return true;
+        }
+        let Some(Value::Object(series_guest)) = series_guests.get(&unescaped(segment)) else {
+            return true;
+        };
+        let series_val = series_guest.get(member);
+        let matches = (value.is_null() && series_val.is_none())
+            || Some(&*value) == series_val
+            || (member == "participationStatus"
+                && value.as_str() == Some("needs-action")
+                && series_val.is_none());
+        !matches
+    });
+}
+
+/// Rewrites whole `participants` maps in `event.recurrence_overrides` as
+/// participant pointer patches against `event.participants` (RFC 8984 section 1.4.9).
+pub(crate) fn override_guests_as_paths(event: &mut CalendarEvent) {
+    let Some(series_guests) = event.participants.as_ref().filter(|map| !map.is_empty()) else {
+        return;
+    };
+    let mut series_only = CalendarEvent::default();
+    series_only.participants = Some(series_guests.clone());
+    let mut taken: BTreeSet<String> = series_guests.keys().cloned().collect();
+    let Some(overrides) = event.recurrence_overrides.as_mut() else {
+        return;
+    };
+    for instance in overrides.values_mut() {
+        let Some(fields) = instance.as_object_mut() else {
+            continue;
+        };
+        let Some(Value::Object(own)) = fields.get(PARTICIPANTS) else {
+            continue;
+        };
+        let Ok(own_map) =
+            serde_json::from_value::<BTreeMap<String, Value>>(Value::Object(own.clone()))
+        else {
+            continue;
+        };
+        let mut edited = CalendarEvent::default();
+        edited.participants = Some(own_map);
+        let mut changes = Map::new();
+        diff_participants_with_taken(&mut changes, &series_only, &series_only, &edited, &taken);
+        if changes.is_empty() {
+            continue;
+        }
+        fields.remove(PARTICIPANTS);
+        for (path, value) in changes {
+            if let Some(segment) = guest_segment(&path) {
+                taken.insert(unescaped(segment));
+            }
+            fields.insert(path, value);
+        }
+    }
+}
+
+/// Adds guests newly added to the series into any unedited server override that
+/// stores a whole `participants` map containing all earlier series guests.
+///
+/// Overrides that explicitly omitted a series guest or cleared `participants`
+/// with `null` stay untouched.
+pub(crate) fn propagate_new_series_guests(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    edited_guest_overrides: &BTreeSet<String>,
+) {
+    let series_guests = series_guests_after(current, patch);
+    let empty = BTreeMap::new();
+    let old_series = current.participants.as_ref().unwrap_or(&empty);
+    let added: Vec<(&String, &Value)> = series_guests
+        .iter()
+        .filter(|(_, participant)| {
+            calendar_address(participant).is_some_and(|address| !holds(old_series, address))
+        })
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        if edited_guest_overrides.contains(id) {
+            continue;
+        }
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let base_override = patch.get(&entry).unwrap_or(held);
+        let Some(base_fields) = base_override.as_object() else {
+            continue;
+        };
+        let Some(Value::Object(own_guests)) = base_fields.get(PARTICIPANTS) else {
+            continue;
+        };
+        let has_all_series_guests =
+            old_series
+                .iter()
+                .all(|(key, guest)| match calendar_address(guest) {
+                    Some(address) => own_guests.values().any(|other| {
+                        calendar_address(other).is_some_and(|a| a.eq_ignore_ascii_case(address))
+                    }),
+                    None => own_guests.contains_key(key),
+                });
+        if !has_all_series_guests {
+            continue;
+        }
+        let mut updated_guests = own_guests.clone();
+        let mut changed = false;
+        for (series_key, participant) in &added {
+            let Some(address) = calendar_address(participant) else {
+                continue;
+            };
+            let present = updated_guests.values().any(|other| {
+                calendar_address(other).is_some_and(|a| a.eq_ignore_ascii_case(address))
+            });
+            if present {
+                continue;
+            }
+            let key = if !updated_guests.contains_key(*series_key) {
+                (*series_key).clone()
+            } else {
+                (1..)
+                    .map(|n| format!("p{n}"))
+                    .find(|candidate| !updated_guests.contains_key(candidate))
+                    .expect("an unbounded range always has a free key")
+            };
+            updated_guests.insert(key, (*participant).clone());
+            changed = true;
+        }
+        if changed {
+            let mut updated_fields = base_fields.clone();
+            updated_fields.insert(PARTICIPANTS.to_owned(), Value::Object(updated_guests));
+            patch.insert(entry, Value::Object(updated_fields));
+        }
+    }
+}
+
+/// The series `participants` map after applying `patch` to `current`.
+fn series_guests_after(
+    current: &CalendarEvent,
+    patch: &Map<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut guests = current.participants.clone().unwrap_or_default();
+    match patch.get(PARTICIPANTS) {
+        Some(whole) => {
+            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
+        }
+        None => {
+            let below = format!("{PARTICIPANTS}/");
+            let changes = patch
+                .iter()
+                .filter(|(path, _)| path.starts_with(&below))
+                .map(|(path, value)| (path.clone(), value.clone()))
+                .collect();
+            apply_to_guests(&mut guests, changes);
+        }
+    }
+    guests
 }
 
 /// Applies the paths of [`diff_participants`] to `guests`.
@@ -1537,21 +1786,7 @@ pub(crate) fn complete(
 /// [`drop_paths_to_missing_guests`]).
 fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &CalendarEvent) {
     let held = current.participants.clone().unwrap_or_default();
-    let mut guests = held.clone();
-    match patch.get(PARTICIPANTS) {
-        Some(whole) => {
-            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
-        }
-        None => {
-            let below = format!("{PARTICIPANTS}/");
-            let changes = patch
-                .iter()
-                .filter(|(path, _)| path.starts_with(&below))
-                .map(|(path, value)| (path.clone(), value.clone()))
-                .collect();
-            apply_to_guests(&mut guests, changes);
-        }
-    }
+    let guests = series_guests_after(current, patch);
     if held.keys().all(|key| guests.contains_key(key)) {
         return;
     }
@@ -1693,6 +1928,16 @@ fn diff_participants(
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
+    diff_participants_with_taken(patch, current, baseline, edited, &BTreeSet::new());
+}
+
+fn diff_participants_with_taken(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+    extra_taken: &BTreeSet<String>,
+) {
     let empty = BTreeMap::new();
     let held = current.participants.as_ref().unwrap_or(&empty);
     let was = by_address(baseline);
@@ -1721,7 +1966,12 @@ fn diff_participants(
         .filter_map(Value::as_object)
         .flat_map(Map::keys)
         .filter_map(|path| Some(unescaped(guest_segment(path)?)));
-    let mut taken: BTreeSet<String> = held.keys().cloned().chain(own_keys).collect();
+    let mut taken: BTreeSet<String> = held
+        .keys()
+        .cloned()
+        .chain(own_keys)
+        .chain(extra_taken.iter().cloned())
+        .collect();
     let added: Vec<&Value> = now
         .iter()
         .filter(|(address, after)| {

@@ -26,6 +26,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - "Send / Receive" and new mail on the server are faster in an account with
   many folders. Evolution asked the server what changed one time for each
   folder. Now it asks one time for all of them.
+- When one occurrence of a recurring meeting had a changed reply or guest edit
+  of its own, a new guest added to the series could be missing on that
+  occurrence. Now the occurrence gets the new guest and keeps the reply.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
