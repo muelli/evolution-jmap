@@ -1597,6 +1597,8 @@ unsafe fn settle_arrival(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mark {
     Send,
+    /// As `Send`, for a filing that this walk made. No refresh skipped its row.
+    SendNew,
     /// A second filing takes the mark.
     Hold,
 }
@@ -1686,14 +1688,14 @@ pub(crate) unsafe fn replay_filing(
     // SAFETY: `info` is still the live row. Read before its flags, so that a
     // click after this point stays.
     let click = unsafe { junk_click(info.as_ptr()) };
-    let marked = match mark == Mark::Send && !crosses {
+    let marked = match mark != Mark::Hold && !crosses {
         // SAFETY: `info` is still the live row, and `folder` a live folder.
         true => unsafe { junk_change(folder, info.as_ptr()) },
         false => None,
     };
     // The server can have the keyword already, for example from an upload. Then
     // the click has no keyword change to send, but it still moves the message.
-    let by_mark = marked.is_some() || (mark == Mark::Send && !crosses && click.is_some());
+    let by_mark = marked.is_some() || (mark != Mark::Hold && !crosses && click.is_some());
     // SAFETY: the contract above.
     let arrived = unsafe { arrived_here(folder, &filing) };
     // The other folder that has a row with this filing.
@@ -1820,7 +1822,7 @@ pub(crate) unsafe fn replay_filing(
                 if let Some(out_of) = twin {
                     walk.restore_twin(folder, uid, &filing, out_of);
                 } else if by_mark && leaves_here {
-                    walk.drop_twin(folder, uid, &filing, filing.into_mailbox());
+                    walk.drop_refused_twin(folder, uid, &filing);
                 }
                 if arrived {
                     // The answer of a refresh can leave out this row.
@@ -1841,8 +1843,12 @@ pub(crate) unsafe fn replay_filing(
                     landed: None,
                 };
             }
-            // SAFETY: `info` is still the live row.
+            // SAFETY: `info` is still the live row, in a live summary.
             unsafe {
+                // A refresh can have skipped this row when it waited, as above.
+                if mark != Mark::SendNew {
+                    forget_saved_state(summary);
+                }
                 // Undoes queue_filing's hide, before the folder-flagged
                 // clear below: Camel's own `camel_message_info_set_flags`
                 // sets `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change
@@ -2007,11 +2013,6 @@ unsafe fn land_arrival_first(
         let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
         if let Some(sent) = replay.landed {
             settle_other_rows(folder, vec![(uid.to_owned(), sent)]);
-        }
-        if replay.remove {
-            // The server refused the filing, so the message never came here.
-            // With no state, the next refresh lists in full and removes the row.
-            forget_saved_state(summary);
         }
         replay.failure.map_or(Ok(()), Err)
     }

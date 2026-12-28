@@ -900,6 +900,83 @@ fn a_queued_move_that_the_server_refuses_shows_the_message_again() {
     }
 }
 
+/// Another client files the message while the junk move waits. The refreshes
+/// skip the waiting rows, and no later change names the message again.
+#[test]
+fn a_refused_junk_move_shows_the_message_where_another_client_filed_it() {
+    // With one error, the refresh of the Junk folder sends the move. With two,
+    // the synchronisation does.
+    let runs = [1, 2].into_iter().flat_map(|errors| {
+        let places = [(false, false), (false, true), (true, false), (true, true)];
+        places.map(|(to_junk, junk_first)| (errors, to_junk, junk_first))
+    });
+    for (errors, to_junk, junk_first) in runs {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let junk = fixture.open(JUNK);
+        junk.refresh();
+        fixture.go_offline();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        let place = match to_junk {
+            true => &fixture.junk_id,
+            false => &fixture.projects_id,
+        };
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(&uid).unwrap().clone();
+                    email.mailbox_ids = Some([(place.clone(), true)].into());
+                    emails.update(&uid, email);
+                });
+            });
+        for _ in 0..8 {
+            fixture
+                .server
+                .fail_next_email_set_update(uid.clone(), "forbidden");
+        }
+        for _ in 0..errors {
+            fixture
+                .server
+                .fail_next_method_with_status("Email/set", 503);
+        }
+        fixture.go_online();
+        fixture.inbox.refresh();
+        junk.refresh();
+        let first = if junk_first { &junk } else { &fixture.inbox };
+        let _ = first.synchronize();
+
+        fixture.inbox.refresh();
+        junk.refresh();
+
+        let shown = (fixture.inbox.shows(&uid), junk.shows(&uid));
+        let run = format!("errors: {errors}, junk first: {junk_first}");
+        assert_eq!(shown, (false, to_junk), "{run}");
+    }
+}
+
+/// The mark waits for the synchronisation, and each refresh tries the move again.
+#[test]
+fn a_junk_move_refused_at_each_refresh_does_not_list_the_folder_again() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let _junk = fixture.open(JUNK);
+    fixture.inbox.mark_junk(&uid);
+    let listings = || calls_of(&fixture.server, "Email/query");
+    let before = listings();
+
+    for _ in 0..3 {
+        fixture
+            .server
+            .fail_next_email_set_update(uid.clone(), "forbidden");
+        fixture.inbox.refresh();
+    }
+
+    assert_eq!(listings(), before);
+    assert!(fixture.inbox.shows(&uid));
+}
+
 /// The two clicks undo each other, except that the server learns the last.
 #[test]
 fn junk_and_then_not_junk_before_the_synchronisation_leaves_the_message() {

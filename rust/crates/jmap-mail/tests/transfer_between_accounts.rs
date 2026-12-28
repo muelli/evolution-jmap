@@ -921,6 +921,58 @@ fn a_queued_filing_of_a_destroyed_message_leaves_no_row() {
     }
 }
 
+/// Another client files the message, and a refresh comes before the server
+/// refuses the queued filing. No later change names the message again.
+#[test]
+fn a_refused_filing_shows_the_message_where_another_client_filed_it() {
+    for (moves, to_archive) in [(false, false), (true, false), (false, true), (true, true)] {
+        let fixture = Fixture::start();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(
+                fixture.own_inbox,
+                fixture.own_archive,
+                &fixture.own_uid,
+                moves,
+            )
+            .expect_ok();
+        let account = fixture.own_account.clone();
+        fixture.server.with_account_mut(account, |account| {
+            let place = match to_archive {
+                true => fixture.own_archive_id.clone(),
+                false => account.seed_mailbox("Projects", None),
+            };
+            account.emails.transaction(|emails| {
+                let mut email = emails.get(&fixture.own_uid).expect("the message").clone();
+                email.mailbox_ids = Some(BTreeMap::from([(place, true)]));
+                emails.update(&fixture.own_uid, email);
+            });
+        });
+        fixture.reconnect();
+        let folders = [fixture.own_inbox, fixture.own_archive];
+        for folder in folders {
+            refresh(folder);
+        }
+        for folder in folders {
+            fixture
+                .server
+                .fail_next_email_set_update(fixture.own_uid.clone(), "forbidden");
+            synchronize(folder);
+        }
+
+        for folder in folders {
+            refresh(folder);
+        }
+
+        let there = match to_archive {
+            true => vec![fixture.own_uid.to_string()],
+            false => vec![],
+        };
+        let expected = [vec![], there];
+        assert_eq!(folders.map(listed), expected, "moves: {moves}");
+    }
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.

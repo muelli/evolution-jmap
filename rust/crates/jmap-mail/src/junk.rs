@@ -35,6 +35,7 @@ use crate::message_info::{
     JunkClick, junk_click, junk_origin, pending_append, pending_filing, row_keywords,
     server_keywords, swap_pending_filing, undo_junk_mark,
 };
+use crate::refresh::forget_saved_state;
 use crate::settings::JunkFolders;
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, settled_elsewhere};
@@ -305,11 +306,39 @@ impl JunkWalk {
             let Some((other, _)) = self.other(folder, mailbox, owner.as_ref()) else {
                 return;
             };
-            if let Some((_, row)) = row_with(other, uid, filing)
-                && swap_pending_filing(row.as_ptr(), Some(filing), None).is_ok()
-            {
-                camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+            if let Some((summary, row)) = row_with(other, uid, filing) {
+                settled_elsewhere(summary, uid);
+                if swap_pending_filing(row.as_ptr(), Some(filing), None).is_ok() {
+                    camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                    forget_saved_state(summary);
+                }
             }
+        }
+    }
+
+    /// Removes the destination row of a refused filing, as [`Self::drop_twin`].
+    ///
+    /// # Safety
+    ///
+    /// `folder` must point at a live `JmapFolder`.
+    pub(crate) unsafe fn drop_refused_twin(
+        &mut self,
+        folder: *mut CamelFolder,
+        uid: &CStr,
+        filing: &Filing,
+    ) {
+        let mailbox = filing.into_mailbox();
+        // SAFETY: the contract above. `row_with` gives a live summary. The state
+        // goes before the row, for a crash between the two.
+        unsafe {
+            let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+            if let Some((other, _)) = self.other(folder, mailbox, owner.as_ref())
+                && let Some((summary, _)) = row_with(other, uid, filing)
+            {
+                settled_elsewhere(summary, uid);
+                forget_saved_state(summary);
+            }
+            self.drop_twin(folder, uid, filing, mailbox);
         }
     }
 }
@@ -661,9 +690,13 @@ unsafe fn refile(
             }
         }
 
+        let mark = match pending_filing(row) {
+            Some(_) => Mark::Send,
+            None => Mark::SendNew,
+        };
         match queue_filing(folder, summary, uid, &filing, false, true)? {
             Filed::Queued(queued) => {
-                let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
+                let replay = replay_filing(walk, folder, summary, uid, mark);
                 let waits = pending_filing(row).is_some();
                 if waits && !walk.arrive(folder, summary, uid, &queued, true) {
                     camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);

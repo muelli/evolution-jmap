@@ -518,6 +518,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message that you had moved or copied offline could stay in a folder for
   good, when it was deleted on the server before the change went out. Now it
   goes away with the next refresh.
+- When the server refused a move, a copy or a junk mark that you made offline,
+  the message could be missing in the folder where another program had put it,
+  or stay in the folder that it had left. Now the next refresh corrects both.
 
 ## 0.8.2 (2026-12-28)
 
