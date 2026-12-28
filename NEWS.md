@@ -534,8 +534,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the server refused a move, a copy or a junk mark that you made offline,
   the message could be missing in the folder where another program had put it,
   or stay in the folder that it had left. Now the next refresh corrects both.
-- The same could happen when you took such an offline move back. Now the next
-  refresh corrects this too.
+- The same could happen when you took such an offline move back, or moved the
+  message on to a third folder. Now the next refresh corrects this too.
 
 ## 0.8.2 (2026-12-28)
 

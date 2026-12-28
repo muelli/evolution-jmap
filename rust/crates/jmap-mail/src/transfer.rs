@@ -473,13 +473,13 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     // the next refresh lists in full, and a server that still
                     // lists the message brings the row back. The state leaves
                     // the disk before the row, for a crash between the two.
-                    // After a move back, no request changes the message. A refresh
-                    // can have skipped its row while the first move waited.
-                    let unconfirmed = match &filed {
-                        Err(StoreError::NoMessage(_)) => true,
-                        Ok(Filed::Rechained(joined)) => joined.is_empty(),
-                        _ => false,
-                    };
+                    // The same applies to a chain: a refresh can have skipped the
+                    // row while the first move waited, and no request names this
+                    // folder now.
+                    let unconfirmed = matches!(
+                        filed,
+                        Err(StoreError::NoMessage(_)) | Ok(Filed::Rechained(_))
+                    );
                     if unconfirmed {
                         forget_saved_state(summary);
                     }

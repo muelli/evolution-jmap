@@ -1015,6 +1015,55 @@ fn a_move_taken_back_after_another_client_filed_the_message_leaves_no_row() {
     }
 }
 
+/// Another client files the message into the Archive, and a refresh skips the waiting
+/// row there. The user then moves the message on, and the server refuses that.
+#[test]
+fn a_refused_chain_shows_the_message_in_the_folder_between() {
+    for moves in [false, true] {
+        let fixture = Fixture::start();
+        let later = open(&fixture.account, "Later");
+        let file = |from, to, moves| fixture.transfer_straight(from, to, &fixture.own_uid, moves);
+        refresh(fixture.own_archive);
+        assert!(fixture.account.jmap().drop_connection());
+        file(fixture.own_inbox, fixture.own_archive, moves).expect_ok();
+        let account = fixture.own_account.clone();
+        fixture.server.with_account_mut(account, |account| {
+            account.emails.transaction(|emails| {
+                let mut email = emails.get(&fixture.own_uid).expect("the message").clone();
+                email.mailbox_ids = Some(BTreeMap::from([(fixture.own_archive_id.clone(), true)]));
+                emails.update(&fixture.own_uid, email);
+            });
+        });
+        let folders = [fixture.own_inbox, fixture.own_archive, later];
+        fixture.reconnect();
+        for folder in folders {
+            refresh(folder);
+        }
+        assert!(fixture.account.jmap().drop_connection());
+        file(fixture.own_archive, later, true).expect_ok();
+
+        fixture.reconnect();
+        for folder in folders {
+            fixture
+                .server
+                .fail_next_email_set_update(fixture.own_uid.clone(), "forbidden");
+            synchronize(folder);
+        }
+        for folder in folders {
+            refresh(folder);
+        }
+
+        let there = vec![fixture.own_uid.to_string()];
+        assert_eq!(
+            folders.map(listed),
+            [vec![], there, vec![]],
+            "moves: {moves}"
+        );
+        // SAFETY: the reference that `open` gave.
+        unsafe { g_object_unref(later.cast()) };
+    }
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.
