@@ -40,6 +40,7 @@ jobs:
           shared-key: functional
           workspaces: rust
       - name: Run the functional tests
+        timeout-minutes: 75
         shell: bash
         run: |
           set -o pipefail
@@ -71,6 +72,7 @@ jobs:
           shared-key: eds-version-matrix
           workspaces: rust
       - name: Run the build and the tests
+        timeout-minutes: 75
         shell: bash
         run: |
           set -o pipefail

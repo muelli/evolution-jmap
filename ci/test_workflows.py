@@ -43,6 +43,18 @@ class NightlyJobs(unittest.TestCase):
     def test_a_failed_matrix_job_fails_the_nightly_run(self):
         self.assertNotIn("continue-on-error", job("eds-runtime-nightly.yml", "eds-version-matrix"))
 
+    def test_a_test_step_that_hangs_ends_before_its_job(self):
+        # The limit of the job cancels it, and then the report step does not run.
+        for workflow, name in (
+            ("eds-master.yml", "eds-master"),
+            ("eds-runtime-nightly.yml", "functional"),
+            ("eds-runtime-nightly.yml", "eds-version-matrix"),
+        ):
+            with self.subTest(job=name):
+                limits = re.findall(r"^( +)timeout-minutes: (\d+)$", job(workflow, name), re.MULTILINE)
+                self.assertEqual([len(indent) for indent, _ in limits], [4, 8])
+                self.assertLess(int(limits[1][1]), int(limits[0][1]))
+
 
 if __name__ == "__main__":
     unittest.main()
