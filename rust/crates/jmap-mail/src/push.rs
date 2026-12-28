@@ -113,10 +113,11 @@ use std::time::{Duration, Instant};
 
 use eds_sys::camel_store_dup_opened_folders;
 use eds_sys::{
-    CamelFolder, CamelStore, CamelSubscribable, camel_folder_refresh_info_sync,
-    camel_service_ref_session, camel_store_folder_created, camel_store_folder_deleted,
-    camel_store_folder_info_stale, camel_store_folder_renamed,
-    camel_subscribable_folder_subscribed, camel_subscribable_folder_unsubscribed,
+    CAMEL_SERVICE_DISCONNECTING, CamelFolder, CamelStore, CamelSubscribable,
+    camel_folder_refresh_info_sync, camel_service_get_connection_status, camel_service_ref_session,
+    camel_store_folder_created, camel_store_folder_deleted, camel_store_folder_info_stale,
+    camel_store_folder_renamed, camel_subscribable_folder_subscribed,
+    camel_subscribable_folder_unsubscribed,
 };
 use gio_sys::g_cancellable_new;
 use glib_sys::g_ptr_array_free;
@@ -503,9 +504,9 @@ pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
 /// refresh, so it is not an account failure. Nothing waits for a result
 /// from here.
 ///
-/// The pass ends when the store has no connection. Camel connects such a store
-/// before it refreshes a folder, and that undoes a disconnect of the user. The
-/// next connect refreshes the folders.
+/// The pass ends when the store disconnects. Camel connects such a store before
+/// it refreshes a folder, and that undoes a disconnect of the user. The next
+/// connect refreshes the folders.
 ///
 /// Nobody cancels the `GCancellable` of the pass. It tells the refresh that the
 /// folders belong to one pass, so one request serves all of them.
@@ -540,7 +541,7 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
             unsafe { Owned::from_raw((*(*folders).pdata.add(index)).cast::<CamelFolder>()) };
         let Some(folder) = folder else { continue };
         // SAFETY: a live store by the contract of this function.
-        if !unsafe { JmapStore::borrow(store) }.is_some_and(JmapStore::is_connected) {
+        if unsafe { is_disconnecting(store) } {
             tracing::debug!("the mail store disconnected; skipping its pushed refresh");
             // The loop goes on, because it releases each folder.
             continue;
@@ -566,6 +567,23 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
     // SAFETY: this frees the array itself. The loop already released its
     // elements. `TRUE` frees the backing storage, which this code now owns.
     unsafe { g_ptr_array_free(folders, GTRUE) };
+}
+
+/// Tells if the store has no connection, or if a disconnect runs. A disconnect
+/// drops the connection only after the push has ended.
+///
+/// # Safety
+///
+/// `store` must be a live `CamelStore` of this provider.
+unsafe fn is_disconnecting(store: *mut CamelStore) -> bool {
+    // SAFETY: a live store, by the contract above.
+    let (status, jmap_store) = unsafe {
+        (
+            camel_service_get_connection_status(store.cast()),
+            JmapStore::borrow(store),
+        )
+    };
+    status == CAMEL_SERVICE_DISCONNECTING || !jmap_store.is_some_and(JmapStore::is_connected)
 }
 
 /// The folder-list half of [`Work`]. It gets the tree again and tells Camel

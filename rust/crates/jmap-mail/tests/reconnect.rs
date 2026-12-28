@@ -39,9 +39,10 @@ use jmap_backend_core::source::ConnectTarget;
 use jmap_client::Credentials;
 use jmap_client::transport::{CancelFlag, CancelScope};
 use jmap_mail::connect::StoreError;
-use jmap_mail::push::Work;
+use jmap_mail::push::{Work, refresh_open_folders};
 use jmap_mail::server::ServerConfig;
 use jmap_mail::service::authenticate;
+use jmap_mail::store::JmapStore;
 use jmap_mock::MockServer;
 use jmap_proto::mail::role;
 use std::net::{TcpListener, TcpStream};
@@ -901,4 +902,148 @@ fn a_disconnect_during_a_pushed_refresh_stays() {
         // SAFETY: the reference that the open gave.
         unsafe { g_object_unref(folder.cast()) };
     }
+}
+
+/// A disconnect takes some time, because it waits for the end of the push. In
+/// that time the store still has its connection. A refresh of the second
+/// folder would replace the disconnect with a new connect.
+#[test]
+fn a_disconnect_that_still_runs_during_a_pushed_refresh_stays() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    {
+        let state = server.state();
+        let mut state = state.lock().unwrap();
+        let own = state.account_mut(&account_id).unwrap();
+        own.seed_mailbox("Archive", None);
+        own.seed_mailbox("Inbox", Some(role::INBOX));
+    }
+    let port: u16 = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let account = Account::open();
+    let service = account.store.cast::<CamelService>();
+    set_host_port(service, port);
+
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live service.
+    let connected = unsafe { camel_service_connect_sync(service, ptr::null_mut(), &mut error) };
+    assert_eq!(connected, GTRUE, "connect: {}", message(error));
+    server.wait_for_event_source_subscriber(Duration::from_secs(5));
+    let folders = [c"Inbox", c"Archive"].map(|path| {
+        // SAFETY: a live store and a NUL-terminated path; then the live folder
+        // that the call gave.
+        unsafe {
+            let folder = camel_store_get_folder_sync(
+                account.store,
+                path.as_ptr(),
+                0,
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!folder.is_null(), "no folder: {}", message(error));
+            let refreshed = camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error);
+            assert_eq!(refreshed, GTRUE, "refresh: {}", message(error));
+            folder
+        }
+    });
+
+    let address = service as usize;
+    let hold = server.hold_next_method("Email/changes");
+    let pass = std::thread::spawn(move || {
+        // SAFETY: the test holds the store until this thread ended.
+        unsafe { refresh_open_folders(address as *mut CamelStore) };
+    });
+    hold.wait_until_held(Duration::from_secs(10));
+
+    // The disconnect of Camel waits here, before it drops the connection.
+    let (entered, at_check) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let blocker = std::thread::spawn(move || {
+        // SAFETY: as above.
+        let store = unsafe { JmapStore::borrow(address as *mut CamelStore) }.unwrap();
+        store.drop_connection_unless(&|| {
+            entered.send(()).unwrap();
+            let _ = wait.recv();
+            true
+        });
+    });
+    at_check.recv().unwrap();
+    let disconnect = std::thread::spawn(move || {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: the test holds the service until this thread ended.
+        let disconnected = unsafe {
+            camel_service_disconnect_sync(
+                address as *mut CamelService,
+                GTRUE,
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert_eq!(disconnected, GTRUE, "disconnect: {}", message(error));
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: a live service.
+    while unsafe { camel_service_get_connection_status(service) } == CAMEL_SERVICE_CONNECTED {
+        assert!(Instant::now() < deadline, "the disconnect did not start");
+        std::hint::spin_loop();
+    }
+    assert!(account.jmap().is_connected());
+    hold.release();
+    pass.join().unwrap();
+    drop(go_on);
+    blocker.join().unwrap();
+    disconnect
+        .join()
+        .expect("the pushed refresh must not replace the disconnect");
+    assert!(!account.jmap().is_connected());
+    for folder in folders {
+        // SAFETY: the reference that the open gave.
+        unsafe { g_object_unref(folder.cast()) };
+    }
+}
+
+/// A pushed refresh skips the folders while a disconnect runs. When a connect
+/// replaces that disconnect early, the push stays, and nothing else asks for
+/// the skipped refresh.
+#[test]
+fn a_replaced_disconnect_refreshes_the_folders() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    server
+        .state()
+        .lock()
+        .unwrap()
+        .account_mut(&account_id)
+        .unwrap()
+        .seed_mailbox("Inbox", Some(role::INBOX));
+    let port: u16 = server.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let account = Account::open();
+    let service = account.store.cast::<CamelService>();
+    set_host_port(service, port);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live service.
+    let connected = unsafe { camel_service_connect_sync(service, ptr::null_mut(), &mut error) };
+    assert_eq!(connected, GTRUE, "connect: {}", message(error));
+    server.wait_for_event_source_subscriber(Duration::from_secs(5));
+    // SAFETY: a live store and a NUL-terminated path; then the live folder
+    // that the call gave.
+    let folder = unsafe {
+        let folder = camel_store_get_folder_sync(
+            account.store,
+            c"Inbox".as_ptr(),
+            0,
+            ptr::null_mut(),
+            &mut error,
+        );
+        assert!(!folder.is_null(), "no folder: {}", message(error));
+        let refreshed = camel_folder_refresh_info_sync(folder, ptr::null_mut(), &mut error);
+        assert_eq!(refreshed, GTRUE, "refresh: {}", message(error));
+        folder
+    };
+
+    let hold = server.hold_next_method("Email/changes");
+    assert_eq!(account.jmap().drop_connection_unless(&|| true), None);
+    hold.wait_until_held(Duration::from_secs(10));
+    hold.release();
+    // SAFETY: the reference that the open gave.
+    unsafe { g_object_unref(folder.cast()) };
 }
