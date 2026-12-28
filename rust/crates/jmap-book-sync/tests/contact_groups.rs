@@ -1252,3 +1252,42 @@ fn a_member_that_the_list_has_stays_when_its_contact_changed() {
         assert_eq!(stored.name.unwrap().full.as_deref(), Some("Team"));
     }
 }
+
+/// The list shows a contact and also its address. The address gets a second contact,
+/// and the user removes both lines.
+#[test]
+fn a_removed_contact_and_its_removed_address_leave_no_contact() {
+    for kept_by_other in [false, true] {
+        let mut list = linked_list([VERA, VERA]);
+        let [vera, other] = [0, 1].map(|n| list.fixture.card(&list.contacts[n]).uid.unwrap());
+        let detail = json!({ "email": VERA });
+        list.fixture.patch(
+            &list.id,
+            json!({
+                "members": { &vera: true },
+                VENDOR_MEMBER_DETAILS: { &vera: detail },
+                VENDOR_BARE_MEMBERS: [{ "email": VERA }],
+            }),
+        );
+        let shown = list.fixture.sync().load_contact(list.id.as_str());
+        list.shown = shown.unwrap().vcard;
+        let mut members = json!({ &other: true });
+        let mut details = json!({ &other: detail });
+        if kept_by_other {
+            members[&vera] = json!(true);
+            details[&vera] = detail;
+        }
+        list.fixture.patch(
+            &list.id,
+            json!({
+                "members": members,
+                VENDOR_MEMBER_DETAILS: details,
+                VENDOR_BARE_MEMBERS: null,
+            }),
+        );
+
+        let left = list.save("", OnConflict::KeepLocal);
+
+        assert_eq!(left, [&list.contacts[0]; 0], "both: {kept_by_other}");
+    }
+}
