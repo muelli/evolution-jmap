@@ -2059,6 +2059,46 @@ fn an_occurrence_with_an_answer_is_renamed_and_deleted_on_the_real_server() {
     assert_eq!(second["title"], "Own", "{second}");
     assert!(!second.to_string().contains("participants/"), "{second}");
 
+    // The series loses its last guest, and an occurrence has a guest of its own.
+    const THIRD: &str = "2026-09-26T13:00:00";
+    let carol = format!("mailto:carol-{suffix}@agent-guests.test");
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        format!("recurrenceOverrides/{THIRD}"),
+        serde_json::json!({ "title": "Third", "participants/own": {
+            "@type": "Participant",
+            "calendarAddress": carol,
+            "roles": { "attendee": true },
+        }}),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the guest of one occurrence");
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let shown = shown.replace("\r\n ", "");
+    let end = shown.find("END:VEVENT").expect("the series");
+    let series: String = shown[..end]
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    sync.save_component(&(series + &shown[end..]), Some(&saved.uid))
+        .expect("no guests");
+    let third = held().recurrence_overrides.expect("overrides")[THIRD].clone();
+    eprintln!(
+        "after the last guest left: {:?} {third}",
+        held().participants
+    );
+    assert!(third.to_string().contains(&carol), "{third}");
+
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    assert!(shown.contains("SUMMARY:Third"), "{shown}");
+    let renamed = shown.replacen("SUMMARY:Third", "SUMMARY:Renamed third", 1);
+    sync.save_component(&renamed, Some(&saved.uid))
+        .expect("renamed again");
+    let third = held().recurrence_overrides.expect("overrides")[THIRD].clone();
+    assert_eq!(third["title"], "Renamed third", "{third}");
+    assert!(third.to_string().contains(&carol), "{third}");
+
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
