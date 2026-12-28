@@ -502,6 +502,10 @@ pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
 /// refresh, so it is not an account failure. Nothing waits for a result
 /// from here.
 ///
+/// The pass ends when the store has no connection. Camel connects such a store
+/// before it refreshes a folder, and that undoes a disconnect of the user. The
+/// next connect refreshes the folders.
+///
 /// This function gives no `GCancellable`. It has none, because a server push
 /// starts it, not an operation that the user can cancel.
 /// `camel_folder_refresh_info_sync` accepts NULL for this case.
@@ -532,6 +536,12 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
         let folder =
             unsafe { Owned::from_raw((*(*folders).pdata.add(index)).cast::<CamelFolder>()) };
         let Some(folder) = folder else { continue };
+        // SAFETY: a live store by the contract of this function.
+        if !unsafe { JmapStore::borrow(store) }.is_some_and(JmapStore::is_connected) {
+            tracing::debug!("the mail store disconnected; skipping its pushed refresh");
+            // The loop goes on, because it releases each folder.
+            continue;
+        }
         let mut error: *mut GError = ptr::null_mut();
         // SAFETY: a live folder from the array, no cancellable (see above),
         // and a valid location for an error.

@@ -21,6 +21,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the cancellation deleted it from one calendar only. Now it goes from both.
 - An import or a copy of many messages into a JMAP folder is now about two
   times as fast on a server that reports its changes at once.
+- When you disabled a mail account while new mail came in, the account could
+  connect to the server again by itself. Now it stays disconnected.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
