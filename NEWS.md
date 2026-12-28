@@ -26,6 +26,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   without a limit in advance. Now the warning about its size comes here too.
 - When the content of such a message was missing on this computer, the message
   went away with no notice. Now a warning tells you.
+- When you moved a message out of a shared folder that you may only read, into
+  a folder of your own account, Evolution showed an error but left a copy
+  there. Now nothing changes, and the error tells you the reason. You can
+  still copy the message.
 - When the server refused several changes for different reasons, you saw only
   the first reason. Now a warning shows the others.
 - A folder whose last message another client had deleted could fail to open

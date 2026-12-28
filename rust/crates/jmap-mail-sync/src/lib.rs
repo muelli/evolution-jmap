@@ -2385,6 +2385,7 @@ impl MailSync {
             // The server was not asked for `myRights` on a create, and the
             // caller who just created the mailbox is its owner.
             may_add_items: None,
+            may_remove_items: None,
             may_set_seen: None,
             may_set_keywords: None,
             may_share: None,

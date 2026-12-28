@@ -158,6 +158,12 @@ pub enum StoreError {
     /// same refusal. The account and the connection are correct. The store does
     /// not ask the server, because the last listing already gives the answer.
     NoPermission(String),
+    /// A move into a different account out of a mailbox with
+    /// `myRights.mayRemoveItems` `false` in its last listing (RFC 8621 §2).
+    /// The server refuses only the removal, after the copy, and the message
+    /// is then in the two accounts. The string and the code are as for
+    /// [`Self::NoPermission`].
+    NoRemovePermission(String),
     /// A send uses a from address for which the account has no identity.
     ///
     /// The code is `CAMEL_SERVICE_ERROR_INVALID`, as for the refusals of
@@ -281,6 +287,11 @@ impl fmt::Display for StoreError {
                 c"you do not have permission to add messages to %1$s",
                 &[name.as_str()],
             )),
+            Self::NoRemovePermission(name) => f.write_str(&translate_with(
+                // TRANSLATORS: %1$s is the folder's display name.
+                c"you do not have permission to move messages out of %1$s",
+                &[name.as_str()],
+            )),
             Self::NoIdentity(address) => f.write_str(&translate_with(
                 // TRANSLATORS: %1$s is the email address the message was to be
                 // sent from.
@@ -337,8 +348,9 @@ impl StoreError {
     pub fn refuses_retry(&self) -> bool {
         match self {
             // The last listing already gave the answer: this mailbox does
-            // not accept the message. See the two variant comments.
-            Self::NoFolder(_) | Self::NoPermission(_) => true,
+            // not accept the message, or does not let it go. See the variant
+            // comments.
+            Self::NoFolder(_) | Self::NoPermission(_) | Self::NoRemovePermission(_) => true,
             // RFC 8620 §5.3: the same request gets the same answer until
             // the account, the rights or the request itself change.
             Self::Client(Error::Set(refusal)) => matches!(
@@ -450,7 +462,7 @@ impl StoreError {
                 )
             },
             // SAFETY: as above.
-            Self::NoPermission(_) => unsafe {
+            Self::NoPermission(_) | Self::NoRemovePermission(_) => unsafe {
                 (
                     camel_folder_error_quark(),
                     CAMEL_FOLDER_ERROR_INSUFFICIENT_PERMISSION as i32,

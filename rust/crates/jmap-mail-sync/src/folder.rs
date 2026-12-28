@@ -119,6 +119,11 @@ pub struct FolderInfo {
     /// and reading that silence as a refusal would mark every ordinary
     /// folder of every account read-only.
     pub may_add_items: Option<bool>,
+    /// `Mailbox.myRights.mayRemoveItems` (RFC 8621 §2): the right to take a
+    /// message out of this mailbox. `None` is read the same as for
+    /// [`Self::may_add_items`].
+    #[serde(default)]
+    pub may_remove_items: Option<bool>,
     /// `Mailbox.myRights.maySetSeen` (RFC 8621 §2): the right to mark a
     /// message in this mailbox seen or unseen. `None` is read the same as
     /// for [`Self::may_add_items`].
@@ -208,6 +213,7 @@ impl FolderInfo {
             unread: self.unread,
             subscribed: self.subscribed,
             may_add_items: self.may_add_items,
+            may_remove_items: self.may_remove_items,
             may_set_seen: self.may_set_seen,
             may_set_keywords: self.may_set_keywords,
             may_share: self.may_share,
@@ -348,8 +354,8 @@ impl FolderTree {
     /// only for the store's own account, not a shared one.
     ///
     /// An account whose [`SharedMailAccount::read_only`] is true gets
-    /// `may_add_items`, `may_set_seen` and `may_set_keywords` all
-    /// `Some(false)` on every one of its folders, even one whose own
+    /// `may_add_items`, `may_remove_items`, `may_set_seen` and
+    /// `may_set_keywords` all `Some(false)` on every one of its folders, even one whose own
     /// `myRights` said otherwise: the account-level restriction cannot be
     /// looser than the share itself.
     ///
@@ -407,6 +413,7 @@ impl FolderTree {
                     unread: 0,
                     subscribed: true,
                     may_add_items: Some(false),
+                    may_remove_items: Some(false),
                     may_set_seen: Some(false),
                     may_set_keywords: Some(false),
                     may_share: Some(false),
@@ -427,6 +434,7 @@ impl FolderTree {
             unread: 0,
             subscribed: true,
             may_add_items: Some(false),
+            may_remove_items: Some(false),
             may_set_seen: Some(false),
             may_set_keywords: Some(false),
             may_share: Some(false),
@@ -918,6 +926,10 @@ impl FolderTree {
                     .my_rights
                     .as_ref()
                     .and_then(|rights| rights.may_add_items),
+                may_remove_items: mailbox
+                    .my_rights
+                    .as_ref()
+                    .and_then(|rights| rights.may_remove_items),
                 may_set_seen: mailbox
                     .my_rights
                     .as_ref()
@@ -1024,13 +1036,14 @@ fn repath(folder: &mut FolderInfo, path: String) {
     }
 }
 
-/// Sets `may_add_items`, `may_set_seen` and `may_set_keywords` to
-/// `Some(false)` on a folder and every folder below it, for
+/// Sets `may_add_items`, `may_remove_items`, `may_set_seen` and
+/// `may_set_keywords` to `Some(false)` on a folder and every folder below it, for
 /// [`FolderTree::merge_shared`]'s read-only accounts.
 fn lock_read_only(folder: &mut FolderInfo) {
     let mut stack: Vec<&mut FolderInfo> = vec![folder];
     while let Some(folder) = stack.pop() {
         folder.may_add_items = Some(false);
+        folder.may_remove_items = Some(false);
         folder.may_set_seen = Some(false);
         folder.may_set_keywords = Some(false);
         stack.extend(folder.children.iter_mut());
@@ -1675,6 +1688,7 @@ mod tests {
             unread: 0,
             subscribed,
             may_add_items: None,
+            may_remove_items: None,
             may_set_seen: None,
             may_set_keywords: None,
             may_share: None,

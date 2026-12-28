@@ -951,6 +951,15 @@ impl JmapStore {
         tree.by_id_in_account(mailbox, owner)?.may_add_items
     }
 
+    /// The display name of `mailbox`, if the held folder listing does not let
+    /// the user take a message out of it ([`FolderInfo::may_remove_items`]).
+    /// This makes no request: an open folder has a listing.
+    fn keeps_its_messages(&self, mailbox: &Id, owner: Option<&Id>) -> Option<String> {
+        let tree = self.cached_tree()?;
+        let folder = tree.by_id_in_account(mailbox, owner)?;
+        (folder.may_remove_items == Some(false)).then(|| folder.display_name.clone())
+    }
+
     /// Tells if the folder listing lets this mailbox mark a message seen or
     /// unseen ([`FolderInfo::may_set_seen`]), the same way as
     /// [`Self::may_add_items`].
@@ -1404,6 +1413,12 @@ impl JmapStore {
         filing: &Filing,
         tried_before: bool,
     ) -> Result<Id, StoreError> {
+        // The copy comes before the removal, so a refused removal is too late.
+        if let Some(out_of) = filing.out_of_mailbox()
+            && let Some(name) = self.keeps_its_messages(out_of, owner)
+        {
+            return Err(StoreError::NoRemovePermission(name));
+        }
         let (sync, account) = self.connection_for(owner)?;
         let unfinished = self
             .unfinished_transfers

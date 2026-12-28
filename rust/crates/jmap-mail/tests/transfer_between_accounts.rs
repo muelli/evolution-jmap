@@ -36,7 +36,7 @@ use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::error::method::UNKNOWN_METHOD;
-use jmap_proto::mail::role;
+use jmap_proto::mail::{MailboxRights, role};
 
 /// The body is large, so that an upload of the message shows in the byte
 /// count of the server.
@@ -85,6 +85,11 @@ impl Fixture {
     }
 
     fn start_with(builder: MockServerBuilder) -> Self {
+        Self::start_with_rights(builder, None)
+    }
+
+    /// `rights` are those of the user in the Inbox of Bob.
+    fn start_with_rights(builder: MockServerBuilder, rights: Option<MailboxRights>) -> Self {
         let server = builder.refuse_email_copy(UNKNOWN_METHOD).start();
         let own_account = server.account_id();
         let shared_account = Id::new("agent-shared-owner");
@@ -114,6 +119,12 @@ impl Fixture {
             sharer.is_personal = false;
             let shared_inbox = sharer.seed_mailbox("Inbox", None);
             let shared_archive = sharer.seed_mailbox("Archive", None);
+            if let Some(rights) = rights {
+                sharer.mailboxes.transaction(|mailboxes| {
+                    let inbox = mailboxes.get(&shared_inbox).expect("the Inbox").clone();
+                    mailboxes.update(&shared_inbox, inbox.with_my_rights(rights));
+                });
+            }
             let shared_uid = sharer.seed_email(
                 EmailSeed::new(
                     shared_inbox,
@@ -674,6 +685,60 @@ fn a_move_into_a_shared_mailbox_that_the_server_refuses_keeps_the_message() {
         vec![fixture.own_uid.to_string()],
         "the row must stay in the Inbox"
     );
+}
+
+/// The user may read the mailbox of Bob, but not remove a message from it. A
+/// move must not leave a copy in the own account. A copy still works.
+#[test]
+fn a_move_out_of_a_mailbox_that_gives_no_message_away_makes_no_copy() {
+    let read_only = MailboxRights::all().with_may_remove_items(false);
+    let fixture = Fixture::start_with_rights(MockServer::builder(), Some(read_only));
+    let copies = || {
+        fixture
+            .in_mailbox(&fixture.own_account, &fixture.own_archive_id)
+            .len()
+    };
+    let transfer = |moving| {
+        fixture.transfer(
+            fixture.shared_inbox,
+            fixture.own_archive,
+            &fixture.shared_uid,
+            moving,
+        )
+    };
+    fixture
+        .server
+        .fail_next_email_set_destroy(fixture.shared_uid.clone(), "forbidden");
+
+    let moved = transfer(true);
+
+    assert!(!moved.ok, "a move without the right worked");
+    assert_eq!(copies(), 0, "the move left the message in the two accounts");
+    assert_eq!(
+        moved.message(),
+        "you do not have permission to move messages out of Inbox"
+    );
+    assert_eq!(listed(fixture.shared_inbox), [fixture.shared_uid.as_str()]);
+
+    transfer(false).expect_ok();
+    assert_eq!(copies(), 1);
+}
+
+/// The same with no connection: the move must not wait and then fail.
+#[test]
+fn an_offline_move_out_of_a_mailbox_that_gives_no_message_away_is_refused() {
+    let read_only = MailboxRights::all().with_may_remove_items(false);
+    let fixture = Fixture::start_with_rights(MockServer::builder(), Some(read_only));
+    assert!(fixture.account.jmap().drop_connection());
+
+    let moved = fixture.transfer_straight(
+        fixture.shared_inbox,
+        fixture.own_archive,
+        &fixture.shared_uid,
+        true,
+    );
+
+    assert!(!moved.ok, "a move without the right waits");
 }
 
 /// A copy into a shared mailbox waits on the row while the store has no
