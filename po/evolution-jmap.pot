@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 05:58+0000\n"
+"POT-Creation-Date: 2026-12-28 06:47+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -413,7 +413,7 @@ msgstr ""
 #. TRANSLATORS: the name of an account type, in the list of account types
 #. Evolution offers when adding an account. A protocol name — leave it as it is
 #. unless your language writes it in another script.
-#: rust/crates/jmap-config/src/oauth2_service.rs:789
+#: rust/crates/jmap-config/src/oauth2_service.rs:827
 #: rust/crates/jmap-mail/src/provider.rs:63
 msgid "JMAP"
 msgstr ""
@@ -438,7 +438,7 @@ msgid "Evolution"
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
-#: rust/crates/jmap-mail/src/append.rs:375
+#: rust/crates/jmap-mail/src/append.rs:388
 #, c-format
 msgid ""
 "The message “%1$s” in the folder “%2$s” is too large for the server, which "
@@ -486,7 +486,7 @@ msgstr ""
 #. TRANSLATORS: %1$s is the email address the message was to be
 #. sent from.
 #: rust/crates/jmap-mail/src/connect.rs:285
-#: rust/crates/jmap-ui/src/send_later/submit.rs:72
+#: rust/crates/jmap-ui/src/send_later/submit.rs:73
 #, c-format
 msgid "this account cannot send mail as %1$s"
 msgstr ""
@@ -718,35 +718,35 @@ msgstr ""
 msgid "Delegates"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:403
-#: rust/crates/jmap-ui/src/delegates/page.rs:414
-#: rust/crates/jmap-ui/src/delegates/page.rs:423
+#: rust/crates/jmap-ui/src/delegates/page.rs:420
+#: rust/crates/jmap-ui/src/delegates/page.rs:431
+#: rust/crates/jmap-ui/src/delegates/page.rs:440
 msgid "No access"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:404
+#: rust/crates/jmap-ui/src/delegates/page.rs:421
 #: rust/crates/jmap-ui/src/sharing/page.rs:139
 msgid "Free/busy only"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:405
-#: rust/crates/jmap-ui/src/delegates/page.rs:415
-#: rust/crates/jmap-ui/src/delegates/page.rs:424
+#: rust/crates/jmap-ui/src/delegates/page.rs:422
+#: rust/crates/jmap-ui/src/delegates/page.rs:432
+#: rust/crates/jmap-ui/src/delegates/page.rs:441
 msgid "Reviewer"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:406
-#: rust/crates/jmap-ui/src/delegates/page.rs:416
-#: rust/crates/jmap-ui/src/delegates/page.rs:425
+#: rust/crates/jmap-ui/src/delegates/page.rs:423
+#: rust/crates/jmap-ui/src/delegates/page.rs:433
+#: rust/crates/jmap-ui/src/delegates/page.rs:442
 msgid "Author"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:407
-#: rust/crates/jmap-ui/src/delegates/page.rs:426
+#: rust/crates/jmap-ui/src/delegates/page.rs:424
+#: rust/crates/jmap-ui/src/delegates/page.rs:443
 msgid "Editor"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/delegates/page.rs:724
+#: rust/crates/jmap-ui/src/delegates/page.rs:741
 #: rust/crates/jmap-ui/src/filters/page.rs:3286
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:187
@@ -1546,11 +1546,11 @@ msgstr ""
 msgid "%1$s, %2$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/submit.rs:63
+#: rust/crates/jmap-ui/src/send_later/submit.rs:64
 msgid "the server has no Drafts mailbox to stage the message in"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/submit.rs:85
+#: rust/crates/jmap-ui/src/send_later/submit.rs:86
 msgid "the server imported the message without naming its id"
 msgstr ""
 
