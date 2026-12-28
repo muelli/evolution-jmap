@@ -279,12 +279,19 @@ pub(crate) fn name_zones_of_starts(
                 None if maps_time_zone(edited) => json!(edited.time_zone),
                 None => continue,
             }
-        } else if fields.contains_key(TIME_ZONE)
-            || shown.is_some_and(|shown| states_start(id, start, shown, edited))
-        {
-            continue;
         } else {
-            json!(current.time_zone)
+            let stated = shown.and_then(|shown| stated_zone(id, start, shown, edited));
+            match (fields.contains_key(TIME_ZONE), stated) {
+                // The text shows no difference between the zone of the series and the same zone
+                // in the occurrence, so `patch` can miss the edit.
+                (true, Some(zone))
+                    if shown.is_some_and(|shown| time_of(id, shown) == time_of(id, current)) =>
+                {
+                    zone
+                }
+                (true, _) => continue,
+                (false, stated) => stated.unwrap_or_else(|| json!(current.time_zone)),
+            }
         };
         if zone.is_string() && fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
             fields.insert(TIME_ZONE.to_owned(), zone);
@@ -305,18 +312,27 @@ fn own_value<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
     event.recurrence_overrides.as_ref()?.get(id)
 }
 
-/// Whether the edit from `shown` to `edited` gives the occurrence `id` the time `start`, for
-/// example the same time in a new zone.
-fn states_start(id: &str, start: &Value, shown: &CalendarEvent, edited: &CalendarEvent) -> bool {
-    let time = |event: &CalendarEvent| {
-        // Serialising an event cannot fail: it holds strings, numbers and JSON values.
-        let series = serde_json::to_value(event).unwrap_or(Value::Null);
-        let own = own_value(event, id).and_then(Value::as_object);
-        let own = own.cloned().unwrap_or_default();
-        [START, TIME_ZONE].map(|name| occurrence_value(id, &own, &series, name))
-    };
-    let now = time(edited);
-    now[0] == *start && now != time(shown)
+/// The zone of the occurrence `id` in `edited`, if the edit from `shown` gives it the time `start`,
+/// for example the same time in a new zone.
+fn stated_zone(
+    id: &str,
+    start: &Value,
+    shown: &CalendarEvent,
+    edited: &CalendarEvent,
+) -> Option<Value> {
+    let now = time_of(id, edited);
+    let stated = now[0] == *start && now != time_of(id, shown);
+    let [_, zone] = now;
+    stated.then_some(zone)
+}
+
+/// The start and the zone of the occurrence `id` of `event`.
+fn time_of(id: &str, event: &CalendarEvent) -> [Value; 2] {
+    // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+    let series = serde_json::to_value(event).unwrap_or(Value::Null);
+    let own = own_value(event, id).and_then(Value::as_object);
+    let own = own.cloned().unwrap_or_default();
+    [START, TIME_ZONE].map(|name| occurrence_value(id, &own, &series, name))
 }
 
 /// Takes the length of the event from the side that gives the all-day flag, when the server

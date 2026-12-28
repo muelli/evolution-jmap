@@ -1912,3 +1912,103 @@ fn an_occurrence_put_in_the_zone_of_the_series_keeps_the_zone_that_the_user_saw(
         assert_eq!(occurrence(&fixture, &id), expected);
     }
 }
+
+/// The conflict keeps the time of the server, and only the user gives the series a new zone.
+#[test]
+fn a_time_of_another_client_keeps_its_zone_when_the_series_gets_a_new_one() {
+    for policy in [OnConflict::KeepLocal, OnConflict::KeepServer] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let theirs = json!({"start": "2026-01-20T13:00:00"});
+        fixture.patch(&id, json!({format!("recurrenceOverrides/{MOVED}"): theirs}));
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: policy,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T13:00:00", "timeZone": "Europe/Berlin"}),
+            "{policy:?}"
+        );
+    }
+}
+
+/// The server states the zone of the series in the occurrence too. The text does not show that.
+#[test]
+fn a_new_zone_of_the_series_and_an_occurrence_replaces_a_stated_zone() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+        let id = seed_shown_in_part(&fixture, own);
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let edited = in_the_occurrence(
+            &edited,
+            "DTSTART;TZID=Europe/Berlin",
+            "DTSTART;TZID=Asia/Tokyo",
+        );
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T11:00:00", "timeZone": "Asia/Tokyo"}),
+            "with a base: {with_base}"
+        );
+    }
+}
+
+/// The user gives the series and the occurrence a new zone, and the server keeps its own time.
+#[test]
+fn a_time_that_wins_on_the_server_does_not_get_the_zone_that_the_user_gave() {
+    let in_berlin = json!({"start": "2026-01-20T13:00:00", "timeZone": "Europe/Berlin"});
+    let in_paris = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Paris"});
+    for (theirs, stamp, expected) in [
+        (
+            json!({"start": "2026-01-20T13:00:00"}),
+            "T120000",
+            in_berlin,
+        ),
+        (in_paris.clone(), "T110000", in_paris),
+    ] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, json!({format!("recurrenceOverrides/{MOVED}"): theirs}));
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let edited = in_the_occurrence(
+            &edited,
+            "DTSTART;TZID=Europe/Berlin:20260120T110000",
+            &format!("DTSTART;TZID=Asia/Tokyo:20260120{stamp}"),
+        );
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepServer,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(occurrence(&fixture, &id), expected);
+    }
+}
