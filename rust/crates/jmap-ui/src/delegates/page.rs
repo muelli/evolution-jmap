@@ -397,6 +397,23 @@ unsafe fn fill_list(cell: &RefCell<UiState>, loaded: &Loaded) {
     unsafe { update_sensitivity(cell) };
 }
 
+/// `delegates` with the levels of `written`. A person with no access is not in
+/// the list, as after a load.
+fn with_written(mut delegates: Vec<Delegate>, written: Delegate) -> Vec<Delegate> {
+    let no_access = written.calendar_level == CalendarDelegationLevel::None
+        && written.address_book_level == AddressBookDelegationLevel::None
+        && written.mail_level == MailDelegationLevel::None;
+    if no_access {
+        delegates.retain(|delegate| delegate.principal_id != written.principal_id);
+    } else if let Some(shown) = delegates
+        .iter_mut()
+        .find(|delegate| delegate.principal_id == written.principal_id)
+    {
+        *shown = written;
+    }
+    delegates
+}
+
 /// The text a calendar delegation level shows in its column.
 fn calendar_level_label(level: CalendarDelegationLevel) -> String {
     translate(match level {
@@ -1241,11 +1258,29 @@ unsafe fn act_change(page: *mut GObject) {
     let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
         // SAFETY: `with_strong` gives the live page. The reference ends with this block.
         if let Some(cell) = unsafe { state(page) } {
-            let unfinished = &mut cell.borrow_mut().unfinished;
-            if outcome.is_ok() {
-                unfinished.remove(&person);
+            if let Err(WriteError::Refused { .. }) = &outcome {
+                cell.borrow_mut().unfinished.insert(person, kinds);
             } else {
-                unfinished.insert(person, kinds);
+                cell.borrow_mut().unfinished.remove(&person);
+                if outcome.is_err() {
+                    // The server has the levels of the dialog, but gave no new list.
+                    let written = Delegate {
+                        principal_id: person,
+                        calendar_level: result.calendar,
+                        address_book_level: result.book,
+                        mail_level: result.mail,
+                    };
+                    let loaded = {
+                        let ui = cell.borrow();
+                        Loaded {
+                            delegates: with_written(ui.delegates.clone(), written),
+                            offered: true,
+                            labels: ui.labels.clone(),
+                        }
+                    };
+                    // SAFETY: the widgets are live, and no borrow of `cell` is held.
+                    unsafe { fill_list(cell, &loaded) };
+                }
             }
         }
         // SAFETY: `with_strong` gives the live page.
@@ -3371,6 +3406,103 @@ mod tests {
                         calendar.name
                     );
                 }
+            });
+        }
+
+        #[test]
+        fn a_written_level_replaces_one_row_and_no_access_removes_it() {
+            let row = |id: &str, calendar_level| Delegate {
+                principal_id: Id::new(id),
+                calendar_level,
+                address_book_level: AddressBookDelegationLevel::None,
+                mail_level: MailDelegationLevel::None,
+            };
+            let (none, reviewer) = (
+                CalendarDelegationLevel::None,
+                CalendarDelegationLevel::Reviewer,
+            );
+            let editor = CalendarDelegationLevel::Editor;
+            let shown = vec![row("amy", editor), row("bob", editor)];
+            assert_eq!(
+                with_written(shown.clone(), row("bob", reviewer)),
+                [row("amy", editor), row("bob", reviewer)]
+            );
+            assert_eq!(with_written(shown, row("bob", none)), [row("amy", editor)]);
+        }
+
+        /// Refuses the read of the list. The writes to calendars do not use it.
+        fn refuse_the_address_books(call: &mut serde_json::Value) {
+            if call[0] == "AddressBook/get" {
+                call[0] = "Refused/get".into();
+            }
+        }
+
+        /// The first Change takes access away, and the list cannot be read
+        /// again. The next Change must not give the old access back.
+        #[test]
+        fn a_change_after_a_saved_change_with_no_new_list_keeps_the_saved_level() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let bob_id = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    a.seed_principal(jmap_proto::principals::Principal::new("Bob"))
+                });
+                let loaded = io::add(
+                    &io::tests::link_to(&server),
+                    &bob_id,
+                    CalendarDelegationLevel::Editor,
+                    AddressBookDelegationLevel::None,
+                    MailDelegationLevel::None,
+                )
+                .unwrap();
+                let link = io::tests::rewritten_link_to(&server, refuse_the_address_books, |_| ());
+                let link = Arc::new(link);
+                let reviewer = combo_index_of(&CALENDAR_LEVELS, CalendarDelegationLevel::Reviewer);
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = LoadOutcome::Loaded((Arc::clone(&link), loaded));
+                    apply_outcome(page.cast(), outcome);
+                    let cell = state(page.cast()).unwrap();
+                    let change = |answer, data| {
+                        let view = cell.borrow().view;
+                        let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                        let no_column = ptr::null_mut();
+                        evo_sys::gtk_tree_view_set_cursor(view.cast(), path, no_column, GFALSE);
+                        evo_sys::gtk_tree_path_free(path);
+                        g_idle_add(Some(answer), data);
+                        act_change(page.cast());
+                        assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                        let label = cell.borrow().status.label();
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default()
+                    };
+                    let data = ptr::without_provenance_mut(reviewer as usize);
+                    let status = change(change_calendar_to_then_answer_ok, data);
+                    assert!(status.contains("is saved"), "{status:?}");
+                    // The user confirms the dialog with the levels that it shows.
+                    change(answer_ok, ptr::null_mut());
+                    assert_eq!(
+                        cell.borrow().delegates[0].calendar_level,
+                        CalendarDelegationLevel::Reviewer,
+                        "the list shows the old level"
+                    );
+                    gtk_widget_destroy(page);
+                }
+                let calendars = link.call(|client| client.calendars(&account_id)).unwrap();
+                let rights = &calendars[0].share_with.as_ref().unwrap()[&bob_id];
+                assert_eq!(
+                    CalendarDelegationLevel::from_rights(rights),
+                    CalendarDelegationLevel::Reviewer,
+                    "the second Change gave the old access back"
+                );
             });
         }
 
