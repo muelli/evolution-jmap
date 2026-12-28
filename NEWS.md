@@ -17,6 +17,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution keeps cached files during a failed save download, retries failed
   loads on the next refresh, and downloads at most 32 files per event while
   leaving any extra files untouched on the server.
+- When a meeting was in two of your calendars and the organizer cancelled it,
+  the cancellation deleted it from one calendar only. Now it goes from both.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

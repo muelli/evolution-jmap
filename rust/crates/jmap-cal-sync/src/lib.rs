@@ -170,8 +170,8 @@ pub enum Itip {
     /// another organizer, and only when `reply` is true. See
     /// [`CalSync::save_component_with`]. On a remove, the server never sends
     /// anything: [`CalSync::remove_component_with`] ignores `reply`. Such a
-    /// removal comes from a received CANCEL, which RFC 5546 does not answer,
-    /// or from a declined invitation, whose answer goes out with a save first.
+    /// removal comes from a declined invitation, whose answer goes out with a
+    /// save first. For a received CANCEL, see [`CalSync::remove_cancelled`].
     Received {
         /// False when EDS set `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE`.
         reply: bool,
@@ -186,16 +186,19 @@ pub enum Itip {
 /// when this check cannot tell is never to schedule a reply the user did not
 /// ask for.
 pub fn is_import(icalendar: &str) -> bool {
-    let Ok(calendar) = jmap_ical::event::parse_ical(icalendar) else {
-        return true;
-    };
-    let Some(root) = calendar.components.first() else {
-        return true;
-    };
-    match jmap_ical::event::component_entry(root, "METHOD") {
-        Some(entry) => jmap_ical::event::entry_text(entry).eq_ignore_ascii_case("PUBLISH"),
-        None => true,
-    }
+    method(icalendar).is_none_or(|method| method.eq_ignore_ascii_case("PUBLISH"))
+}
+
+/// Whether `icalendar`'s top-level `METHOD` is `CANCEL` (RFC 5546 3.2.5).
+pub fn is_cancellation(icalendar: &str) -> bool {
+    method(icalendar).is_some_and(|method| method.eq_ignore_ascii_case("CANCEL"))
+}
+
+/// The top-level `METHOD` of `icalendar`.
+fn method(icalendar: &str) -> Option<String> {
+    let calendar = jmap_ical::event::parse_ical(icalendar).ok()?;
+    let entry = jmap_ical::event::component_entry(calendar.components.first()?, "METHOD")?;
+    Some(jmap_ical::event::entry_text(entry))
 }
 
 /// The values that the `X-JMAP-UID` lines of `icalendar` can have, for a fast first search.
@@ -1396,14 +1399,38 @@ impl CalSync {
     /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
     /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
-        self.remove_read(uid, itip, WRITE_TRIES)
+        self.remove_read(uid, itip, false, WRITE_TRIES)
+    }
+
+    /// Destroys an event that its organizer cancelled, also when another
+    /// calendar holds it: the meeting does not take place.
+    ///
+    /// If the server refuses that, because the user may not change the other
+    /// calendar, the event goes out of this calendar only.
+    pub fn remove_cancelled(&self, uid: &str) -> Result<(), SyncError> {
+        let itip = Itip::Received { reply: false };
+        match self.remove_read(uid, itip, true, WRITE_TRIES) {
+            Err(SyncError::Client(jmap_client::Error::Set(refusal)))
+                if refusal.error_type == jmap_proto::error::set::FORBIDDEN =>
+            {
+                self.remove_component_with(uid, itip)
+            }
+            result => result,
+        }
     }
 
     /// One try of [`CalSync::remove_component_with`]: read the event, then destroy it
     /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `tries` left, read again.
     ///
     /// The condition keeps an event that another client adds to a second calendar after the read.
-    fn remove_read(&self, uid: &str, itip: Itip, tries: u32) -> Result<(), SyncError> {
+    /// With `everywhere`, the event goes out of each calendar.
+    fn remove_read(
+        &self,
+        uid: &str,
+        itip: Itip,
+        everywhere: bool,
+        tries: u32,
+    ) -> Result<(), SyncError> {
         let received = matches!(itip, Itip::Received { .. });
         // A failed read stops the delete: a different calendar can also hold the event.
         let read = if received || (itip == Itip::Suppress && self.server_schedules) {
@@ -1445,7 +1472,7 @@ impl CalSync {
         let mut set =
             SetRequest::<CalendarEvent>::new(self.account_id.clone()).destroy(Id::from(uid));
         if let Some((event, state)) = read {
-            if let Some(left) = self.leave_other_calendars(uid, &event) {
+            if !everywhere && let Some(left) = self.leave_other_calendars(uid, &event) {
                 return left;
             }
             set = set.if_in_state(state);
@@ -1458,7 +1485,7 @@ impl CalSync {
             Ok(()) => Ok(()),
             // Another client changed an event after the read: it can be in a second calendar now.
             Err(error) if tries > 1 && error.is_state_mismatch() => {
-                self.remove_read(uid, itip, tries - 1)
+                self.remove_read(uid, itip, everywhere, tries - 1)
             }
             // RFC 8620 5.3: the event is gone already, as the user wanted. A
             // local iCalendar UID of an event that the server holds stays an error.

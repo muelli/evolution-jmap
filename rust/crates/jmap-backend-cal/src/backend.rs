@@ -1182,7 +1182,7 @@ unsafe extern "C" fn remove_component_sync(
                     set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
                     return GFALSE;
                 }
-                ops::remove_component(sync, uid, scheduling::itip(opflags), &mut refused, error)
+                ops::remove_component(sync, uid, scheduling::removal(opflags), &mut refused, error)
             },
         );
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.

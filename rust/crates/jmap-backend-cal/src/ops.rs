@@ -26,6 +26,7 @@ use jmap_client::Error;
 use jmap_proto::State;
 
 use crate::marshal;
+use crate::scheduling::Removal;
 
 /// Outcome of a `get_changes` operation.
 #[derive(Debug)]
@@ -666,10 +667,11 @@ pub(crate) unsafe fn save_component_with_retry(
 pub unsafe fn remove_component(
     sync: &CalSync,
     uid: *const gchar,
-    itip: Itip,
+    removal: impl Into<Removal>,
     refused: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
+    let removal = removal.into();
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
     // SAFETY: Caller guarantees valid string or null.
@@ -694,11 +696,15 @@ pub unsafe fn remove_component(
         account_id,
         calendar_id,
         uid = uid.as_str(),
-        ?itip,
+        ?removal,
         "removing component"
     );
 
-    match sync.remove_component_with(&uid, itip) {
+    let removed = match removal {
+        Removal::ThisCalendar(itip) => sync.remove_component_with(&uid, itip),
+        Removal::Cancelled => sync.remove_cancelled(&uid),
+    };
+    match removed {
         Ok(()) => {
             tracing::debug!(
                 account_id,

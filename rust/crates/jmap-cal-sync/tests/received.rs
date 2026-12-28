@@ -265,6 +265,10 @@ fn a_received_cancellation_cannot_delete_the_users_own_meeting() {
         .remove_component_with(&saved.uid, ANSWER)
         .expect_err("the received cancellation is refused");
     assert!(matches!(failure, SyncError::OwnMeeting), "{failure:?}");
+    let failure = sync
+        .remove_cancelled(&saved.uid)
+        .expect_err("the received cancellation is refused");
+    assert!(matches!(failure, SyncError::OwnMeeting), "{failure:?}");
     assert_eq!(fixture.count(), 1);
     assert_eq!(fixture.sent(), before);
 }
@@ -277,7 +281,7 @@ fn a_received_cancellation_deletes_the_users_copy_of_another_organizers_meeting(
     let saved = sync
         .save_component_with(&invitation, None, Itip::Suppress)
         .expect("the delivered invitation");
-    sync.remove_component_with(&saved.uid, Itip::Received { reply: false })
+    sync.remove_cancelled(&saved.uid)
         .expect("the cancellation is applied");
     assert_eq!(fixture.count(), 0);
     assert_eq!(fixture.sent(), Vec::<(String, String)>::new());

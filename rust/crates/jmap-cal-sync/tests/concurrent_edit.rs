@@ -272,8 +272,18 @@ fn a_save_and_a_removal_succeed_while_another_client_changes_a_different_event()
 
     let removed = busy_sync().remove_component(id.as_str());
     assert!(removed.is_ok(), "{removed:?}");
-    let ids = std::slice::from_ref(&id);
-    let left = fixture.client().event_get(&fixture.account_id, ids);
+    let cancelled = fixture.seed(&fixture.ours, "Offsite", "2026-01-17T10:00:00");
+    fixture.patch(
+        &cancelled,
+        json!({
+            format!("calendarIds/{}", fixture.theirs): true,
+            "organizerCalendarAddress": "mailto:vera@example.com",
+        }),
+    );
+    let removed = busy_sync().remove_cancelled(cancelled.as_str());
+    assert!(removed.is_ok(), "{removed:?}");
+    let ids = [id, cancelled];
+    let left = fixture.client().event_get(&fixture.account_id, &ids);
     assert!(
         left.unwrap().list.is_empty(),
         "the event is still on the server"

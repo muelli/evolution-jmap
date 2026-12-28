@@ -9,8 +9,11 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::Fixture;
-use jmap_cal_sync::SyncError;
+use jmap_cal_sync::{CalSync, SyncError};
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
+use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
+use jmap_proto::Id;
 use serde_json::json;
 
 #[test]
@@ -361,6 +364,107 @@ fn removing_an_event_that_is_also_in_another_calendar_keeps_it_there() {
         "the delete in one calendar destroyed the event in the other"
     );
     assert!(sync.list_existing().unwrap().1.is_empty());
+}
+
+/// An event of another organizer that is in both calendars of `fixture`.
+fn invited_in_both(fixture: &Fixture) -> Id {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "calendarIds": {fixture.ours.to_string(): true, fixture.theirs.to_string(): true},
+            "organizerCalendarAddress": "mailto:vera@example.com",
+        }),
+    );
+    id
+}
+
+#[test]
+fn a_cancelled_event_goes_out_of_each_calendar() {
+    let fixture = Fixture::start();
+    let id = invited_in_both(&fixture);
+
+    fixture.sync().remove_cancelled(id.as_str()).unwrap();
+
+    let left = fixture
+        .client()
+        .event_get(&fixture.account_id, &[id])
+        .unwrap()
+        .list;
+    assert!(left.is_empty(), "a calendar kept the meeting: {left:?}");
+}
+
+/// A server that answers each destroy of an event with a `SetError` of `kind`.
+struct RefusesDestroy {
+    inner: UreqTransport,
+    kind: &'static str,
+}
+
+impl Transport for RefusesDestroy {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let body = request.body.map(String::from_utf8_lossy);
+        let call = body.and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok());
+        let refused = call
+            .as_ref()
+            .map(|call| &call["methodCalls"][0])
+            .filter(|call| call[0] == "CalendarEvent/set" && call[1]["destroy"].is_array());
+        let Some(refused) = refused else {
+            return self.inner.execute(request);
+        };
+        let id = refused[1]["destroy"][0].as_str().unwrap();
+        let answer = json!({
+            "sessionState": "1",
+            "methodResponses": [["CalendarEvent/set", {
+                "accountId": refused[1]["accountId"],
+                "newState": "1",
+                "notDestroyed": {id: {"type": self.kind}},
+            }, refused[2]]],
+        });
+        let mut response = self.inner.execute(HttpRequest {
+            body: Some(br#"{"using":["urn:ietf:params:jmap:core"],"methodCalls":[]}"#),
+            ..request
+        })?;
+        response.body = serde_json::to_vec(&answer).unwrap();
+        Ok(response)
+    }
+}
+
+/// Removes a cancelled event that is in both calendars. The server refuses the
+/// destroy with `kind`. Returns the result and the calendars that are left.
+fn cancel_with_refused_destroy(
+    kind: &'static str,
+) -> (Fixture, Result<(), SyncError>, BTreeMap<Id, bool>) {
+    let fixture = Fixture::start();
+    let id = invited_in_both(&fixture);
+    let transport = RefusesDestroy {
+        inner: UreqTransport::default(),
+        kind,
+    };
+    let client = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    let sync = CalSync::new(client, fixture.account_id.clone(), fixture.ours.clone());
+    let result = sync.remove_cancelled(id.as_str());
+    let left = fixture.event(&id).calendar_ids.unwrap();
+    (fixture, result, left)
+}
+
+/// The user may not change the other calendar, for example a shared one.
+#[test]
+fn a_cancelled_event_that_must_stay_in_another_calendar_goes_out_of_this_one() {
+    let (fixture, result, left) = cancel_with_refused_destroy("forbidden");
+
+    result.unwrap();
+    assert_eq!(left, BTreeMap::from([(fixture.theirs.clone(), true)]));
+}
+
+#[test]
+fn a_cancelled_event_stays_when_the_server_refuses_for_another_reason() {
+    let (_, result, left) = cancel_with_refused_destroy("rateLimit");
+
+    assert!(matches!(result, Err(SyncError::Client(_))), "{result:?}");
+    assert_eq!(left.len(), 2);
 }
 
 /// Another client moved the event to a different calendar before the delete
