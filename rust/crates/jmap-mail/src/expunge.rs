@@ -82,8 +82,12 @@
 //!
 //! The request can wait for a long time. Another client can take the message
 //! out of the trash and delete it again, which only asks for the trash. So a
-//! message that changed since the last listing of the folder is not destroyed:
+//! message that another client changed after the user saw it is not destroyed:
 //! its row shows again (`take_back_changed`).
+//!
+//! The request keeps the state for this question ([`removal_state`]). A later
+//! listing moves the state of the folder, also after a failed try, and then
+//! hides the change.
 //!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
@@ -93,6 +97,7 @@
 //! also in the trash, so "Expunge" or "Empty Trash" never destroys a message
 //! that is only mid-move.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
@@ -110,13 +115,13 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
 use jmap_mail_sync::FolderRole;
-use jmap_proto::Id;
+use jmap_proto::{Id, State};
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
-use crate::message_info::{pending_filing, removal_requested, request_removal};
+use crate::message_info::{pending_filing, removal_requested, removal_state, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_state};
@@ -322,12 +327,14 @@ unsafe fn walk_rows(
             || unsafe { user_deletion(summary, uid.as_ptr()) } == Some(true)
                 && (!only_requested || requested(uid))
     };
+    // SAFETY: the live summary of the folder.
+    let seen = unsafe { summary_state(summary) };
     let mut waiting = false;
     let mut wait = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.
         waiting |= unsafe {
             match destroys {
-                true => send_later(summary, uid, marked),
+                true => send_later(summary, uid, marked, seen.as_ref()),
                 false => is_unsaved(summary, uid),
             }
         };
@@ -522,8 +529,8 @@ unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> 
     }
 }
 
-/// Takes back each waiting removal of a message that changed on the server
-/// since the last listing, or of each message if the server cannot tell.
+/// Takes back each waiting removal of a message that another client changed
+/// after the user saw it, or of each message if the server cannot tell.
 ///
 /// A message that is new since then is an upload of this folder, and goes.
 ///
@@ -538,28 +545,32 @@ unsafe fn take_back_changed(
 ) -> Result<(), StoreError> {
     // SAFETY: the contract above, and NUL-terminated uids.
     unsafe {
-        let waiting: Vec<&CStr> = rows
-            .iter()
-            .map(|(uid, _)| uid.as_c_str())
-            .filter(|uid| is_requested(summary, uid) && !waits_for_upload(summary, uid))
-            .collect();
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        let changed = match summary_state(summary) {
-            Some(since) => store.updated_since(owner, &since)?,
-            None if store.is_connected() => None,
-            None => return Err(StoreError::Disconnected),
-        };
-        for uid in waiting {
-            let Ok(text) = uid.to_str() else { continue };
-            if changed
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&Id::new(text)))
-            {
-                continue;
+        // Usually one state: the requests of one "Empty Trash" share it.
+        let mut waiting: HashMap<Option<State>, Vec<&CStr>> = HashMap::new();
+        for (uid, _) in rows {
+            if is_requested(summary, uid) && !waits_for_upload(summary, uid) {
+                waiting
+                    .entry(requested_state(summary, uid))
+                    .or_default()
+                    .push(uid);
             }
-            undelete(summary, uid);
+        }
+        for (seen, uids) in waiting {
+            let changed = match seen {
+                Some(since) => store.updated_since(owner, &since)?,
+                None if store.is_connected() => None,
+                None => return Err(StoreError::Disconnected),
+            };
+            for uid in uids {
+                let Ok(text) = uid.to_str() else { continue };
+                if changed
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&Id::new(text)))
+                {
+                    continue;
+                }
+                undelete(summary, uid);
+            }
         }
     }
     Ok(())
@@ -597,16 +608,35 @@ unsafe fn is_requested(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
     }
 }
 
+/// The state that the waiting removal of the row is about ([`removal_state`]).
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn requested_state(summary: *mut CamelFolderSummary, uid: &CStr) -> Option<State> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
+        removal_state(info.as_ptr())
+    }
+}
+
 /// Keeps the removal of the row for a later walk. Returns whether the row
 /// holds a new request.
 ///
 /// `marked` tells that the user marked the row. Such a row gets no new mark,
 /// because the user can undelete it at any time. "Empty Trash" marks the others.
+/// `seen` is the state for [`removal_state`].
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn send_later(summary: *mut CamelFolderSummary, uid: &CStr, marked: bool) -> bool {
+unsafe fn send_later(
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    marked: bool,
+    seen: Option<&State>,
+) -> bool {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
@@ -619,7 +649,7 @@ unsafe fn send_later(summary: *mut CamelFolderSummary, uid: &CStr, marked: bool)
                 CAMEL_MESSAGE_DELETED,
             );
         }
-        request_removal(info.as_ptr())
+        request_removal(info.as_ptr(), seen.cloned())
     }
 }
 

@@ -16,6 +16,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - On a slow connection, a large answer of the server could end the connection
   while it still arrived, and a save that ran at that time could fail. Now the
   connection stays open for as long as data arrives.
+- When you emptied the trash while offline, another program took a message out
+  of the trash and deleted it again, and the server was busy at the reconnect,
+  Evolution could delete that message for good. Now it stays, and shows again.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this

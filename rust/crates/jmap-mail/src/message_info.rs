@@ -125,7 +125,8 @@
 //! The column after the blob id. `CAMEL_MESSAGE_DELETED` alone does not destroy a message.
 //! An "Expunge" or "Empty Trash" does. With no connection, [`crate::expunge`]
 //! records the request here ([`removal_requested`]), and a later walk sends it.
-//! An undelete takes the request back (`set_flags`).
+//! An undelete takes the request back (`set_flags`). The last column holds the
+//! `Email` state that the request is about ([`removal_state`]).
 //!
 //! ## The mailbox a junk message came from
 //!
@@ -134,7 +135,7 @@
 //!
 //! ## The junk click of the user
 //!
-//! The last column. `JunkClick` tells why the flags are not sufficient.
+//! The column after the mailbox. `JunkClick` tells why the flags are not sufficient.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -176,8 +177,8 @@ use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::{self, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
 use jmap_mail_sync::{Filing, KeywordChange, Keywords, MessageFlags, MessageSummary, OtherAccount};
-use jmap_proto::Id;
 use jmap_proto::mail::EmailAddress;
+use jmap_proto::{Id, State};
 
 use crate::folder_info::c_string;
 use crate::labels::{evolution_tag, keywords_for, without_removed_labels};
@@ -223,10 +224,17 @@ struct RowData {
     /// The `blobId` that the last listing gave, or `None` for a row from
     /// before this column.
     blob: Option<Box<str>>,
-    /// Whether the user asked for the removal of the message with no connection.
-    removal: bool,
+    /// The removal that the user asked for with no connection. Boxed, because
+    /// few rows have it.
+    removal: Option<Box<Removal>>,
     /// What only a junk message has. Boxed, because few rows have it.
     junk: Option<Box<JunkState>>,
+}
+
+/// A removal that waits for a connection.
+struct Removal {
+    /// See [`removal_state`].
+    state: Option<State>,
 }
 
 /// The junk columns of a row.
@@ -665,22 +673,40 @@ pub unsafe fn removal_requested(info: *mut CamelMessageInfo) -> bool {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) };
     row.and_then(JmapMessageInfo::data)
-        .is_some_and(|data| data.removal)
+        .is_some_and(|data| data.removal.is_some())
+}
+
+/// The `Email` state that the waiting removal is about. The user did not see
+/// a later change of another client. `None` for a request of an older version,
+/// or of a folder with no state.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub unsafe fn removal_state(info: *mut CamelMessageInfo) -> Option<State> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) };
+    row.and_then(JmapMessageInfo::data)?
+        .removal
+        .as_ref()?
+        .state
+        .clone()
 }
 
 /// Records that the user asked for the removal of a row that is marked
-/// deleted. Returns whether the row holds a new request.
+/// deleted, with the state for [`removal_state`]. Returns whether the row
+/// holds a new request. An earlier request keeps its state.
 ///
 /// # Safety
 ///
 /// `info` must point at a live `CamelMessageInfo`.
-pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo) -> bool {
+pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo, state: Option<State>) -> bool {
     // SAFETY: the contract above. The lock is recursive. It stops an undelete
     // between the read of the mark and the write of the request.
     unsafe {
         camel_message_info_property_lock(info);
         let deleted = camel_message_info_get_flags(info) & CAMEL_MESSAGE_DELETED != 0;
-        let new = deleted && !removal_requested(info) && set_removal(info, true);
+        let new = deleted && !removal_requested(info) && set_removal(info, Some(Removal { state }));
         camel_message_info_property_unlock(info);
         if new {
             camel_message_info_set_dirty(info, GTRUE);
@@ -689,16 +715,16 @@ pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo) -> bool {
     }
 }
 
-/// Writes the removal column. Returns `false` for a row of a different type.
+/// Writes the removal columns. Returns `false` for a row of a different type.
 ///
 /// # Safety
 ///
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
-unsafe fn set_removal(info: *mut CamelMessageInfo, removal: bool) -> bool {
+unsafe fn set_removal(info: *mut CamelMessageInfo, removal: Option<Removal>) -> bool {
     // SAFETY: the contract above, and `borrow` checks the type.
     let row = unsafe { JmapMessageInfo::borrow(info) };
     row.and_then(JmapMessageInfo::data)
-        .map(|mut data| data.removal = removal)
+        .map(|mut data| data.removal = removal.map(Box::new))
         .is_some()
 }
 
@@ -1060,6 +1086,17 @@ unsafe extern "C" fn save(
             };
             camel_util_bdata_put_number(bdata, click);
         }
+
+        // SAFETY: as above. A presence flag and the state of the removal.
+        unsafe {
+            match removal_state(info.cast_mut()) {
+                Some(state) => {
+                    camel_util_bdata_put_number(bdata, 1);
+                    camel_util_bdata_put_string(bdata, c_string(state.as_str()).as_ptr());
+                }
+                None => camel_util_bdata_put_number(bdata, 0),
+            }
+        }
         GTRUE
     })
 }
@@ -1186,10 +1223,10 @@ unsafe extern "C" fn load(
 
         // SAFETY: the cursor is after the blob id. A row from before the
         // removal column has no data there, and 0 is the default.
-        unsafe { set_removal(info, camel_util_bdata_get_number(cursor, 0) == 1) };
+        let removal = unsafe { camel_util_bdata_get_number(cursor, 0) == 1 };
 
-        // SAFETY: as above. The two junk columns are the last ones, and a row
-        // from before them gives `None`.
+        // SAFETY: as above. The two junk columns are next, and a row from
+        // before them gives `None`.
         unsafe {
             set_junk_origin(info, read_id_column(cursor));
             let click = match camel_util_bdata_get_number(cursor, 0) {
@@ -1198,6 +1235,12 @@ unsafe extern "C" fn load(
                 _ => None,
             };
             set_junk_click(info, click);
+        }
+
+        // SAFETY: as above. The state of the removal is the last column.
+        unsafe {
+            let state = read_id_column(cursor).map(|state| State::new(state.as_str()));
+            set_removal(info, removal.then_some(Removal { state }));
         }
         GTRUE
     })
@@ -1371,7 +1414,8 @@ unsafe extern "C" fn clone(
             }
             set_server_blob_id(copy, server_blob_id(info.cast_mut()).as_ref());
             if removal_requested(info.cast_mut()) {
-                set_removal(copy, true);
+                let state = removal_state(info.cast_mut());
+                set_removal(copy, Some(Removal { state }));
             }
             set_junk_origin(copy, junk_origin(info.cast_mut()));
         }
@@ -1399,7 +1443,7 @@ unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32)
             .map_or(GFALSE, |set_flags| unsafe { set_flags(info, mask, set) });
         if mask & !set & CAMEL_MESSAGE_DELETED != 0 {
             // SAFETY: a live row of this type.
-            unsafe { set_removal(info, false) };
+            unsafe { set_removal(info, None) };
         }
         let new = mask & set;
         let click = match new & (CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK) {
@@ -2319,10 +2363,17 @@ mod pending_filing_tests {
         unsafe {
             let info = new_message_info(ptr::null_mut(), &row("Em0110"));
             let restored = new_message_info(ptr::null_mut(), &row("Em0110"));
-            assert!(!request_removal(info), "the user did not delete this row");
+            let state = Some(State::new("s7"));
+            assert!(
+                !request_removal(info, state.clone()),
+                "the user did not delete this row"
+            );
             set(info, CAMEL_MESSAGE_DELETED);
-            assert!(request_removal(info));
-            assert!(!request_removal(info), "the row holds the request already");
+            assert!(request_removal(info, state.clone()));
+            assert!(
+                !request_removal(info, None),
+                "the row holds the request already"
+            );
 
             let mut record: CamelSummaryMessageRecord = std::mem::zeroed();
             let bdata = g_string_new(ptr::null());
@@ -2337,6 +2388,7 @@ mod pending_filing_tests {
                 GFALSE
             );
             assert!(removal_requested(restored));
+            assert_eq!(removal_state(restored), state);
 
             set(restored, CAMEL_MESSAGE_DELETED);
             assert!(removal_requested(restored));

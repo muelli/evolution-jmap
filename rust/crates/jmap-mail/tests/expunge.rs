@@ -1283,6 +1283,50 @@ fn a_message_rescued_and_deleted_again_survives_an_offline_empty_trash() {
     }
 }
 
+/// The user deletes the message from its other mailbox after "Empty Trash".
+/// That delete only asks for the trash.
+#[test]
+fn a_change_of_this_client_after_an_offline_empty_trash_keeps_the_message() {
+    let fixture = Fixture::with_trash();
+    let shared = fixture.seed_into_trash("In two mailboxes");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    let _hold = fixture.connect_without_push();
+    let flagged = Keywords::from_iter(["$flagged".to_string()]);
+    let change = KeywordChange::between(&Keywords::default(), &flagged);
+    let store = fixture._account.jmap();
+    store
+        .set_keywords(&shared, &change, None)
+        .expect("a change of this client");
+
+    refresh(trash.0);
+
+    assert!(fixture.holds(&shared));
+}
+
+/// The question about the changes fails, and the listing after it works.
+#[test]
+fn a_rescued_message_survives_an_empty_trash_whose_first_try_fails() {
+    let fixture = Fixture::with_trash();
+    let again = fixture.seed_into_trash("Deleted again");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    fixture.file_only_into_archive(&again);
+    fixture.file_only_into(&again, fixture.trash_id());
+    let _hold = fixture.connect_without_push();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/changes", 503);
+    refresh(trash.0);
+
+    refresh(trash.0);
+
+    assert!(fixture.holds(&again), "the second delete destroyed it");
+    assert!(!is_deleted_in(trash.0, &again), "the row does not show");
+}
+
 #[test]
 fn a_flag_set_offline_does_not_stop_an_offline_empty_trash() {
     let fixture = Fixture::with_trash();
@@ -1305,9 +1349,9 @@ fn an_offline_empty_trash_destroys_nothing_when_the_changes_are_unknown() {
     let old = fixture.seed_into_trash("Old news");
     let trash = fixture.open_trash();
     assert!(fixture._account.jmap().drop_connection());
-    expunge_of(trash.0).expect_ok();
     // SAFETY: the live summary of a live folder.
     unsafe { clear_summary_state(camel_folder_get_folder_summary(trash.0)) };
+    expunge_of(trash.0).expect_ok();
     synchronize_of(trash.0, false).expect_ok();
     assert!(is_deleted_in(trash.0, &old), "offline, the request stays");
     emissions(&context);
