@@ -11,7 +11,7 @@
 use jmap_client::{Client, Credentials};
 use jmap_mail::transport::JmapTransport;
 use jmap_mail_sync::{MailSync, Outgoing};
-use jmap_mock::MockServer;
+use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
 use jmap_proto::mail::{Envelope, EnvelopeAddress, role};
 
@@ -141,6 +141,7 @@ fn a_send_whose_submission_answer_is_lost_goes_out_once() {
         in_sent[0].uid, sent.uid,
         "the send names a different message"
     );
+    assert!(sent.saved, "Evolution would save a second copy");
 }
 
 #[test]
@@ -182,4 +183,67 @@ fn a_canceled_earlier_submission_does_not_count_as_sent() {
         .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
 
     assert_eq!(setup.submissions(), 2, "the message did not go out again");
+}
+
+/// The server stops after it sent the message and before it filed the message.
+#[test]
+fn a_sent_message_that_was_not_filed_is_filed_by_the_next_try() {
+    let setup = setup();
+    setup
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .fail_next_submission_update =
+        Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+    setup.send_and_lose_the_answer(MESSAGE);
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+    assert!(sent.saved, "Evolution would save a second copy");
+    let (_, in_drafts) = setup.sync().messages(&setup.drafts).expect("Drafts lists");
+    assert!(in_drafts.is_empty(), "the sent message is still in Drafts");
+    let (_, in_sent) = setup.sync().messages(&setup.sent).expect("Sent lists");
+    assert_eq!(in_sent.len(), 1, "Sent has a wrong count of copies");
+    assert!(!in_sent[0].flags.draft, "the sent message is still a draft");
+}
+
+#[test]
+fn a_sent_message_that_the_server_still_does_not_file_leaves_the_copy_to_evolution() {
+    let setup = setup();
+    setup
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .fail_next_submission_update =
+        Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+    setup.send_and_lose_the_answer(MESSAGE);
+    setup
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .fail_next_method_with_status
+        .push_back(("Email/set".to_owned(), 500));
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+    assert!(!sent.saved, "Evolution was told that Sent has the copy");
+    let (_, in_drafts) = setup.sync().messages(&setup.drafts).expect("Drafts lists");
+    assert_eq!(in_drafts.len(), 1);
+    assert!(
+        !in_drafts[0].flags.draft,
+        "the sent message is still a draft"
+    );
 }

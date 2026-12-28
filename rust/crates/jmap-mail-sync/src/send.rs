@@ -52,7 +52,9 @@
 //! by *role* (RFC 8621 §2). Only the role identifies a mailbox across servers
 //! and languages.
 
-use jmap_client::{Client, Error};
+use std::fmt::Display;
+
+use jmap_client::Client;
 use jmap_proto::Id;
 use jmap_proto::mail::{Envelope, keyword};
 use serde_json::{Map, Value, json};
@@ -131,7 +133,8 @@ impl Outgoing {
 }
 
 /// Files the sent email `uid` with `patch`, after the server accepted the
-/// submission and then refused this `onSuccessUpdateEmail` patch.
+/// submission and did not apply this `onSuccessUpdateEmail` patch. `reason`
+/// tells how the client knows this.
 ///
 /// Tells if the server took the patch this time. If not, this removes only
 /// `$draft`: a sent message must not look like an unsent one. It gives no
@@ -141,10 +144,10 @@ pub fn file_sent(
     account_id: &Id,
     uid: &Id,
     patch: Value,
-    refusal: &Error,
+    reason: impl Display,
 ) -> bool {
     let uid_text = uid.as_str();
-    tracing::warn!(uid = uid_text, error = %refusal, "the sent message was not filed; trying again");
+    tracing::warn!(uid = uid_text, %reason, "the sent message was not filed; trying again");
     let Err(error) = client.email_update(account_id, uid, patch) else {
         return true;
     };

@@ -25,6 +25,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution tries the move again. If that fails too, the message is no longer
   marked as a draft, and Evolution saves its own copy in Sent. For some of
   these failures, `Send Later` said that the message was not sent.
+  Evolution also does this for a message whose send lost the connection.
 - In a shared folder where you may change only the read state, a message that
   you read and starred at the same time stayed unread on the server. Now the
   read state goes to the server.

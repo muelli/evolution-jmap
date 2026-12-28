@@ -245,9 +245,16 @@ impl JmapTransport {
                     uid = uid.as_str(),
                     "message was sent before; not sending again"
                 );
+                // The message is out, so a failure here must not fail the send.
+                let filed = sync
+                    .file_submitted_message(&uid, &outgoing)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(uid = uid.as_str(), %error, "the place of the sent message is not known");
+                        true
+                    });
                 return Ok(Sent {
                     uid,
-                    saved: mailboxes.saves_sent_copy,
+                    saved: mailboxes.saves_sent_copy && filed,
                 });
             }
             Ok(Some(EarlierSend::Staged(uid))) => Some(uid),

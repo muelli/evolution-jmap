@@ -401,3 +401,59 @@ fn a_message_that_waits_in_its_last_mailbox_is_filed_there_after_a_refusal() {
 
     assert!(filed, "the message is in Sent");
 }
+
+/// Lets the implicit update and the next `requests` requests for it fail.
+fn refuse_the_filing(fixture: &Fixture, requests: usize) {
+    let state = fixture.server.state();
+    let mut state = state.lock().unwrap();
+    state.fail_next_submission_update =
+        Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+    for _ in 0..requests {
+        state
+            .fail_next_method_with_status
+            .push_back(("Email/set".to_owned(), 500));
+    }
+}
+
+#[test]
+fn the_next_try_files_a_sent_message_that_is_no_draft_any_more() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let outgoing = outgoing(identity, &drafts, &sent);
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+    refuse_the_filing(&fixture, 1);
+    assert!(!sync.submit_staged_message(&uid, &outgoing).expect("sent"));
+
+    assert!(sync.file_submitted_message(&uid, &outgoing).expect("read"));
+
+    assert!(sync.messages(&drafts).expect("lists").1.is_empty());
+    assert_eq!(only(sync.messages(&sent).expect("lists").1).uid, uid);
+}
+
+#[test]
+fn the_next_try_removes_the_draft_mark_of_a_message_that_was_staged_in_sent() {
+    let fixture = Fixture::start();
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let outgoing = Outgoing {
+        destination: None,
+        ..outgoing(identity, &sent, &sent)
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+    refuse_the_filing(&fixture, 2);
+    sync.submit_staged_message(&uid, &outgoing).expect("sent");
+    let row = only(sync.messages(&sent).expect("lists").1);
+    assert!(row.flags.draft, "the test did not leave a draft");
+
+    refuse_the_filing(&fixture, 2);
+    let filed = sync.file_submitted_message(&uid, &outgoing).expect("read");
+    assert!(filed, "the message is in Sent, also with a draft mark");
+    assert!(sync.file_submitted_message(&uid, &outgoing).expect("read"));
+
+    let row = only(sync.messages(&sent).expect("lists").1);
+    assert!(!row.flags.draft, "a sent message is marked as a draft");
+}

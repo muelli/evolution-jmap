@@ -2097,9 +2097,41 @@ impl MailSync {
         let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
             return Ok(true);
         };
-        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, &refusal);
+        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, refusal);
         // With no destination, the message is already in its last mailbox.
         Ok(filed || outgoing.destination.is_none())
+    }
+
+    /// Files `uid`, which an earlier send submitted ([`EarlierSend::Submitted`]).
+    ///
+    /// The server can stop between the submission and the move, and then the
+    /// sent message is still a draft. The result is that of
+    /// [`MailSync::submit_staged_message`].
+    pub fn file_submitted_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
+        let found = self.client.email_get(
+            &self.account_id,
+            std::slice::from_ref(uid),
+            Some(&["id", "mailboxIds", "keywords"]),
+        )?;
+        // With no copy, there is nothing to file.
+        let Some(email) = found.into_iter().next() else {
+            return Ok(false);
+        };
+        let is_draft = email
+            .keywords
+            .is_some_and(|keywords| keywords.get(jmap_proto::mail::keyword::DRAFT) == Some(&true));
+        let is_filed = outgoing.destination.as_ref().is_none_or(|destination| {
+            email
+                .mailbox_ids
+                .is_some_and(|ids| ids.get(destination) == Some(&true))
+        });
+        let patch = outgoing.accepted_patch();
+        let (true, Some(patch)) = (is_draft || !is_filed, patch) else {
+            return Ok(is_filed);
+        };
+        let reason = "an earlier send lost its answer";
+        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, reason);
+        Ok(filed || is_filed)
     }
 
     /// The identity for a message sent from `address`. A `CamelTransport`
