@@ -230,3 +230,28 @@ fn a_cancel_stops_the_wait_for_a_busy_server() {
     let late = ended.saturating_duration_since(cancelled);
     assert!(late < Duration::from_millis(700), "stopped after {late:?}");
 }
+
+#[test]
+fn a_server_that_stays_busy_delays_a_loop_of_downloads_only_once() {
+    let server = MockServer::builder().start();
+    let transport = BusyTransport::new("maxConcurrentRequests", 0);
+    let client = connect(&server, &transport);
+    let account = server.account_id();
+    let blob = client
+        .upload_blob(&account, "text/plain", b"hello")
+        .unwrap()
+        .blob_id;
+
+    transport.refuse(ALWAYS);
+    for _ in 0..4 {
+        let error = client
+            .download_blob(&account, &blob, "a.txt", 100)
+            .unwrap_err();
+        assert_limit(&error, "maxConcurrentRequests");
+    }
+    assert_eq!(transport.refused(), 8 + 3);
+
+    transport.refuse(0);
+    let bytes = client.download_blob(&account, &blob, "a.txt", 100);
+    assert_eq!(bytes.expect("the server is free again"), b"hello");
+}

@@ -390,6 +390,7 @@ impl ClientBuilder {
             request_limiter,
             max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
+            busy_gave_up_at: std::sync::Mutex::new(None),
             mailbox_share_with_refused: AtomicBool::new(false),
             send_scheduling_messages_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
@@ -444,6 +445,8 @@ pub struct Client {
     pub(crate) request_limiter: std::sync::Arc<ConcurrencyLimiter>,
     pub(crate) max_size_request: std::sync::Arc<AtomicU64>,
     pub(crate) upload_limiter: ConcurrencyLimiter,
+    /// When a request last used all its waits for a busy server.
+    busy_gave_up_at: std::sync::Mutex<Option<std::time::Instant>>,
     /// True after the server refused `shareWith` in `Mailbox/get` `properties`.
     pub(crate) mailbox_share_with_refused: AtomicBool,
     /// True after the server refused `sendSchedulingMessages: false` in `CalendarEvent/set`.
@@ -1579,7 +1582,7 @@ impl Client {
         if self.max_rate_limit_retries <= 1 {
             return Err(error);
         }
-        let Some(wait) = busy.next(&error) else {
+        let Some(wait) = busy.next(&error, &self.busy_gave_up_at) else {
             return Err(error);
         };
         tracing::debug!(?wait, "the server is busy with other requests of the user");

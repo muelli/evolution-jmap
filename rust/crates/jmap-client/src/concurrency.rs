@@ -10,7 +10,7 @@
 //! than the server limit.
 
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::transport::CancelFlag;
@@ -18,6 +18,10 @@ use crate::transport::CancelFlag;
 /// How often a request goes out to a server that refuses it because of
 /// `maxConcurrentRequests` or `maxConcurrentUpload`. The waits take 5 s at most.
 const BUSY_ATTEMPTS: u32 = 8;
+
+/// After one request used all its waits, a new request does not wait for this
+/// time. Else each request of a loop waits 5 s while the server stays busy.
+const BUSY_PAUSE: Duration = Duration::from_secs(10);
 
 /// The waits of one request for a server that is busy with other requests of
 /// the user. Other clients of the user count for the limit too, so
@@ -34,7 +38,13 @@ impl BusyWaits {
     /// The server did not process a request that it refuses for a limit
     /// (RFC 8620 §3.6.1), so also a `/set` can go out again. A 429 has its own
     /// rule, which repeats only reads.
-    pub(crate) fn next(&mut self, error: &Error) -> Option<Duration> {
+    ///
+    /// `gave_up_at` is when a request of this client last used all its waits.
+    pub(crate) fn next(
+        &mut self,
+        error: &Error,
+        gave_up_at: &Mutex<Option<Instant>>,
+    ) -> Option<Duration> {
         let Error::Http {
             status,
             problem: Some(problem),
@@ -50,7 +60,12 @@ impl BusyWaits {
             return None;
         }
         self.refusals += 1;
+        let mut gave_up_at = gave_up_at.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.refusals == 1 && gave_up_at.is_some_and(|at| at.elapsed() < BUSY_PAUSE) {
+            return None;
+        }
         if self.refusals >= BUSY_ATTEMPTS {
+            *gave_up_at = Some(Instant::now());
             return None;
         }
         let wait = Duration::from_millis(50 << (self.refusals - 1));
@@ -175,4 +190,33 @@ pub(crate) fn apply_jitter(base: Duration) -> Duration {
     let mut rng = SimpleRng::new();
     let factor = 0.5 + 0.5 * rng.next_ratio();
     base.mul_f64(factor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_waits_again_after_the_pause() {
+        let problem = json!({
+            "type": jmap_proto::error::request::LIMIT,
+            "limit": "maxConcurrentRequests",
+        });
+        let error = Error::Http {
+            status: 400,
+            problem: serde_json::from_value(problem).unwrap(),
+        };
+        let gave_up = |ago: Duration| Mutex::new(Instant::now().checked_sub(ago));
+
+        let old = gave_up(BUSY_PAUSE + Duration::from_secs(1));
+        assert!(BusyWaits::default().next(&error, &old).is_some());
+
+        let recent = gave_up(Duration::from_secs(1));
+        assert!(BusyWaits::default().next(&error, &recent).is_none());
+
+        // A request that waits already goes on.
+        let mut waits = BusyWaits { refusals: 1 };
+        assert!(waits.next(&error, &recent).is_some());
+    }
 }
