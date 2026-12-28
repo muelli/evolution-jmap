@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- After the computer woke up from a suspend, the first save could wait for 30
+  seconds and then fail, because the old connection to the server was dead.
+  Now the save uses a new connection at once.
 - On a slow connection, a large answer of the server could end the connection
   while it still arrived, and a save that ran at that time could fail. Now the
   connection stays open for as long as data arrives.

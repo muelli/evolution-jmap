@@ -1909,6 +1909,13 @@ fn is_debug_logged_call_error(error: &Error) -> bool {
     )
 }
 
+#[cfg(all(test, feature = "websocket"))]
+impl Client {
+    pub(crate) fn ws_transport(&self) -> Option<&crate::ws_transport::WsTransportManager> {
+        self.ws_transport.as_ref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

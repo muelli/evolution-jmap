@@ -1526,6 +1526,58 @@ mod tests {
     use jmap_proto::session::Account;
     use serde_json::json;
 
+    /// Suspend the computer for `time`, during which the path drops the socket. Then create a mailbox.
+    fn create_a_mailbox_after_a_suspend(time: Duration) -> (jmap_mock::MockServer, bool) {
+        let server = jmap_mock::MockServer::builder().with_websocket().start();
+        let client = crate::Client::builder()
+            .websocket_config(WebSocketTransportConfig {
+                timeouts: WebSocketTimeouts {
+                    connect: Duration::from_secs(5),
+                    request: Duration::from_secs(2),
+                },
+                ..WebSocketTransportConfig::default()
+            })
+            .connect(server.origin(), crate::Credentials::none())
+            .expect("connect");
+        client.echo(json!({})).expect("the WebSocket opens");
+        server.blackhole_websocket_connections();
+        {
+            let transport = client.ws_transport().expect("a WebSocket client");
+            let mut state = transport.inner.state.lock().unwrap();
+            let active = state.active.as_mut().expect("the WebSocket is open");
+            Arc::get_mut(&mut active.conn)
+                .expect("no request runs")
+                .pretend_suspend(time);
+        }
+        let request = Request::new(["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"])
+            .call(
+                "Mailbox/set",
+                &json!({"accountId": server.account_id(), "create": {"n": {"name": "New"}}}),
+                "c0",
+            )
+            .unwrap();
+        let saved = client.api_call(&request).is_ok();
+        (server, saved)
+    }
+
+    #[test]
+    fn a_write_after_a_suspend_does_not_use_the_old_websocket() {
+        let (server, saved) = create_a_mailbox_after_a_suspend(Duration::from_secs(3600));
+        assert!(saved, "the write went to the dead socket");
+        assert_eq!(server.api_requests(), 1, "the write goes out one time");
+    }
+
+    #[test]
+    fn a_short_suspend_keeps_the_websocket() {
+        let (server, saved) = create_a_mailbox_after_a_suspend(Duration::from_secs(5));
+        assert!(!saved, "the request goes to the socket, which is dead here");
+        assert_eq!(
+            server.api_requests(),
+            0,
+            "a write that was sent does not repeat"
+        );
+    }
+
     fn cyrus_session(version: Option<&str>) -> Session {
         let mut session = Session::new("u", "https://x/api", "https://x/dl", "https://x/up", "s1")
             .with_capability(CAPABILITY_CYRUS_MAIL, json!({}))

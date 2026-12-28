@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
@@ -532,6 +532,35 @@ impl WsStream {
     }
 }
 
+/// The longest suspend of the computer that a connection can survive.
+///
+/// After a longer one, the server or the path often dropped the connection.
+const MAX_SUSPEND: Duration = Duration::from_secs(30);
+
+/// Finds a suspend of the computer: on Linux, [`Instant`] does not count that time.
+///
+/// A step of the system clock gives the same result, which costs only a new connection.
+#[derive(Clone, Copy, Debug)]
+struct SuspendWatch {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl SuspendWatch {
+    fn new() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    fn was_suspended(&self) -> bool {
+        self.wall
+            .elapsed()
+            .is_ok_and(|wall| wall.saturating_sub(self.monotonic.elapsed()) > MAX_SUSPEND)
+    }
+}
+
 /// An established RFC 8887 WebSocket connection to a JMAP server.
 pub struct WebSocketConnection {
     url: String,
@@ -545,6 +574,7 @@ pub struct WebSocketConnection {
     max_size_request: Arc<AtomicU64>,
     next_request_id: AtomicU64,
     served_response: AtomicBool,
+    suspend_watch: SuspendWatch,
     reader_handle: Option<JoinHandle<()>>,
 }
 
@@ -994,6 +1024,7 @@ impl WebSocketConnection {
             max_size_request,
             next_request_id: AtomicU64::new(1),
             served_response: AtomicBool::new(false),
+            suspend_watch: SuspendWatch::new(),
             reader_handle: Some(reader_handle),
         })
     }
@@ -1006,6 +1037,12 @@ impl WebSocketConnection {
     /// Whether this server connection supports push notifications.
     pub fn supports_push(&self) -> bool {
         self.supports_push
+    }
+
+    /// Move the start of the connection back by `time` on the system clock only, as a suspend does.
+    #[cfg(test)]
+    pub(crate) fn pretend_suspend(&mut self, time: Duration) {
+        self.suspend_watch.wall -= time;
     }
 
     /// Whether the WebSocket connection has been closed.
@@ -1091,6 +1128,12 @@ impl WebSocketConnection {
                 self.pending.lock().unwrap().remove(&id);
                 SendRequestError::NotSent(Error::Transport("websocket lock poisoned".into()))
             })?;
+            if !self.is_closed() && self.suspend_watch.was_suspended() {
+                tracing::debug!("websocket connection is older than a suspend: closing it");
+                self.closed.store(true, Ordering::Release);
+                // Wake the reader thread: it ends the other requests of this connection.
+                let _ = self.raw_socket.shutdown(std::net::Shutdown::Both);
+            }
             if self.is_closed() {
                 self.pending.lock().unwrap().remove(&id);
                 return Err(SendRequestError::NotSent(Error::Transport(
