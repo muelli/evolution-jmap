@@ -9,6 +9,8 @@
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
@@ -36,16 +38,21 @@ const JMAP_ID: &str = "CE1";
 const TEAM: &str = "team@example.com";
 const LUNCH: &str = "lunch@example.com";
 
+/// Loses the answer to each create while the flag is set.
 #[derive(Clone, Default)]
-struct NoRefusal;
+struct LostCreates(Arc<AtomicBool>);
 
-impl offline_upload::Refuse for NoRefusal {
+impl offline_upload::Refuse for LostCreates {
     fn answer(&self, _body: &[u8]) -> Option<(u16, Vec<u8>)> {
         None
     }
+
+    fn loses_the_answer(&self, body: &[u8]) -> bool {
+        self.0.load(Ordering::SeqCst) && String::from_utf8_lossy(body).contains(r#""create":{"#)
+    }
 }
 
-type Fixture = offline_upload::Fixture<NoRefusal>;
+type Fixture = offline_upload::Fixture<LostCreates>;
 
 /// An event from a JMAP calendar: `id` is its id there.
 fn event(id: &str, uid: &str, title: &str) -> String {
@@ -167,6 +174,13 @@ impl Fixture {
             e_cal_component_id_free(id.cast());
             result(error).unwrap();
         }
+    }
+
+    fn destroy_on_the_server(&self) {
+        let account_id = self.server.account_id();
+        self.client
+            .event_destroy(&account_id, &Id::new(JMAP_ID))
+            .unwrap();
     }
 
     fn modify(&self, ical: &str) -> Result<(u32, u32), String> {
@@ -470,6 +484,48 @@ fn an_event_that_is_moved_away_and_back_offline_stays() {
     assert_eq!(here.titles(), [(TEAM, "New")].map(owned));
     assert_eq!(here.backend.cached_components().len(), 1);
     assert_eq!(there.titles(), []);
+}
+
+/// The deletion can also reach the server although its answer got lost.
+#[test]
+fn an_event_that_comes_back_offline_stays_if_the_server_deleted_it() {
+    for loses_an_answer in [false, true] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(false);
+        fixture.remove(JMAP_ID);
+        fixture.save(&event("x", TEAM, "Back"), None).unwrap();
+        fixture.destroy_on_the_server();
+
+        fixture.refusal.0.store(loses_an_answer, Ordering::SeqCst);
+        fixture.set_online(true);
+        if loses_an_answer {
+            fixture.refusal.0.store(false, Ordering::SeqCst);
+            assert_eq!(fixture.titles(), [(TEAM, "Back")].map(owned));
+            fixture.set_online(true);
+        }
+
+        assert_eq!(fixture.titles(), [(TEAM, "Back")].map(owned));
+        assert_eq!(fixture.backend.cached_components().len(), 1);
+        // The only message is that of the lost connection.
+        assert_eq!(fixture.notices().len(), usize::from(loses_an_answer));
+    }
+}
+
+/// The deletion of another client wins over an edit.
+#[test]
+fn an_event_that_is_changed_offline_goes_if_the_server_deleted_it() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+    let text = fixture.backend.cached_component_ical(JMAP_ID);
+    fixture
+        .modify(&text.replace("SUMMARY:Team", "SUMMARY:New"))
+        .unwrap();
+    fixture.destroy_on_the_server();
+
+    fixture.set_online(true);
+
+    assert_eq!(fixture.titles(), []);
+    assert_eq!(fixture.notices().len(), 1);
 }
 
 #[test]

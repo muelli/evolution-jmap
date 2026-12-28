@@ -1172,6 +1172,10 @@ unsafe extern "C" fn save_component_sync(
             }
             _ => (overwrite_existing, extra),
         };
+        // EDS keeps no extra when an event takes the row of its own waiting deletion.
+        let comes_back = overwrite_existing != GFALSE
+            && extra.is_null()
+            && matches!(&row, Some((_, _, Some(Pending::Modified))));
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
@@ -1211,21 +1215,35 @@ unsafe extern "C" fn save_component_sync(
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
                 let before = refresh_generation(meta_backend);
-                let saved = ops::save_component_with_retry(
-                    sync,
-                    overwrite_existing,
-                    conflict_resolution,
-                    effective_instances,
-                    extra,
-                    meta_backend.cast(),
-                    scheduling::itip(opflags),
-                    out_new_uid,
-                    out_new_extra,
-                    &mut refused,
-                    &mut sent,
-                    &mut retry_uid,
-                    error,
-                );
+                let mut overwrite = overwrite_existing;
+                let saved = loop {
+                    let saved = ops::save_component_with_retry(
+                        sync,
+                        overwrite,
+                        conflict_resolution,
+                        effective_instances,
+                        extra,
+                        meta_backend.cast(),
+                        scheduling::itip(opflags),
+                        out_new_uid,
+                        out_new_extra,
+                        &mut refused,
+                        &mut sent,
+                        &mut retry_uid,
+                        error,
+                    );
+                    let is_gone = matches!(refused, Some(RefusedSave::Deleted));
+                    if saved != GFALSE || overwrite == GFALSE || !comes_back || !is_gone {
+                        break saved;
+                    }
+                    // The deletion reached the server before, or another client deleted the event.
+                    g_clear_error(error);
+                    overwrite = GFALSE;
+                };
+                if comes_back {
+                    // The next try finds the event by its uid.
+                    sent = None;
+                }
                 e_util_free_nullable_object_slist(cloned);
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
