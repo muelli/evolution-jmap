@@ -48,7 +48,7 @@ use serde_json::{Map, Value};
 
 pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
-pub use jmap_object_sync::{OnConflict, edit_base};
+pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use transfer::{Transfer, is_generated_uid};
 
 /// One event in the form that the meta backend uses: an identifier, a change
@@ -71,22 +71,6 @@ pub struct LoadedComponent {
     pub info: ComponentInfo,
     /// True when at least one attachment failed to download and can succeed later.
     pub retry_files: bool,
-}
-
-/// Adds `uid` to the retry set of `sync_tag` so the next `get_changes` asks for it again.
-///
-/// Returns `None` when `sync_tag` is empty (the next refresh already lists the full
-/// calendar), when `uid` is already listed, or when `uid` cannot be encoded in a tag.
-pub fn retry_in_sync_tag(sync_tag: &str, uid: &str) -> Option<String> {
-    if sync_tag.is_empty() {
-        return None;
-    }
-    let mut tag = SyncTag::parse(&State::from(sync_tag));
-    if !tag.retry.insert(Id::from(uid)) {
-        return None;
-    }
-    let updated = tag.to_state();
-    (updated.as_str() != sync_tag).then(|| updated.to_string())
 }
 
 /// The copy of an event that a local edit started from.
@@ -2235,25 +2219,6 @@ mod tests {
         assert!(
             matches!(result, SyncError::Client(_)),
             "only a participants refusal is a participant limit error: {result:?}"
-        );
-    }
-
-    #[test]
-    fn retry_in_sync_tag_adds_id_to_non_empty_tags_only() {
-        assert_eq!(retry_in_sync_tag("", "CE1"), None);
-        assert_eq!(
-            retry_in_sync_tag("s1", "CE1").as_deref(),
-            Some("jmap-retry=CE1;s1")
-        );
-        assert_eq!(retry_in_sync_tag("jmap-retry=CE1;s1", "CE1"), None);
-        assert_eq!(
-            retry_in_sync_tag("jmap-retry=CE1;s1", "CE2").as_deref(),
-            Some("jmap-retry=CE1,CE2;s1")
-        );
-        assert_eq!(retry_in_sync_tag("s1", "bad id"), None);
-        assert_eq!(
-            retry_in_sync_tag("jmap-retry=;jmap-retry=a;b", "CE1").as_deref(),
-            Some("jmap-retry=CE1;jmap-retry=a;b")
         );
     }
 }

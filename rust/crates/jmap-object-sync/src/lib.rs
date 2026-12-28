@@ -413,6 +413,23 @@ fn is_id(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Adds `uids` to the ids that the next refresh after `sync_tag` asks for.
+///
+/// Returns `None` when the tag does not change. This is also the case for an empty tag,
+/// because the next refresh then lists everything.
+pub fn retry_in_sync_tag<'a>(
+    sync_tag: &str,
+    uids: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    if sync_tag.is_empty() {
+        return None;
+    }
+    let mut tag = SyncTag::parse(&State::from(sync_tag));
+    tag.retry.extend(uids.into_iter().map(Id::from));
+    let updated = tag.to_state();
+    (updated.as_str() != sync_tag).then(|| updated.to_string())
+}
+
 /// Whether a failed download of a file can succeed at a later refresh.
 ///
 /// A file that the server refuses, or that is too large, stays missing. A new
@@ -865,6 +882,26 @@ mod tests {
             };
             assert_eq!(SyncTag::parse(&only_bad.to_state()), tag, "{text}");
         }
+    }
+
+    #[test]
+    fn more_ids_go_into_a_tag_that_is_not_empty() {
+        let retry = |tag, ids: &[&'static str]| retry_in_sync_tag(tag, ids.iter().copied());
+        assert_eq!(retry("", &["CE1"]), None);
+        assert_eq!(
+            retry("s1", &["CE2", "CE1"]).as_deref(),
+            Some("jmap-retry=CE1,CE2;s1")
+        );
+        assert_eq!(retry("jmap-retry=CE1;s1", &["CE1"]), None);
+        assert_eq!(
+            retry("jmap-retry=CE1;s1", &["CE2"]).as_deref(),
+            Some("jmap-retry=CE1,CE2;s1")
+        );
+        assert_eq!(retry("s1", &["bad id"]), None);
+        assert_eq!(
+            retry("jmap-retry=;jmap-retry=a;b", &["CE1"]).as_deref(),
+            Some("jmap-retry=CE1;jmap-retry=a;b")
+        );
     }
 
     #[test]

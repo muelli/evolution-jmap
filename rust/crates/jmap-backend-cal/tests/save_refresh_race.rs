@@ -953,6 +953,59 @@ fn create_objects_without_a_concurrent_refresh_succeeds_without_reconcile() {
     );
 }
 
+/// `/changes` can leave out an object that was created and destroyed since the old
+/// state (RFC 8620 section 5.2).
+#[test]
+fn an_event_that_leaves_the_calendar_before_the_next_refresh_goes() {
+    for case in ["deleted", "moved"] {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let (calendar_id, other) = server.with_account_mut(account_id.clone(), |account| {
+            (
+                account.seed_calendar("Personal", true),
+                account.seed_calendar("Work", false),
+            )
+        });
+        let backend = LiveCalBackend::new(&server, &calendar_id);
+        backend.refresh();
+        let new_ical = "BEGIN:VEVENT\r\nUID:local-short@localhost\r\nSUMMARY:Short\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+        let (uid, _) = backend.create_event(new_ical).expect("create");
+
+        let client = Client::connect(server.origin(), Credentials::none()).expect("connect");
+        let id = jmap_proto::Id::new(&uid);
+        if case == "deleted" {
+            client
+                .event_destroy(&account_id, &id)
+                .expect("remote delete");
+        } else {
+            let patch = json!({ "calendarIds": { other.as_str(): true } });
+            client
+                .event_update(&account_id, &id, patch)
+                .expect("remote move");
+        }
+        backend.refresh();
+
+        assert_eq!(backend.try_cached_component_ical(&uid), None, "{case}");
+    }
+}
+
+/// The refresh after a create reads the new event one time, and the refresh after it not again.
+#[test]
+fn a_new_event_is_asked_for_until_the_next_refresh_only() {
+    let server = MockServer::builder().start();
+    let (calendar_id, _) = seed_standup(&server);
+    let backend = LiveCalBackend::new(&server, &calendar_id);
+    backend.refresh();
+    let new_ical = "BEGIN:VEVENT\r\nUID:local-stays@localhost\r\nSUMMARY:Stays\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+    let (uid, _) = backend.create_event(new_ical).expect("create");
+    assert!(backend.sync_tag().to_string_lossy().contains(&uid));
+
+    backend.refresh();
+
+    assert!(!backend.sync_tag().to_string_lossy().contains(&uid));
+    assert!(backend.try_cached_component_ical(&uid).is_some());
+}
+
 #[test]
 fn create_and_modify_on_server_error_return_early_without_reconciling() {
     let server = MockServer::builder().start();

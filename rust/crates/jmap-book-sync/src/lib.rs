@@ -40,7 +40,7 @@ use jmap_vcard::{
 use serde_json::{Map, Value};
 
 pub use error::SyncError;
-pub use jmap_object_sync::{OnConflict, edit_base};
+pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 
 /// One contact for the meta backend: an identifier, a change token and the vCard.
 ///

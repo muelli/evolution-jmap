@@ -316,7 +316,7 @@ fn a_file_that_fails_in_load_component_is_marked_for_retry_and_arrives_on_refres
         assert!(!has_file(&loaded.info), "{status:?}");
         assert!(loaded.retry_files, "{status:?}");
 
-        let retry_tag = jmap_cal_sync::retry_in_sync_tag(tag.as_str(), &loaded.info.uid)
+        let retry_tag = jmap_cal_sync::retry_in_sync_tag(tag.as_str(), [loaded.info.uid.as_str()])
             .expect("retry_in_sync_tag updates non-empty tag");
         fault.clear();
         let changes = sync

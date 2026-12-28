@@ -62,6 +62,8 @@ struct Refused {
     unusable_reads: bool,
     /// Whether the server gives HTTP 503 to each request.
     down: bool,
+    /// Whether the server gives HTTP 503 to each request for changes.
+    no_changes: bool,
     /// The method error for each search by uid.
     search_error: Option<&'static str>,
     /// The HTTP status of each search by uid.
@@ -117,7 +119,7 @@ impl Refuse for Refusal {
             thread::sleep(delay);
         }
         let mut refused = self.0.lock().unwrap();
-        if refused.down {
+        if refused.down || (refused.no_changes && call[0] == "CalendarEvent/changes") {
             return Some((503, Vec::new()));
         }
         if call[0] == "CalendarEvent/query" && call[1]["filter"].to_string().contains("\"uid\"") {
@@ -510,6 +512,26 @@ fn assert_the_edit_waits(fixture: &Fixture, standup: &Id) {
         E_OFFLINE_STATE_LOCALLY_MODIFIED
     );
     assert!(!fixture.server_has(&[BAD]));
+}
+
+/// The upload lands, but the request for the changes after it fails.
+#[test]
+fn an_uploaded_event_that_another_client_deletes_before_the_next_refresh_goes() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.refusal.0.lock().unwrap().no_changes = true;
+    fixture.upload_and_refresh();
+
+    let account_id = fixture.server.account_id();
+    let id = fixture.client.events(&account_id).unwrap()[0].id.clone();
+    let id = id.expect("an event has an id");
+    assert_eq!(fixture.cached(dinner.as_str()), "");
+    assert!(fixture.cached(id.as_str()).contains("Dinner"));
+    fixture.client.event_destroy(&account_id, &id).unwrap();
+    fixture.refusal.0.lock().unwrap().no_changes = false;
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cached(id.as_str()), "");
 }
 
 #[test]

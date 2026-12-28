@@ -82,6 +82,8 @@ struct Refused {
     unusable_reads: bool,
     /// Whether the server gives HTTP 503 to each request.
     down: bool,
+    /// Whether the server gives HTTP 503 to each request for changes.
+    no_changes: bool,
     /// The method error for each search by uid.
     search_error: Option<&'static str>,
     /// The HTTP status of each search by uid.
@@ -124,7 +126,7 @@ impl Refusal {
         let request: Value = serde_json::from_slice(body).ok()?;
         let call = &request["methodCalls"][0];
         let mut refused = self.0.lock().unwrap();
-        if refused.down {
+        if refused.down || (refused.no_changes && call[0] == "ContactCard/changes") {
             return Some((503, Vec::new()));
         }
         if call[0] == "ContactCard/query" && call[1]["filter"].to_string().contains("\"uid\"") {
@@ -530,6 +532,29 @@ fn assert_the_edit_of_alice_waits(fixture: &Fixture, alice: &Id) {
         E_OFFLINE_STATE_LOCALLY_MODIFIED
     );
     assert!(!fixture.server_has(&[BAD]));
+}
+
+/// The upload lands, but the request for the changes after it fails.
+#[test]
+fn an_uploaded_contact_that_another_client_deletes_before_the_next_refresh_goes() {
+    let fixture = Fixture::start();
+    fixture.upload_and_refresh();
+    let dora = fixture.create_offline();
+    fixture.refusal.0.lock().unwrap().no_changes = true;
+    fixture.upload_and_refresh();
+
+    let account_id = fixture.server.account_id();
+    let id = fixture.client.contact_cards(&account_id).unwrap()[0]
+        .id
+        .clone();
+    let id = id.expect("a card has an id");
+    assert_eq!(fixture.cached(dora), "");
+    assert!(fixture.cached(id.as_str()).contains("Dora Dean"));
+    fixture.client.contact_destroy(&account_id, &id).unwrap();
+    fixture.refusal.0.lock().unwrap().no_changes = false;
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cached(id.as_str()), "");
 }
 
 #[test]

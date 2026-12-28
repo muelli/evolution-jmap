@@ -824,6 +824,61 @@ fn create_contacts_without_a_concurrent_refresh_succeeds_without_reconcile() {
     );
 }
 
+/// `/changes` can leave out an object that was created and destroyed since the old
+/// state (RFC 8620 section 5.2).
+#[test]
+fn a_contact_that_leaves_the_book_before_the_next_refresh_goes() {
+    for case in ["deleted", "moved"] {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let (book_id, other) = server.with_account_mut(account_id.clone(), |account| {
+            (
+                account.seed_address_book("Personal", true),
+                account.seed_address_book("Work", false),
+            )
+        });
+        let backend = LiveBookBackend::new(&server, &book_id);
+        backend.refresh();
+        let new_vcard =
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-short\r\nFN:Short Stay\r\nEND:VCARD\r\n";
+        let (uid, _) = backend.create_contact(new_vcard).expect("create");
+
+        let client = Client::connect(server.origin(), Credentials::none()).expect("connect");
+        let id = jmap_proto::Id::new(&uid);
+        if case == "deleted" {
+            client
+                .contact_destroy(&account_id, &id)
+                .expect("remote delete");
+        } else {
+            let patch = json!({ "addressBookIds": { other.as_str(): true } });
+            client
+                .contact_update(&account_id, &id, patch)
+                .expect("remote move");
+        }
+        backend.refresh();
+
+        assert_eq!(backend.try_cached_contact_vcard(&uid), None, "{case}");
+    }
+}
+
+/// The refresh after a create reads the new contact one time, and the refresh after it not again.
+#[test]
+fn a_new_contact_is_asked_for_until_the_next_refresh_only() {
+    let server = MockServer::builder().start();
+    let (book_id, _) = seed_alice(&server);
+    let backend = LiveBookBackend::new(&server, &book_id);
+    backend.refresh();
+    let new_vcard =
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pas-id-stays\r\nFN:Long Stay\r\nEND:VCARD\r\n";
+    let (uid, _) = backend.create_contact(new_vcard).expect("create");
+    assert!(sync_tag(&backend).to_string_lossy().contains(&uid));
+
+    backend.refresh();
+
+    assert!(!sync_tag(&backend).to_string_lossy().contains(&uid));
+    assert!(backend.try_cached_contact_vcard(&uid).is_some());
+}
+
 #[test]
 fn create_and_modify_on_server_error_return_early_without_reconciling() {
     let server = MockServer::builder().start();

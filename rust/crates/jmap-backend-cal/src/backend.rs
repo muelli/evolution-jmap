@@ -1066,13 +1066,13 @@ unsafe extern "C" fn load_component_sync(
         if loaded != GFALSE
             && let Some(uid) = retry_uid
         {
-            note_retry_uid(meta_backend, &uid, false);
+            note_retry_uids(meta_backend, &[uid], false);
         }
         loaded
     }
 }
 
-/// Adds `uid` to the stored sync tag's retry set so the next refresh asks for it again.
+/// Adds `uids` to the stored sync tag's retry set so the next refresh asks for them again.
 ///
 /// When `cache_locked` is false, acquires `e_cache_lock(WRITE)` around the read-modify-write
 /// so concurrent refreshes cannot interleave. Must not be called while holding the session lock
@@ -1081,8 +1081,11 @@ unsafe extern "C" fn load_component_sync(
 /// # Safety
 ///
 /// `meta_backend` must be a live `ECalMetaBackend`.
-unsafe fn note_retry_uid(meta_backend: *mut ECalMetaBackend, uid: &str, cache_locked: bool) {
-    guard("note_retry_uid", (), || {
+unsafe fn note_retry_uids(meta_backend: *mut ECalMetaBackend, uids: &[String], cache_locked: bool) {
+    if uids.is_empty() {
+        return;
+    }
+    guard("note_retry_uids", (), || {
         // SAFETY: `meta_backend` is live by this function's contract; `cache` is owned here.
         unsafe {
             let cache = if cache_locked {
@@ -1096,7 +1099,8 @@ unsafe fn note_retry_uid(meta_backend: *mut ECalMetaBackend, uid: &str, cache_lo
                 Some(cache)
             };
             if let Some(current) = take_string(e_cal_meta_backend_dup_sync_tag(meta_backend))
-                && let Some(updated) = jmap_cal_sync::retry_in_sync_tag(&current, uid)
+                && let Some(updated) =
+                    jmap_cal_sync::retry_in_sync_tag(&current, uids.iter().map(String::as_str))
             {
                 let c_tag = cstring_lossy(&updated);
                 e_cal_meta_backend_set_sync_tag(meta_backend, c_tag.as_ptr());
@@ -1284,10 +1288,15 @@ unsafe extern "C" fn save_component_sync(
             // The user tries again, and needs the version of the server for that.
             e_cal_meta_backend_schedule_refresh(meta_backend);
         }
+        // `/changes` can leave out an event that is new and gone again (RFC 8620 section 5.2).
+        // For a client save, `with_reconcile` does this after EDS stored the event.
+        let uploaded = (saved != GFALSE && !ClientSave::runs() && !out_new_uid.is_null())
+            .then(|| read_string(*out_new_uid))
+            .flatten();
         if saved != GFALSE
-            && let Some(uid) = retry_uid
+            && let Some(uid) = uploaded.or(retry_uid)
         {
-            note_retry_uid(meta_backend, &uid, false);
+            note_retry_uids(meta_backend, &[uid], false);
         }
         if saved != GFALSE
             && let (Some(uid), Some((cache, ..))) = (&made_again, &row)
@@ -3551,6 +3560,9 @@ unsafe extern "C" fn remove_objects_sync(
 /// and its sync tag before EDS stores the copy of the save. No later refresh corrects
 /// that older copy.
 ///
+/// The next refresh asks for each saved event, because `/changes` can leave out an
+/// event that is new and gone again (RFC 8620 section 5.2).
+///
 /// This also applies when `save` gives an error, because the events before it are saved.
 ///
 /// # Safety
@@ -3572,6 +3584,7 @@ unsafe fn with_reconcile(
         if refresh_generation(meta_backend) != before {
             reconcile_components(meta_backend, &saved, new_components, cancellable);
         }
+        note_retry_uids(meta_backend, &saved, false);
         saved
     }
 }
@@ -3850,9 +3863,7 @@ unsafe fn reconcile_components(
             // Clear it under the lock, so that a refresh in work cannot store a tag after it.
             e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
         } else {
-            for uid in &retry_uids {
-                note_retry_uid(meta_backend, uid, true);
-            }
+            note_retry_uids(meta_backend, &retry_uids, true);
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 

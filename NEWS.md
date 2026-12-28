@@ -594,6 +594,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When another program moved an event to a second calendar and you moved it back
   while the first calendar was offline, the event was deleted on the server. Now
   the event moves.
+- When you added an event or a contact, and another program deleted or moved it
+  before the next refresh, it stayed in Evolution for good. Now it goes at the
+  next refresh.
 
 ## 0.8.2 (2026-12-28)
 

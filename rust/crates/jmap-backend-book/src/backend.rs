@@ -916,6 +916,13 @@ unsafe extern "C" fn save_contact_sync(
         {
             creates.finish(content);
         }
+        // For a client save, `run_write_with_reconcile` does this after EDS stored the contact.
+        if saved != GFALSE
+            && !ClientSave::runs()
+            && let Some(id) = out_new_uid.as_ref().and_then(|id| read_string(*id))
+        {
+            note_retry_uids(meta_backend, &[id]);
+        }
         if overwrite_existing == GFALSE
             && saved != GFALSE
             && let Some((cache, uid, None)) = &row
@@ -1890,9 +1897,43 @@ unsafe fn run_write_with_reconcile(
             if refresh_generation(meta_backend) != before {
                 reconcile_contacts(meta_backend, &saved, out_contacts, cancellable);
             }
+            note_retry_uids(meta_backend, &saved);
             ok
         })
     }
+}
+
+/// Makes the next refresh ask for `uids`, the contacts that a save sent.
+///
+/// `/changes` can leave out a contact that is new and gone again (RFC 8620 section 5.2).
+/// Do not call this with the session lock held, because a refresh takes the cache lock first.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance.
+unsafe fn note_retry_uids(meta_backend: *mut EBookMetaBackend, uids: &[String]) {
+    if uids.is_empty() {
+        return;
+    }
+    guard("note_retry_uids", (), || {
+        // SAFETY: the contract of this function. This function owns `cache`, and always
+        // unlocks it.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+                return;
+            };
+            // No refresh can store a tag between the read and the write.
+            e_cache_lock(cache.as_ptr().cast(), E_CACHE_LOCK_WRITE);
+            if let Some(tag) = take_string(e_book_meta_backend_dup_sync_tag(meta_backend))
+                && let Some(tag) =
+                    jmap_book_sync::retry_in_sync_tag(&tag, uids.iter().map(String::as_str))
+            {
+                let tag = cstring_lossy(&tag);
+                e_book_meta_backend_set_sync_tag(meta_backend, tag.as_ptr());
+            }
+            e_cache_unlock(cache.as_ptr().cast(), E_CACHE_UNLOCK_COMMIT);
+        }
+    });
 }
 
 /// Puts the server copy of each contact in `uids` into the cache, the views and `out_contacts`.
