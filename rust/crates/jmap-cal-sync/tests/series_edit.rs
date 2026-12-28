@@ -1601,3 +1601,146 @@ fn a_new_zone_of_an_occurrence_goes_with_the_start_that_the_user_saw() {
     );
     assert_eq!(after, json!({"start": "2026-01-20T11:00:00"}));
 }
+
+/// 12:00 in Berlin, saved while another client gives the series the zone of New York.
+#[test]
+fn a_new_start_of_an_occurrence_keeps_the_zone_that_the_user_saw() {
+    let start = |start: &str| json!({"start": start});
+    let received = Itip::Received { reply: false };
+    let mut declined = start("2026-01-20T05:00:00");
+    declined[DECLINED] = json!("declined");
+    let in_berlin = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+    for (theirs, itip) in [
+        (start("2026-01-20T05:00:00"), Itip::Suppress),
+        (in_berlin, Itip::Suppress),
+        (start("2026-01-20T05:00:00"), received),
+        (declined, received),
+    ] {
+        let after = beside_another_client(
+            start("2026-01-20T11:00:00"),
+            json!({
+                "timeZone": "America/New_York",
+                format!("recurrenceOverrides/{MOVED}"): theirs,
+            }),
+            itip,
+            |shown| in_the_occurrence(shown, ":20260120T110000", ":20260120T120000"),
+        );
+        assert_eq!(after["start"], "2026-01-20T12:00:00", "{theirs} {itip:?}");
+        assert_eq!(after["timeZone"], "Europe/Berlin", "{theirs} {itip:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_title_keeps_the_time_that_another_client_gave_the_occurrence() {
+    let own = |start: &str| json!({"start": start, "title": "Own"});
+    let theirs = json!({
+        "timeZone": "America/New_York",
+        format!("recurrenceOverrides/{MOVED}"): own("2026-01-20T05:00:00"),
+    });
+    let after = beside_another_client(
+        own("2026-01-20T11:00:00"),
+        theirs,
+        Itip::Suppress,
+        |shown| in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Review"),
+    );
+    assert_eq!(after["title"], "Review");
+    assert_eq!(after["start"], "2026-01-20T05:00:00");
+    // The zone of the series on the server, stated or not.
+    let zone = after.get("timeZone");
+    assert!(
+        zone.is_none_or(|zone| zone == "America/New_York"),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_message_with_a_new_title_leaves_the_start_and_the_zone_of_the_server() {
+    let own =
+        |title: &str| json!({DECLINED: "declined", "start": "2026-01-20T11:00:00", "title": title});
+    let after = beside_another_client(
+        own("Own"),
+        json!({"timeZone": "America/New_York"}),
+        Itip::Received { reply: false },
+        |shown| in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Review"),
+    );
+    assert_eq!(after, own("Review"));
+}
+
+/// The first moved date of a series writes the whole map, and its zone can need a definition.
+#[test]
+fn the_first_moved_occurrence_keeps_a_custom_zone_that_the_server_no_longer_has() {
+    const ZONE: &str = "/example.com/Berlin";
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let definition = json!({
+        "@type": "TimeZone",
+        "tzId": ZONE,
+        "standard": [{
+            "@type": "TimeZoneRule",
+            "start": "1970-10-25T03:00:00",
+            "offsetFrom": "+0200",
+            "offsetTo": "+0100",
+        }],
+    });
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "timeZones": {ZONE: definition},
+            "timeZone": ZONE,
+        }),
+    );
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let line = format!("DTSTART;TZID={ZONE}:20260115T090000\r\n");
+    let event = &shown[shown.find("BEGIN:VEVENT").unwrap()..shown.find("END:VCALENDAR").unwrap()];
+    let moved: String = event
+        .replacen(&line, &line.replace("20260115T09", "20260120T12"), 1)
+        .replacen(
+            "DTSTART",
+            &format!("RECURRENCE-ID;TZID={ZONE}:20260120T090000\r\nDTSTART"),
+            1,
+        )
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("RRULE"))
+        .collect();
+    assert!(moved.contains(":20260120T120000"), "{shown}");
+    let edited = shown.replace("END:VCALENDAR", &format!("{moved}END:VCALENDAR"));
+    let theirs = json!({
+        "timeZone": "America/New_York",
+        "start": "2026-01-15T03:00:00",
+        "timeZones": null,
+    });
+    fixture.patch(&id, theirs);
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.time_zone.as_deref(), Some("America/New_York"));
+    let after = occurrence(&fixture, &id);
+    assert_eq!(after["start"], "2026-01-20T12:00:00");
+    assert_eq!(after["timeZone"], ZONE);
+    assert!(stored.time_zones.expect("definitions").contains_key(ZONE));
+}
+
+#[test]
+fn a_new_start_in_the_new_zone_of_the_series_states_no_zone() {
+    let after = beside_another_client(
+        json!({"start": "2026-01-20T11:00:00"}),
+        json!({"title": "Other"}),
+        Itip::Suppress,
+        |shown| {
+            let edited = in_the_occurrence(shown, ":20260120T110000", ":20260120T120000");
+            edited.replace(
+                "DTSTART;TZID=Europe/Berlin",
+                "DTSTART;TZID=America/New_York",
+            )
+        },
+    );
+    assert_eq!(after, json!({"start": "2026-01-20T12:00:00"}));
+}

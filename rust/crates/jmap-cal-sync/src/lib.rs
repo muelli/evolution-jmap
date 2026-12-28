@@ -1092,6 +1092,7 @@ impl CalSync {
                 patch::keep_given_answers(&mut patch);
             }
         }
+        patch::name_zones_of_new_starts(&mut patch, &current, event);
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }

@@ -35,6 +35,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed the time zone of one occurrence and another device moved
   that occurrence at the same moment, it got a time that nobody chose. Now it
   gets the time and the zone that you saved.
+- When you or an organizer changed the time of an event and another device
+  changed its time zone in the meantime, the event got a time that nobody
+  chose. Now it gets the time and the zone that were saved, also for one date
+  of a series.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

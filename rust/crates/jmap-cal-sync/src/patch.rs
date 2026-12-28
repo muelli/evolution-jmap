@@ -234,6 +234,49 @@ pub(crate) fn keep_unedited_occurrences(
     edited_guests
 }
 
+/// Names the zone of each start that `patch` gives to an occurrence, when the series on the
+/// server has a different zone than the series in `edited`.
+///
+/// A start with no zone of its own is a time in the zone of the series. Another client can
+/// change that zone after the user read the event.
+pub(crate) fn name_zones_of_new_starts(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let series_zone = match patch.get(TIME_ZONE) {
+        Some(zone) => zone.clone(),
+        None => json!(current.time_zone),
+    };
+    let held = current.recurrence_overrides.as_ref();
+    let mut named = false;
+    for (id, stated) in edited.recurrence_overrides.iter().flatten() {
+        let zone = match stated.get(TIME_ZONE) {
+            Some(zone) => zone.clone(),
+            None if maps_time_zone(edited) => json!(edited.time_zone),
+            None => continue,
+        };
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let sent = match patch.contains_key(&entry) {
+            true => patch.get_mut(&entry),
+            false => patch.get_mut(OVERRIDES).and_then(|all| all.get_mut(id)),
+        };
+        let Some(sent) = sent.and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let start = sent.get(START);
+        let held_start = held.and_then(|held| held.get(id)?.get(START));
+        let new_start = start.is_some() && start != held_start;
+        if new_start && zone.is_string() && sent.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
+            sent.insert(TIME_ZONE.to_owned(), zone);
+            named = true;
+        }
+    }
+    if named {
+        diff_time_zones(patch, current, edited);
+    }
+}
+
 /// The value of `name` in the occurrence `id`: its own, or the one of the series.
 fn occurrence_value(id: &str, own: &Map<String, Value>, series: &Value, name: &str) -> Value {
     let inherited = || match name {
@@ -2273,8 +2316,9 @@ pub(crate) fn mark_delegated_answers(
 /// The key of a guest differs between the base copy and the server's event,
 /// so a guest is named by its address: `participants/<address>/<member>`. A guest
 /// with no address keeps its key. An entry of a different keyed map, for example
-/// `locations`, keeps its path: the patch names it by the server's key. Every other
-/// property is one unit.
+/// `locations`, keeps its path: the patch names it by the server's key. The start, its
+/// zone and the all-day flag are one unit: each has a different meaning without the others.
+/// Every other property is one unit.
 pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
     let mut segments = path.splitn(3, '/');
     let property = segments.next().unwrap_or(path);
@@ -2302,6 +2346,7 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
         "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES | KEYWORDS => {
             path.to_owned()
         }
+        TIME_ZONE | "showWithoutTime" => START.to_owned(),
         _ => property.to_owned(),
     }
 }

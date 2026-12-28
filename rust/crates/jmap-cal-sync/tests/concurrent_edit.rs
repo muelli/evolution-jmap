@@ -289,3 +289,81 @@ fn a_save_and_a_removal_succeed_while_another_client_changes_a_different_event()
         "the event is still on the server"
     );
 }
+
+/// A start is a time in its zone, so both come from the side that wins.
+#[test]
+fn the_start_and_its_zone_come_from_the_same_side() {
+    let berlin = |time: &str| format!("DTSTART;TZID=Europe/Berlin:20260115T{time}");
+    let new_york = "DTSTART;TZID=America/New_York:20260115T090000".to_owned();
+    let nine = berlin("090000");
+    let when = |start: &str, zone: &str| json!({"start": format!("2026-01-15T{start}:00"), "timeZone": zone});
+    for (theirs, line, ours) in [
+        (
+            when("09:00", "America/New_York"),
+            berlin("120000"),
+            when("12:00", "Europe/Berlin"),
+        ),
+        (
+            when("03:00", "America/New_York"),
+            berlin("120000"),
+            when("12:00", "Europe/Berlin"),
+        ),
+        (
+            when("04:00", "Europe/Berlin"),
+            new_york,
+            when("09:00", "America/New_York"),
+        ),
+    ] {
+        for policy in [
+            OnConflict::KeepLocal,
+            OnConflict::KeepServer,
+            OnConflict::Fail,
+        ] {
+            let fixture = Fixture::start();
+            let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+            fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+            let sync = fixture.sync();
+            let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+            assert!(loaded.contains(&nine), "{loaded}");
+            fixture.patch(&id, theirs.clone());
+
+            let result = save(
+                &fixture,
+                &id,
+                &loaded.replace(&nine, &line),
+                &loaded,
+                policy,
+            );
+
+            assert_eq!(result.is_err(), policy == OnConflict::Fail, "{result:?}");
+            let expected = match policy {
+                OnConflict::KeepLocal => &ours,
+                _ => &theirs,
+            };
+            let stored = fixture.event(&id);
+            let stored = json!({"start": stored.start, "timeZone": stored.time_zone});
+            assert_eq!(&stored, expected, "{line} {policy:?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_start_replaces_the_all_day_flag_of_another_client() {
+    let fixture = Fixture::start();
+    let (id, loaded) = loaded(&fixture);
+    let all_day = json!({
+        "start": "2026-01-16T00:00:00",
+        "timeZone": null,
+        "duration": "P1D",
+        "showWithoutTime": true,
+    });
+    fixture.patch(&id, all_day);
+    let edited = loaded.replace("20260115T090000", "20260115T120000");
+    assert_ne!(edited, loaded);
+
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.start.as_deref(), Some("2026-01-15T12:00:00"));
+    assert_ne!(stored.show_without_time, Some(true));
+}
