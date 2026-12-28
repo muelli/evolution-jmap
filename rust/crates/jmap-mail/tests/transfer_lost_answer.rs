@@ -217,14 +217,19 @@ fn a_move_that_failed_after_the_copy_only_removes_the_original() {
 }
 
 /// The user sets a star between the two tries. The original has it, but it
-/// goes away, so the copy must get it. A change of the copy stays.
+/// goes away, so the copy must get it. A change of the copy stays. With
+/// `$deleted`, an IMAP client would remove the only copy.
 #[test]
 fn a_star_set_between_the_two_tries_reaches_the_copy() {
     let fixture = Fixture::start(MockServer::builder());
     let filing = fixture.moved();
     fixture.fail_first("Email/copy", Fault::DropResponse, &filing);
     let copy = fixture.ids(&fixture.shared).remove(0);
-    fixture.set_keywords(&fixture.own, &fixture.uid, &["$flagged", "$junk"]);
+    fixture.set_keywords(
+        &fixture.own,
+        &fixture.uid,
+        &["$deleted", "$flagged", "$junk"],
+    );
     fixture.set_keywords(&fixture.shared, &copy, &["$seen", "$notjunk"]);
 
     fixture

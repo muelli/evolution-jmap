@@ -1888,6 +1888,34 @@ mod tests {
         });
     }
 
+    /// The rights of one mailbox cannot be more than those of its account.
+    #[test]
+    fn merge_shared_takes_each_write_right_from_a_read_only_account() {
+        let inbox = Mailbox::new("Inbox")
+            .with_id("M1")
+            .with_my_rights(jmap_proto::mail::MailboxRights::all());
+        let tree = FolderTree::from_mailboxes(&[]).unwrap().merge_shared(&[(
+            SharedMailAccount {
+                id: Id::new("bob"),
+                name: "Bob".to_owned(),
+                read_only: true,
+            },
+            FolderTree::from_mailboxes(&[inbox]).unwrap(),
+        )]);
+
+        let bob = Id::new("bob");
+        let folder = tree.by_id_in_account(&Id::new("M1"), Some(&bob)).unwrap();
+
+        for right in [
+            folder.may_add_items,
+            folder.may_remove_items,
+            folder.may_set_seen,
+            folder.may_set_keywords,
+        ] {
+            assert_eq!(right, Some(false));
+        }
+    }
+
     /// Confirmed live against Stalwart: a grantee's own `Mailbox/get` for a
     /// shared account returns `isSubscribed: false` by default, and nothing
     /// in Evolution can set it. Camel hides an unsubscribed folder's
