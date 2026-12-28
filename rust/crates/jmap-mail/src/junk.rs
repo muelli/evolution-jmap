@@ -397,6 +397,8 @@ unsafe fn unsent(info: *mut CamelMessageInfo) -> KeywordChange {
 ///
 /// An unsent `$notjunk` with no click moves nothing: a row in the Junk folder
 /// can have it from a click in another folder, before a drag.
+/// An unsent `$junk` with no click moves nothing on a row that waits for a
+/// filing: the flag came with the copy of another row.
 ///
 /// # Safety
 ///
@@ -408,7 +410,8 @@ unsafe fn wish(info: *mut CamelMessageInfo) -> Option<JunkClick> {
         match junk_click(info) {
             Some(JunkClick::Junk) if shows_junk => Some(JunkClick::Junk),
             Some(JunkClick::NotJunk) if !shows_junk => Some(JunkClick::NotJunk),
-            _ => unsent(info).marks_junk().then_some(JunkClick::Junk),
+            _ => (pending_filing(info).is_none() && unsent(info).marks_junk())
+                .then_some(JunkClick::Junk),
         }
     }
 }
@@ -631,7 +634,10 @@ unsafe fn refile(
         if pending_filing(row).is_some_and(|waiting| arrived_here(folder, &waiting)) {
             // The message is not here on the server yet. That filing goes
             // first, without the mark, so that the server learns once.
-            let replay = replay_filing(walk, folder, summary, uid, Mark::Hold);
+            let mut replay = replay_filing(walk, folder, summary, uid, Mark::Hold);
+            if let Some(sent) = replay.landed.take() {
+                walk.landed.push((uid.to_owned(), sent));
+            }
             if replay.failure.is_some() || replay.remove {
                 return filed(replay.remove, true, replay.failure);
             }

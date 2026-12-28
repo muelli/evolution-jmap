@@ -407,6 +407,9 @@ pub(crate) unsafe fn push_queued_keywords(
                 tracing::debug!(uid = ?uid, %problem, "a queued keyword change waits");
             }
         }
+        let landed = std::mem::take(&mut walk.landed);
+        drop(walk);
+        settle_other_rows(folder, landed);
         if kept {
             let mut save_error: *mut GError = std::ptr::null_mut();
             camel_folder_summary_save(summary, &mut save_error);

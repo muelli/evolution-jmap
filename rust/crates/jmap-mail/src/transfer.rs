@@ -239,7 +239,7 @@ use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
     copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
     set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords, settle_junk_click,
-    swap_pending_filing,
+    swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, summary_origin};
@@ -1834,6 +1834,10 @@ unsafe fn settle_rows_of(
                     changes.remove(text);
                 }
             } else if swap_pending_filing(info.as_ptr(), Some(sent), None).is_ok() {
+                // A mark with no click came with the filing, and was sent with it.
+                if junk_click(info.as_ptr()).is_none() && has_junk_mark(info.as_ptr()) {
+                    undo_junk_mark(info.as_ptr());
+                }
                 clear_mark_unless_clicked(summary, info.as_ptr());
                 camel_message_info_set_dirty(info.as_ptr(), GTRUE);
                 cleared = true;

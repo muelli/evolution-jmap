@@ -1769,3 +1769,103 @@ fn a_folder_that_opens_for_the_first_time_opens_no_other_folder() {
         assert_eq!(step, Ok(true));
     }
 }
+
+/// The copy and the original are two rows of one message. A mark on the copy
+/// moves only the copy, as with a connection.
+#[test]
+fn a_junk_mark_on_a_queued_copy_leaves_the_original_in_its_folder() {
+    for inbox_first in [false, true] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let (projects, junk) = (fixture.open("Projects"), fixture.open(JUNK));
+        fixture.go_offline();
+        fixture.inbox.copy(&uid, &projects);
+        projects.mark_junk(&uid);
+        projects.synchronize().unwrap();
+
+        fixture.go_online();
+        fixture.synchronize_both(&junk, inbox_first);
+        projects.synchronize().unwrap();
+
+        assert_eq!(
+            fixture.mailboxes(&uid),
+            BTreeSet::from([fixture.inbox_id.clone(), fixture.junk_id.clone()]),
+            "inbox first: {inbox_first}"
+        );
+        assert!(fixture.has_keyword(&uid, "$junk"));
+    }
+}
+
+/// The new row has the junk flag of its source, but no click of the user.
+#[test]
+fn a_copy_out_of_junk_before_the_mark_is_sent_stays_where_the_user_put_it() {
+    for projects_first in [false, true] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let (projects, junk) = (fixture.open("Projects"), fixture.open(JUNK));
+        fixture.go_offline();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        junk.copy(&uid, &projects);
+
+        fixture.go_online();
+        if projects_first {
+            projects.synchronize().unwrap();
+        }
+        fixture.synchronize_both(&junk, true);
+        projects.synchronize().unwrap();
+
+        assert_eq!(
+            fixture.mailboxes(&uid),
+            BTreeSet::from([fixture.junk_id.clone(), fixture.projects_id.clone()]),
+            "projects first: {projects_first}"
+        );
+        assert!(fixture.has_keyword(&uid, "$junk"));
+    }
+}
+
+/// The row in the Inbox carries the same copy. It must not send the copy again
+/// after Not Junk, or the message is back in the Junk folder.
+#[test]
+fn not_junk_on_a_queued_copy_takes_the_message_out_of_junk_for_good() {
+    for in_refresh in [false, true] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let junk = fixture.open(JUNK);
+        fixture.go_offline();
+        fixture.inbox.copy(&uid, &junk);
+        fixture.go_online();
+
+        junk.mark_not_junk(&uid);
+        if in_refresh {
+            junk.refresh();
+        }
+        junk.synchronize().unwrap();
+        fixture.assert_only_in(&uid, &fixture.inbox_id);
+
+        fixture.inbox.synchronize().unwrap();
+        fixture.assert_only_in(&uid, &fixture.inbox_id);
+        assert!(fixture.inbox.shows(&uid) && !fixture.inbox.waits(&uid));
+    }
+}
+
+/// The original waits for its own move into the Junk folder. Not Junk on the
+/// copy is newer, and puts the message back where it was.
+#[test]
+fn not_junk_on_a_queued_copy_also_ends_a_junk_mark_on_the_original() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let junk = fixture.open(JUNK);
+    fixture.go_offline();
+    fixture.inbox.copy(&uid, &junk);
+    fixture.inbox.mark_junk(&uid);
+    fixture.inbox.synchronize().unwrap();
+    junk.mark_not_junk(&uid);
+    junk.synchronize().unwrap();
+
+    fixture.go_online();
+    fixture.synchronize_both(&junk, true);
+
+    fixture.assert_only_in(&uid, &fixture.inbox_id);
+    fixture.assert_shows_as_good(&fixture.inbox, &uid);
+}
