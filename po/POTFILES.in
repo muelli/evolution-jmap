@@ -62,6 +62,7 @@ rust/crates/jmap-mail/src/failures.rs
 rust/crates/jmap-mail/src/oauth2.rs
 rust/crates/jmap-mail/src/provider.rs
 rust/crates/jmap-mail/src/sasl.rs
+rust/crates/jmap-mail/src/send.rs
 rust/crates/jmap-ui/src/delegates/io.rs
 rust/crates/jmap-ui/src/delegates/page.rs
 rust/crates/jmap-ui/src/delegation.rs
