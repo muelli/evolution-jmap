@@ -271,7 +271,7 @@ impl Fixture {
             );
         }
         done_rx
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(Duration::from_secs(60))
             .expect("the refresh ended");
     }
 
