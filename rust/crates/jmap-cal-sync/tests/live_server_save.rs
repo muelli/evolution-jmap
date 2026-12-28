@@ -37,6 +37,7 @@
 
 use jmap_cal_sync::{CalSync, Itip};
 use jmap_proto::Id;
+use jmap_proto::calendars::Calendar;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -2173,4 +2174,61 @@ fn a_second_upload_of_a_new_event_sends_only_the_edit_to_the_real_server() {
 
     sync.remove_component(&uid)
         .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_cancelled_meeting_in_two_calendars_goes_from_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let suffix = unique_suffix();
+    let create = |name: &str| {
+        let calendar = Calendar::new(format!("agent-cancel-{name}-{suffix}"));
+        let made = client.calendar_create(&account_id, &calendar);
+        made.expect("Calendar/set create").id.expect("an id")
+    };
+    let (ours, other) = (create("a"), create("b"));
+    let sync = CalSync::new(client, account_id.clone(), ours.clone());
+    let icalendar = format!(
+        "BEGIN:VCALENDAR\r\n\
+         VERSION:2.0\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:agent-cancel-{suffix}@localhost\r\n\
+         SUMMARY:agent-cancel-{suffix}\r\n\
+         DTSTART:20260922T130000Z\r\n\
+         DURATION:PT1H\r\n\
+         ORGANIZER:mailto:olga-{suffix}@agent-guests.test\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:vera-{suffix}@agent-guests.test\r\n\
+         END:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    );
+    let saved = sync.save_component(&icalendar, None).expect("created");
+    let id = jmap_proto::Id::from(saved.uid.as_str());
+    let held = || {
+        let found = sync
+            .client()
+            .event_get(&account_id, std::slice::from_ref(&id));
+        found.unwrap().list
+    };
+    let patch = serde_json::json!({ format!("calendarIds/{other}"): true });
+    let added = sync.client().event_update(&account_id, &id, patch);
+    let calendars = held()[0].calendar_ids.clone().unwrap_or_default().len();
+
+    let removed = sync.remove_cancelled(&saved.uid);
+    let left = held();
+    for calendar in [&ours, &other] {
+        sync.client()
+            .calendar_destroy(&account_id, calendar)
+            .expect("Calendar/set destroy");
+    }
+
+    added.expect("the event in a second calendar");
+    assert_eq!(calendars, 2);
+    removed.expect("the cancellation");
+    assert!(left.is_empty(), "a calendar kept the meeting: {left:?}");
 }
