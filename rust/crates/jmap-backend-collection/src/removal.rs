@@ -29,6 +29,14 @@
 //! this" must not become "this is obsolete". From the side of the removal, the
 //! two are the same, and only one of them is recoverable.
 //!
+//! ## A child with an unsent change waits
+//!
+//! The cache can have a change that the user made offline. Another client can
+//! unsubscribe the collection before the change is sent. Thus [`remove_obsolete`]
+//! keeps a collection of the user while the `unsent` module finds such a change, and
+//! a later populate removes it. The user can still delete it. A shared collection
+//! does not wait, because the user cannot delete one that does not leave.
+//!
 //! ## A failed removal is reported, not raised
 //!
 //! `ECollectionBackendClass::populate` returns `void`: it has no `GError` to set
@@ -41,13 +49,14 @@
 
 use std::ptr;
 
-use eds_sys::{ESource, e_source_remove_sync};
+use eds_sys::{ESource, e_source_get_uid, e_source_remove_sync};
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_error_free};
 use jmap_backend_core::marshal::read_string;
-use jmap_collection_sync::Fanout;
+use jmap_collection_sync::{Fanout, parse_resource_id, split_shared_identity};
 
 use crate::resource_id::resource_id_of;
+use crate::unsent::unsent_changes;
 
 /// A child that this populate had to remove and could not remove.
 ///
@@ -85,6 +94,8 @@ pub unsafe fn obsolete(fanout: &Fanout, children: &[*mut ESource]) -> Vec<*mut E
 /// Removes each child that [`obsolete`] selects, and reports the children that
 /// EDS refused to remove.
 ///
+/// A child with an unsent change stays, and the report does not name it.
+///
 /// A refusal does not stop the next removals, and it is not an error of the
 /// populate. The child stays, this populate reports it, and the next populate
 /// tries again.
@@ -105,6 +116,8 @@ pub unsafe fn remove_obsolete(fanout: &Fanout, children: &[*mut ESource]) -> Vec
 
     obsolete
         .into_iter()
+        // SAFETY: a valid child source because of the contract above.
+        .filter(|(source, resource_id)| !unsafe { waits_for_upload(*source, resource_id) })
         .filter_map(|(source, resource_id)| {
             // No cancellable: `populate` gets none, and no caller can cancel it.
             // SAFETY: a valid child source because of the contract above.
@@ -115,6 +128,50 @@ pub unsafe fn remove_obsolete(fanout: &Fanout, children: &[*mut ESource]) -> Vec
             })
         })
         .collect()
+}
+
+/// Whether the child `source` must stay because its cache has an unsent change.
+///
+/// A cache that cannot be read is no proof that nothing waits.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`.
+unsafe fn waits_for_upload(source: *mut ESource, resource_id: &str) -> bool {
+    let Some((kind, identity)) = parse_resource_id(resource_id) else {
+        return false;
+    };
+    if split_shared_identity(identity.as_str()).is_some() {
+        return false;
+    }
+    // The user deleted this collection, so nothing in it has to go out.
+    // SAFETY: a valid source by contract.
+    if unsafe { jmap_config::pending_delete::read(source) }.is_some() {
+        return false;
+    }
+    // SAFETY: a valid source by contract. Its uid is a NUL-terminated string.
+    let Some(uid) = (unsafe { read_string(e_source_get_uid(source)) }) else {
+        return false;
+    };
+    match unsent_changes(kind, &uid) {
+        Ok(0) => false,
+        Ok(count) => {
+            tracing::info!(
+                resource_id,
+                count,
+                "a removed collection has unsent changes"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                resource_id,
+                error,
+                "cannot read the cache of a removed collection"
+            );
+            true
+        }
+    }
 }
 
 /// Calls `e_source_remove_sync` once and changes a failure into a readable
@@ -200,7 +257,7 @@ unsafe fn named_obsolete(
 /// # Safety
 ///
 /// `error` must be NULL or a `GError` this call may consume.
-unsafe fn take_message(error: *mut GError) -> String {
+pub(crate) unsafe fn take_message(error: *mut GError) -> String {
     if error.is_null() {
         // A `FALSE` without a `GError` means that the callee gave no reason. The
         // child is still not removed, and a report without a reason is better

@@ -151,10 +151,12 @@ pub mod refresh;
 pub mod removal;
 pub mod resource_id;
 pub mod source_changed;
+mod unsent;
 
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]
 jmap_backend_core::initialise_parents_before_main!(
     backend::JmapCollectionBackend,
     factory::JmapCollectionFactory,
+    unsent::PlainCache,
 );

@@ -453,6 +453,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   list of the mail account, so you can select them in the From line. They
   come from the server. Aliases that you added yourself stay, and an alias
   that you remove does not come back.
+- When another client unsubscribed or deleted a calendar or an address book,
+  Evolution removed it with the changes that you made offline and that were not
+  on the server yet. Now it stays until these changes are sent, or until you
+  delete it. This does not apply to shared collections.
 
 ## 0.8.2 (2026-12-28)
 

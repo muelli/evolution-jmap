@@ -72,6 +72,7 @@ use jmap_backend_core::subclass::register_dynamic;
 
 use crate::backend::JmapCollectionBackend;
 use crate::factory::{JmapCollectionFactory, remember_backend_type};
+use crate::unsent::PlainCache;
 
 /// Sets up the `tracing` dispatcher and the gettext domain of this project
 /// through [`module::load`]. Registers the backend, its factory and the OAuth2
@@ -111,6 +112,7 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
         unsafe {
             remember_backend_type(register_dynamic::<JmapCollectionBackend>(type_module));
             register_dynamic::<JmapCollectionFactory>(type_module);
+            register_dynamic::<PlainCache>(type_module);
             jmap_config::oauth2_service::register(type_module);
         }
         jmap_config::added_aliases::ensure_registered();
