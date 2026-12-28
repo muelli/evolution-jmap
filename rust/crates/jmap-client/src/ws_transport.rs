@@ -92,6 +92,10 @@ pub enum UnifiedPushItem {
     /// The fallback EventSource stream connected, for the first time or after
     /// a drop. The server sends no event for a change from before this item.
     FallbackConnected,
+    /// The server refused the credentials of the client with HTTP 401. The
+    /// next item of this kind comes only after
+    /// [`crate::Client::set_credentials`] or a connection that worked.
+    Unauthorized,
     /// The closure of [`UnifiedPushSubscription::canceller`] cancelled the subscription.
     Cancelled,
 }
@@ -1123,9 +1127,9 @@ impl UnifiedPushSubscription {
             match self.receiver.recv_timeout(deadline - now).ok()? {
                 UnifiedPushItem::State(change) => return Some(change),
                 UnifiedPushItem::Cancelled => return None,
-                UnifiedPushItem::ModeChanged { .. } | UnifiedPushItem::FallbackConnected => {
-                    continue;
-                }
+                UnifiedPushItem::ModeChanged { .. }
+                | UnifiedPushItem::FallbackConnected
+                | UnifiedPushItem::Unauthorized => continue,
             }
         }
     }
@@ -1238,6 +1242,8 @@ fn run_push_supervisor(
     let mut fallback_es: Option<EventSourceSubscription> = None;
     let mut es_auth_version = inner.auth_version.load(Ordering::Acquire);
     let mut last_reported_mode: Option<(TransportMode, u64)> = None;
+    // The credentials of the last reported 401.
+    let mut refused: Option<u64> = None;
 
     let report_mode = |mode: TransportMode,
                        last: &mut Option<(TransportMode, u64)>,
@@ -1291,7 +1297,8 @@ fn run_push_supervisor(
             );
             poll_fallback_or_wait(
                 &inner,
-                fallback_es.as_ref(),
+                fallback_es.as_ref().map(|es| (es, es_auth_version)),
+                &mut refused,
                 &sender,
                 &cancel,
                 seen,
@@ -1310,6 +1317,7 @@ fn run_push_supervisor(
         };
 
         if let Some((conn_id, conn)) = live {
+            refused = None;
             if let Some(mut es) = fallback_es.take() {
                 es.stop();
             }
@@ -1348,7 +1356,8 @@ fn run_push_supervisor(
             );
             poll_fallback_or_wait(
                 &inner,
-                fallback_es.as_ref(),
+                fallback_es.as_ref().map(|es| (es, es_auth_version)),
+                &mut refused,
                 &sender,
                 &cancel,
                 seen,
@@ -1372,7 +1381,10 @@ fn run_push_supervisor(
                     continue;
                 }
                 Err(WsConnectFailure::Cancelled) => continue,
-                Err(_) => {
+                Err(failure) => {
+                    if matches!(failure, WsConnectFailure::Unauthorized(_)) {
+                        report_refusal(&inner, &sender, current_auth_ver, &mut refused);
+                    }
                     if fallback_es.is_none() {
                         fallback_es =
                             start_fallback_eventsource(&inner, &info, data_types.as_deref());
@@ -1391,6 +1403,21 @@ fn run_push_supervisor(
 
     if let Some(mut es) = fallback_es.take() {
         es.stop();
+    }
+}
+
+/// Report that the server refused the credentials of `auth_version`, one time
+/// for each version. Newer credentials make an old refusal meaningless.
+fn report_refusal(
+    inner: &WsTransportInner,
+    sender: &Sender<UnifiedPushItem>,
+    auth_version: u64,
+    refused: &mut Option<u64>,
+) {
+    if *refused != Some(auth_version) && inner.auth_version.load(Ordering::Acquire) == auth_version
+    {
+        *refused = Some(auth_version);
+        let _ = sender.send(UnifiedPushItem::Unauthorized);
     }
 }
 
@@ -1431,19 +1458,24 @@ fn start_fallback_eventsource(
 
 fn poll_fallback_or_wait(
     inner: &WsTransportInner,
-    fallback_es: Option<&EventSourceSubscription>,
+    fallback_es: Option<(&EventSourceSubscription, u64)>,
+    refused: &mut Option<u64>,
     sender: &Sender<UnifiedPushItem>,
     cancel: &CancelFlag,
     seen: u64,
     wait: Duration,
 ) {
-    if let Some(es) = fallback_es {
+    if let Some((es, auth_version)) = fallback_es {
         match es.recv_item_timeout(wait.min(FALLBACK_POLL)) {
             Some(EventSourceItem::State(change)) => {
                 let _ = sender.send(UnifiedPushItem::State(change));
             }
             Some(EventSourceItem::Connected | EventSourceItem::Reconnected { .. }) => {
+                *refused = None;
                 let _ = sender.send(UnifiedPushItem::FallbackConnected);
+            }
+            Some(EventSourceItem::Unauthorized) => {
+                report_refusal(inner, sender, auth_version, refused);
             }
             None => {}
         }

@@ -331,3 +331,61 @@ fn a_stream_that_ends_at_once_does_not_reset_the_backoff() {
         "the backoff must grow: gaps {first_gap:?} then {second_gap:?}"
     );
 }
+
+#[test]
+fn eventsource_reports_a_401_one_time_until_something_changes() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let stop = common::stop_flag();
+    let stop_srv = Arc::clone(&stop);
+    let answered = Arc::new(AtomicUsize::new(0));
+    let answered_srv = Arc::clone(&answered);
+
+    let server_handle = common::BoundedThread::spawn("es-refusing-server", move || {
+        const REFUSED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+        // One stream that works and ends at once, between the refusals.
+        const STREAM: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        for answer in [REFUSED, REFUSED, STREAM, REFUSED, REFUSED] {
+            let Some(mut stream) =
+                common::accept_bounded(&listener, &stop_srv, Duration::from_secs(15))
+            else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = stream.write_all(answer.as_bytes());
+            answered_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let token = |value: &str| vec![("Authorization".to_owned(), format!("Bearer {value}"))];
+    let mut subscription = EventSourceSubscription::start(
+        format!("http://{addr}/events"),
+        SharedHeaders::new(token("old")),
+        CancelFlag::new(),
+    );
+    let next = || subscription.recv_item_timeout(Duration::from_secs(20));
+    assert_eq!(next(), Some(EventSourceItem::Unauthorized));
+    // The second refusal of the same token gives no item.
+    assert_eq!(
+        next(),
+        Some(EventSourceItem::Reconnected {
+            last_event_id: None,
+            reconnect_count: 1,
+        })
+    );
+    assert_eq!(answered.load(Ordering::SeqCst), 3);
+    assert_eq!(next(), Some(EventSourceItem::Unauthorized));
+    subscription.set_headers(token("new"));
+    assert_eq!(next(), Some(EventSourceItem::Unauthorized));
+    assert_eq!(answered.load(Ordering::SeqCst), 5);
+
+    subscription.stop();
+    stop.store(true, Ordering::SeqCst);
+    server_handle.finish_within(Duration::from_secs(10));
+}

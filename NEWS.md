@@ -220,6 +220,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   its tags from an older copy, the new tag was lost. The same occurred to a
   guest of a meeting when you removed all guests, or added the first one.
   Now each tag and each guest that you did not change stays.
+- On an account with a browser sign-in, push could stop when the sign-in token
+  expired and the push connection ended after that. New mail and other changes
+  then came only with the next check for new messages. This was so on a server
+  that has no WebSocket push. Now Evolution gets a new token at once, and
+  push starts again.
 
 ## 0.8.2 (unreleased)
 

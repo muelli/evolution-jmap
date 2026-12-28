@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and all objects that match a filter. A short list needs one request.
 - `UnifiedPushSubscription::canceller` gives a closure that cancels the
   subscription and wakes its receiver, which gets `UnifiedPushItem::Cancelled`.
+- `EventSourceItem::Unauthorized` and `UnifiedPushItem::Unauthorized` report that
+  the server refused the credentials of a push connection. Before, push tried the
+  same credentials again and again, and the caller did not know it.
 
 ### Changed
 - An idle WebSocket connection and its push subscription sleep until something

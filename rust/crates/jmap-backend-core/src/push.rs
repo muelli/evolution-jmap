@@ -102,6 +102,8 @@ enum PushEvent {
     Reconnected,
     /// Push is up for the first time. Changes before this moment got no push.
     Connected,
+    /// The server refused the credentials of the stream.
+    Unauthorized,
 }
 
 /// Finds the gaps of a push on the shared WebSocket of a client.
@@ -338,7 +340,10 @@ impl PushRefresh {
     /// `refresh` also runs with all of `types` after the stream connects
     /// again, because the changes of the gap get no push. It also runs one
     /// time when push is up for the first time, because a change after the
-    /// last read of the caller got no push.
+    /// last read of the caller got no push. When the server refuses the
+    /// credentials of the stream, `refresh` runs one time for these
+    /// credentials: the request of the refresh gets a 401 too, and the caller
+    /// then gets a new OAuth 2.0 token.
     pub fn start(
         url: String,
         headers: Vec<(String, String)>,
@@ -383,6 +388,7 @@ impl PushRefresh {
                 EventSourceItem::State(change) => Some(PushEvent::State(change)),
                 EventSourceItem::Reconnected { .. } => Some(PushEvent::Reconnected),
                 EventSourceItem::Connected => Some(PushEvent::Connected),
+                EventSourceItem::Unauthorized => Some(PushEvent::Unauthorized),
                 // An item that a later library version added means nothing here.
                 _ => None,
             },
@@ -448,6 +454,7 @@ impl PushRefresh {
                 gaps.observe(item.as_ref(), subscription.ws_reconnect_count());
                 match item {
                     Some(UnifiedPushItem::State(change)) => Some(PushEvent::State(change)),
+                    Some(UnifiedPushItem::Unauthorized) => Some(PushEvent::Unauthorized),
                     _ => gaps.take(),
                 }
             },
@@ -488,6 +495,13 @@ impl PushRefresh {
                             }
                         }
                         Some(PushEvent::Reconnected) => gap.reconnected(),
+                        Some(PushEvent::Unauthorized) => {
+                            tracing::debug!(
+                                account_id = account_id.as_str(),
+                                "the server refused the credentials of the push; a refresh gets new ones"
+                            );
+                            gap.reconnected();
+                        }
                         Some(PushEvent::Connected) => {
                             tracing::debug!(
                                 account_id = account_id.as_str(),
@@ -500,7 +514,7 @@ impl PushRefresh {
                     if gap.take_due(Instant::now()) {
                         tracing::debug!(
                             account_id = account_id.as_str(),
-                            "the push stream connected again; scheduling a refresh for the gap"
+                            "the push stream had a gap; scheduling a refresh"
                         );
                         refresh(&types);
                     }

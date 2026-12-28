@@ -120,7 +120,22 @@ pub enum EventSourceItem {
     /// The first connection attempt gave a stream. The server sends no event
     /// for a change from before this item.
     Connected,
+    /// The server refused the connection with HTTP 401. The next item of this
+    /// kind comes only after new headers or a connection that worked.
+    Unauthorized,
 }
+
+/// The server answered a subscription request with HTTP 401.
+#[derive(Debug)]
+struct Unauthorized(String);
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "eventsource request failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unauthorized {}
 
 /// A live subscription to one account's `eventSourceUrl`, kept alive on its
 /// own thread; see the module doc.
@@ -218,7 +233,9 @@ impl EventSourceSubscription {
             let remaining = deadline - now;
             match self.receiver.recv_timeout(remaining).ok()? {
                 EventSourceItem::State(change) => return Some(change),
-                EventSourceItem::Reconnected { .. } | EventSourceItem::Connected => continue,
+                EventSourceItem::Reconnected { .. }
+                | EventSourceItem::Connected
+                | EventSourceItem::Unauthorized => continue,
             }
         }
     }
@@ -320,25 +337,27 @@ fn run(
 ) {
     let mut backoff = INITIAL_BACKOFF;
     let mut connection_attempts: u64 = 0;
+    // The headers of the last reported 401, and the reconnect count at that time.
+    let mut refused = None;
     while !cancel.is_cancelled() {
         let is_reconnect = connection_attempts > 0;
         let started = Instant::now();
-        match connect_and_stream(
-            &url,
-            &headers.snapshot(),
-            &cancel,
-            &sender,
-            &ctx,
-            is_reconnect,
-            timeouts,
-        ) {
+        let sent = headers.snapshot();
+        match connect_and_stream(&url, &sent, &cancel, &sender, &ctx, is_reconnect, timeouts) {
             // Only a connection that lived for the longest backoff resets it.
             Ok(()) if started.elapsed() >= MAX_BACKOFF => backoff = INITIAL_BACKOFF,
             Ok(()) => {
                 tracing::debug!(url = %crate::url::redact_url(&url), "eventsource stream ended at once")
             }
             Err(error) => {
-                tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended")
+                tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended");
+                if error.get_ref().is_some_and(|e| e.is::<Unauthorized>()) {
+                    let refusal = Some((sent, ctx.reconnect_count.load(Ordering::SeqCst)));
+                    if refused != refusal {
+                        refused = refusal;
+                        let _ = sender.send(EventSourceItem::Unauthorized);
+                    }
+                }
             }
         }
         connection_attempts += 1;
@@ -788,6 +807,12 @@ fn read_bounded_line(reader: &mut impl BufRead, line: &mut String) -> io::Result
 fn read_response_head(reader: &mut impl BufRead) -> io::Result<()> {
     let mut status_line = String::new();
     read_bounded_line(reader, &mut status_line)?;
+    if status_line.split_whitespace().nth(1) == Some("401") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            Unauthorized(status_line.trim_end().to_owned()),
+        ));
+    }
     if !status_line.contains(" 200 ") {
         return Err(io::Error::other(format!(
             "eventsource request failed: {}",
@@ -1776,6 +1801,13 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("eventsource request failed: HTTP/1.1 500")
+        );
+
+        let mut refused = Cursor::new(b"HTTP/1.1 401 Unauthorized\r\n\r\n");
+        let err = read_response_head(&mut refused).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "eventsource request failed: HTTP/1.1 401 Unauthorized"
         );
 
         let mut not_chunked = Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n");
