@@ -1845,3 +1845,17 @@ fn a_deleted_event_does_not_show_again_while_the_server_cannot_remove_it() {
     fixture.upload_and_refresh();
     assert_eq!(fixture.events_on_the_server(), [""; 0]);
 }
+
+/// A push refresh uploads nothing, so it shows the server copy beside the new event.
+#[test]
+fn the_deletion_of_a_new_event_keeps_the_server_copy_that_the_user_sees() {
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+    fixture.backend.refresh();
+    assert_eq!(fixture.backend.cached_components().len(), 2);
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}

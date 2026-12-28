@@ -1435,9 +1435,10 @@ unsafe fn remove_deleted_creates(
         let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
             return Ok(());
         };
-        let cache = cache.as_ptr().cast();
-        for deleted in deleted_creates::all(cache) {
-            match ops::remove_created(sync, &deleted.uid, scheduling::removal(deleted.flags)) {
+        let is_shown = |id: &str| has_row(cache.as_ptr(), id);
+        for deleted in deleted_creates::all(cache.as_ptr().cast()) {
+            let removal = scheduling::removal(deleted.flags);
+            match ops::remove_created(sync, &deleted.uid, removal, is_shown) {
                 LateRemoval::Done => {}
                 LateRemoval::Refused(reason) => {
                     let title = visible_text(&deleted.title).unwrap_or(deleted.uid.clone());
@@ -1446,7 +1447,7 @@ unsafe fn remove_deleted_creates(
                 }
                 LateRemoval::Failed(failure) => return Err(failure),
             }
-            deleted_creates::forget(cache, &deleted.uid);
+            deleted_creates::forget(cache.as_ptr().cast(), &deleted.uid);
         }
         Ok(())
     }

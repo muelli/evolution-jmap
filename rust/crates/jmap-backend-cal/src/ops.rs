@@ -735,7 +735,7 @@ pub unsafe fn remove_component(
 
 /// What happened to a noted deletion of an event whose create had no answer.
 pub(crate) enum LateRemoval {
-    /// The server does not have the event.
+    /// The server does not have the event, or the user sees it and kept it.
     Done,
     /// The server refused for good, with this reason for the user.
     Refused(String),
@@ -744,8 +744,16 @@ pub(crate) enum LateRemoval {
 }
 
 /// Removes the event with the uid `uid`, if the server has it.
-pub(crate) fn remove_created(sync: &CalSync, uid: &str, removal: Removal) -> LateRemoval {
-    let removed = sync.holding(uid).and_then(|id| match (id, removal) {
+///
+/// Keeps an event whose id is in the calendar of the user, by `is_shown`.
+pub(crate) fn remove_created(
+    sync: &CalSync,
+    uid: &str,
+    removal: Removal,
+    is_shown: impl Fn(&str) -> bool,
+) -> LateRemoval {
+    let held = sync.holding(uid);
+    let removed = held.and_then(|id| match (id.filter(|id| !is_shown(id)), removal) {
         (None, _) => Ok(()),
         (Some(id), Removal::ThisCalendar(itip)) => sync.remove_component_with(&id, itip),
         (Some(id), Removal::Cancelled) => sync.remove_cancelled(&id),
