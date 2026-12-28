@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
-    creation_metadata, event_to_ical_with_attachments, ical_to_event, maps_recurrence_rule,
-    maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
+    creation_metadata, event_to_ical, event_to_ical_with_attachments, ical_to_event,
+    maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
@@ -878,9 +878,21 @@ impl CalSync {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
-        let restated =
-            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)]);
-        let event = restated.as_ref().unwrap_or(event);
+        let mut restated =
+            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
+                .unwrap_or_else(|| event.clone());
+        // A received message states each occurrence in full, so there an old value is meant.
+        if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
+            let shown = match &kept_from {
+                Some(_) => None,
+                None => ical_to_event(&event_to_ical(&current)).ok(),
+            };
+            if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
+                patch::keep_unedited_occurrences(&mut restated, event, icalendar, earlier);
+            }
+        }
+        // The retry below starts from the text again.
+        let (stated, event) = (event, &restated);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {
             (Some((lines, _)), _) => Kept::Held(lines),
@@ -973,7 +985,7 @@ impl CalSync {
             Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
                 uid,
                 base,
-                event,
+                stated,
                 icalendar,
                 itip,
                 default_schedule,

@@ -96,7 +96,7 @@ use jmap_ical::event::{
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
     maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    sends_recurrence_override, time_zone_definition,
+    occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{whole_set_for_star, without_unedited_text};
 use jmap_proto::calendars::CalendarEvent;
@@ -134,6 +134,77 @@ pub(crate) fn with_restated_length(
         restated
     })
 }
+
+/// Gives each occurrence of `restated` only the values that the user changed in it.
+///
+/// EDS sends a changed series together with its detached occurrences as they were.
+/// Such an occurrence repeats the old values of the series, for example the old
+/// title or guest list. Those values are no edit: the occurrence keeps the fields
+/// that it has in `earlier`, and the rest comes from the changed series.
+///
+/// `edited` is the event as `icalendar` states it. `restated` is the same event
+/// with the length from [`with_restated_length`].
+pub(crate) fn keep_unedited_occurrences(
+    restated: &mut CalendarEvent,
+    edited: &CalendarEvent,
+    icalendar: &str,
+    earlier: &CalendarEvent,
+) {
+    // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+    let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
+    let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
+    let empty = Map::new();
+    let Some(overrides) = restated.recurrence_overrides.as_mut() else {
+        return;
+    };
+    for (id, after) in overrides {
+        let before = earlier
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.get(id))
+            .map_or(Some(&empty), Value::as_object);
+        let (Some(before), Some(stated)) = (before, after.as_object()) else {
+            continue;
+        };
+        if before.contains_key(EXCLUDED) || stated.contains_key(EXCLUDED) {
+            continue;
+        }
+        let value = |fields: &Map<String, Value>, series: &Value, name: &str| {
+            let inherited = || match name {
+                "start" => Value::String(id.clone()),
+                _ => series.get(name).cloned().unwrap_or(Value::Null),
+            };
+            fields.get(name).cloned().unwrap_or_else(inherited)
+        };
+        let mut kept = Map::new();
+        let names: BTreeSet<&str> = before
+            .keys()
+            .chain(stated.keys())
+            .map(String::as_str)
+            .chain([DURATION])
+            .collect();
+        for name in names {
+            let was = value(before, &series_was, name);
+            let now = value(stated, &series_stated, name);
+            let unedited = was == now
+                || (name == DURATION
+                    && was.as_str().is_some_and(|length| {
+                        occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
+                    }));
+            if unedited {
+                if let Some(own) = before.get(name) {
+                    kept.insert(name.to_owned(), own.clone());
+                }
+            } else if now != value(&empty, &series_now, name) {
+                kept.insert(name.to_owned(), now);
+            }
+        }
+        *after = Value::Object(kept);
+    }
+}
+
+const DURATION: &str = "duration";
+const EXCLUDED: &str = "excluded";
 
 /// [`diff`] without the `timeZones` definitions.
 pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {

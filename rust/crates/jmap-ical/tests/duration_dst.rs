@@ -6,7 +6,10 @@
 //! the document's `VTIMEZONE` definitions (RFC 8984 Section 1.4.6; RFC 5545
 //! Sections 3.3.5, 3.6.5, and 3.8.2.2).
 
-use jmap_ical::{ends_after_on_the_wall_clock, event_to_ical, ical_to_event};
+use jmap_ical::{
+    ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
+    occurrence_ends_after_on_the_wall_clock,
+};
 use serde_json::json;
 
 const BERLIN_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
@@ -481,6 +484,16 @@ fn an_end_on_the_wall_clock_is_read_from_the_series_not_from_an_occurrence() {
     );
     assert!(ends_after_on_the_wall_clock(&ics, "P1D"));
     assert!(!ends_after_on_the_wall_clock(&ics, "P2D"));
+
+    let occurrence = |id, length| occurrence_ends_after_on_the_wall_clock(&ics, id, length);
+    assert!(occurrence("2026-04-04T12:00:00", "P2D"));
+    assert!(!occurrence("2026-04-04T12:00:00", "P1D"));
+    assert!(!occurrence("2026-04-11T12:00:00", "P2D"));
+    assert!(!occurrence_ends_after_on_the_wall_clock(
+        "not a calendar",
+        "2026-04-04T12:00:00",
+        "P2D"
+    ));
 }
 
 #[test]

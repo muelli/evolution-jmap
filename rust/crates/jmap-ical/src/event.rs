@@ -5699,12 +5699,37 @@ pub fn ends_after_on_the_wall_clock(text: &str, duration: &str) -> bool {
     else {
         return false;
     };
-    if component_entry(series, "DURATION").is_some() {
+    spans_on_the_wall_clock(series, duration)
+}
+
+/// [`ends_after_on_the_wall_clock`] for the occurrence with the
+/// `recurrenceOverrides` key `id`.
+pub fn occurrence_ends_after_on_the_wall_clock(text: &str, id: &str, duration: &str) -> bool {
+    let Ok(calendar) = parse_ical(text) else {
+        return false;
+    };
+    let vevents = || {
+        calendar
+            .components
+            .iter()
+            .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
+    };
+    let series = vevents().find(|vevent| component_entry(vevent, RECURRENCE_ID).is_none());
+    vevents()
+        .find(|vevent| {
+            occurrence_key_in(vevent, series, None, &calendar.components).as_deref() == Some(id)
+        })
+        .is_some_and(|vevent| spans_on_the_wall_clock(vevent, duration))
+}
+
+/// Tells whether `vevent` has a `DTEND`, `duration` after its start on the wall clock.
+fn spans_on_the_wall_clock(vevent: &ICalendarComponent, duration: &str) -> bool {
+    if component_entry(vevent, "DURATION").is_some() {
         return false;
     }
     let (Some(start), Some(end)) = (
-        component_entry(series, "DTSTART"),
-        component_entry(series, "DTEND"),
+        component_entry(vevent, "DTSTART"),
+        component_entry(vevent, "DTEND"),
     ) else {
         return false;
     };

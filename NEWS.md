@@ -261,6 +261,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   composer closes, as after each accepted message.
 - While offline, the Server Filters page showed old scripts after a change that
   you made on the same page. Now it shows the changed scripts.
+- When you changed all occurrences of a recurring event, an occurrence that
+  was moved or changed before kept the old title, place, length and guests.
+  A new guest was not invited to it. Now it gets each change, and keeps
+  only the values that were changed for that occurrence.
 
 ## 0.8.2 (unreleased)
 
