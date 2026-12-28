@@ -35,7 +35,8 @@
 //! The tests skip when `JMAP_LIVE_SERVER_WRITE_USER` is unset. When that
 //! variable is set, a missing `_WRITE_PASSWORD` or `JMAP_LIVE_SERVER_URL` causes a panic.
 
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{CalSync, Itip};
+use jmap_proto::Id;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -2100,5 +2101,76 @@ fn an_occurrence_with_an_answer_is_renamed_and_deleted_on_the_real_server() {
     assert!(third.to_string().contains(&carol), "{third}");
 
     sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// The answer to a create gets lost, a guest accepts, and another client renames
+/// the event. The second upload of the same event leaves both on the server, and
+/// adds only the place that the user typed in the meantime.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_second_upload_of_a_new_event_sends_only_the_edit_to_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client.calendars(&account_id).unwrap()[0]
+        .id
+        .clone()
+        .expect("the server named the calendar");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id);
+    let suffix = unique_suffix();
+    let vera = format!("mailto:vera-{suffix}@agent-guests.test");
+    let sent = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+         UID:agent-calsync-{suffix}@localhost\r\nSUMMARY:Planning\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=5\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:{vera}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let save = |earlier: Option<&str>, text: &str| {
+        let mut creates = 0;
+        let saved = sync
+            .save_new_component(earlier, text, Itip::Suppress, &mut || creates += 1)
+            .expect("the event is saved");
+        (saved.uid, creates)
+    };
+    let (uid, creates) = save(None, &sent);
+    assert_eq!(creates, 1);
+    let id = Id::from(uid.as_str());
+    let held = || {
+        let ids = std::slice::from_ref(&id);
+        let mut found = sync.client().event_get(&account_id, ids).unwrap().list;
+        serde_json::to_value(found.remove(0)).unwrap()
+    };
+    let guests = held()["participants"].clone();
+    let (key, _) = guests
+        .as_object()
+        .expect("guests")
+        .iter()
+        .find(|(_, guest)| guest["calendarAddress"] == vera)
+        .expect("the guest");
+    let answer = format!("participants/{key}/participationStatus");
+    let change = serde_json::json!({ answer: "accepted", "title": "Room 2" });
+    sync.client()
+        .event_update(&account_id, &id, change)
+        .expect("the change of another client");
+    let before = held();
+
+    assert_eq!(save(Some(&sent), &sent), (uid.clone(), 0));
+    assert_eq!(held(), before, "an upload with no edit changed the event");
+
+    let edited = sent.replacen("SUMMARY", "LOCATION:Roma\r\nSUMMARY", 1);
+    assert_eq!(save(Some(&sent), &edited), (uid.clone(), 0));
+    let after = held();
+    assert!(after.to_string().contains("Roma"), "{after}");
+    for name in ["title", "participants", "recurrenceRule"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+
+    sync.remove_component(&uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }
