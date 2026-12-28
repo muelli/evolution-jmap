@@ -1059,8 +1059,22 @@ unsafe fn name_members_by_server_id(
                 };
                 created
             } else if create_attempts::row(cache.as_ptr(), &uid) == Row::Gone {
-                create_attempts::server_id(cache.as_ptr().cast(), &uid)
-                    .or_else(|| instance(meta_backend)?.imported.get()?.server_id(&uid))
+                let imported = instance(meta_backend).and_then(|it| it.imported.get());
+                let ids = [
+                    create_attempts::server_id(cache.as_ptr().cast(), &uid),
+                    imported.and_then(|imported| imported.server_id(&uid)),
+                ];
+                // An id with no row is of a contact that was deleted.
+                let id = ids
+                    .into_iter()
+                    .flatten()
+                    .find(|id| create_attempts::row(cache.as_ptr(), id) != Row::Gone);
+                if id.is_none()
+                    && let Some(imported) = imported
+                {
+                    imported.forget_contact(&uid);
+                }
+                id
             } else {
                 // The uid is the server id of a contact in the cache.
                 None

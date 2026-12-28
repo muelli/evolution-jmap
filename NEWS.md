@@ -507,7 +507,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you imported a file with contacts and a contact list that names them,
   the list could lose its link to these contacts and keep only their names and
   addresses. The same happened offline. Now the contacts stay in the list,
-  also if the list comes first in the file.
+  also if the list comes first in the file, or if you deleted the contacts
+  and import the file again.
 - When you removed an address from an open contact list, and the list got the
   contact of this address before you saved, the contact stayed in the list.
   Now it goes away.

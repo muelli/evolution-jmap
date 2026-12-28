@@ -88,6 +88,11 @@ impl ImportedContacts {
         lock(&self.0).ids.get(uid).cloned()
     }
 
+    /// Forgets the server id of `uid`, so that a list waits for the next contact `uid`.
+    pub fn forget_contact(&self, uid: &str) {
+        lock(&self.0).ids.remove(uid);
+    }
+
     /// Notes that the list `list` on the server does not name `members`.
     ///
     /// Each member has the `UID` of a contact that can still come.

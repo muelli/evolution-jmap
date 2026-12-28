@@ -2243,3 +2243,117 @@ fn the_deletion_of_a_new_contact_keeps_an_earlier_contact_with_the_same_uid() {
         assert_eq!(fixture.cards_on_the_server(), before);
     }
 }
+
+impl Fixture {
+    /// Uploads the offline contact `uid`, and the user deletes it at the same time.
+    fn delete_during_upload(&self, uid: &str) {
+        let vcard = self.cached(uid);
+        self.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+        thread::scope(|scope| {
+            let upload = scope.spawn(|| self.upload_only(&vcard));
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(self.delete(&[uid]), Ok(()));
+            assert_eq!(upload.join().unwrap(), None);
+        });
+        self.refusal.0.lock().unwrap().create_delay = Duration::ZERO;
+    }
+}
+
+/// The list keeps the address, and gets the contact when the user imports it again.
+#[test]
+fn an_imported_list_still_waits_after_its_contact_is_deleted_during_the_upload() {
+    for uid in LOCAL_UIDS {
+        for no_vendor_properties in [false, true] {
+            let fixture = Fixture::start();
+            fixture.refusal.0.lock().unwrap().no_vendor_properties = no_vendor_properties;
+            fixture.import_list(&[(uid, "dora@example.com")]);
+            fixture.create_offline_as(uid);
+
+            fixture.delete_during_upload(uid);
+            fixture.upload_and_refresh();
+
+            let kept = usize::from(!no_vendor_properties);
+            assert_eq!(fixture.list_sizes(), (0, kept), "{uid}");
+            assert_eq!(fixture.cards_on_the_server().len(), 1);
+            fixture.import(uid, "Dora Dean");
+            fixture.upload_and_refresh();
+            fixture.assert_dora_is_in_the_list(uid);
+        }
+    }
+}
+
+#[test]
+fn a_list_that_the_user_deletes_during_its_upload_gets_no_contact() {
+    let fixture = Fixture::start();
+    let list = LOCAL_UIDS[0];
+    fixture.save_offline(&list_vcard(list, &[("pas-id-1", "dora@example.com")]), None);
+
+    fixture.delete_during_upload(list);
+    fixture.import("pas-id-1", "Dora Dean");
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cards_on_the_server().len(), 1);
+    fixture.card_with("Dora Dean");
+}
+
+/// The user imports a file, deletes its contacts, and imports the file again.
+#[test]
+fn a_list_that_is_imported_again_gets_the_new_contact() {
+    for uid in IMPORTED_UIDS {
+        for list_first in [false, true] {
+            for offline in [false, true] {
+                let case = format!("{uid}, list first: {list_first}, offline: {offline}");
+                let fixture = Fixture::start();
+                if offline {
+                    fixture.save_offline(&dora_vcard(uid), None);
+                } else {
+                    fixture.import(uid, "Dora Dean");
+                }
+                fixture.upload_and_refresh();
+                let old = fixture.card_with("Dora Dean");
+                assert_eq!(fixture.delete(&[old["id"].as_str().unwrap()]), Ok(()));
+                assert_eq!(fixture.cards_on_the_server(), [""; 0], "{case}");
+
+                let list = list_vcard("list-1", &[(uid, "dora@example.com")]);
+                let mut file = [dora_vcard(uid), list];
+                if list_first {
+                    file.reverse();
+                }
+                for entry in file {
+                    fixture.backend.create_contact(&entry).expect(&case);
+                }
+                fixture.upload_and_refresh();
+
+                fixture.assert_dora_is_in_the_list(&case);
+            }
+        }
+    }
+}
+
+/// An earlier address book process uploaded the contact, so only the cache has its id.
+#[test]
+fn a_list_names_a_contact_that_an_earlier_process_uploaded() {
+    for deleted in [false, true] {
+        let fixture = Fixture::start();
+        let id = fixture.add_contact("Dora Dean");
+        fixture.upload_and_refresh();
+        let value = CString::new(id.as_str()).unwrap();
+        // SAFETY: a live cache and NUL-terminated strings.
+        let stored = unsafe {
+            e_cache_set_key(
+                fixture.backend.cache.cast(),
+                c"jmap-created-contact:old".as_ptr(),
+                value.as_ptr(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(stored, GTRUE);
+        if deleted {
+            assert_eq!(fixture.delete(&[id.as_str()]), Ok(()));
+        }
+
+        fixture.import_list(&[("old", "a@example.com")]);
+
+        assert_eq!(fixture.list_sizes(), if deleted { (0, 1) } else { (1, 0) });
+    }
+}
