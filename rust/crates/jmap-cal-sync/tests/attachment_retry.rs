@@ -277,3 +277,40 @@ fn a_file_with_an_equal_one_that_does_not_download_is_not_reported_as_removed() 
     let links = fixture.event(&id).links.unwrap_or_default();
     assert_eq!(links.keys().collect::<Vec<_>>(), ["a1"]);
 }
+
+#[test]
+fn a_file_that_fails_in_load_component_is_marked_for_retry_and_arrives_on_refresh() {
+    for status in [None, Some(401), Some(429), Some(500), Some(503)] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        let (tag, _) = sync.list_existing().unwrap();
+
+        fault.set(status);
+        let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+        assert!(!has_file(&loaded.info), "{status:?}");
+        assert!(loaded.retry_files, "{status:?}");
+
+        let retry_tag = jmap_cal_sync::retry_in_sync_tag(tag.as_str(), &loaded.info.uid)
+            .expect("retry_in_sync_tag updates non-empty tag");
+        fault.clear();
+        let changes = sync
+            .get_changes(&jmap_proto::State::from(retry_tag))
+            .unwrap();
+        assert_eq!(changes.changed.len(), 1, "{status:?}");
+        assert!(has_file(&changes.changed[0]), "{status:?}");
+        assert_eq!(changes.new_state, tag);
+    }
+}
+
+#[test]
+fn a_file_that_fails_for_good_in_load_component_is_not_marked_for_retry() {
+    for status in [403, 404, 410] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        fault.set(Some(status));
+
+        let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+        assert!(!has_file(&loaded.info), "{status}");
+        assert!(!loaded.retry_files, "{status}");
+    }
+}

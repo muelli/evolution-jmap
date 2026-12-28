@@ -216,56 +216,78 @@ pub unsafe fn load_component(
     out_extra: *mut *mut gchar,
     error: *mut *mut GError,
 ) -> gboolean {
+    // SAFETY: Caller satisfies `load_component_with_retry`'s contract by this function's own.
+    unsafe {
+        load_component_with_retry(sync, uid, extra, out_component, out_extra, &mut None, error)
+    }
+}
+
+/// As [`load_component`], setting `retry_uid` to the resolved JMAP id when an
+/// attachment failed to download transiently.
+///
+/// # Safety
+///
+/// As [`load_component`].
+pub(crate) unsafe fn load_component_with_retry(
+    sync: &CalSync,
+    uid: *const gchar,
+    extra: *const gchar,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    retry_uid: &mut Option<String>,
+    error: *mut *mut GError,
+) -> gboolean {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
-    // SAFETY: Caller guarantees valid strings or null.
-    let (uid, previous) = unsafe { (read_string(uid), read_string(extra)) };
-    let Some(uid) = uid else {
-        tracing::debug!(
-            account_id,
-            calendar_id,
-            "component was asked for without an identifier"
-        );
-        // SAFETY: `error` satisfies fail_invalid contract.
-        return unsafe { fail_invalid(error, "a component was asked for without an identifier") };
-    };
-
-    tracing::debug!(
-        account_id,
-        calendar_id,
-        uid = uid.as_str(),
-        "loading component"
-    );
-
-    // The cached component keeps its lines from the `iCalendar` member while the server copy is unchanged.
-    let earlier = previous
-        .as_deref()
-        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
-    let info = match sync.load_component_with_earlier(&uid, earlier.as_deref()) {
-        Ok(info) => info,
-        Err(failure) => {
+    // SAFETY: Caller guarantees valid strings or null, and valid out-parameters and error slot.
+    unsafe {
+        let (uid, previous) = (read_string(uid), read_string(extra));
+        let Some(uid) = uid else {
             tracing::debug!(
                 account_id,
                 calendar_id,
-                uid = uid.as_str(),
-                ?failure,
-                "loading component failed"
+                "component was asked for without an identifier"
             );
-            // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
-            return unsafe { fail_bool(error, &failure, to_gerror) };
-        }
-    };
+            return fail_invalid(error, "a component was asked for without an identifier");
+        };
 
-    // SAFETY: the out-parameters satisfy the contract by this function's own.
-    unsafe {
-        give_component(
+        tracing::debug!(
+            account_id,
+            calendar_id,
+            uid = uid.as_str(),
+            "loading component"
+        );
+
+        // The cached component keeps its lines from the `iCalendar` member while the server copy is unchanged.
+        let earlier = previous
+            .as_deref()
+            .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+        let loaded = match sync.load_component_status(&uid, earlier.as_deref()) {
+            Ok(loaded) => loaded,
+            Err(failure) => {
+                tracing::debug!(
+                    account_id,
+                    calendar_id,
+                    uid = uid.as_str(),
+                    ?failure,
+                    "loading component failed"
+                );
+                return fail_bool(error, &failure, to_gerror);
+            }
+        };
+
+        let ok = give_component(
             sync,
-            &info,
+            &loaded.info,
             previous.as_deref(),
             out_component,
             out_extra,
             error,
-        )
+        );
+        if ok != GFALSE && loaded.retry_files {
+            *retry_uid = Some(loaded.info.uid);
+        }
+        ok
     }
 }
 
@@ -287,52 +309,93 @@ pub unsafe fn load_saved_component(
     out_extra: *mut *mut gchar,
     error: *mut *mut GError,
 ) -> gboolean {
-    // SAFETY: the caller guarantees valid strings or NULL.
-    let (id, previous) = unsafe { (read_string(uid), read_string(extra)) };
-    let saved = previous
-        .as_deref()
-        .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
-    let (Some(id), Some(icalendar)) = (id, saved) else {
-        // SAFETY: as this function's own contract.
-        return unsafe { load_component(sync, uid, extra, out_component, out_extra, error) };
-    };
-    let info = if reload {
-        match sync.load_component_with_earlier(&id, Some(&icalendar)) {
-            Ok(info) => Ok(info),
-            Err(failure @ SyncError::NotFound(_)) => Err(failure),
-            Err(failure) => {
-                tracing::warn!(
-                    uid = id.as_str(),
-                    ?failure,
-                    "reloading just-saved component after concurrent refresh failed; using saved copy"
-                );
-                Ok(ComponentInfo {
-                    uid: id,
-                    revision: edit_base::revision_of(&icalendar),
-                    icalendar,
-                })
-            }
-        }
-    } else {
-        Ok(ComponentInfo {
+    // SAFETY: Caller satisfies `load_saved_component_with_retry`'s contract by this function's own.
+    unsafe {
+        load_saved_component_with_retry(
+            sync,
+            uid,
+            extra,
+            reload,
+            out_component,
+            out_extra,
+            &mut None,
+            error,
+        )
+    }
+}
+
+/// As [`load_saved_component`], setting `retry_uid` as [`load_component_with_retry`]
+/// does after a load from the server.
+///
+/// # Safety
+///
+/// As [`load_component`].
+#[allow(clippy::too_many_arguments)] // As `load_saved_component`.
+pub(crate) unsafe fn load_saved_component_with_retry(
+    sync: &CalSync,
+    uid: *const gchar,
+    extra: *const gchar,
+    reload: bool,
+    out_component: *mut *mut ICalComponent,
+    out_extra: *mut *mut gchar,
+    retry_uid: &mut Option<String>,
+    error: *mut *mut GError,
+) -> gboolean {
+    // SAFETY: the caller guarantees valid strings or NULL, and valid out-parameters and error slot.
+    unsafe {
+        let (id, previous) = (read_string(uid), read_string(extra));
+        let saved = previous
+            .as_deref()
+            .and_then(|previous| edit_base::versions_of(previous).into_iter().next());
+        let (Some(id), Some(icalendar)) = (id, saved) else {
+            return load_component_with_retry(
+                sync,
+                uid,
+                extra,
+                out_component,
+                out_extra,
+                retry_uid,
+                error,
+            );
+        };
+        let mut retry_files = false;
+        let reloaded = match reload {
+            true => match sync.load_component_status(&id, Some(&icalendar)) {
+                Ok(loaded) => {
+                    retry_files = loaded.retry_files;
+                    Some(loaded.info)
+                }
+                Err(failure @ SyncError::NotFound(_)) => {
+                    return fail_bool(error, &failure, to_gerror);
+                }
+                Err(failure) => {
+                    tracing::warn!(
+                        uid = id.as_str(),
+                        ?failure,
+                        "reloading just-saved component after concurrent refresh failed; using saved copy"
+                    );
+                    None
+                }
+            },
+            false => None,
+        };
+        let info = reloaded.unwrap_or_else(|| ComponentInfo {
             uid: id,
             revision: edit_base::revision_of(&icalendar),
             icalendar,
-        })
-    };
-    // SAFETY: the out-parameters satisfy the contract by this function's own.
-    unsafe {
-        match info {
-            Ok(info) => give_component(
-                sync,
-                &info,
-                previous.as_deref(),
-                out_component,
-                out_extra,
-                error,
-            ),
-            Err(failure) => fail_bool(error, &failure, to_gerror),
+        });
+        let ok = give_component(
+            sync,
+            &info,
+            previous.as_deref(),
+            out_component,
+            out_extra,
+            error,
+        );
+        if ok != GFALSE && retry_files {
+            *retry_uid = Some(info.uid);
         }
+        ok
     }
 }
 
@@ -353,32 +416,29 @@ unsafe fn give_component(
     let calendar_id = sync.calendar_id().as_str();
     let uid = &info.uid;
     let component = marshal::component_from_ical(&marshal::stamped(info));
-    if component.is_null() {
+    // SAFETY: `out_component`, `out_extra`, and `error` satisfy this function's contract.
+    unsafe {
+        if component.is_null() {
+            tracing::debug!(
+                account_id,
+                calendar_id,
+                uid = uid.as_str(),
+                "component could not be rendered as iCalendar"
+            );
+            return fail_invalid(
+                error,
+                &format!("the event {uid} could not be rendered as iCalendar"),
+            );
+        }
+
         tracing::debug!(
             account_id,
             calendar_id,
             uid = uid.as_str(),
-            "component could not be rendered as iCalendar"
+            revision = info.revision.as_str(),
+            "loaded component"
         );
-        // SAFETY: `error` satisfies fail_invalid contract.
-        return unsafe {
-            fail_invalid(
-                error,
-                &format!("the event {uid} could not be rendered as iCalendar"),
-            )
-        };
-    }
 
-    tracing::debug!(
-        account_id,
-        calendar_id,
-        uid = uid.as_str(),
-        revision = info.revision.as_str(),
-        "loaded component"
-    );
-
-    // SAFETY: `out_component` receives component ownership or caller drops it.
-    unsafe {
         if out_component.is_null() {
             marshal::component_unref(component);
         } else {
