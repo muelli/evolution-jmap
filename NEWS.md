@@ -30,6 +30,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   a folder of your own account, Evolution showed an error but left a copy
   there. Now nothing changes, and the error tells you the reason. You can
   still copy the message.
+- When a move between two accounts failed because the connection broke, and
+  you set a star on the message before the next try, the star was lost. Now
+  the moved message has it.
 - When the server refused several changes for different reasons, you saw only
   the first reason. Now a warning shows the others.
 - A folder whose last message another client had deleted could fail to open

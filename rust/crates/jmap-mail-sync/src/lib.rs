@@ -1051,8 +1051,9 @@ impl MailSync {
     ///
     /// The server can copy the message and lose the answer, or refuse the
     /// sign-in after the copy. This first looks for that copy in the
-    /// destination mailbox. If it is there, a move only removes the original.
-    /// Otherwise the transfer starts again.
+    /// destination mailbox. If it is there, it gets the keywords that only the
+    /// original has, and a move then removes the original. Otherwise the
+    /// transfer starts again.
     pub fn resume_transfer_as(
         &self,
         account: &Id,
@@ -1063,9 +1064,16 @@ impl MailSync {
         let (original, state) = self.email_with_state_as(
             account,
             uid,
-            &["id", "blobId", "size", "receivedAt", "mailboxIds"],
+            &[
+                "id",
+                "blobId",
+                "size",
+                "receivedAt",
+                "mailboxIds",
+                "keywords",
+            ],
         )?;
-        let Some(arrived) =
+        let Some((arrived, has)) =
             self.earlier_transfer(account, &original, &into_account, filing.into_mailbox())?
         else {
             return self.transfer_as(account, uid, filing);
@@ -1075,6 +1083,15 @@ impl MailSync {
             arrived = arrived.as_str(),
             "an earlier try made the copy already"
         );
+        match self.set_keywords_as(&into_account, &arrived, &later_keywords(&original, &has)) {
+            Ok(()) => {}
+            // The original can be the only one now.
+            Err(SyncError::NoSuchMessage(_)) => return self.transfer_as(account, uid, filing),
+            Err(SyncError::Client(jmap_client::Error::Set(refusal))) => {
+                tracing::debug!(?refusal, "the copy does not take the later keywords");
+            }
+            Err(error) => return Err(error),
+        }
         if let Some(out_of) = filing.out_of_mailbox() {
             if original.mailbox_ids.is_none() {
                 return Err(SyncError::protocol(format!(
@@ -1088,7 +1105,7 @@ impl MailSync {
     }
 
     /// The copy of `original` that an earlier transfer made in `mailbox` of
-    /// `into_account`, or `None`.
+    /// `into_account`, with its keywords, or `None`.
     ///
     /// A match has the same `receivedAt` second and the same bytes. The size
     /// and the `Message-ID` are not sufficient: two versions of a draft can
@@ -1099,7 +1116,7 @@ impl MailSync {
         original: &Email,
         into_account: &Id,
         mailbox: &Id,
-    ) -> Result<Option<Id>, SyncError> {
+    ) -> Result<Option<(Id, Keywords)>, SyncError> {
         let received = original
             .received_at
             .as_ref()
@@ -1144,11 +1161,8 @@ impl MailSync {
         let mut wanted = None;
         for candidate in candidates {
             // The next expunge of an IMAP client removes such a message.
-            if candidate
-                .keywords
-                .as_ref()
-                .is_some_and(|keywords| keywords.contains_key("$deleted"))
-            {
+            let keywords = candidate.keywords.unwrap_or_default();
+            if keywords.contains_key(DELETED) {
                 continue;
             }
             let (Some(id), Some(copy), true) = (
@@ -1165,7 +1179,7 @@ impl MailSync {
                 return Ok(None);
             };
             if self.blob_if_readable(into_account, &copy, size)?.as_ref() == Some(wanted) {
-                return Ok(Some(id));
+                return Ok(Some((id, keywords.into_keys().collect())));
             }
         }
         Ok(None)
@@ -2968,6 +2982,21 @@ const MAX_OBJECTS_PER_GET: usize = 500;
 /// gives its error. The `Email` state changes with each new message in the
 /// account, so a busy account can miss more than once.
 const DESTROY_TRIES: u32 = 3;
+
+/// The IMAP `\Deleted` flag. The next expunge of an IMAP client removes such
+/// a message.
+const DELETED: &str = "$deleted";
+
+/// The change that gives a copy with the keywords `has` those that only
+/// `original` has. The copy keeps its own ones, which a user can have set
+/// after the copy.
+fn later_keywords(original: &Email, has: &Keywords) -> KeywordChange {
+    let named = original.keywords.iter().flatten();
+    let named = named.filter(|(name, _)| !name.eq_ignore_ascii_case(DELETED));
+    let named = named.map(|(name, _)| name.clone()).collect();
+    let added = KeywordChange::between(&Keywords::default(), &named);
+    KeywordChange::between(has, &has.patched(&added))
+}
 
 /// The mailboxes of `email` (`uid`). A false-valued `mailboxIds` entry is a
 /// protocol violation (RFC 8621 4.1.1), and no write is safe to select from it.
