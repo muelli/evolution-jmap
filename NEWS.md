@@ -21,6 +21,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you emptied the trash while offline, another program took a message out
   of the trash and deleted it again, and the server was busy at the reconnect,
   Evolution could delete that message for good. Now it stays, and shows again.
+- When you declined an invitation, the connection failed, and you then accepted
+  the invitation, Evolution could delete the meeting. Now it stays.
 - When you deleted a new event while its upload ran, it came back, also on the
   server. Now it stays deleted, and the server tells the guests.
 - When the connection broke while a new event went to the server, and you then

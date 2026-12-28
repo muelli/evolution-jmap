@@ -17,6 +17,7 @@ use jmap_backend_core::error::{
 use jmap_backend_core::i18n::{translate, translate_with};
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_list, set_out_string};
+use jmap_backend_core::origin;
 use jmap_backend_core::refused_uploads::RefusedSave;
 use jmap_cal_sync::color::hex_color;
 use jmap_cal_sync::{
@@ -773,17 +774,26 @@ pub(crate) fn remove_created(
     }
 }
 
+/// A declined event that the server still has, because its removal failed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PendingRemoval {
+    /// The server and the account of the event: another server can use the same id.
+    pub origin: String,
+    /// The server id of the event.
+    pub uid: String,
+}
+
 /// Sends the user's answer in `icalendar` to its organizer.
 ///
 /// The server keeps the event only if `cached`. Else EDS stores nothing, so
 /// the server must not. When `!cached`, if the cleanup removal fails
-/// transiently after the answer succeeded, `pending_removal` receives the server
-/// id so a later refresh can remove it before fetching changes.
+/// transiently after the answer succeeded, `pending_removal` receives the
+/// event so a later refresh can remove it before fetching changes.
 pub fn answer_outcome(
     sync: &CalSync,
     icalendar: &str,
     cached: bool,
-    pending_removal: &mut Option<String>,
+    pending_removal: &mut Option<PendingRemoval>,
 ) -> Result<(), SyncError> {
     let outcome = match sync.answer_occurrences(icalendar) {
         Ok(Some(_)) => Ok(()),
@@ -801,7 +811,10 @@ pub fn answer_outcome(
                                 SyncError::Client(err) if refused_by_server(err).is_some()
                             );
                             if !permanent {
-                                *pending_removal = Some(info.uid.clone());
+                                *pending_removal = Some(PendingRemoval {
+                                    origin: origin::of_client(sync.client(), sync.account_id()),
+                                    uid: info.uid.clone(),
+                                });
                             }
                         })
                 }
@@ -810,7 +823,7 @@ pub fn answer_outcome(
     tracing::debug!(
         cached,
         ok = outcome.is_ok(),
-        pending_removal = pending_removal.as_deref(),
+        pending_removal = pending_removal.as_ref().map(|event| event.uid.as_str()),
         "sent the answer to an invitation"
     );
     outcome

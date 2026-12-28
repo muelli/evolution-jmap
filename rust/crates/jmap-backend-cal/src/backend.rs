@@ -91,7 +91,7 @@ use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
-use crate::ops::{self, LateRemoval, Outcome};
+use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope,
 };
@@ -121,8 +121,8 @@ pub struct JmapCalBackend {
     saved_answer: Slot<SavedAnswer>,
     /// Whether a calendar colour push failed transiently and should retry on the next refresh.
     color_retry_pending: AtomicBool,
-    /// Server ids of temporary declined events whose cleanup destroy failed transiently.
-    pending_decline_removals: Slot<Mutex<BTreeSet<String>>>,
+    /// Temporary declined events whose cleanup destroy failed transiently.
+    pending_decline_removals: Slot<Mutex<BTreeSet<PendingRemoval>>>,
     /// A save of a new event holds this lock.
     new_event_saves: Slot<Mutex<()>>,
     /// The server copy of each new event that this process uploaded, by its offline uid.
@@ -209,49 +209,40 @@ impl JmapCalBackend {
         self.cal_email_address.get()
     }
 
-    /// Records the server id of a temporary declined event whose cleanup destroy
-    /// failed transiently, so the next refresh removes it before fetching changes.
-    fn note_pending_decline_removal(&self, uid: String) {
+    /// Records a temporary declined event whose cleanup destroy failed
+    /// transiently, so the next refresh removes it before fetching changes.
+    fn note_pending_decline_removal(&self, event: PendingRemoval) {
         if let Some(slot) = self.pending_decline_removals.get() {
-            lock(slot).insert(uid);
+            lock(slot).insert(event);
         }
     }
 
     /// Destroys any temporary declined events whose earlier cleanup failed.
     ///
     /// Runs before fetching changes or listing so a declined meeting does not
-    /// appear in the user's calendar.
-    fn flush_pending_decline_removals(&self, sync: &CalSync) -> Result<(), SyncError> {
+    /// appear in the user's calendar. An event whose removal fails again waits
+    /// for the next refresh, and this refresh goes on.
+    fn flush_pending_decline_removals(&self, sync: &CalSync) {
         let Some(slot) = self.pending_decline_removals.get() else {
-            return Ok(());
+            return;
         };
-        let pending: Vec<String> = {
-            let mut guard = lock(slot);
-            if guard.is_empty() {
-                return Ok(());
+        let pending = std::mem::take(&mut *lock(slot));
+        if pending.is_empty() {
+            return;
+        }
+        let here = origin::of_client(sync.client(), sync.account_id());
+        for event in pending {
+            if event.origin != here {
+                continue;
             }
-            std::mem::take(&mut *guard).into_iter().collect()
-        };
-        let mut first_failure = None;
-        let mut retry = Vec::new();
-        for uid in pending {
-            match sync.remove_component_with(&uid, Itip::Received { reply: false }) {
-                Ok(()) | Err(SyncError::NotFound(_)) => {}
+            match sync.remove_declined(&event.uid) {
+                Ok(()) | Err(SyncError::NotFound(_) | SyncError::OwnMeeting) => {}
                 Err(SyncError::Client(ref err)) if refusal(err).is_some() => {}
                 Err(failure) => {
-                    retry.push(uid);
-                    if first_failure.is_none() {
-                        first_failure = Some(failure);
-                    }
+                    tracing::warn!(uid = event.uid, %failure, "a declined event stays for now");
+                    lock(slot).insert(event);
                 }
             }
-        }
-        if !retry.is_empty() {
-            lock(slot).extend(retry);
-        }
-        match first_failure {
-            Some(failure) => Err(failure),
-            None => Ok(()),
         }
     }
 
@@ -272,8 +263,8 @@ impl JmapCalBackend {
         };
         let mut pending = None;
         let result = ops::answer_outcome(sync, icalendar, cached, &mut pending);
-        if let Some(uid) = pending {
-            self.note_pending_decline_removal(uid);
+        if let Some(event) = pending {
+            self.note_pending_decline_removal(event);
         }
         result
     }
@@ -602,10 +593,8 @@ unsafe extern "C" fn list_existing_sync(
             cancellable,
             error,
             |sync, error| {
-                if let Some(backend) = instance(meta_backend)
-                    && let Err(failure) = backend.flush_pending_decline_removals(sync)
-                {
-                    return fail_bool(error, &failure, ops::to_gerror);
+                if let Some(backend) = instance(meta_backend) {
+                    backend.flush_pending_decline_removals(sync);
                 }
                 let list = |earlier: &dyn Fn(&str) -> Option<String>| {
                     ops::list_existing(sync, earlier, out_new_sync_tag, out_existing_objects, error)
@@ -749,9 +738,7 @@ unsafe extern "C" fn get_changes_sync(
                 // lost before this point must leave a pending push pending.
                 if let Some(backend) = instance(meta_backend) {
                     backend.push_pending.store(false, Ordering::Release);
-                    if let Err(failure) = backend.flush_pending_decline_removals(sync) {
-                        return fail_bool(error, &failure, ops::to_gerror);
-                    }
+                    backend.flush_pending_decline_removals(sync);
                 }
                 match settle_origin(meta_backend, sync) {
                     Rows::OfThisServer => {}
@@ -2061,10 +2048,10 @@ unsafe extern "C" fn receive_objects_sync(
                             }
                         },
                     );
-                    if let Some(uid) = pending_removal
+                    if let Some(event) = pending_removal
                         && let Some(this) = instance(backend.cast())
                     {
-                        this.note_pending_decline_removal(uid);
+                        this.note_pending_decline_removal(event);
                     }
                     if answered == GFALSE {
                         return;

@@ -927,6 +927,91 @@ fn decline_invitation_cleans_up_temporary_event_on_next_refresh_after_destroy_fa
     );
 }
 
+fn invitation(uid: &str, status: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\n\
+         DTSTAMP:20261101T080000Z\r\nDTSTART:20261110T090000Z\r\nDTEND:20261110T100000Z\r\n\
+         SUMMARY:Review\r\nORGANIZER:{VERA}\r\n\
+         ATTENDEE;PARTSTAT={status}:{OLGA}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+/// A declined invitation whose temporary event stays on the server.
+fn decline_with_a_failed_cleanup(f: &Fixture, uid: &str) {
+    f.faults.on_call("CalendarEvent/set", 2, Fault::DropRequest);
+    // SAFETY: a live instance of `JmapCalBackend`.
+    let result = unsafe {
+        (*f.backend.raw.cast::<JmapCalBackend>())
+            .answer_declined(&invitation(uid, "DECLINED"), false)
+    };
+    assert!(result.is_err(), "the cleanup must fail");
+    assert_eq!(f.server_events().len(), 1);
+}
+
+#[test]
+fn a_meeting_that_the_user_accepts_after_a_failed_decline_stays() {
+    let f = Fixture::start();
+    decline_with_a_failed_cleanup(&f, "mind-changed@example.com");
+
+    f.receive_objects(
+        &invitation("mind-changed@example.com", "ACCEPTED"),
+        E_CAL_OPERATION_FLAG_NONE,
+    )
+    .expect("accept");
+    f.upload_and_refresh();
+
+    assert_eq!(f.server_events().len(), 1, "the accepted meeting is gone");
+    assert_eq!(f.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn a_cleanup_that_fails_again_does_not_stop_the_refresh() {
+    let f = Fixture::start();
+    decline_with_a_failed_cleanup(&f, "stuck@example.com");
+    f.seed_event(organized_meeting(
+        &f.calendar_id,
+        "other@example.com",
+        "Other",
+    ));
+
+    f.faults.on_next("CalendarEvent/set", Fault::DropRequest);
+    f.upload_and_refresh();
+    let cached = f.backend.cached_components();
+    assert!(
+        cached.values().any(|ical| ical.contains("SUMMARY:Other")),
+        "{cached:#?}"
+    );
+
+    f.upload_and_refresh();
+    assert_eq!(f.server_events().len(), 1, "the next refresh removes it");
+    assert_eq!(f.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn a_failed_decline_removes_nothing_from_the_next_server_of_the_account() {
+    let f = Fixture::start();
+    decline_with_a_failed_cleanup(&f, "old-server@example.com");
+
+    // The ids are equal for each server.
+    let new = Fixture::start();
+    let mut meeting = organized_meeting(&new.calendar_id, "new-server@example.com", "Kept");
+    meeting.organizer_calendar_address = Some(VERA.to_owned());
+    // The user declined this one too, but kept it in the calendar.
+    let participants = meeting.participants.as_mut().unwrap();
+    participants.get_mut("olga").unwrap()["participationStatus"] = json!("declined");
+    let kept = new.seed_event(meeting);
+    assert_eq!(f.server_events()[0].id.as_ref(), Some(&kept));
+    let client = Client::connect(new.server.origin(), Credentials::none()).expect("client");
+    let sync = CalSync::new(client, new.server.account_id(), new.calendar_id.clone())
+        .with_server_scheduling(true);
+    // SAFETY: a live instance of `JmapCalBackend`.
+    unsafe { (*f.backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
+    f.upload_and_refresh();
+
+    assert_eq!(new.server_events().len(), 1, "an event of the new server");
+}
+
 #[test]
 fn calendar_color_retries_on_next_refresh_after_transient_faults_and_adopts_lost_response() {
     let server = MockServer::builder().without_event_source().start();
