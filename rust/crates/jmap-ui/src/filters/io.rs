@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 
-use jmap_backend_core::i18n::{N_, translate};
+use jmap_backend_core::i18n::{N_, translate, translate_with};
 use jmap_client::sieve::{SieveCapability, SieveScript, SieveScriptSetRequest};
 use jmap_client::{expect_created, expect_destroyed, expect_updated};
 use jmap_proto::mail::Mailbox;
@@ -184,6 +184,11 @@ impl Loaded {
     }
 }
 
+/// The answer to a failed save that also left the account with no active script.
+const LEFT_INACTIVE: &CStr = N_(
+    c"%1$s (the server may have no active filter script now; open this page again and activate one)",
+);
+
 /// The answer to a save after another client changed the scripts.
 pub const SCRIPTS_CHANGED: &CStr = N_(
     c"The filters on the server changed after this page loaded them. Close the account editor, open it again and make the change again.",
@@ -277,15 +282,27 @@ pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
     }
 
     match write(link, plan, &blob_ids, plan.if_in_state.clone()) {
-        Err(error) if error.is_state_mismatch() => {
-            let state = rebase(link, plan).map_err(|error| link::describe(&error))?;
+        Err(failed) if failed.error.is_state_mismatch() => {
+            let state = rebase(link, plan).map_err(|error| {
+                refused(&WriteFailed {
+                    error: Box::new(error),
+                    ..failed
+                })
+            })?;
             let Some(state) = state else {
-                return Err(translate(SCRIPTS_CHANGED));
+                return Err(refused(&failed));
             };
-            write(link, plan, &blob_ids, Some(state)).map_err(|error| refused(&error))
+            write(link, plan, &blob_ids, Some(state)).map_err(|failed| refused(&failed))
         }
-        other => other.map_err(|error| refused(&error)),
+        other => other.map_err(|failed| refused(&failed)),
     }
+}
+
+/// A `SieveScript/set` that failed.
+struct WriteFailed {
+    error: Box<jmap_client::Error>,
+    /// The save turned the active script off and could not turn it on again.
+    left_inactive: bool,
 }
 
 /// Sends the `SieveScript/set` requests of `plan`, guarded by `state`.
@@ -294,12 +311,18 @@ fn write(
     plan: &SavePlan,
     blob_ids: &[Id],
     mut state: Option<State>,
-) -> Result<(), jmap_client::Error> {
+) -> Result<(), WriteFailed> {
     let account = link.features.account_id.clone();
     if plan.deactivate_first {
         let request = SieveScriptSetRequest::new(guarded(SetRequest::new(account.clone()), &state))
             .deactivating();
-        let response = link.call(|client| client.sieve_script_set(&request))?;
+        let response = link
+            .call(|client| client.sieve_script_set(&request))
+            .map_err(|error| WriteFailed {
+                // Without an answer, the server can have done the deactivation.
+                left_inactive: !error.is_state_mismatch() && !restore_active(link, plan),
+                error: Box::new(error),
+            })?;
         // This request changed the state. The next one checks the new state.
         if state.is_some() {
             state = response.new_state;
@@ -332,11 +355,10 @@ fn write(
         ActivationChange::Deactivate => request.deactivating(),
     };
 
-    let outcome = write_results(link, &request, plan);
-    if outcome.is_err() {
-        restore_after_failed_write(link, plan, &account, &outcome);
-    }
-    outcome
+    write_results(link, &request, plan).map_err(|error| WriteFailed {
+        left_inactive: plan.deactivate_first && !restore_active(link, plan),
+        error: Box::new(error),
+    })
 }
 
 /// What [`activate_now`] answers once its write succeeds.
@@ -386,38 +408,33 @@ fn write_results(
     Ok(())
 }
 
-/// Turns the script `deactivate_first` turned off back on, after the write
-/// that was meant to replace it failed.
+/// Turns the script that `deactivate_first` turned off on again, after a
+/// failed write. Returns false if the account can be left with no active script.
 ///
-/// A state mismatch means another client wrote something after this save's
-/// own deactivation request, so no guess is made then: the save already
-/// refuses with [`SCRIPTS_CHANGED`] and the user must reload. Every other
-/// failure happens with the account exactly as this save last left it, so
-/// putting the old script back on is safe. Left alone when the plan also
-/// activates a different script: a destroy that fails there can be a
-/// failure of the destroy alone, and the new script is already the right
-/// one to keep active.
-fn restore_after_failed_write(
-    link: &AccountLink,
-    plan: &SavePlan,
-    account: &Id,
-    outcome: &Result<(), jmap_client::Error>,
-) {
-    let Err(error) = outcome else {
-        return;
-    };
-    if !plan.deactivate_first || error.is_state_mismatch() {
-        return;
-    }
-    if !matches!(plan.activation, ActivationChange::Keep) {
-        return;
-    }
+/// It reads the scripts first: a write whose answer was lost can have worked,
+/// and another client can have activated a different script.
+fn restore_active(link: &AccountLink, plan: &SavePlan) -> bool {
+    let account = &link.features.account_id;
     let Some(active) = &plan.baseline.active else {
-        return;
+        return true;
     };
-    // Best effort: the account already lost its active script to the
-    // deactivation above, so there is no worse state to fall back to.
-    let _ = link.call(|client| client.sieve_script_activate(account, active));
+    let restored = link
+        .call(|client| client.sieve_scripts_with_state(account))
+        .and_then(|(scripts, state)| {
+            let present = scripts
+                .iter()
+                .any(|script| script.id.as_ref() == Some(active));
+            if !present || scripts.iter().any(|script| script.is_active) {
+                return Ok(());
+            }
+            link.call(|client| {
+                client.sieve_script_activate_if_in_state(account, active, Some(state.clone()))
+            })
+        });
+    if let Err(error) = &restored {
+        tracing::warn!(%error, "the filter script that a failed save turned off stays off");
+    }
+    restored.is_ok()
 }
 
 /// The current state, if the change that moved it leaves `plan` valid.
@@ -449,18 +466,29 @@ fn guarded(set: SetRequest<SieveScript>, state: &Option<State>) -> SetRequest<Si
 }
 
 /// The message for a refused `SieveScript/set`.
-fn refused(error: &jmap_client::Error) -> String {
-    if error.is_state_mismatch() {
+fn refused(failed: &WriteFailed) -> String {
+    let reason = if failed.error.is_state_mismatch() {
         translate(SCRIPTS_CHANGED)
     } else {
-        link::describe(error)
+        link::describe(&failed.error)
+    };
+    if failed.left_inactive {
+        translate_with(LEFT_INACTIVE, &[&reason])
+    } else {
+        reason
     }
 }
 
 #[cfg(test)]
 mod tests {
     use jmap_client::{Client, Credentials};
-    use jmap_mock::MockServer;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use jmap_client::transport::{
+        HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
+    };
+    use jmap_mock::{HoldPoint, MockServer};
 
     use jmap_proto::Id;
 
@@ -904,6 +932,181 @@ mod tests {
             script.script.is_active,
             "a failed main write must not leave the account with no active script"
         );
+    }
+
+    /// The plan of a removed active script `old` whose replacement is `new`.
+    fn replace_active(loaded: super::Loaded, old: &Id, new: ScriptWrite) -> SavePlan {
+        SavePlan {
+            writes: vec![new],
+            destroys: vec![old.clone()],
+            activation: ActivationChange::Activate(ActivationTarget::Created("next".to_owned())),
+            deactivate_first: true,
+            baseline: loaded.baseline(),
+            if_in_state: Some(loaded.state),
+        }
+    }
+
+    fn create_next(name: &str) -> ScriptWrite {
+        ScriptWrite::Create {
+            key: "next".to_owned(),
+            name: name.to_owned(),
+            text: "stop;\n".to_owned(),
+        }
+    }
+
+    fn active_ids(link: &AccountLink) -> Vec<Id> {
+        load(link)
+            .unwrap()
+            .scripts
+            .iter()
+            .filter(|script| script.script.is_active)
+            .filter_map(|script| script.script.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_replacement_of_the_active_script_turns_the_old_script_back_on() {
+        let server = MockServer::builder().start();
+        let link = link_to(&server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+
+        // The server refuses the destroy of an unknown script. Then it does
+        // not activate the new script either (RFC 9661 section 2.4).
+        let mut plan = replace_active(loaded, &id, create_next("second"));
+        plan.destroys = vec![Id::from("missing-script")];
+        save(&link, &plan).unwrap_err();
+
+        assert_eq!(active_ids(&link), [id]);
+    }
+
+    #[test]
+    fn a_failed_request_after_the_deactivation_turns_the_old_script_back_on() {
+        let server = MockServer::builder().start();
+        let link = link_to(&server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+        let hold = server.hold_next_method_at("SieveScript/set", HoldPoint::BeforeResponse);
+
+        // The deactivation is done, then the server fails the main request.
+        let plan = replace_active(loaded, &id, create_next("second"));
+        std::thread::scope(|scope| {
+            let saving = scope.spawn(|| save(&link, &plan));
+            hold.wait_until_held(Duration::from_secs(60));
+            server.fail_next_method_with_status("SieveScript/set", 503);
+            hold.release();
+            saving.join().unwrap().unwrap_err();
+        });
+
+        assert_eq!(active_ids(&link), [id]);
+    }
+
+    #[test]
+    fn a_change_elsewhere_after_the_deactivation_turns_the_old_script_back_on() {
+        let server = MockServer::builder().start();
+        let link = link_to(&server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+        let other = link_to(&server);
+        let hold = server.hold_next_method_at("SieveScript/set", HoldPoint::BeforeResponse);
+
+        let plan = replace_active(loaded, &id, create_next("second"));
+        let error = std::thread::scope(|scope| {
+            let saving = scope.spawn(|| save(&link, &plan));
+            hold.wait_until_held(Duration::from_secs(60));
+            edit_elsewhere(&other, &id, "discard;\n");
+            hold.release();
+            saving.join().unwrap().unwrap_err()
+        });
+
+        assert_eq!(error, translate(SCRIPTS_CHANGED));
+        assert_eq!(active_ids(&link), [id]);
+    }
+
+    /// A network that loses the answer to `SieveScript/set` number `lost`.
+    struct LosesAnswer {
+        inner: UreqTransport,
+        lost: usize,
+        seen: AtomicUsize,
+    }
+
+    impl Transport for LosesAnswer {
+        fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+            let is_set = request
+                .body
+                .is_some_and(|body| String::from_utf8_lossy(body).contains("\"SieveScript/set\""));
+            let response = self.inner.execute(request)?;
+            if is_set && self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.lost {
+                return Err(TransportError::Failed("the connection broke".into()));
+            }
+            Ok(response)
+        }
+    }
+
+    /// Removes the active script over a network that loses answer `lost`.
+    fn remove_active_and_lose_answer(server: &MockServer, lost: usize) -> (Id, String) {
+        let link = link_to(server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+        let client = Client::builder()
+            .transport(LosesAnswer {
+                inner: UreqTransport::default(),
+                lost,
+                seen: AtomicUsize::new(0),
+            })
+            .connect(server.origin(), Credentials::none())
+            .unwrap();
+        let plan = SavePlan {
+            destroys: vec![id.clone()],
+            deactivate_first: true,
+            baseline: loaded.baseline(),
+            if_in_state: Some(loaded.state),
+            ..SavePlan::default()
+        };
+        let lossy = AccountLink::without_refresh(client, link.features);
+        (id, save(&lossy, &plan).unwrap_err())
+    }
+
+    #[test]
+    fn a_lost_answer_to_the_deactivation_turns_the_old_script_back_on() {
+        let server = MockServer::builder().start();
+
+        let (id, _) = remove_active_and_lose_answer(&server, 1);
+
+        assert_eq!(active_ids(&link_to(&server)), [id]);
+    }
+
+    #[test]
+    fn a_removal_that_worked_with_a_lost_answer_gives_no_hint_to_activate() {
+        let server = MockServer::builder().start();
+
+        let (_, error) = remove_active_and_lose_answer(&server, 2);
+
+        assert!(load(&link_to(&server)).unwrap().scripts.is_empty());
+        assert!(!error.contains("no active filter script"), "{error}");
+    }
+
+    #[test]
+    fn a_save_that_cannot_turn_the_old_script_back_on_tells_the_user() {
+        let server = MockServer::builder().start();
+        let link = link_to(&server);
+        let id = seed_script(&link, "keep;\n", true);
+        let loaded = load(&link).unwrap();
+        let hold = server.hold_next_method_at("SieveScript/set", HoldPoint::BeforeResponse);
+
+        // The main request fails, and then the request that restores.
+        let plan = replace_active(loaded, &id, create_next("second"));
+        let error = std::thread::scope(|scope| {
+            let saving = scope.spawn(|| save(&link, &plan));
+            hold.wait_until_held(Duration::from_secs(60));
+            server.fail_next_method_with_status("SieveScript/set", 503);
+            server.fail_next_method_with_status("SieveScript/set", 503);
+            hold.release();
+            saving.join().unwrap().unwrap_err()
+        });
+
+        assert!(active_ids(&link).is_empty());
+        assert!(error.contains("no active filter script"), "{error}");
     }
 
     #[test]

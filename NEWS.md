@@ -243,6 +243,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you removed a file from an event or a photo from a contact while the
   server could not send it, the file or the photo came back without an
   error. Now you get an error, or the change waits for the next try.
+- When you removed the active filter script and the server refused a part of
+  the save, or the connection broke, the account could be left with no active
+  script. The server then did not filter your mail. Now the old script is
+  active again. If that also fails, the message tells you.
 
 ## 0.8.2 (unreleased)
 
