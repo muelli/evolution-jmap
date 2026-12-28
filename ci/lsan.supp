@@ -34,6 +34,17 @@ leak:e_source_registry_set_default_for_extension_name
 # not-fixed: eds 3.56.2
 leak:e_server_side_source_get_user_dir
 
+# A real EDS leak, in EDS 3.56 and EDS master. When the calendar backend gets
+# a cancellation of one date of a series, ecmb_remove_object_sync reads the
+# saved event from the cache, but its caller does not ask for it. Nothing
+# frees the event. A fix for EDS is written: read the event only for a caller
+# that asks for it. The stack has no other exported name that is as narrow.
+# The entry also hides a lost result in the two places where jmap-backend-cal
+# calls this function. The test received_uid reaches the leak in each run.
+# not-fixed: eds 3.56.2
+# each-run
+leak:e_cal_cache_get_component
+
 # False positive in fontconfig, the same stack as upstream issue
 # https://gitlab.freedesktop.org/fontconfig/fontconfig/-/issues/355 .
 # An FcPattern stores the address of its element array as an offset from
