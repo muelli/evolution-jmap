@@ -35,7 +35,7 @@ use eds_sys::{
     e_server_side_source_get_exported, e_server_side_source_set_remote_creatable,
     e_server_side_source_set_remote_deletable, e_source_collection_set_allow_sources_rename,
     e_source_get_enabled, e_source_get_extension, e_source_get_uid, e_source_registry_debug_print,
-    e_source_registry_server_add_source, e_source_set_enabled,
+    e_source_registry_server_add_source,
 };
 use gio_sys::{GCancellable, GTlsCertificateFlags};
 use glib_sys::{
@@ -64,7 +64,7 @@ use crate::collection_source::{parts_of, server_of, user_of};
 use crate::create_resource::{
     CreateError, adopt_created, create_on_server, kind_noun, requested_of, stored_password_of,
 };
-use crate::deferred_delete::{PendingChild, delete_later, retry, watch};
+use crate::deferred_delete::{self, PendingChild, delete_later, retry, watch};
 use crate::delete_resource::{DeleteError, delete_on_server, doomed_of, offer_deletion};
 use crate::fan_out::{Collection, Populated, fan_out};
 use crate::populate::Populating;
@@ -876,6 +876,10 @@ unsafe extern "C" fn delete_resource_sync(
             let live = LiveChild::new(backend, account, child_source);
             delete_later(child_source, &login, live, SystemTime::now())
         };
+        let Some(due) = due else {
+            // SAFETY: as above.
+            return unsafe { fail_invalid(error, "the source registry stops") };
+        };
 
         debug_print_for_resource(
             doomed.collection_id.as_str(),
@@ -972,9 +976,9 @@ impl PendingChild for LiveChild {
         unsafe { jmap_config::pending_delete::write(self.child, None) };
     }
 
-    fn enable(&self) {
+    fn restore(&self) {
         // SAFETY: a live source.
-        unsafe { e_source_set_enabled(self.child, GTRUE) };
+        unsafe { deferred_delete::restore(self.child) };
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -1585,14 +1589,17 @@ mod live_child_tests {
     use std::ffi::CString;
     use std::path::PathBuf;
 
-    use eds_sys::{e_server_side_source_new, e_source_registry_server_new, g_file_new_for_path};
+    use eds_sys::{
+        e_server_side_source_new, e_source_registry_server_new, e_source_set_enabled,
+        g_file_new_for_path,
+    };
     use jmap_backend_core::source::OwnedSource;
     use jmap_collection_sync::pending::Due;
 
     use super::*;
 
     /// A `LiveChild` on a plain `ESource`, with no registry. Enough for the
-    /// methods that touch only `child`: `uid`, `enabled`, `enable`, `due` and
+    /// methods that touch only `child`: `uid`, `enabled`, `restore`, `due` and
     /// `clear_due`. `stub` stands in for `backend` (which `new` only takes its
     /// own reference to; these methods never read it as an
     /// `ECollectionBackend`) and for `account` (which these methods never
@@ -1625,14 +1632,14 @@ mod live_child_tests {
     }
 
     #[test]
-    fn enabled_reads_the_source_and_enable_sets_it() {
+    fn enabled_reads_the_source_and_restore_sets_it() {
         let fixture = TestChild::new();
         // SAFETY: a live source, owned by the fixture for the life of this test.
         unsafe { e_source_set_enabled(fixture.child.as_ptr(), GFALSE) };
         assert!(!fixture.live.enabled(), "expected enabled() to read GFALSE");
 
-        fixture.live.enable();
-        assert!(fixture.live.enabled(), "enable() did not set the property");
+        fixture.live.restore();
+        assert!(fixture.live.enabled(), "restore() did not set the property");
     }
 
     #[test]

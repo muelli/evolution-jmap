@@ -14,7 +14,7 @@ use glib_sys::{
     g_main_context_pending, g_main_context_pop_thread_default, g_main_context_push_thread_default,
     g_main_context_release, g_main_context_unref,
 };
-use jmap_backend_core::invoke::{invoke_in, queue_in, wait_for_queued};
+use jmap_backend_core::invoke::{call_in, invoke_in, queue_in, wait_for_queued};
 
 struct Context(*mut GMainContext);
 
@@ -265,4 +265,27 @@ fn a_queued_closure_waits_for_the_iteration_of_a_free_context() {
         ran.load(Ordering::SeqCst),
         "the iteration never ran the closure"
     );
+}
+
+#[test]
+fn call_in_waits_for_the_result_of_the_closure() {
+    let context = Context::owned();
+    let shared = Context(context.0);
+    let caller = thread::spawn(move || {
+        let shared = shared;
+        // SAFETY: the test keeps the context alive until it joins this thread.
+        unsafe { call_in(shared.0, "call_in test", || thread::current().id()) }
+    });
+    context.iterate_until(|| caller.is_finished());
+    assert_eq!(caller.join().unwrap(), Some(thread::current().id()));
+    context.destroy();
+}
+
+#[test]
+fn call_in_gives_nothing_when_the_closure_panics() {
+    let context = Context::owned();
+    // SAFETY: this thread owns the context, so the closure runs at once.
+    let answer: Option<()> = unsafe { call_in(context.0, "call_in test", || panic!("on purpose")) };
+    assert_eq!(answer, None);
+    context.destroy();
 }

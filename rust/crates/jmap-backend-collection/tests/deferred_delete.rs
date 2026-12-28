@@ -10,11 +10,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use eds_sys::{ESource, e_source_get_enabled, e_source_new_with_uid};
-use glib_sys::GFALSE;
-use gobject_sys::g_object_unref;
+use eds_sys::{
+    ESource, e_source_get_enabled, e_source_new_with_uid, e_source_ref_main_context,
+    e_source_set_enabled,
+};
+use glib_sys::{
+    GFALSE, GMainContext, g_main_context_acquire, g_main_context_iteration, g_main_context_new,
+    g_main_context_release, g_main_context_unref, gboolean, gpointer,
+};
+use gobject_sys::{g_object_unref, g_signal_connect_data};
 use jmap_backend_collection::deferred_delete::{
-    PendingChild, Settled, defer, delete_later, retry, settle, watch,
+    PendingChild, Settled, defer, delete_later, restore, retry, settle, watch,
 };
 use jmap_backend_collection::delete_resource::DeleteError;
 use jmap_collection_sync::DeleteFailure;
@@ -33,16 +39,23 @@ fn unique(prefix: &str) -> String {
     )
 }
 
-/// A plain `ESource`, released on drop.
+/// A plain `ESource` with a main context of its own, released on drop. The
+/// thread that makes it is the main thread of the source.
 struct Source(*mut ESource);
 
 impl Source {
     fn new() -> Self {
         let uid = CString::new(unique("jmap-deferred")).expect("no NUL in the uid");
         let mut error = ptr::null_mut();
-        // SAFETY: a NUL-terminated uid, the default main context and a GError
-        // out-parameter.
-        let source = unsafe { e_source_new_with_uid(uid.as_ptr(), ptr::null_mut(), &mut error) };
+        // SAFETY: a NUL-terminated uid, a new main context and a GError
+        // out-parameter. The source keeps its own reference to the context.
+        let source = unsafe {
+            let context = g_main_context_new();
+            assert_ne!(g_main_context_acquire(context), GFALSE);
+            let source = e_source_new_with_uid(uid.as_ptr(), context, &mut error);
+            g_main_context_unref(context);
+            source
+        };
         assert!(!source.is_null(), "e_source_new_with_uid failed");
         Self(source)
     }
@@ -60,8 +73,14 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        // SAFETY: this struct holds the only reference.
-        unsafe { g_object_unref(self.0.cast()) };
+        // SAFETY: this struct holds the only reference. The release is the pair
+        // of the acquire in `new`.
+        unsafe {
+            let context = e_source_ref_main_context(self.0);
+            g_object_unref(self.0.cast());
+            g_main_context_release(context);
+            g_main_context_unref(context);
+        }
     }
 }
 
@@ -156,9 +175,10 @@ impl PendingChild for Fake {
         *self.due.lock().unwrap() = None;
     }
 
-    fn enable(&self) {
-        self.calls.lock().unwrap().push("enable");
+    fn restore(&self) {
+        self.calls.lock().unwrap().push("restore");
         *self.enabled.lock().unwrap() = true;
+        *self.due.lock().unwrap() = None;
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -245,7 +265,7 @@ fn a_refused_destroy_restores_the_child_and_removes_nothing() {
     };
 
     assert_eq!(settle(&child, SystemTime::now()), Settled::Restored);
-    assert_eq!(child.calls(), ["destroy_on_server", "enable", "clear_due"]);
+    assert_eq!(child.calls(), ["destroy_on_server", "restore"]);
     assert!(child.is_enabled());
     assert_eq!(child.due_now(), None);
 }
@@ -340,7 +360,7 @@ impl PendingChild for PanicsOnCheck {
         unreachable!("present panics first")
     }
 
-    fn enable(&self) {
+    fn restore(&self) {
         unreachable!("present panics first")
     }
 
@@ -384,13 +404,179 @@ fn delete_later_defers_the_source_and_watches_the_child() {
         // SAFETY: a live source, and the fake stands for it.
         let due = unsafe { delete_later(source.0, "", child, now) };
 
-        assert_eq!(source.due(), Some(due));
+        assert_eq!(due, Some(Due::after_window(now)));
+        assert_eq!(source.due(), due);
         assert!(!source.enabled());
         let again = Fake {
             uid,
-            ..Fake::pending(due)
+            ..Fake::pending(Due::after_window(now))
         };
         assert!(watch(again).is_none(), "the first thread still waits");
+    });
+}
+
+/// The main thread of a registry, in short: EDS stores a changed source, and a
+/// late idle callback sets the properties again from the stored text.
+struct Registry {
+    context: *mut GMainContext,
+    source: *mut ESource,
+    stored: Mutex<(bool, Option<Due>)>,
+}
+
+impl Registry {
+    /// The first late callback waits already.
+    fn new(source: &Source) -> Box<Self> {
+        // SAFETY: a live source. This thread owns its context.
+        let context = unsafe { e_source_ref_main_context(source.0) };
+        // Earlier changes of the source must not store it a second time.
+        // SAFETY: this thread owns the context.
+        while unsafe { g_main_context_iteration(context, GFALSE) } != GFALSE {}
+        let registry = Box::new(Self {
+            context,
+            source: source.0,
+            stored: Mutex::new((source.enabled(), source.due())),
+        });
+        let data = ptr::from_ref(&*registry).cast_mut().cast();
+        // SAFETY: the test drops the source, and with it the handler, before the
+        // registry. The transmute only changes the arguments of a C callback.
+        unsafe {
+            g_signal_connect_data(
+                source.0.cast(),
+                c"changed".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut ESource, gpointer),
+                    unsafe extern "C" fn(),
+                >(store)),
+                data,
+                None,
+                0,
+            );
+            g_idle_add_in(context, read_again, data);
+        }
+        registry
+    }
+
+    /// Handles all that waits on the main thread.
+    fn iterate(&self) {
+        // SAFETY: this thread owns the context.
+        while unsafe { g_main_context_iteration(self.context, GFALSE) } != GFALSE {}
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // SAFETY: paired with `new`.
+        unsafe { g_main_context_unref(self.context) };
+    }
+}
+
+unsafe fn g_idle_add_in(
+    context: *mut GMainContext,
+    f: unsafe extern "C" fn(gpointer) -> gboolean,
+    data: gpointer,
+) {
+    // SAFETY: a new source that the context owns after the unref.
+    unsafe {
+        let idle = glib_sys::g_idle_source_new();
+        glib_sys::g_source_set_callback(idle, Some(f), data, None);
+        glib_sys::g_source_attach(idle, context);
+        glib_sys::g_source_unref(idle);
+    }
+}
+
+unsafe extern "C" fn store(source: *mut ESource, data: gpointer) {
+    // SAFETY: `data` is the registry of the test, and `source` is live.
+    unsafe {
+        let registry = &*data.cast::<Registry>();
+        let now = state_of(source);
+        if std::mem::replace(&mut *registry.stored.lock().unwrap(), now) != now {
+            g_idle_add_in(registry.context, read_again, data);
+        }
+    }
+}
+
+unsafe extern "C" fn read_again(data: gpointer) -> gboolean {
+    // SAFETY: as in `store`.
+    unsafe {
+        let registry = &*data.cast::<Registry>();
+        let stored = *registry.stored.lock().unwrap();
+        if state_of(registry.source) != stored {
+            e_source_set_enabled(registry.source, stored.0.into());
+            jmap_config::pending_delete::write(registry.source, stored.1);
+        }
+    }
+    GFALSE
+}
+
+/// # Safety
+///
+/// `source` must be a live source.
+unsafe fn state_of(source: *mut ESource) -> (bool, Option<Due>) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        (
+            e_source_get_enabled(source) != GFALSE,
+            jmap_config::pending_delete::read(source),
+        )
+    }
+}
+
+/// Runs `change` on a worker thread, as EDS runs the vfunc, while this thread is
+/// the main thread of the registry. The worker gets a head start.
+fn change_from_a_worker(registry: &Registry, change: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(change);
+        let start = Instant::now();
+        while !worker.is_finished() {
+            if start.elapsed() > Duration::from_millis(300) {
+                registry.iterate();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    registry.iterate();
+}
+
+/// The vfunc runs on a worker thread. A late callback of EDS on the main thread
+/// must not enable the source again, or the delete of the user is lost.
+#[test]
+fn a_delete_survives_a_late_read_of_the_stored_source() {
+    with_timeout(|| {
+        let source = Source::new();
+        let registry = Registry::new(&source);
+        let now = SystemTime::now();
+        let at = source.0 as usize;
+
+        change_from_a_worker(&registry, move || {
+            let child = Fake::pending(Due::after_window(now));
+            // SAFETY: a live source, and the fake stands for it.
+            unsafe { delete_later(at as *mut ESource, "", child, now) };
+        });
+
+        assert!(!source.enabled(), "the source is shown again");
+        assert_eq!(source.due(), Some(Due::after_window(now)));
+        drop(source);
+    });
+}
+
+/// The opposite direction: a refused delete must not leave the source hidden.
+#[test]
+fn a_restore_survives_a_late_read_of_the_stored_source() {
+    with_timeout(|| {
+        let source = Source::new();
+        // SAFETY: a live source.
+        unsafe { defer(source.0, "", SystemTime::now()) };
+        let registry = Registry::new(&source);
+        let at = source.0 as usize;
+
+        change_from_a_worker(&registry, move || {
+            // SAFETY: a live source.
+            unsafe { restore(at as *mut ESource) };
+        });
+
+        assert!(source.enabled(), "the source stays hidden");
+        assert_eq!(source.due(), None);
+        drop(source);
     });
 }
 
@@ -426,8 +612,8 @@ impl PendingChild for ClockMovesBack {
         self.child.clear_due();
     }
 
-    fn enable(&self) {
-        self.child.enable();
+    fn restore(&self) {
+        self.child.restore();
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -479,8 +665,8 @@ impl PendingChild for Shared {
         self.0.clear_due();
     }
 
-    fn enable(&self) {
-        self.0.enable();
+    fn restore(&self) {
+        self.0.restore();
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -579,8 +765,8 @@ impl PendingChild for SlowThenOnline {
         self.child.clear_due();
     }
 
-    fn enable(&self) {
-        self.child.enable();
+    fn restore(&self) {
+        self.child.restore();
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {

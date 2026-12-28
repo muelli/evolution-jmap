@@ -3,7 +3,7 @@
 
 //! Run a closure one time on a `GMainContext`, panic-guarded.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use glib_sys::{
@@ -55,6 +55,29 @@ where
 {
     // SAFETY: the contract of this function.
     unsafe { invoke_at(context, G_PRIORITY_DEFAULT, label, f) };
+}
+
+/// [`invoke_in`], but wait for `f` and return its result. `None` if `f`
+/// panicked, or if `context` was destroyed before it ran `f`.
+///
+/// Do not hold a lock that the thread of `context` can wait for.
+///
+/// # Safety
+///
+/// As [`invoke_in`].
+pub unsafe fn call_in<T, F>(context: *mut GMainContext, label: &'static str, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (answer, result) = mpsc::channel();
+    // SAFETY: the contract of this function.
+    unsafe {
+        invoke_in(context, label, move || {
+            let _ = answer.send(f());
+        });
+    }
+    result.recv().ok()
 }
 
 /// Run `f` one time on the thread that iterates `context`, inside a panic

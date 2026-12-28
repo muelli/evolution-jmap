@@ -194,7 +194,7 @@ impl PendingChild for RecipientChild {
         unsafe { jmap_config::pending_delete::write(self.side.source, None) };
     }
 
-    fn enable(&self) {
+    fn restore(&self) {
         self.side.undo();
     }
 

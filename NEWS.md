@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- With Evolution 3.62, the delete of a calendar or an address book could be
+  dropped with no message. The calendar stayed in the list and on the
+  server. Now the delete takes place.
 - A draft or another message that you saved into a folder while offline did
   not open before it was on the server. Now it opens, also offline.
 - A message that you saved into a folder while offline was lost, with no

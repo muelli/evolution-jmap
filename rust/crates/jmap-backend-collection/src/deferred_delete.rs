@@ -21,12 +21,69 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use eds_sys::{ESource, e_source_set_enabled};
-use glib_sys::GFALSE;
+use eds_sys::{ESource, e_source_ref_main_context, e_source_set_enabled};
+use glib_sys::{GFALSE, GTRUE, g_main_context_unref};
+use gobject_sys::g_signal_emit_by_name;
+use jmap_backend_core::invoke::call_in;
 use jmap_backend_core::trampoline::log_critical_for_resource;
 use jmap_collection_sync::pending::{Due, Pending, decide};
 
 use crate::delete_resource::DeleteError;
+
+/// Runs `f`, which changes the properties of `source`, on the thread of the main
+/// context of `source`. Then lets EDS store the source, before that thread does
+/// anything else.
+///
+/// EDS stores a changed source from an idle callback, and later sets all
+/// properties again from the stored text. Thus a property that a different thread
+/// changes between the two gets its old value back.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`, and it must stay valid during the call.
+unsafe fn change_in_one_step<T, F>(source: *mut ESource, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(*mut ESource) -> T + Send + 'static,
+{
+    struct Shared(*mut ESource);
+    // SAFETY: this function waits for the closure, so the source stays valid,
+    // and only the closure uses it in that time.
+    unsafe impl Send for Shared {}
+
+    let shared = Shared(source);
+    // SAFETY: a valid source. The reference to its context ends after the call.
+    unsafe {
+        let context = e_source_ref_main_context(source);
+        let result = call_in(context, "change_in_one_step", move || {
+            let shared = shared;
+            let result = f(shared.0);
+            // The class handler of the registry copies the properties.
+            g_signal_emit_by_name(shared.0.cast(), c"changed".as_ptr());
+            result
+        });
+        g_main_context_unref(context);
+        result
+    }
+}
+
+/// Enables `child` again and removes its due time.
+///
+/// Do not call this with a lock that the main thread can wait for.
+///
+/// # Safety
+///
+/// `child` must be a valid `ESource`.
+pub unsafe fn restore(child: *mut ESource) {
+    // SAFETY: a valid source by the contract of this function.
+    unsafe {
+        change_in_one_step(child, |child| {
+            // Enable first, for the reason in `defer`.
+            e_source_set_enabled(child, GTRUE);
+            jmap_config::pending_delete::write(child, None);
+        });
+    }
+}
 
 /// Disables `child` and stores the due time of a delete that starts at `now`.
 /// `login` is the [`login_name`](crate::collection_source::Server::login_name) of
@@ -62,8 +119,8 @@ pub trait PendingChild {
     fn due(&self) -> Option<Due>;
     /// Removes the stored due time.
     fn clear_due(&self);
-    /// Sets the `enabled` property of the source.
-    fn enable(&self);
+    /// Shows the source again: enables it and removes the due time, as [`restore`].
+    fn restore(&self);
     /// Destroys the collection on the server.
     fn destroy_on_server(&self) -> Result<(), DeleteError>;
     /// Removes the source from the registry. The `Err` is the reason from EDS.
@@ -136,9 +193,7 @@ fn destroy(child: &impl PendingChild) -> Settled {
                 "pending delete: the collection cannot be deleted, so the source is shown again: {failure}"
             ),
         );
-        // Enable first, for the reason in `defer`.
-        child.enable();
-        child.clear_due();
+        child.restore();
         return Settled::Restored;
     }
     if let Err(reason) = child.remove() {
@@ -185,6 +240,8 @@ impl Drop for Unwatch {
 /// If a thread already watches `child`, that thread starts its wait again.
 /// Thus a delete after an Undo gets a full window.
 ///
+/// Returns `None` if the main context of `source` ended before the delete.
+///
 /// # Safety
 ///
 /// `source` must be a valid `ESource`, and `child` must stand for it.
@@ -193,12 +250,18 @@ pub unsafe fn delete_later<C: PendingChild + Send + 'static>(
     login: &str,
     child: C,
     now: SystemTime,
-) -> Due {
-    let mut watched = watched();
+) -> Option<Due> {
+    let login = login.to_owned();
+    // The main thread also takes the lock, so take it only on that thread.
     // SAFETY: the contract of this function.
-    let due = unsafe { defer(source, login, now) };
-    start_again(&mut watched, child);
-    due
+    unsafe {
+        change_in_one_step(source, move |source| {
+            let mut watched = watched();
+            let due = defer(source, &login, now);
+            start_again(&mut watched, child);
+            due
+        })
+    }
 }
 
 /// Tries the delete of `child` again if its due time is past.
