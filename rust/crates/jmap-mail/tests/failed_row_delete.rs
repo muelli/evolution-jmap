@@ -36,7 +36,7 @@ use glib_sys::{GError, GFALSE, GTRUE, g_free, gchar, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
-use jmap_mail::summary::set_summary_state;
+use jmap_mail::summary::{adopt_origin, apply_delta, apply_listing, set_summary_state};
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::mail::role;
@@ -576,4 +576,83 @@ fn listed(folder: *mut CamelFolder) -> Vec<String> {
         folder_free_uids(folder, array);
         uids
     }
+}
+
+/// The first read of a row fails and the next one works, for some rows in each
+/// removal. The row of a message that the server does not have yet must stay.
+#[test]
+fn an_unsent_message_stays_when_a_read_of_its_row_fails() {
+    /// Enough rows, so that each run fails some first reads and no second read.
+    const ROWS: usize = 60;
+    for removal in [Removal::Delta, Removal::Listing, Removal::OtherServer] {
+        let scratch = std::env::temp_dir().join(format!(
+            "jmap-failed-row-read-{}-{removal:?}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let server = MockServer::builder().start();
+        let _no_push = server.hold_event_source();
+        {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&server.account_id()).unwrap();
+            account.seed_mailbox("Inbox", Some(role::INBOX));
+        }
+        let account = Account::open_at(scratch.clone()).keep_directory();
+        connect(&account, &server);
+        list_folders(&account);
+        let folder = open(&account, "Inbox");
+        refresh(folder);
+        assert!(account.jmap().drop_connection());
+        let queued: Vec<String> = (0..ROWS).map(|_| append_offline(folder)).collect();
+        // SAFETY: the reference `open` gave.
+        unsafe { g_object_unref(folder.cast()) };
+        drop(account);
+
+        // A new start loads the uids, but no row.
+        let account = Account::open_at(scratch);
+        connect(&account, &server);
+        list_folders(&account);
+        let folder = open(&account, "Inbox");
+        assert_eq!(listed(folder).len(), ROWS);
+        let db = Path::new(&account.cache_dir()).join("folders.db");
+        for statement in [
+            "ALTER TABLE {inbox} RENAME TO away",
+            "CREATE VIEW {inbox} AS SELECT * FROM away WHERE random() % 2 = 0",
+            "CREATE TRIGGER remove INSTEAD OF DELETE ON {inbox} \
+             BEGIN DELETE FROM away WHERE uid = OLD.uid; END",
+        ] {
+            sql(&db, statement);
+        }
+        // SAFETY: a live folder with a summary of ours.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(folder);
+            match removal {
+                Removal::Delta => {
+                    let absent: Vec<Id> = queued.iter().map(Id::new).collect();
+                    apply_delta(summary, &[], &absent);
+                }
+                Removal::Listing => {
+                    apply_listing(summary, &[]);
+                }
+                Removal::OtherServer => {
+                    let origin = "https://new.example/jmap A1";
+                    adopt_origin(summary, origin, &Id::new("Mbx0001"));
+                }
+            }
+        }
+        let left = listed(folder);
+        let lost = queued.iter().filter(|uid| !left.contains(uid)).count();
+        // SAFETY: the reference `open` gave.
+        unsafe { g_object_unref(folder.cast()) };
+        assert_eq!(lost, 0, "{removal:?} removed unsent messages");
+    }
+}
+
+/// What removes the rows in [`an_unsent_message_stays_when_a_read_of_its_row_fails`].
+#[derive(Clone, Copy, Debug)]
+enum Removal {
+    Delta,
+    Listing,
+    OtherServer,
 }

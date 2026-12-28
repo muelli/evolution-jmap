@@ -397,9 +397,13 @@ unsafe fn remove_foreign_rows(summary: *mut CamelFolderSummary, mailbox: &Id) ->
     unsafe {
         for uid in row_uids(summary) {
             let key = c_string(&uid);
-            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
-                && pending_append(info.as_ptr()).is_some()
-            {
+            let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
+            else {
+                // The row can hold a message that no server has.
+                changes.keep(&uid);
+                continue;
+            };
+            if pending_append(info.as_ptr()).is_some() {
                 let append = PendingAppend::into_mailbox(mailbox.clone());
                 set_pending_append(info.as_ptr(), Some(append));
                 camel_message_info_set_dirty(info.as_ptr(), GTRUE);
@@ -1095,9 +1099,12 @@ unsafe fn remove_row(summary: *mut CamelFolderSummary, uid: &str, changes: &mut 
         }
         // SAFETY: a live summary and a uid it holds a row for. `Owned`
         // releases the row's reference at the end of the block.
-        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr()))
-            && (pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some())
-        {
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, key.as_ptr())) else {
+            // The row can hold a change that the server does not have.
+            changes.keep(uid);
+            return;
+        };
+        if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
             return;
         }
         if !remove_uid(summary, key.as_ptr()) {
@@ -1152,10 +1159,12 @@ unsafe fn remove_absent(
             // listing must not remove it. `replay_filing` clears the filing
             // once it settles, and the next listing then removes the row if
             // the mailbox really does not hold the message.
-            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid))
-                && (pending_append(info.as_ptr()).is_some()
-                    || pending_filing(info.as_ptr()).is_some())
-            {
+            let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid)) else {
+                // The row can hold a change that the server does not have.
+                changes.keep(&CStr::from_ptr(uid).to_string_lossy());
+                continue;
+            };
+            if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
                 continue;
             }
             let removed = remove_uid(summary, uid);
