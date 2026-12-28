@@ -6,6 +6,7 @@
 //! `onSuccessUpdateEmail` moves it from Drafts to Sent. Other tests cover a
 //! server without Drafts and a server that does not offer the hold.
 
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::mail::{Envelope, EnvelopeAddress, keyword, role};
@@ -47,7 +48,7 @@ fn a_scheduled_message_is_staged_held_and_filed_as_sent() {
 
     let send_at = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600).unwrap();
     // The clock of the mock is at 2026-01-01T00:00:00Z.
-    assert_eq!(send_at, "2026-01-01T00:10:00Z");
+    assert_eq!(send_at.as_deref(), Some("2026-01-01T00:10:00Z"));
 
     // The server holds the message and does not deliver it. The on-success
     // patch already moved it to Sent (RFC 8621 §7.5 applies it on acceptance).
@@ -240,4 +241,38 @@ fn a_scheduled_send_uses_the_domain_wildcard_identity() {
     let account = state.account(&account_id).unwrap();
     let (_, submission) = account.submissions.iter().next().expect("the submission");
     assert_eq!(submission.identity_id, wildcard);
+}
+
+/// The network to a server that leaves `sendAt` out of its answers.
+struct NoSendAt(UreqTransport);
+
+impl Transport for NoSendAt {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let mut response = self.0.execute(request)?;
+        if let Ok(body) = std::str::from_utf8(&response.body) {
+            response.body = body.replace("\"sendAt\"", "\"xSendAt\"").into_bytes();
+        }
+        Ok(response)
+    }
+}
+
+/// The server took the message. A refusal here makes the user send it again,
+/// and the recipients get it two times.
+#[test]
+fn an_accepted_message_with_no_release_time_is_not_a_refusal() {
+    let server = server_with_identities(&[("Alice", "alice@example.com")]);
+    let client = Client::builder()
+        .transport(NoSendAt(UreqTransport::default()))
+        .connect(server.origin(), Credentials::none())
+        .unwrap();
+    let features = AccountFeatures::from_session(&client.session()).expect("a mail account");
+    let link = AccountLink::without_refresh(client, features);
+
+    let outcome = schedule_send(&link, MESSAGE.to_vec(), envelope(), 600);
+
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    assert_eq!(account.submissions.iter().count(), 1);
+    assert!(outcome.is_ok(), "{outcome:?}");
 }

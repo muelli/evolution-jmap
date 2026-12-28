@@ -40,13 +40,13 @@ use jmap_proto::mail::{EmailImport, Envelope, Schedule, keyword, role};
 use crate::link::AccountLink;
 
 /// Tells the server to hold the message for `hold` seconds and then send it.
-/// Returns the release time (`sendAt`) that the server reported.
+/// Returns the release time (`sendAt`), if the server reported one.
 pub fn schedule_send(
     link: &AccountLink,
     message: Vec<u8>,
     envelope: Envelope,
     hold: u64,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let account_id = &link.features.account_id;
 
     let mailboxes = link
@@ -116,14 +116,9 @@ pub fn schedule_send(
         })
         .map_err(|error| crate::link::describe(&error))?;
 
-    submission
+    // No `sendAt` is not an error: the server holds the message. A refusal
+    // would make the user send it a second time.
+    Ok(submission
         .send_at
-        .map(|send_at| send_at.as_str().to_owned())
-        .ok_or_else(|| {
-            // The success message of the caller quotes `sendAt`, thus it must exist.
-            translate_with(
-                c"the server accepted the submission but named no release time (undoStatus %1$s)",
-                &[submission.undo_status.as_deref().unwrap_or("unknown")],
-            )
-        })
+        .map(|send_at| send_at.as_str().to_owned()))
 }

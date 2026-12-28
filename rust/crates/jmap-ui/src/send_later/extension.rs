@@ -1184,22 +1184,23 @@ unsafe extern "C" fn got_message(
 
         let PendingSchedule { link, hold, open } = *pending;
         let work = move || submit::schedule_send(&link, bytes, envelope, hold);
-        let finish = move |composer: *mut GObject, outcome: Result<String, String>| match outcome {
-            Ok(send_at) => {
-                tracing::debug!(send_at, "message scheduled; closing the composer");
-                // SAFETY: `with_strong` gives back the live composer window.
-                // Evolution also destroys it after a successful send.
-                unsafe {
-                    let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
-                    drop(busy);
-                    gtk_widget_destroy(composer.cast());
+        let finish =
+            move |composer: *mut GObject, outcome: Result<Option<String>, String>| match outcome {
+                Ok(send_at) => {
+                    tracing::debug!(send_at, "message scheduled; closing the composer");
+                    // SAFETY: `with_strong` gives back the live composer window.
+                    // Evolution also destroys it after a successful send.
+                    unsafe {
+                        let busy = state(composer).and_then(|state| state.borrow_mut().busy.take());
+                        drop(busy);
+                        gtk_widget_destroy(composer.cast());
+                    }
                 }
-            }
-            // SAFETY: `with_strong` gives back a live composer object.
-            Err(why) => unsafe {
-                refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
-            },
-        };
+                // SAFETY: `with_strong` gives back a live composer object.
+                Err(why) => unsafe {
+                    refuse_unless_closed(composer, &open, translate_with(REFUSED, &[&why]))
+                },
+            };
         // SAFETY: the GIO source_object is a live composer window.
         unsafe { dispatch::spawn_for(composer, work, finish) };
     });

@@ -250,6 +250,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A change to the text of the vacation responder, while it was off, could
   activate an old filter script again. Now this occurs only when you turn the
   responder off. If the script cannot be activated again, a message tells you.
+- "Send Later" reported a failure when the server accepted the message but gave
+  no time for it. If you then sent it again, it went out two times. Now the
+  composer closes, as after each accepted message.
 
 ## 0.8.2 (unreleased)
 
