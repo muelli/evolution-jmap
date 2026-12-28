@@ -264,6 +264,8 @@ const CHECK_LABEL: &CStr = N_(c"C_heck");
 pub(crate) struct UiState {
     link: Option<Arc<AccountLink>>,
     form: FiltersForm,
+    /// The directory and the source UID of the cold-start cache.
+    cache: Option<(PathBuf, String)>,
     /// The row whose source the text view or the rules list currently holds.
     showing: Option<usize>,
     /// The managed script's rules, while `showing` is it and rules mode is
@@ -424,7 +426,31 @@ impl EditedScript {
 /// instant-apply text save), process-wide so it never repeats.
 static CHECK_GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// Writes the scripts of `form` to the cold-start cache.
+fn save_cache((dir, uid): &(PathBuf, String), form: &FiltersForm) {
+    let scripts: Vec<cache::CachedScript> = form
+        .entries()
+        .iter()
+        .map(|entry| cache::CachedScript {
+            name: entry.name.clone(),
+            text: entry.text.clone(),
+            active: entry.active,
+        })
+        .collect();
+    if let Err(failure) = cache::save(dir, uid, &scripts) {
+        tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
+    }
+}
+
 impl UiState {
+    /// Takes the scripts of the server, also into the cold-start cache.
+    fn show_loaded(&mut self, loaded: Loaded) {
+        self.form = FiltersForm::from_loaded(loaded);
+        if let Some(slot) = &self.cache {
+            save_cache(slot, &self.form);
+        }
+    }
+
     /// Marks a new Check or instant-apply save in flight. Returns the
     /// generation to tag its reply with.
     fn begin_check(&mut self) -> u64 {
@@ -938,6 +964,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                 ui: RefCell::new(UiState {
                     link: None,
                     form: FiltersForm::default(),
+                    cache: None,
                     showing: None,
                     rules: None,
                     force_text: false,
@@ -1099,26 +1126,11 @@ impl LoadedPage for FiltersPage {
         }
         {
             let mut ui = cell.borrow_mut();
-            ui.form = FiltersForm::from_loaded(loaded);
+            ui.cache.clone_from(cache);
+            ui.show_loaded(loaded);
             ui.link = Some(link);
             // An earlier offline answer can have locked the page.
             ui.offline = false;
-        }
-        if let Some((dir, uid)) = cache {
-            let scripts: Vec<cache::CachedScript> = cell
-                .borrow()
-                .form
-                .entries()
-                .iter()
-                .map(|entry| cache::CachedScript {
-                    name: entry.name.clone(),
-                    text: entry.text.clone(),
-                    active: entry.active,
-                })
-                .collect();
-            if let Err(failure) = cache::save(dir, uid, &scripts) {
-                tracing::debug!(%failure, "could not save the Server Filters cold-start cache");
-            }
         }
         // SAFETY: the widgets are live children of the page, and no borrow
         // is held across the GTK calls inside.
@@ -1881,7 +1893,7 @@ fn take_reload(
     selected_name: Option<String>,
     newer: Vec<(String, String)>,
 ) {
-    ui.form = FiltersForm::from_loaded(loaded);
+    ui.show_loaded(loaded);
     if let Some(name) = selected_name {
         let found = ui.form.entries().iter().position(|e| e.name == name);
         ui.form.select(found);
@@ -2926,7 +2938,7 @@ unsafe fn write_now(
                 };
                 {
                     let mut ui = cell.borrow_mut();
-                    ui.form = FiltersForm::from_loaded(loaded);
+                    ui.show_loaded(loaded);
                     if let Some(name) = name {
                         let found = ui.form.entries().iter().position(|e| e.name == name);
                         ui.form.select(found);
@@ -4791,6 +4803,7 @@ mod tests {
         UiState {
             link: None,
             form: FiltersForm::default(),
+            cache: None,
             showing: None,
             rules: None,
             force_text: false,
@@ -5259,6 +5272,79 @@ mod tests {
             assert_eq!(cached[0].name, "evolution-jmap");
             assert_eq!(cached[0].text, "keep;\n");
             assert!(cached[0].active);
+        });
+    }
+
+    /// A page started offline shows the cache, so a write of the page itself
+    /// must reach it too. Needs a display; skips without one.
+    #[test]
+    fn a_write_of_the_page_updates_the_cache() {
+        use jmap_client::{Client, Credentials};
+        use jmap_mock::MockServer;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let dir = TempDir::new("save-on-write");
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features =
+                crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+            let link = AccountLink::without_refresh(client, features);
+            let seed = SavePlan {
+                writes: vec![io::ScriptWrite::Create {
+                    key: "new".to_owned(),
+                    name: "work".to_owned(),
+                    text: "keep;\n".to_owned(),
+                }],
+                activation: io::ActivationChange::Activate(io::ActivationTarget::Created(
+                    "new".to_owned(),
+                )),
+                ..SavePlan::default()
+            };
+            io::save(&link, &seed).unwrap();
+            let loaded = io::load(&link).unwrap();
+            let cached = || cache::load(&dir.0, "account-1").unwrap();
+
+            let gtype = register_static::<FiltersPage>();
+            // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
+            // The page lives until the destroy below, on this thread.
+            unsafe {
+                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+                apply_outcome(
+                    page,
+                    LoadOutcome::Loaded((Arc::new(link), loaded)),
+                    Some((&dir.0, "account-1")),
+                );
+                assert!(cached()[0].active);
+                let (view, add) = {
+                    let ui = state(page).unwrap().borrow();
+                    (ui.view, ui.add)
+                };
+                set_cursor(view, 0);
+
+                deactivate_now(page.cast());
+                pump_until(|| get_sensitive(add), Duration::from_secs(60));
+                assert!(!cached()[0].active, "the cache still has the old scripts");
+
+                set_cursor(view, 0);
+                let cell = state(page).unwrap();
+                let buffer = cell.borrow().buffer;
+                let mut start = GtkTextIter::default();
+                gtk_text_buffer_get_start_iter(buffer, &mut start);
+                gtk_text_buffer_insert(buffer, &mut start, c"stop;\n".as_ptr(), -1);
+                maybe_save_text(cell, page);
+                pump_until(
+                    || !state(page).unwrap().borrow().saving_text,
+                    Duration::from_secs(60),
+                );
+                assert_eq!(cached()[0].text, "stop;\nkeep;\n");
+
+                gtk_widget_destroy(page.cast());
+            }
         });
     }
 

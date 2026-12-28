@@ -253,6 +253,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - "Send Later" reported a failure when the server accepted the message but gave
   no time for it. If you then sent it again, it went out two times. Now the
   composer closes, as after each accepted message.
+- While offline, the Server Filters page showed old scripts after a change that
+  you made on the same page. Now it shows the changed scripts.
 
 ## 0.8.2 (unreleased)
 
