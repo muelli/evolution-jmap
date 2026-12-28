@@ -1562,7 +1562,7 @@ mod tests {
 
     #[test]
     fn a_write_after_a_suspend_does_not_use_the_old_websocket() {
-        let (server, saved) = create_a_mailbox_after_a_suspend(Duration::from_secs(3600));
+        let (server, saved) = create_a_mailbox_after_a_suspend(Duration::from_secs(60));
         assert!(saved, "the write went to the dead socket");
         assert_eq!(server.api_requests(), 1, "the write goes out one time");
     }
