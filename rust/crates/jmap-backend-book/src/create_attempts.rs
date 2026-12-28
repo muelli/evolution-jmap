@@ -26,7 +26,7 @@ use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::poison::lock;
 use jmap_book_sync::CreateAttempt;
 
-use crate::marshal;
+use crate::marshal::{self, ListMember};
 
 /// The most online creates that [`OnlineCreates`] keeps.
 const MAX_ONLINE_CREATES: usize = 64;
@@ -34,30 +34,117 @@ const MAX_ONLINE_CREATES: usize = 64;
 /// The most contacts that [`ImportedContacts`] keeps.
 const MAX_IMPORTED: usize = 20_000;
 
-/// The server id of each contact that was added online with a `UID` of its own.
+/// The most contact lists that wait in [`ImportedContacts`].
+const MAX_WAITING_LISTS: usize = 1_000;
+
+/// The contacts that were added online, for the contact lists that name them by their `UID`.
 ///
-/// A file can hold a contact and a list that names it by this `UID`.
+/// A file can hold a contact and a list that names it, in each order.
 #[derive(Default)]
-pub struct ImportedContacts(Mutex<HashMap<String, String>>);
+pub struct ImportedContacts(Mutex<Imported>);
+
+#[derive(Default)]
+struct Imported {
+    /// The server id of each contact, by its `UID`.
+    ids: HashMap<String, String>,
+    /// The lists that came before a contact of theirs, by their server id.
+    lists: HashMap<String, WaitingList>,
+}
+
+#[derive(Default)]
+struct WaitingList {
+    /// Each member that the server does not have yet, by its `UID`.
+    waits: HashMap<String, ListMember>,
+    /// The members that the server has now, each with its server id.
+    found: Vec<ListMember>,
+    /// Whether a member came after the last [`ImportedContacts::take_found`].
+    grows: bool,
+}
 
 impl ImportedContacts {
     /// Notes that the server gave the contact `uid` the id `id`.
-    pub fn note(&self, uid: String, id: String) {
-        let mut ids = lock(&self.0);
-        if ids.len() >= MAX_IMPORTED {
-            ids.clear();
+    ///
+    /// Gives `true` if this was the last contact that a list waited for.
+    pub fn note(&self, uid: String, id: String) -> bool {
+        let mut imported = lock(&self.0);
+        let mut complete = false;
+        for list in imported.lists.values_mut() {
+            if let Some(mut member) = list.waits.remove(&uid) {
+                member.uid.clone_from(&id);
+                list.found.push(member);
+                list.grows = true;
+                complete |= list.waits.is_empty();
+            }
         }
-        ids.insert(uid, id);
+        if imported.ids.len() >= MAX_IMPORTED {
+            imported.ids.clear();
+        }
+        imported.ids.insert(uid, id);
+        complete
     }
 
     /// The server id of the contact that was added as `uid`.
     pub fn server_id(&self, uid: &str) -> Option<String> {
-        lock(&self.0).get(uid).cloned()
+        lock(&self.0).ids.get(uid).cloned()
     }
 
-    /// Forgets each contact. A different server has other ids.
+    /// Notes that the list `list` on the server does not name `members`.
+    ///
+    /// Each member has the `UID` of a contact that can still come.
+    pub fn wait(&self, list: String, members: Vec<ListMember>) {
+        if members.is_empty() {
+            return;
+        }
+        let mut imported = lock(&self.0);
+        let mut waiting = WaitingList::default();
+        for mut member in members {
+            match imported.ids.get(&member.uid) {
+                Some(id) => {
+                    member.uid.clone_from(id);
+                    waiting.found.push(member);
+                }
+                None => {
+                    waiting.waits.insert(member.uid.clone(), member);
+                }
+            }
+        }
+        if imported.lists.len() >= MAX_WAITING_LISTS {
+            imported.lists.clear();
+        }
+        imported.lists.insert(list, waiting);
+    }
+
+    /// Takes the members that came after their list, by the server id of the list.
+    ///
+    /// Leaves an incomplete list that got a member after the last call. The import can
+    /// still run, and each write of a long list is slow.
+    pub fn take_found(&self) -> Vec<(String, Vec<ListMember>)> {
+        let mut imported = lock(&self.0);
+        let mut found = Vec::new();
+        imported.lists.retain(|list, waiting| {
+            let grows = std::mem::take(&mut waiting.grows) && !waiting.waits.is_empty();
+            if !grows && !waiting.found.is_empty() {
+                found.push((list.clone(), std::mem::take(&mut waiting.found)));
+            }
+            !waiting.waits.is_empty()
+        });
+        found
+    }
+
+    /// Gives `members` back, because the server can take them later.
+    pub fn give_back(&self, list: String, members: Vec<ListMember>) {
+        let mut imported = lock(&self.0);
+        imported
+            .lists
+            .entry(list)
+            .or_default()
+            .found
+            .extend(members);
+    }
+
+    /// Forgets each contact and list. A different server has other ids.
     pub fn forget(&self) {
-        lock(&self.0).clear();
+        *lock(&self.0) = Imported::default();
     }
 }
 
@@ -149,26 +236,12 @@ pub unsafe fn server_id(cache: *mut ECache, uid: &str) -> Option<String> {
 /// # Safety
 ///
 /// As [`start`].
-unsafe fn note_server_id(cache: *mut ECache, uid: &str, id: &str) {
+pub unsafe fn note_server_id(cache: *mut ECache, uid: &str, id: &str) {
     let (key, id) = (server_id_key(uid), cstring_lossy(id));
     // SAFETY: a live cache and NUL-terminated strings.
     let stored = unsafe { e_cache_set_key(cache, key.as_ptr(), id.as_ptr(), ptr::null_mut()) };
     if stored == GFALSE {
         tracing::warn!(uid, "could not note the server id of a contact");
-    }
-}
-
-/// Replaces the server id of an earlier contact `uid`, if the cache has one.
-///
-/// # Safety
-///
-/// As [`start`].
-pub unsafe fn replace_server_id(cache: *mut ECache, uid: &str, id: &str) {
-    // SAFETY: the contract of this function.
-    unsafe {
-        if server_id(cache, uid).is_some() {
-            note_server_id(cache, uid, id);
-        }
     }
 }
 

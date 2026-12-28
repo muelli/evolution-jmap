@@ -14,14 +14,16 @@ use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
     e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
-    e_contact_new_from_vcard, e_contact_set, e_vcard_attribute_add_param_with_value,
-    e_vcard_attribute_get_name, e_vcard_attribute_get_param, e_vcard_attribute_get_value,
+    e_contact_new_from_vcard, e_contact_set, e_vcard_append_attribute_with_value,
+    e_vcard_attribute_add_param_with_value, e_vcard_attribute_get_name,
+    e_vcard_attribute_get_param, e_vcard_attribute_get_value, e_vcard_attribute_new,
     e_vcard_attribute_param_new, e_vcard_attribute_remove_param, e_vcard_get_attributes,
     e_vcard_remove_attribute,
 };
 use glib_sys::{GSList, g_filename_from_uri, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::{dup_string, read_string};
+use jmap_backend_core::owned::Owned;
 
 use jmap_book_sync::{ContactInfo, edit_base};
 
@@ -238,25 +240,64 @@ pub unsafe fn contact_uid(contact: *mut EContact) -> Option<String> {
 /// The parameter that names the contact of a list member.
 const MEMBER_UID: &CStr = c"X-EVOLUTION-DEST-CONTACT-UID";
 
+/// The parameter with the address of a list member.
+const MEMBER_ADDRESS: &CStr = c"X-EVOLUTION-DEST-EMAIL";
+
+/// The first value of the parameter `name` of `attribute`.
+///
+/// # Safety
+///
+/// `attribute` must be a live attribute.
+unsafe fn param(attribute: *mut EVCardAttribute, name: &CStr) -> Option<String> {
+    // SAFETY: a live attribute owns the list and its strings.
+    unsafe {
+        let values = e_vcard_attribute_get_param(attribute, name.as_ptr());
+        read_string(values.as_ref()?.data.cast::<gchar>())
+    }
+}
+
+/// Makes `attribute` name the contact `uid`.
+///
+/// # Safety
+///
+/// `attribute` must be a live attribute that nothing else uses.
+unsafe fn add_member_uid(attribute: *mut EVCardAttribute, uid: &CStr) {
+    // SAFETY: the attribute takes the new parameter.
+    unsafe {
+        let param = e_vcard_attribute_param_new(MEMBER_UID.as_ptr());
+        e_vcard_attribute_add_param_with_value(attribute, param, uid.as_ptr());
+    }
+}
+
+/// The attributes of `contact`. They live until it changes.
+///
+/// # Safety
+///
+/// `contact` must be NULL or a valid `EContact`.
+unsafe fn attributes(contact: *mut EContact) -> Vec<*mut EVCardAttribute> {
+    if contact.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: a valid contact owns the list and its attributes.
+    unsafe {
+        let attributes = e_vcard_get_attributes(contact.cast::<EVCard>());
+        iter::successors(attributes.as_ref(), |link| link.next.as_ref())
+            .map(|link| link.data.cast())
+            .collect()
+    }
+}
+
 /// The members of `contact` that name a contact: each attribute and its uid.
 ///
 /// # Safety
 ///
 /// `contact` must be NULL or a valid `EContact`. The attributes live until it changes.
 unsafe fn member_attributes(contact: *mut EContact) -> Vec<(*mut EVCardAttribute, String)> {
-    if contact.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: a valid contact owns the list, its attributes and their strings.
+    // SAFETY: the contract of this function. The attributes are live.
     unsafe {
-        let attributes = e_vcard_get_attributes(contact.cast::<EVCard>());
-        iter::successors(attributes.as_ref(), |link| link.next.as_ref())
-            .filter_map(|link| {
-                let attribute = link.data.cast::<EVCardAttribute>();
-                let values = e_vcard_attribute_get_param(attribute, MEMBER_UID.as_ptr());
-                let uid = read_string(values.as_ref()?.data.cast::<gchar>())?;
-                Some((attribute, uid))
-            })
+        attributes(contact)
+            .into_iter()
+            .filter_map(|attribute| Some((attribute, param(attribute, MEMBER_UID)?)))
             .collect()
     }
 }
@@ -284,11 +325,102 @@ pub unsafe fn replace_member_uid(contact: *mut EContact, old: &str, new: &str) {
         for (attribute, uid) in member_attributes(contact) {
             if uid == old {
                 e_vcard_attribute_remove_param(attribute, MEMBER_UID.as_ptr());
-                let param = e_vcard_attribute_param_new(MEMBER_UID.as_ptr());
-                e_vcard_attribute_add_param_with_value(attribute, param, new.as_ptr());
+                add_member_uid(attribute, &new);
             }
         }
     }
+}
+
+/// A contact that a list names, or must name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListMember {
+    pub uid: String,
+    pub address: String,
+    /// Whether the server keeps the address in the list while it has no contact for it.
+    pub address_is_kept: bool,
+}
+
+/// Each contact that the list `contact` names with an address.
+///
+/// # Safety
+///
+/// As [`member_uids`].
+pub unsafe fn list_members(contact: *mut EContact) -> Vec<ListMember> {
+    // SAFETY: the contract of this function. The attributes are live.
+    unsafe {
+        member_attributes(contact)
+            .into_iter()
+            .filter_map(|(attribute, uid)| {
+                Some(ListMember {
+                    uid,
+                    address: param(attribute, MEMBER_ADDRESS)?,
+                    address_is_kept: true,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The attribute of `list` with the address `address` and no contact.
+///
+/// # Safety
+///
+/// As [`member_uids`].
+unsafe fn plain_address(list: *mut EContact, address: &str) -> Option<*mut EVCardAttribute> {
+    // SAFETY: the contract of this function. The attributes are live.
+    unsafe {
+        attributes(list).into_iter().find(|attribute| {
+            param(*attribute, MEMBER_UID).is_none()
+                && param(*attribute, MEMBER_ADDRESS).as_deref() == Some(address)
+        })
+    }
+}
+
+/// Notes for each of `members` if the list `vcard` of the server has its address.
+pub fn note_kept_addresses(vcard: &str, members: &mut [ListMember]) {
+    // SAFETY: the call gives one new reference or NULL.
+    let Some(list) = (unsafe { Owned::from_raw(contact_from_vcard(vcard)) }) else {
+        return;
+    };
+    for member in members {
+        // SAFETY: a live contact.
+        member.address_is_kept = unsafe { plain_address(list.as_ptr(), &member.address) }.is_some();
+    }
+}
+
+/// The list `vcard` with the contacts `members` in place of their addresses.
+///
+/// Leaves out a contact whose address is not in the list any more, because the user
+/// removed it. Gives `None` if nothing changes.
+pub fn name_members(vcard: &str, members: &[ListMember]) -> Option<String> {
+    // SAFETY: the call gives one new reference or NULL.
+    let list = unsafe { Owned::from_raw(contact_from_vcard(vcard)) }?;
+    let mut changed = false;
+    for member in members {
+        let uid = c_string(&member.uid);
+        // SAFETY: only this function uses the contact, which owns its attributes.
+        unsafe {
+            if let Some(attribute) = plain_address(list.as_ptr(), &member.address) {
+                add_member_uid(attribute, &uid);
+            } else if !member.address_is_kept && !member_uids(list.as_ptr()).contains(&member.uid) {
+                let address = c_string(&member.address);
+                let attribute = e_vcard_attribute_new(ptr::null(), c"EMAIL".as_ptr());
+                add_member_uid(attribute, &uid);
+                let param = e_vcard_attribute_param_new(MEMBER_ADDRESS.as_ptr());
+                e_vcard_attribute_add_param_with_value(attribute, param, address.as_ptr());
+                e_vcard_append_attribute_with_value(
+                    list.as_ptr().cast(),
+                    attribute,
+                    address.as_ptr(),
+                );
+            } else {
+                continue;
+            }
+        }
+        changed = true;
+    }
+    // SAFETY: a live contact.
+    changed.then(|| unsafe { vcard_from_contact(list.as_ptr()) })?
 }
 
 /// Sets the `UID` of `contact`.

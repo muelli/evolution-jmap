@@ -502,7 +502,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   both reach the server.
 - When you imported a file with contacts and a contact list that names them,
   the list could lose its link to these contacts and keep only their names and
-  addresses. The same happened offline. Now the contacts stay in the list.
+  addresses. The same happened offline. Now the contacts stay in the list,
+  also if the list comes first in the file.
 - When you changed a contact at the moment its upload ended, the server could
   get two copies of it, or your change could be lost. Now there is one copy,
   with your change.

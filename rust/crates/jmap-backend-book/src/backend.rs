@@ -96,16 +96,14 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
-use jmap_book_sync::{
-    BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_eds_local_uid,
-};
+use jmap_book_sync::{BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base};
 use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::create_attempts::{self, ImportedContacts, OnlineCreates, Row};
 use crate::held_updates;
-use crate::marshal;
+use crate::marshal::{self, ListMember};
 use crate::ops::{self, Outcome};
 
 /// The JMAP address book backend type.
@@ -125,7 +123,7 @@ pub struct JmapBookBackend {
     saved_answer: Slot<SavedAnswer>,
     /// The online creates that ended with no usable answer.
     online_creates: Slot<OnlineCreates>,
-    /// The contacts that an import made, for a list of the same file.
+    /// The contacts that an import made, and the lists of the same file.
     imported: Slot<ImportedContacts>,
     /// Held during the create of an offline contact, so that two threads do not create it.
     creates: Slot<Mutex<()>>,
@@ -576,6 +574,10 @@ unsafe extern "C" fn get_changes_sync(
                     }
                     Rows::Wait => return GTRUE,
                 }
+                // The changes below then include these lists.
+                if let Some(imported) = instance(meta_backend).and_then(|it| it.imported.get()) {
+                    complete_lists(imported, sync);
+                }
                 match ops::get_changes(
                     sync,
                     last_sync_tag,
@@ -783,6 +785,14 @@ unsafe extern "C" fn save_contact_sync(
             }
             None => Uploaded::No,
         });
+        // Read these before the save. A refresh can hold the cache lock after it.
+        let (has_earlier_id, waits) = guard("read_import", (false, Vec::new()), || match &row {
+            Some((cache, uid, pending)) if *pending != Some(Pending::Modified) => (
+                create_attempts::server_id(cache.as_ptr().cast(), uid).is_some(),
+                members_to_wait_for(cache.as_ptr(), contact),
+            ),
+            _ => (false, Vec::new()),
+        });
         let is_uploaded = matches!(uploaded, Uploaded::As { .. });
         let base: Option<CString>;
         // The server does not know a contact that no upload brought to it.
@@ -878,14 +888,13 @@ unsafe extern "C" fn save_contact_sync(
         if overwrite_existing == GFALSE
             && saved != GFALSE
             && let Some((cache, uid, None)) = &row
-            && !is_eds_local_uid(uid)
         {
             guard("note_imported_contact", (), || {
-                let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
-                let imported = instance(meta_backend).and_then(|backend| backend.imported.get());
-                if let (Some(id), Some(imported)) = (id, imported) {
-                    create_attempts::replace_server_id(cache.as_ptr().cast(), uid, &id);
-                    imported.note(uid.clone(), id);
+                if let Some(id) = out_new_uid.as_ref().and_then(|id| read_string(*id)) {
+                    if has_earlier_id {
+                        create_attempts::note_server_id(cache.as_ptr().cast(), uid, &id);
+                    }
+                    note_imported(meta_backend, uid, id, waits.clone(), out_new_extra);
                 }
             });
         }
@@ -901,6 +910,9 @@ unsafe extern "C" fn save_contact_sync(
                 if pending == Pending::Created {
                     let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
                     create_attempts::finish(book_cache, &uid, id.as_deref());
+                    if let Some(id) = id {
+                        note_imported(meta_backend, &uid, id, waits.clone(), out_new_extra);
+                    }
                 }
             });
             return saved;
@@ -1048,6 +1060,68 @@ unsafe fn name_members_by_server_id(
             }
         }
         GTRUE
+    }
+}
+
+/// The members of the list `contact` that the server does not have.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`, and `contact` NULL or a valid `EContact`.
+unsafe fn members_to_wait_for(cache: *mut EBookCache, contact: *mut EContact) -> Vec<ListMember> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let mut members = marshal::list_members(contact);
+        // The uid of a contact in the cache is its server id, so the list has that contact.
+        members.retain(|member| create_attempts::row(cache, &member.uid) == Row::Gone);
+        members
+    }
+}
+
+/// Notes that the server gave the new contact `uid` the id `id`.
+///
+/// If the contact is a list, it waits for the contacts `waits`, and `extra` has its
+/// text from the server. If it is the last one that a list waited for, this queues a
+/// refresh, which completes the list.
+///
+/// # Safety
+///
+/// `meta_backend` must be NULL or a live instance of this type, and `extra` NULL or a
+/// pointer to NULL or a string.
+unsafe fn note_imported(
+    meta_backend: *mut EBookMetaBackend,
+    uid: &str,
+    id: String,
+    mut waits: Vec<ListMember>,
+    extra: *mut *mut gchar,
+) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let Some(imported) = instance(meta_backend).and_then(|backend| backend.imported.get())
+        else {
+            return;
+        };
+        if !waits.is_empty()
+            && let Some(vcard) = extra.as_ref().and_then(|extra| read_string(*extra))
+        {
+            marshal::note_kept_addresses(&vcard, &mut waits);
+        }
+        imported.wait(id.clone(), waits);
+        if imported.note(uid.to_owned(), id) {
+            schedule_refresh(meta_backend.cast());
+        }
+    }
+}
+
+/// Completes the lists on the server whose contacts came later in the import.
+fn complete_lists(imported: &ImportedContacts, sync: &BookSync) {
+    for (list, members) in imported.take_found() {
+        if let Err(error) = ops::name_members(sync, &list, &members) {
+            tracing::warn!(list, %error, "could not add imported contacts to their contact list");
+            if ops::can_succeed_later(&error) {
+                imported.give_back(list, members);
+            }
+        }
     }
 }
 

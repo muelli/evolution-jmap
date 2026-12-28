@@ -80,6 +80,10 @@ struct Refused {
     create_delay: Duration,
     /// How often the client looked for a contact with a given `uid`.
     uid_queries: usize,
+    /// The number of `ContactCard/set` requests.
+    sets: usize,
+    /// Whether the server refuses each vendor property, as Stalwart does.
+    no_vendor_properties: bool,
 }
 
 impl Refusal {
@@ -115,6 +119,15 @@ impl Refusal {
             });
             return Some((200, serde_json::to_vec(&answer).ok()?));
         }
+        if call[0] == "ContactCard/set" {
+            refused.sets += 1;
+        }
+        if refused.no_vendor_properties
+            && call[0] == "ContactCard/set"
+            && let Some(answer) = refuse_a_vendor_property(call)
+        {
+            return Some((200, serde_json::to_vec(&answer).ok()?));
+        }
         let (error_type, description) = refused.error?;
         if call[0] != "ContactCard/set" {
             return None;
@@ -140,6 +153,26 @@ impl Refusal {
         });
         Some((200, serde_json::to_vec(&answer).ok()?))
     }
+}
+
+/// The answer to a write with a vendor property. It names one of them.
+fn refuse_a_vendor_property(call: &Value) -> Option<Value> {
+    [("notCreated", "create"), ("notUpdated", "update")]
+        .into_iter()
+        .find_map(|(kind, name)| {
+            let (key, object) = call[1][name].as_object()?.iter().next()?;
+            let property = object.as_object()?.keys().find(|name| name.contains(':'))?;
+            let property = property.split('/').next()?;
+            let error = json!({ "type": "invalidProperties", "properties": [property] });
+            Some(json!({
+                "methodResponses": [["ContactCard/set", {
+                    "accountId": call[1]["accountId"],
+                    "newState": "1",
+                    kind: { key: error },
+                }, call[2]]],
+                "sessionState": "1",
+            }))
+        })
 }
 
 /// Takes the objects out of each `/get` that is in the request of a write.
@@ -1097,6 +1130,215 @@ fn a_list_that_is_imported_with_its_contact_keeps_the_contact() {
     fixture.assert_dora_is_in_the_list("import");
 }
 
+/// The `UID` of a contact in a file from a different account of Evolution, or from another program.
+const IMPORTED_UIDS: [&str; 3] = [
+    "pas-id-6A51C3D200000001",
+    "0123456789abcdef0123456789abcdef01234567",
+    "imported-1",
+];
+
+fn dora_vcard(uid: &str) -> String {
+    format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Dora Dean\r\nEND:VCARD\r\n")
+}
+
+/// Evolution imports the entries in the order of the file.
+#[test]
+fn an_imported_list_keeps_its_contact_in_each_order_of_the_file() {
+    for uid in IMPORTED_UIDS {
+        for list_first in [false, true] {
+            let fixture = Fixture::start();
+            let list = list_vcard("list-1", &[(uid, "dora@example.com")]);
+            let mut file = [dora_vcard(uid), list];
+            if list_first {
+                file.reverse();
+            }
+            for entry in file {
+                fixture
+                    .backend
+                    .create_contact(&entry)
+                    .expect("the server made the card");
+            }
+            fixture.upload_and_refresh();
+
+            fixture.assert_dora_is_in_the_list(&format!("{uid}, list first: {list_first}"));
+        }
+    }
+}
+
+impl Fixture {
+    /// Imports a list with `members`, and gives its server id.
+    fn import_list(&self, members: &[(&str, &str)]) -> Id {
+        self.backend
+            .create_contact(&list_vcard("list-1", members))
+            .expect("the server made the list");
+        Id::from(self.card_with("Friends")["id"].as_str().unwrap())
+    }
+
+    fn import(&self, uid: &str, name: &str) {
+        self.backend
+            .create_contact(&dora_vcard(uid).replace("Dora Dean", name))
+            .expect("the server made the contact");
+    }
+
+    fn run_queued_refreshes(&self) {
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        // SAFETY: a live backend. The operation takes the box one time.
+        unsafe {
+            e_book_backend_schedule_custom_operation(
+                self.backend.raw.cast(),
+                ptr::null_mut(),
+                Some(tell_the_test),
+                Box::into_raw(Box::new(done_tx)).cast(),
+                None,
+            );
+        }
+        done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the refresh ended");
+    }
+
+    /// The number of contacts and of plain addresses in the one list.
+    fn list_sizes(&self) -> (usize, usize) {
+        let list = self.card_with("Friends");
+        (
+            list["members"].as_object().map_or(0, |all| all.len()),
+            list["muelli.github.io:bareMembers"]
+                .as_array()
+                .map_or(0, Vec::len),
+        )
+    }
+}
+
+/// The list gets all contacts in one write, with no refresh from outside.
+#[test]
+fn an_imported_list_gets_its_later_contacts_in_one_write() {
+    let fixture = Fixture::start();
+    let uids: Vec<String> = (0..5).map(|n| format!("pas-id-{n}")).collect();
+    let addresses: Vec<String> = (0..5).map(|n| format!("p{n}@example.com")).collect();
+    let members: Vec<(&str, &str)> = uids
+        .iter()
+        .zip(&addresses)
+        .map(|(uid, address)| (uid.as_str(), address.as_str()))
+        .collect();
+    fixture.import_list(&members);
+    assert_eq!(fixture.list_sizes(), (0, 5));
+    for uid in &uids {
+        // A push refresh can run at each time of the import.
+        fixture.upload_and_refresh();
+        fixture.import(uid, &format!("Person {uid}"));
+    }
+
+    fixture.run_queued_refreshes();
+
+    assert_eq!(fixture.list_sizes(), (5, 0));
+    assert_eq!(fixture.refusal.0.lock().unwrap().sets, 1 + 5 + 1);
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.refusal.0.lock().unwrap().sets, 1 + 5 + 1);
+}
+
+/// Such a server does not keep an address that has no contact.
+#[test]
+fn an_imported_list_gets_its_contacts_when_the_server_refuses_vendor_properties() {
+    let fixture = Fixture::start();
+    fixture.refusal.0.lock().unwrap().no_vendor_properties = true;
+    fixture.import_list(&[
+        ("pas-id-1", "one@example.com"),
+        ("pas-id-2", "two@example.com"),
+    ]);
+    assert_eq!(fixture.list_sizes(), (0, 0));
+    fixture.import("pas-id-1", "Person One");
+    fixture.import("pas-id-2", "Person Two");
+
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.list_sizes(), (2, 0));
+}
+
+/// The user can also change the list before its contact comes.
+#[test]
+fn an_imported_list_keeps_the_edits_of_the_user() {
+    let fixture = Fixture::start();
+    let list = fixture.import_list(&[
+        ("pas-id-1", "one@example.com"),
+        ("pas-id-2", "two@example.com"),
+        ("pas-id-3", "three@example.com"),
+    ]);
+    let patch = json!({
+        "name/full": "Good Friends",
+        "muelli.github.io:bareMembers": [
+            { "email": "two@example.com" },
+            { "email": "three@example.com" },
+            { "email": "new@example.com" },
+        ],
+    });
+    fixture
+        .client
+        .contact_update(&fixture.server.account_id(), &list, patch)
+        .expect("the server took the change");
+    fixture.import("pas-id-1", "Person One");
+    fixture.import("pas-id-2", "Person Two");
+
+    // The third contact never comes. The first refresh still waits for it.
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    let person = fixture.card_with("Person Two");
+    let card = fixture.card_with("Good Friends");
+    assert_eq!(
+        card["members"],
+        json!({ person["uid"].as_str().unwrap(): true })
+    );
+    let rest = card["muelli.github.io:bareMembers"].to_string();
+    assert!(!rest.contains("two@example.com"), "{rest}");
+    assert!(rest.contains("three@example.com") && rest.contains("new@example.com"));
+}
+
+#[test]
+fn an_imported_list_gets_its_contact_after_the_server_was_unavailable() {
+    let fixture = Fixture::start();
+    let address = format!("{BAD}@example.com");
+    fixture.import_list(&[("pas-id-1", &address)]);
+    fixture.refusal.be_unavailable();
+    fixture.import("pas-id-1", "Dora Dean");
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.list_sizes(), (0, 1));
+    assert_ne!(fixture.refusal.answers(), 0);
+    let mut refused = fixture.refusal.0.lock().unwrap();
+    (refused.error, refused.unavailable) = (None, false);
+    drop(refused);
+
+    fixture.upload_and_refresh();
+
+    fixture.assert_dora_is_in_the_list("after the server was unavailable");
+}
+
+/// A server that refuses the write for good gets it one time.
+#[test]
+fn an_imported_list_that_the_server_refuses_keeps_the_address() {
+    let fixture = Fixture::start();
+    let address = format!("{BAD}@example.com");
+    fixture.import_list(&[("pas-id-1", &address)]);
+    fixture.refusal.refuse("forbidden", "");
+    fixture.import("pas-id-1", "Dora Dean");
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.list_sizes(), (0, 1));
+    assert_eq!(fixture.refusal.answers(), 1);
+}
+
+/// The connection goes away in the middle of the import.
+#[test]
+fn an_imported_list_gets_a_contact_that_was_added_offline_later() {
+    let fixture = Fixture::start();
+    fixture.import_list(&[(LOCAL_UIDS[0], "dora@example.com")]);
+    fixture.create_offline_as(LOCAL_UIDS[0]);
+
+    fixture.upload_and_refresh();
+
+    fixture.assert_dora_is_in_the_list("added offline");
+}
+
 /// The first import was offline, so the cache keeps the server id of that contact.
 #[test]
 fn a_list_names_the_import_with_a_connection_and_not_an_earlier_offline_one() {
@@ -1831,4 +2073,19 @@ fn a_second_copy_with_the_same_uid_after_a_deletion_is_a_new_contact() {
 
     fixture.only_dora();
     assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+/// The user added the contact to the list before the refresh did.
+#[test]
+fn a_member_that_names_a_contact_stays_as_it_is() {
+    let member = |id: &str| marshal::ListMember {
+        uid: id.to_owned(),
+        address: "dora@example.com".to_owned(),
+        address_is_kept: id != "C1",
+    };
+    let list = list_vcard("list-1", &[("C1", "dora@example.com")]);
+    assert_eq!(
+        marshal::name_members(&list, &[member("C1"), member("C2")]),
+        None
+    );
 }

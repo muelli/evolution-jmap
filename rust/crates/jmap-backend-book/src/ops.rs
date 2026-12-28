@@ -17,11 +17,13 @@ use jmap_backend_core::i18n::translate_with;
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_string};
 use jmap_backend_core::refused_uploads::RefusedSave;
-use jmap_book_sync::{Base, BookSync, ContactInfo, CreateAttempt, SyncError, edit_base};
+use jmap_book_sync::{
+    Base, BookSync, ContactInfo, CreateAttempt, OnConflict, SyncError, edit_base,
+};
 use jmap_client::Error;
 use jmap_proto::State;
 
-use crate::marshal;
+use crate::marshal::{self, ListMember};
 
 /// Outcome of a `get_changes` operation.
 #[derive(Debug)]
@@ -556,6 +558,27 @@ pub unsafe fn save_contact_as(
         );
     }
     GTRUE
+}
+
+/// Gives the list `list` on the server the contacts `members` in place of their addresses.
+///
+/// A member that the user removed stays away.
+pub fn name_members(sync: &BookSync, list: &str, members: &[ListMember]) -> Result<(), SyncError> {
+    let stored = sync.load_contact(list)?;
+    let Some(vcard) = marshal::name_members(&stored.vcard, members) else {
+        return Ok(());
+    };
+    let base = Base {
+        vcard: &stored.vcard,
+        on_conflict: OnConflict::KeepServer,
+    };
+    sync.save_contact_since(Some(base), &vcard, Some(list))?;
+    Ok(())
+}
+
+/// Whether a later try can succeed after `failure`.
+pub fn can_succeed_later(failure: &SyncError) -> bool {
+    refused_save(failure).is_none()
 }
 
 /// Destroys a contact for `remove_contact_sync`.
