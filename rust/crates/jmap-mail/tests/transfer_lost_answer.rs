@@ -8,12 +8,13 @@
 //! then use that copy, and not make another one. It must also not take a
 //! different message for the copy, because a move removes the original.
 
+use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
 use jmap_mail::store::JmapStore;
 use jmap_mail_sync::{Filing, MailSync, OtherAccount};
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
-use jmap_proto::error::method::UNKNOWN_METHOD;
+use jmap_proto::error::method::{SERVER_UNAVAILABLE, UNKNOWN_METHOD, UNSUPPORTED_FILTER};
 use jmap_proto::mail::role;
 use jmap_test_support::{Fault, FaultHandle, FaultTransport};
 
@@ -244,4 +245,120 @@ fn a_second_copy_after_a_success_is_a_new_copy() {
             .expect("the copy");
         assert_eq!(fixture.ids(&fixture.shared).len(), copies);
     }
+}
+
+/// An IMAP client marks a message with `$deleted` and removes it later. The
+/// original must not go because of such a copy.
+#[test]
+fn a_copy_that_is_marked_as_deleted_is_not_the_copy() {
+    let fixture = Fixture::start(MockServer::builder());
+    let marked = {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.account_mut(&fixture.shared).unwrap();
+        sharer.seed_email(seed(&fixture.archive, "first").keyword("$deleted"))
+    };
+
+    let arrived = fixture
+        .store
+        .replay_transfer_between_accounts(&fixture.uid, None, &fixture.moved())
+        .expect("the replay");
+
+    assert_ne!(arrived, marked);
+    assert_eq!(fixture.ids(&fixture.shared).len(), 2);
+    assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
+}
+
+/// Changes one kind of answer of the server.
+struct Altered {
+    inner: UreqTransport,
+    /// Refuse `Email/query` with this method error.
+    refused_query: Option<&'static str>,
+    /// Keep only this number of bytes of each download.
+    kept_bytes: Option<usize>,
+}
+
+impl Transport for Altered {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let body = String::from_utf8_lossy(request.body.unwrap_or_default()).into_owned();
+        let downloads = request.url.contains("/download/");
+        let mut response = self.inner.execute(request)?;
+        if let Some(kept) = self.kept_bytes.filter(|_| downloads) {
+            response.body.truncate(kept);
+        }
+        let Some(refusal) = self.refused_query.filter(|_| body.contains("Email/query")) else {
+            return Ok(response);
+        };
+        let mut answer: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        for call in answer["methodResponses"].as_array_mut().unwrap() {
+            // RFC 8620 3.7: a reference to a failed call fails too.
+            let error = match call[0] == "Email/query" {
+                true => refusal,
+                false => "invalidResultReference",
+            };
+            call[0] = "error".into();
+            call[1] = serde_json::json!({ "type": error });
+        }
+        response.body = serde_json::to_vec(&answer).unwrap();
+        Ok(response)
+    }
+}
+
+fn altered(
+    fixture: &Fixture,
+    refused_query: Option<&'static str>,
+    kept_bytes: Option<usize>,
+) -> Box<JmapStore> {
+    let client = Client::builder()
+        .transport(Altered {
+            inner: UreqTransport::default(),
+            refused_query,
+            kept_bytes,
+        })
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    let store = JmapStore::detached();
+    store.store_connection(MailSync::new(client, fixture.own.clone()));
+    store
+}
+
+/// Else a move that waited offline never goes out on such a server.
+#[test]
+fn a_server_that_refuses_the_search_still_gets_the_move() {
+    let fixture = Fixture::start(MockServer::builder());
+    altered(&fixture, Some(UNSUPPORTED_FILTER), None)
+        .replay_transfer_between_accounts(&fixture.uid, None, &fixture.moved())
+        .expect("the replay");
+
+    assert_eq!(fixture.ids(&fixture.shared).len(), 1);
+    assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
+}
+
+/// A later try can search, so this one makes no copy that can be the second.
+#[test]
+fn a_search_that_fails_for_now_changes_nothing() {
+    let fixture = Fixture::start(MockServer::builder());
+    altered(&fixture, Some(SERVER_UNAVAILABLE), None)
+        .replay_transfer_between_accounts(&fixture.uid, None, &fixture.moved())
+        .expect_err("the search fails");
+
+    assert!(fixture.ids(&fixture.shared).is_empty());
+    assert_eq!(fixture.ids(&fixture.own).len(), 1);
+}
+
+/// The two texts differ only after the bytes that arrive.
+#[test]
+fn a_download_that_is_too_short_proves_no_copy() {
+    let fixture = Fixture::start(MockServer::builder());
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.account_mut(&fixture.shared).unwrap();
+        sharer.seed_email(seed(&fixture.archive, "other"));
+    }
+    altered(&fixture, None, Some(20))
+        .replay_transfer_between_accounts(&fixture.uid, None, &fixture.moved())
+        .expect("the replay");
+
+    assert_eq!(fixture.ids(&fixture.shared).len(), 2, "both texts stay");
 }

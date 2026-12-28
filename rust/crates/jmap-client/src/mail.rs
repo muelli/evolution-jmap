@@ -491,17 +491,19 @@ impl Client {
             .call("Email/get", &get, &get_call_id)?;
         let mut response = self.api_call(&request)?;
 
+        // The query comes first: when it fails, the /get only says that its
+        // reference is invalid.
+        let query_invocation = Self::take_response(&mut response, &query_call_id)
+            .ok_or_else(|| Error::Protocol("no Email/query response".to_owned()))?;
+        let query_response: QueryResponse =
+            serde_json::from_value(Self::unwrap_invocation(query_invocation, "Email/query")?)?;
+
         let invocation = Self::take_response(&mut response, &get_call_id)
             .ok_or_else(|| Error::Protocol("no Email/get response".to_owned()))?;
         let arguments = Self::unwrap_invocation(invocation, "Email/get")?;
         let get_response: GetResponse<Email> = serde_json::from_value(arguments)?;
 
         // /get does not preserve request order; restore the query's.
-        let query_invocation = Self::take_response(&mut response, &query_call_id)
-            .ok_or_else(|| Error::Protocol("no Email/query response".to_owned()))?;
-        let query_response: QueryResponse =
-            serde_json::from_value(Self::unwrap_invocation(query_invocation, "Email/query")?)?;
-
         Ok(in_query_order(&query_response.ids, get_response.list))
     }
 

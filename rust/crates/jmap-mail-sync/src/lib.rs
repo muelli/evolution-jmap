@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use jmap_client::{Client, expect_destroyed, expect_updated};
+use jmap_proto::error::method;
 use jmap_proto::mail::{Email, EmailImport, EmailQueryFilter, EmailSubmissionQueryFilter, Mailbox};
 use jmap_proto::methods::{
     Comparator, Filter, GetRequest, GetResponse, QueryRequest, QueryResponse, SetRequest,
@@ -1099,14 +1100,40 @@ impl MailSync {
             .max_size(size.saturating_add(1))
             .after(UtcDate::new(after))
             .before(UtcDate::new(before));
-        let candidates = self.client.email_query_then_get(
+        let candidates = match self.client.email_query_then_get(
             into_account,
             Filter::condition(condition),
             None,
-            Some(&["id", "blobId", "size"]),
-        )?;
+            Some(&["id", "blobId", "size", "keywords"]),
+        ) {
+            Ok(candidates) => candidates,
+            // Each later search gets the same refusal, and the message would
+            // never move. Other failures are for a later try.
+            Err(jmap_client::Error::Method(refusal))
+                if matches!(
+                    refusal.error_type.as_str(),
+                    method::UNSUPPORTED_FILTER
+                        | method::INVALID_ARGUMENTS
+                        | method::FORBIDDEN
+                        | method::UNKNOWN_METHOD
+                        | method::ACCOUNT_NOT_SUPPORTED_BY_METHOD
+                ) =>
+            {
+                tracing::debug!(?refusal, "cannot search for the copy of an earlier try");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut wanted = None;
         for candidate in candidates {
+            // The next expunge of an IMAP client removes such a message.
+            if candidate
+                .keywords
+                .as_ref()
+                .is_some_and(|keywords| keywords.contains_key("$deleted"))
+            {
+                continue;
+            }
             let (Some(id), Some(copy), true) = (
                 candidate.id,
                 candidate.blob_id,
@@ -1136,7 +1163,18 @@ impl MailSync {
         size: u64,
     ) -> Result<Option<Vec<u8>>, SyncError> {
         match self.client.download_blob(account, blob, "message", size) {
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) if bytes.len() as u64 == size => Ok(Some(bytes)),
+            // A part of a message proves nothing about the rest.
+            Ok(bytes) => {
+                let received = bytes.len();
+                tracing::debug!(
+                    blob = blob.as_str(),
+                    received,
+                    size,
+                    "a download has the wrong size"
+                );
+                Ok(None)
+            }
             Err(
                 error @ (jmap_client::Error::Http {
                     status: 403 | 404 | 410,
