@@ -61,7 +61,7 @@ use jmap_proto::push::StateChange;
 use jmap_proto::request::Invocation;
 use jmap_proto::websocket::{WebSocketRequest, WebSocketRequestError, WebSocketResponse};
 
-use crate::concurrency::ConcurrencyLimiter;
+use crate::concurrency::{ConcurrencyLimiter, apply_jitter};
 use crate::eventsource::SharedHeaders;
 use crate::host_lookup::{self, LookupError};
 use crate::tls::RootCertificates;
@@ -1898,33 +1898,6 @@ impl Drop for WebSocketPushSubscription {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-struct SimpleRng(u64);
-
-impl SimpleRng {
-    fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x853c49e6748fea9b);
-        Self(nanos ^ 0x9e3779b97f4a7c15)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
-        self.0
-    }
-
-    fn next_ratio(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
-    }
-}
-
-fn apply_jitter(base: Duration) -> Duration {
-    let mut rng = SimpleRng::new();
-    let factor = 0.5 + 0.5 * rng.next_ratio();
-    base.mul_f64(factor)
 }
 
 fn sleep_cancellable(duration: Duration, cancel: &CancelFlag) {

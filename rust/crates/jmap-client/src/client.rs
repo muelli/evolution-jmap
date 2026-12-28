@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::concurrency::ConcurrencyLimiter;
+use crate::concurrency::{BusyWaits, ConcurrencyLimiter};
 use crate::each::Each;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
@@ -255,7 +255,9 @@ impl ClientBuilder {
 
     /// Set the maximum number of attempts for idempotent operations on rate limits (HTTP 429).
     ///
-    /// Defaults to 3 attempts. Setting to 1 or 0 disables automatic retries.
+    /// Defaults to 3 attempts. Setting to 1 or 0 disables automatic retries, also
+    /// those of a request that the server refused for `maxConcurrentRequests` or
+    /// `maxConcurrentUpload`.
     pub fn max_rate_limit_retries(mut self, retries: u32) -> Self {
         self.max_rate_limit_retries = retries;
         self
@@ -810,6 +812,8 @@ impl Client {
 
         let mut attempt = 0;
         #[cfg(feature = "websocket")]
+        let mut busy = BusyWaits::default();
+        #[cfg(feature = "websocket")]
         let mut moved_to_websocket = false;
         loop {
             attempt += 1;
@@ -842,7 +846,13 @@ impl Client {
                             error = %err,
                             "JMAP API request failed"
                         );
-                        Err(err)
+                        match self.wait_while_busy(&mut busy, err) {
+                            Ok(()) => {
+                                attempt -= 1;
+                                continue;
+                            }
+                            Err(err) => Err(err),
+                        }
                     }
                     _ => {
                         // A read waits for no HTTP timeout when the WebSocket comes back.
@@ -1534,8 +1544,50 @@ impl Client {
     /// Execute an HTTP request with explicit Accept header and response size limits.
     ///
     /// `blob_bytes` is the size of a blob that the request sends or fetches.
+    /// The request goes out again while the server is busy with other requests.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_within(
+        &self,
+        method: HttpMethod,
+        url: &str,
+        body: Option<&[u8]>,
+        content_type: Option<&str>,
+        accept: &str,
+        max_response_bytes: u64,
+        blob_bytes: Option<u64>,
+    ) -> Result<HttpResponse, Error> {
+        let mut busy = BusyWaits::default();
+        loop {
+            match self.execute_once(
+                method,
+                url,
+                body,
+                content_type,
+                accept,
+                max_response_bytes,
+                blob_bytes,
+            ) {
+                Err(error) => self.wait_while_busy(&mut busy, error)?,
+                response => return response,
+            }
+        }
+    }
+
+    /// Waits when `error` says that the server is busy with other requests of
+    /// the user. Then the request can go out again. Else returns `error`.
+    fn wait_while_busy(&self, busy: &mut BusyWaits, error: Error) -> Result<(), Error> {
+        if self.max_rate_limit_retries <= 1 {
+            return Err(error);
+        }
+        let Some(wait) = busy.next(&error) else {
+            return Err(error);
+        };
+        tracing::debug!(?wait, "the server is busy with other requests of the user");
+        self.sleep_with_cancel(wait)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_once(
         &self,
         method: HttpMethod,
         url: &str,

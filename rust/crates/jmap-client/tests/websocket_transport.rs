@@ -1100,3 +1100,70 @@ fn websocket_close_with_outcome_distinguishes_echoed_close_and_eof() {
     assert_eq!(outcome_eof, CloseHandshakeOutcome::EofWithoutCloseFrame);
     assert!(conn_eof.is_closed());
 }
+
+/// Refuses `count` requests with each `status` in `limits`, then answers each method call.
+fn refusing_ws_server(limits: &[(u16, usize)]) -> (TestWsServer, Arc<AtomicUsize>) {
+    let statuses: Vec<u16> = limits
+        .iter()
+        .flat_map(|&(status, count)| std::iter::repeat_n(status, count))
+        .collect();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = TestWsServer::start(move |mut ws| {
+        while let Ok(message) = ws.read() {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let number = seen.fetch_add(1, Ordering::SeqCst);
+            let answer = if let Some(status) = statuses.get(number) {
+                json!({
+                    "@type": "RequestError",
+                    "requestId": request["id"],
+                    "type": "urn:ietf:params:jmap:error:limit",
+                    "status": status,
+                    "limit": "maxConcurrentRequests",
+                })
+            } else {
+                json!({
+                    "@type": "Response",
+                    "requestId": request["id"],
+                    "sessionState": "session-state-1",
+                    "methodResponses": request["methodCalls"],
+                })
+            };
+            if ws.send(Message::Text(answer.to_string().into())).is_err() {
+                break;
+            }
+        }
+    });
+    (server, requests)
+}
+
+fn send_over_websocket(server: &TestWsServer, method: &str) -> Result<serde_json::Value, Error> {
+    let http = start_session_server(server.ws_url(), Some(4));
+    let client = Client::connect(http.origin(), Credentials::none()).unwrap();
+    client.single_call(&["urn:ietf:params:jmap:core"], method, &json!({"a": 1}))
+}
+
+#[test]
+fn a_write_over_the_websocket_goes_out_again_when_the_server_was_busy() {
+    let (server, requests) = refusing_ws_server(&[(400, 4)]);
+
+    let answer = send_over_websocket(&server, "Example/set").expect("the write goes out again");
+
+    assert_eq!(answer, json!({"a": 1}));
+    assert_eq!(requests.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn a_429_over_the_websocket_repeats_a_read_but_not_a_write() {
+    let (server, requests) = refusing_ws_server(&[(400, 3), (429, 1)]);
+    send_over_websocket(&server, "Example/get").expect("the read goes out again");
+    assert_eq!(requests.load(Ordering::SeqCst), 5);
+
+    let (server, requests) = refusing_ws_server(&[(429, 1)]);
+    let error = send_over_websocket(&server, "Example/set").unwrap_err();
+    assert!(matches!(error, Error::RateLimited { .. }), "got {error:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}

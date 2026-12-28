@@ -7,6 +7,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- With about five or more calendars in one account, a change on the server
+  could stay unseen until the next refresh, and a login or a save could fail:
+  all calendars asked at the same time, and a server with a limit for this
+  (Stalwart allows four requests) refused some of them. Now the refused
+  requests wait a moment and go out again.
 - When you added a contact or an event and only the read back from the server
   failed, Evolution showed an error even though the server had already saved
   it, and a second click on Save could create a duplicate. Now the save
