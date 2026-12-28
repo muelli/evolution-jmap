@@ -1919,6 +1919,26 @@ fn an_imported_list_that_names_a_contact_two_times_has_it_one_time() {
     assert_eq!(fixture.list_sizes(), (1, 0));
 }
 
+/// In the other account, Dora has the id that a list with her address has here.
+#[test]
+fn an_imported_list_names_no_list_that_has_the_address_of_its_member() {
+    let fixture = Fixture::start();
+    let friends = fixture.import_list(&[("pas-id-1", "dora@example.com")]);
+    let member = [(friends.as_str(), "dora@example.com")];
+    let family = list_vcard("list-2", &member).replace("Friends", "Family");
+
+    fixture.backend.create_contact(&family).unwrap();
+    let list = fixture.card_with("Family");
+    assert_eq!(list["members"].as_object().map_or(0, |all| all.len()), 0);
+
+    let dora = exported(friends.as_str(), "Dora Dean", "dora@example.com");
+    fixture.backend.create_contact(&dora).unwrap();
+    fixture.run_queued_refreshes();
+    let dora = fixture.card_with(r#""full":"Dora Dean""#)["uid"].clone();
+    let list = fixture.card_with("Family");
+    assert_eq!(list["members"][dora.as_str().unwrap()], true, "{list:#}");
+}
+
 /// The importer of Evolution ignores the error, so a second import adds nothing.
 #[test]
 fn a_second_import_of_the_same_contact_makes_no_second_card() {

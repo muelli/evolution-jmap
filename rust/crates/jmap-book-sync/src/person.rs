@@ -16,6 +16,7 @@ use crate::{NamedMember, content_key, default_file_as};
 ///
 /// One equal value is enough for the same person, because a list keeps the old
 /// name and the old address of a contact that changed. Nothing to compare gives `false`.
+/// For a contact list, only the name counts, because it has the addresses of its members.
 pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
     let text = |key: &str| detail.get(key).and_then(Value::as_str);
     let Some(address) = text("email") else {
@@ -25,12 +26,13 @@ pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
     let Ok(shown) = vcard_to_card(&card_to_vcard(&default_file_as(card))) else {
         return false;
     };
-    if has_address(&shown, address) {
+    let is_list = states_group_kind(shown.kind.as_deref());
+    if !is_list && has_address(&shown, address) {
         return false;
     }
     match text("name") {
         Some(name) => !names(&shown).iter().any(|known| known == name.trim()),
-        None => shown.emails.is_some(),
+        None => is_list || shown.emails.is_some(),
     }
 }
 
