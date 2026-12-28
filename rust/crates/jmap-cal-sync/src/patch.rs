@@ -233,10 +233,11 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
 }
 
 /// The document with the text changes that libical makes: it drops CR, BS and
-/// FF, trims each value, and splits a category at a comma.
+/// FF, trims each value, and splits a category at a comma. A NUL is U+FFFD there.
 fn through_libical(drawn: &str) -> String {
     drawn
         .replace("\r\n ", "")
+        .replace('\0', "\u{fffd}")
         .split("\r\n")
         .map(|line| {
             let mut quoted = false;

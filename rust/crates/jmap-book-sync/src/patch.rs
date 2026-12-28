@@ -266,9 +266,10 @@ fn join_entries<T>(
 
 /// The card with the text changes that EDS makes without an edit.
 ///
-/// The vCard changes each CR LF or CR to LF. When the contact editor writes a
-/// simple text field back, libebook also trims ASCII whitespace. The editor does
-/// not show each entry, so `edited` tells which of the two occurred.
+/// The vCard changes each CR LF or CR to LF, and each NUL to U+FFFD. When the
+/// contact editor writes a simple text field back, libebook also trims ASCII
+/// whitespace. The editor does not show each entry, so `edited` tells which of
+/// the two occurred.
 /// Blank text stays, because an entry with no text is a removed entry.
 /// EDS keeps the spaces in the fields of a structured name or address.
 fn through_libebook(card: &ContactCard, edited: &ContactCard) -> ContactCard {
@@ -276,7 +277,7 @@ fn through_libebook(card: &ContactCard, edited: &ContactCard) -> ContactCard {
     let saved: BTreeMap<String, &mut String> = simple_texts(&mut edited).into_iter().collect();
     let mut card = card.clone();
     for (place, text) in simple_texts(&mut card) {
-        let line_ends = with_line_feeds(text);
+        let line_ends = in_libebook(text);
         let trimmed = line_ends.trim_ascii();
         *text = if trimmed.is_empty() || saved.get(&place).is_some_and(|saved| **saved == line_ends)
         {
@@ -287,18 +288,21 @@ fn through_libebook(card: &ContactCard, edited: &ContactCard) -> ContactCard {
     }
     let name = card.name.iter_mut().flat_map(|name| &mut name.components);
     for component in name.flatten() {
-        component.value = with_line_feeds(&component.value);
+        component.value = in_libebook(&component.value);
     }
     for address in card.addresses.iter_mut().flat_map(|a| a.values_mut()) {
         for component in address.components.iter_mut().flatten() {
-            component.value = with_line_feeds(&component.value);
+            component.value = in_libebook(&component.value);
         }
     }
     card
 }
 
-fn with_line_feeds(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+/// The text with LF line ends, and U+FFFD for each NUL.
+fn in_libebook(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\0', "\u{fffd}")
 }
 
 /// The texts that the contact editor shows in a simple text field, by their place in the card.

@@ -268,6 +268,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   was moved or changed before kept the old title, place, length and guests.
   A new guest was not invited to it. Now it gets each change, and keeps
   only the values that were changed for that occurrence.
+- A text with a NUL character in an event or a contact was changed on the
+  server when you edited a different field. Now it stays.
 
 ## 0.8.2 (unreleased)
 
