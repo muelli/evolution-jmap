@@ -16,7 +16,7 @@
 
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -475,34 +475,6 @@ fn sleep_cancellable(duration: Duration, cancel: &CancelFlag) {
     let _ = cancel.wait_timeout(duration);
 }
 
-/// Dial the first reachable address in `addrs` within a single shared `deadline`.
-///
-/// Returns `Ok(None)` if `cancel` fired before a connection succeeded.
-fn connect_addrs_within<S>(
-    addrs: &[SocketAddr],
-    deadline: Instant,
-    cancel: &CancelFlag,
-    mut dial: impl FnMut(&SocketAddr, Duration) -> io::Result<S>,
-) -> io::Result<Option<S>> {
-    let mut last_error = None;
-    for addr in addrs {
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(last_error.unwrap_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "eventsource connect timed out")
-            }));
-        }
-        match dial(addr, remaining) {
-            Ok(stream) => return Ok(Some(stream)),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| io::Error::other("no addresses resolved for eventsource")))
-}
-
 /// One connection attempt: connect, send the request, read the response
 /// head, then stream events off a chunked body until it ends or fails.
 fn connect_and_stream(
@@ -539,8 +511,7 @@ fn connect_and_stream(
         Err(LookupError::Cancelled) => return Ok(()),
         Err(LookupError::Failed(message)) => return Err(io::Error::other(message)),
     };
-    let Some(stream) = connect_addrs_within(&addrs, deadline, cancel, TcpStream::connect_timeout)?
-    else {
+    let Some(stream) = host_lookup::connect(&addrs, deadline, &|| cancel.is_cancelled())? else {
         return Ok(());
     };
 
@@ -2414,36 +2385,5 @@ mod tests {
         )
         .expect_err("invalid chunk size is rejected");
         assert_eq!(err.kind(), io::ErrorKind::Other);
-    }
-
-    #[test]
-    fn connect_addrs_within_shares_one_deadline_across_addresses() {
-        let addrs: Vec<SocketAddr> = vec![
-            "127.0.0.1:1".parse().unwrap(),
-            "127.0.0.1:2".parse().unwrap(),
-            "127.0.0.1:3".parse().unwrap(),
-        ];
-        let budget = Duration::from_millis(80);
-        let deadline = Instant::now() + budget;
-        let cancel = CancelFlag::new();
-        let mut seen_timeouts = Vec::new();
-        let res: io::Result<Option<()>> =
-            connect_addrs_within(&addrs, deadline, &cancel, |_addr, timeout| {
-                seen_timeouts.push(timeout);
-                thread::sleep(Duration::from_millis(50));
-                Err(io::Error::new(io::ErrorKind::TimedOut, "simulated timeout"))
-            });
-        assert!(res.is_err());
-        assert!(
-            seen_timeouts.len() <= 2,
-            "must stop once shared connect deadline expires; tried {} addresses: {seen_timeouts:?}",
-            seen_timeouts.len()
-        );
-        if seen_timeouts.len() == 2 {
-            assert!(
-                seen_timeouts[1] < seen_timeouts[0],
-                "second address must receive only the remaining deadline: {seen_timeouts:?}"
-            );
-        }
     }
 }

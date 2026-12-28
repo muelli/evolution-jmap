@@ -8,7 +8,7 @@
 //! resolver returns; at most [`MAX_LOOKUPS`] such threads exist at a time.
 
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -40,6 +40,51 @@ pub(crate) fn resolve(
         deadline,
         is_cancelled,
     )
+}
+
+/// Connects to the first of `addrs` that answers before `deadline`.
+///
+/// Returns `Ok(None)` if `is_cancelled` is true before a connection.
+pub(crate) fn connect(
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    is_cancelled: &dyn Fn() -> bool,
+) -> io::Result<Option<TcpStream>> {
+    connect_addrs_within(addrs, deadline, is_cancelled, TcpStream::connect_timeout)
+}
+
+/// [`connect`] with `dial` for the connection to one address.
+///
+/// Each address gets half of the time that is left, and the last one gets all of it.
+/// Thus an address that never answers, as with a broken IPv6 route, does not use up the time.
+fn connect_addrs_within<S>(
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    is_cancelled: &dyn Fn() -> bool,
+    mut dial: impl FnMut(&SocketAddr, Duration) -> io::Result<S>,
+) -> io::Result<Option<S>> {
+    let mut last_error = None;
+    for (at, addr) in addrs.iter().enumerate() {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let last = at + 1 == addrs.len();
+        let share = if last { left } else { left / 2 };
+        if share.is_zero() {
+            break;
+        }
+        match dial(addr, share) {
+            Ok(stream) => return Ok(Some(stream)),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "could not connect to the server in time",
+        )
+    }))
 }
 
 fn system_lookup(dial: &str) -> io::Result<Vec<SocketAddr>> {
@@ -190,5 +235,55 @@ pub(crate) mod tests {
         )
         .expect("an address literal");
         assert_eq!(addrs, vec!["[::1]:8080".parse().unwrap()]);
+    }
+
+    #[test]
+    fn an_address_that_never_answers_leaves_time_for_the_next_one() {
+        let addrs: Vec<SocketAddr> = vec![
+            "[2001:db8::1]:443".parse().unwrap(),
+            "127.0.0.1:443".parse().unwrap(),
+        ];
+        let deadline = Instant::now() + Duration::from_millis(400);
+        let connected = connect_addrs_within(&addrs, deadline, &|| false, |addr, timeout| {
+            if addr.is_ipv6() {
+                thread::sleep(timeout);
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(*addr)
+        });
+        assert_eq!(
+            connected.expect("the second address answers"),
+            Some(addrs[1])
+        );
+    }
+
+    #[test]
+    fn connect_addrs_within_shares_one_deadline_across_addresses() {
+        let addrs: Vec<SocketAddr> = vec![
+            "127.0.0.1:1".parse().unwrap(),
+            "127.0.0.1:2".parse().unwrap(),
+            "127.0.0.1:3".parse().unwrap(),
+        ];
+        let budget = Duration::from_millis(80);
+        let deadline = Instant::now() + budget;
+        let mut seen_timeouts = Vec::new();
+        let res: io::Result<Option<()>> =
+            connect_addrs_within(&addrs, deadline, &|| false, |_addr, timeout| {
+                seen_timeouts.push(timeout);
+                thread::sleep(Duration::from_millis(50));
+                Err(io::Error::new(io::ErrorKind::TimedOut, "simulated timeout"))
+            });
+        assert!(res.is_err());
+        assert!(
+            seen_timeouts.len() <= 2,
+            "must stop once shared connect deadline expires; tried {} addresses: {seen_timeouts:?}",
+            seen_timeouts.len()
+        );
+        if seen_timeouts.len() == 2 {
+            assert!(
+                seen_timeouts[1] < seen_timeouts[0],
+                "second address must receive only the remaining deadline: {seen_timeouts:?}"
+            );
+        }
     }
 }

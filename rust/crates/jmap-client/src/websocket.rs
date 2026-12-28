@@ -673,38 +673,14 @@ impl WebSocketConnection {
         let is_cancelled = || cancel.as_ref().is_some_and(CancelFlag::is_cancelled);
         let parsed = parse_websocket_url(&url).map_err(WsConnectFailure::transient)?;
 
-        let mut connected_stream = None;
-        let mut last_error = None;
         let addrs =
             host_lookup::resolve(&parsed.dial, deadline, &is_cancelled).map_err(|e| match e {
                 LookupError::Cancelled => WsConnectFailure::Cancelled,
                 LookupError::Failed(msg) => WsConnectFailure::transient(Error::Unreachable(msg)),
             })?;
-        for addr in addrs {
-            if is_cancelled() {
-                return Err(WsConnectFailure::Cancelled);
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match TcpStream::connect_timeout(&addr, remaining) {
-                Ok(s) => {
-                    connected_stream = Some(s);
-                    break;
-                }
-                Err(e) => {
-                    last_error = Some(e);
-                }
-            }
-        }
-
-        let tcp_stream = connected_stream.ok_or_else(|| {
-            let msg = last_error
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
-            WsConnectFailure::transient(Error::Unreachable(msg))
-        })?;
+        let tcp_stream = host_lookup::connect(&addrs, deadline, &is_cancelled)
+            .map_err(|e| WsConnectFailure::transient(Error::Unreachable(e.to_string())))?
+            .ok_or(WsConnectFailure::Cancelled)?;
 
         // Disable Nagle so small JMAP request frames flush immediately.
         let _ = tcp_stream.set_nodelay(true);
@@ -2035,38 +2011,17 @@ fn connect_and_stream_push(
     let deadline = Instant::now() + config.timeouts.connect;
     let parsed = parse_websocket_url(config.url)?;
 
-    let mut connected_stream = None;
-    let mut last_error = None;
-    let addrs = match host_lookup::resolve(&parsed.dial, deadline, &|| cancel.is_cancelled()) {
+    let is_cancelled = || cancel.is_cancelled();
+    let addrs = match host_lookup::resolve(&parsed.dial, deadline, &is_cancelled) {
         Ok(addrs) => addrs,
         Err(LookupError::Cancelled) => return Ok(()),
         Err(LookupError::Failed(msg)) => return Err(Error::Unreachable(msg)),
     };
-    for addr in addrs {
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match TcpStream::connect_timeout(&addr, remaining) {
-            Ok(s) => {
-                connected_stream = Some(s);
-                break;
-            }
-            Err(e) => {
-                last_error = Some(e);
-            }
-        }
-    }
-
-    let tcp_stream = connected_stream.ok_or_else(|| {
-        let msg = last_error
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| format!("could not connect to {}", parsed.dial));
-        Error::Unreachable(msg)
-    })?;
+    let Some(tcp_stream) = host_lookup::connect(&addrs, deadline, &is_cancelled)
+        .map_err(|e| Error::Unreachable(e.to_string()))?
+    else {
+        return Ok(());
+    };
 
     *ctx.socket.lock().unwrap() = Some(
         tcp_stream
