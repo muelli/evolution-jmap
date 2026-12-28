@@ -227,6 +227,16 @@ impl Fixture {
             .connect(MailSync::new(client, self.own_account.clone()));
     }
 
+    /// Refuses the next keyword change of the own message for good. The
+    /// refresh after a reconnect can send the change before the test does, so
+    /// this refuses it two times.
+    fn refuse_keyword_change(&self) {
+        for _ in 0..2 {
+            self.server
+                .fail_next_email_set_update(self.own_uid.clone(), "tooManyKeywords");
+        }
+    }
+
     /// The [`print`] of the raw source of each message in `mailbox` of
     /// `account`, with its keywords.
     fn in_mailbox(&self, account: &Id, mailbox: &Id) -> Vec<(Print, Vec<String>)> {
@@ -966,9 +976,7 @@ fn a_second_filing_sends_the_held_move_after_a_refused_keyword_change() {
         )
         .expect_ok();
     fixture.reconnect();
-    fixture
-        .server
-        .fail_next_email_set_update(fixture.own_uid.clone(), "tooManyKeywords");
+    fixture.refuse_keyword_change();
 
     fixture.transfer(
         fixture.own_inbox,
@@ -998,9 +1006,7 @@ fn a_held_move_does_not_wait_for_a_refused_keyword_change() {
         )
         .expect_ok();
     fixture.reconnect();
-    fixture
-        .server
-        .fail_next_email_set_update(fixture.own_uid.clone(), "tooManyKeywords");
+    fixture.refuse_keyword_change();
 
     assert!(!synchronize(fixture.own_inbox), "the user sees the refusal");
 
