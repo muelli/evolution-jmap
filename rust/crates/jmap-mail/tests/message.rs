@@ -64,7 +64,8 @@ const SENDER: &str = "bob@example.com";
 /// A connected account whose inbox holds exactly one message, and that inbox
 /// opened the way Camel opens it.
 fn with_one_message() -> (MockServer, Account, *mut CamelFolder) {
-    let server = MockServer::builder().start();
+    // A push refresh would add requests at a time that the test does not control.
+    let server = MockServer::builder().without_event_source().start();
     let account_id = server.account_id();
     {
         let state = server.state();
