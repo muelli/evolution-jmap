@@ -532,3 +532,103 @@ fn a_guest_line_that_evolution_adds_for_a_non_attending_organizer_is_not_patched
 
     assert_eq!(patch, Map::new());
 }
+
+/// Returns a meeting of Olga where no participant has the `owner` role.
+fn meeting_without_an_owner(guests: Value) -> CalendarEvent {
+    let current = meeting(guests);
+    assert!(current.organizer_calendar_address.is_some());
+    current
+}
+
+fn vera() -> Value {
+    json!({
+        "@type": "Participant",
+        "name": "Vera",
+        "calendarAddress": "mailto:vera@example.com",
+        "participationStatus": "needs-action",
+    })
+}
+
+/// Evolution makes the user the organizer of a meeting that shows none.
+fn evolution_saves(icalendar: &str) -> CalendarEvent {
+    let mut icalendar = icalendar.replace("SUMMARY:Planning", "SUMMARY:Review");
+    if !icalendar.contains("ORGANIZER") {
+        icalendar = icalendar.replace(
+            "END:VEVENT",
+            "ORGANIZER;CN=Paul:mailto:paul@example.com\r\nEND:VEVENT",
+        );
+    }
+    saved(&icalendar)
+}
+
+#[test]
+fn a_rename_keeps_the_organizer_that_is_no_participant() {
+    let current = meeting_without_an_owner(json!({ "v": vera() }));
+
+    let patch = diff(&current, &evolution_saves(&drawn(&current)));
+
+    assert_eq!(patch, patch_of(&[("title", json!("Review"))]));
+}
+
+#[test]
+fn a_rename_keeps_the_organizer_that_is_a_guest_with_no_owner_role() {
+    let current = meeting_without_an_owner(json!({
+        "o": {
+            "@type": "Participant",
+            "name": "Olga",
+            "calendarAddress": "MAILTO:Olga@example.com",
+            "participationStatus": "accepted",
+        },
+        "v": vera(),
+    }));
+    let icalendar = drawn(&current);
+
+    let patch = diff(&current, &evolution_saves(&icalendar));
+
+    assert_eq!(patch, patch_of(&[("title", json!("Review"))]));
+    assert!(
+        icalendar.contains("ORGANIZER;CN=Olga:mailto:olga@example.com"),
+        "{icalendar}"
+    );
+}
+
+#[test]
+fn an_organizer_that_joins_the_guest_list_becomes_a_participant() {
+    let current = meeting_without_an_owner(json!({ "v": vera() }));
+    let icalendar = drawn(&current).replace(
+        "END:VEVENT",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:olga@example.com\r\nEND:VEVENT",
+    );
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[(
+            "participants/p1",
+            json!({
+                "@type": "Participant",
+                "calendarAddress": "mailto:olga@example.com",
+                "roles": {"attendee": true, "owner": true},
+                "participationStatus": "accepted",
+            })
+        )])
+    );
+}
+
+#[test]
+fn an_organizer_of_an_event_with_no_guests_has_no_line() {
+    // Evolution refuses to save an event that has an ORGANIZER and no ATTENDEE.
+    let current = meeting(Value::Null);
+
+    let icalendar = drawn(&current);
+
+    assert!(!icalendar.contains("ORGANIZER"), "{icalendar}");
+}
+
+#[test]
+fn a_meeting_with_an_owner_shows_one_organizer() {
+    let icalendar = drawn(&normalised_meeting());
+
+    assert_eq!(icalendar.matches("ORGANIZER").count(), 1, "{icalendar}");
+}

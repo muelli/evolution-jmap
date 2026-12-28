@@ -567,3 +567,90 @@ fn a_part_of_a_tag_with_a_comma_can_be_removed() {
     save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
     assert_eq!(tags(&fixture, &id), ["red", "work"]);
 }
+
+/// Seeds "Standup" of Dave with Ann and Bob. No participant has the `owner` role.
+fn meeting_of_dave(fixture: &Fixture) -> (Id, String) {
+    let (id, _) = meeting(fixture);
+    fixture.patch(&id, json!({"organizerCalendarAddress": DAVE}));
+    let icalendar = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    assert!(icalendar.contains("ORGANIZER:mailto:dave@"), "{icalendar}");
+    (id, icalendar)
+}
+
+#[test]
+fn a_rename_since_a_base_keeps_an_organizer_that_is_no_participant() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    let before = fixture.event(&id);
+    let edited = loaded.replace("SUMMARY:Standup", "SUMMARY:Review");
+
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Review"));
+    assert_eq!(after.organizer_calendar_address.as_deref(), Some(DAVE));
+    assert_eq!(after.participants, before.participants);
+}
+
+#[test]
+fn an_organizer_that_joins_since_a_base_replaces_no_guest() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    // The base copy has the invented key `p1` for Dave, and the server has it for Carol.
+    fixture.patch(&id, json!({"participants/p1": guest(CAROL)}));
+
+    let edited = with_guest(&loaded, DAVE);
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let guests: Vec<String> = statuses(&fixture, &id)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(guests, [ANN, BOB, CAROL, DAVE]);
+}
+
+#[test]
+fn a_guest_that_a_different_client_removed_does_not_come_back_with_a_rename() {
+    let fixture = Fixture::start();
+    let (id, loaded) = meeting_of_dave(&fixture);
+    fixture.patch(&id, json!({"participants/g2": null}));
+
+    let edited = loaded.replace("SUMMARY:Standup", "SUMMARY:Review");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let guests: Vec<String> = statuses(&fixture, &id)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(guests, [ANN]);
+}
+
+#[test]
+fn a_name_that_a_different_client_gave_the_organizer_stays_when_evolution_adds_its_guest_line() {
+    let fixture = Fixture::start();
+    let (id, _) = meeting_of_dave(&fixture);
+    let owner = json!({
+        "@type": "Participant",
+        "calendarAddress": DAVE,
+        "name": "Dave",
+        "roles": {"owner": true},
+    });
+    fixture.patch(&id, json!({"participants/o": owner}));
+    let loaded = fixture
+        .sync()
+        .load_component(id.as_str())
+        .unwrap()
+        .icalendar;
+    fixture.patch(&id, json!({"participants/o/name": "David"}));
+
+    let edited = with_guest(&loaded, DAVE).replace("SUMMARY:Standup", "SUMMARY:Review");
+    save(&fixture, &id, &edited, &loaded, OnConflict::Fail).unwrap();
+
+    let after = fixture.event(&id);
+    assert_eq!(after.title.as_deref(), Some("Review"));
+    assert_eq!(after.participants.unwrap()["o"]["name"], json!("David"));
+}

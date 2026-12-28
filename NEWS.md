@@ -268,6 +268,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   was moved or changed before kept the old title, place, length and guests.
   A new guest was not invited to it. Now it gets each change, and keeps
   only the values that were changed for that occurrence.
+- Some servers and clients store the organizer of a meeting without an entry
+  in the guest list. Evolution did not show that organizer. When you changed
+  such a meeting, for example its title, you became its organizer on the
+  server. Now Evolution shows the organizer, and your change keeps it.
 - A text with a NUL character in an event or a contact was changed on the
   server when you edited a different field. Now it stays.
 

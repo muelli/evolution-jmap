@@ -1092,6 +1092,10 @@ pub fn drawn_alarms(event: &CalendarEvent) -> Vec<Component> {
 /// besides (the usual shape of a meeting somebody called and comes to) gets
 /// both, because iCalendar states the organizer beside the guest list rather
 /// than instead of it.
+///
+/// With no owner, the organizer comes from `organizerCalendarAddress`, if the
+/// event has a guest. Evolution makes the user the organizer of a meeting that
+/// shows none, and it does not save an organizer with no guest.
 pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
     let mut lines = Vec::new();
     let mut organizer_drawn = false;
@@ -1143,6 +1147,28 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
                     ICalendarParameterName::Member,
                     participant_uri_set(participant, "memberOf", event.participants.as_ref()),
                 ),
+        );
+    }
+    if !organizer_drawn
+        && !lines.is_empty()
+        && let Some(address) = event
+            .organizer_calendar_address
+            .as_deref()
+            .filter(|address| names_a_uri(address) && !is_data_uri(address))
+    {
+        let name = event
+            .participants
+            .iter()
+            .flatten()
+            .map(|(_, participant)| participant)
+            .find(|participant| {
+                calendar_address(participant)
+                    .is_some_and(|other| other.eq_ignore_ascii_case(address))
+            })
+            .and_then(stated_name);
+        lines.insert(
+            0,
+            make_uri_entry("ORGANIZER", address).with_named_params("CN", name),
         );
     }
     lines

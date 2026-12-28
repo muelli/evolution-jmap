@@ -54,6 +54,14 @@ pub trait ObjectKind {
     fn unit(path: &str, _value: &Value, _object: &Self::Object) -> String {
         property(path).to_owned()
     }
+    /// The entries that the user changed after `base`, with the keys of `base`.
+    ///
+    /// Only the units of the entries count. A unit with no entry from the server
+    /// copy to `edited` has no effect.
+    fn edits(base: &Self::Object, edited: &Self::Object) -> Map<String, Value> {
+        Self::diff_properties(base, edited)
+    }
+
     /// [`ObjectKind::diff`] limited to the units that differ between `base` and
     /// `edited`, without the units in `kept`.
     ///
@@ -99,7 +107,7 @@ fn touched_entries<K: ObjectKind + ?Sized>(
     current: &K::Object,
     edited: &K::Object,
 ) -> Map<String, Value> {
-    let touched = units::<K>(&K::diff_properties(base, edited), base);
+    let touched = units::<K>(&K::edits(base, edited), base);
     let mut patch = K::diff_properties(current, edited);
     patch.retain(|path, value| {
         let unit = K::unit(path, value, current);

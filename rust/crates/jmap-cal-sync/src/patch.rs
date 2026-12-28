@@ -1424,9 +1424,12 @@ fn diff_participants(
     let mut taken: BTreeSet<String> = held.keys().cloned().collect();
     let added: Vec<&Value> = now
         .iter()
-        .filter(|(address, _)| {
-            !was.iter()
-                .any(|(other, _)| other.eq_ignore_ascii_case(address))
+        .filter(|(address, after)| {
+            let shown = was
+                .iter()
+                .any(|(other, _)| other.eq_ignore_ascii_case(address));
+            // An organizer that is no participant can join the guest list.
+            !shown || on_guest_list(after) && !holds(held, address)
         })
         .map(|(_, participant)| *participant)
         .collect();
@@ -1450,6 +1453,35 @@ fn diff_participants(
             "organizerCalendarAddress".to_owned(),
             organizer(edited).map_or(Value::Null, Value::String),
         );
+    }
+}
+
+/// Adds an entry to `edits` for each organizer that is on the guest list only
+/// in `edited`.
+///
+/// The `ORGANIZER` line gives `base` a participant that the server can lack, so
+/// [`diff_participants`] alone does not see that the organizer is a new guest.
+pub(crate) fn add_joined_organizer(
+    edits: &mut Map<String, Value>,
+    base: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let now = by_address(edited);
+    for (key, before) in base.participants.iter().flatten() {
+        let joined = calendar_address(before).is_some_and(|address| {
+            now.iter().any(|(other, after)| {
+                other.eq_ignore_ascii_case(address)
+                    && !on_guest_list(before)
+                    && on_guest_list(after)
+            })
+        });
+        if joined {
+            // Only the roles: a different client can change the name.
+            edits.insert(
+                format!("{PARTICIPANTS}/{}/roles", escaped(key)),
+                Value::Null,
+            );
+        }
     }
 }
 
@@ -1609,6 +1641,13 @@ fn servers_key<'a>(held: &'a BTreeMap<String, Value>, address: &str) -> Option<&
         (Some((key, _)), None) => Some(key),
         _ => None,
     }
+}
+
+/// Returns true if the server has at least one key for `address`.
+fn holds(held: &BTreeMap<String, Value>, address: &str) -> bool {
+    held.values().any(|participant| {
+        calendar_address(participant).is_some_and(|other| other.eq_ignore_ascii_case(address))
+    })
 }
 
 /// Returns the roles of a participant in the form that both known servers store:

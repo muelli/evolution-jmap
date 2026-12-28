@@ -103,6 +103,12 @@ impl ObjectKind for Events {
         patch::diff_mapped(current, edited)
     }
 
+    fn edits(base: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {
+        let mut edits = patch::diff_mapped(base, edited);
+        patch::add_joined_organizer(&mut edits, base, edited);
+        edits
+    }
+
     fn complete(patch: &mut Map<String, Value>, current: &CalendarEvent, edited: &CalendarEvent) {
         patch::complete(patch, current, edited);
     }
