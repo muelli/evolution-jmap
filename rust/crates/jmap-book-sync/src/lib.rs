@@ -18,6 +18,7 @@
 
 pub mod error;
 pub mod patch;
+mod person;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -240,9 +241,10 @@ impl BookSync {
         }
         card.uid = Some(uid);
         let members = member_keys(&card);
-        let uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
+        let mut uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
         refuse_any_of(&uids.unparsed, &members)?;
         let details = member_details(&card);
+        uids.forget_other_persons(&members, &details);
         uids.rekey(&mut card);
         let unresolved = uids.unresolved(&members);
         keep_as_bare_members(None, &mut card, &details, &unresolved, true)?;
@@ -1065,6 +1067,8 @@ struct MemberUids {
     unparsed: BTreeSet<Id>,
     /// The members whose card came without a `uid`.
     without_uid: BTreeSet<Id>,
+    /// The card of each member that a JMAP id names.
+    cards: BTreeMap<String, ContactCard>,
 }
 
 impl MemberUids {
@@ -1094,12 +1098,13 @@ impl MemberUids {
         let response = client.contact_get(account_id, &ids)?;
         found.unparsed = jmap_object_sync::unparsed::<Cards>(&ids, &response);
         for card in response.list {
-            let Some(id) = card.id else {
+            let Some(id) = card.id.clone() else {
                 continue;
             };
-            match card.uid.filter(|uid| !uid.is_empty()) {
+            match card.uid.clone().filter(|uid| !uid.is_empty()) {
                 Some(uid) => {
                     found.by_key.insert(id.to_string(), uid);
+                    found.cards.insert(id.to_string(), card);
                 }
                 None => {
                     found.without_uid.insert(id);
@@ -1107,6 +1112,20 @@ impl MemberUids {
             }
         }
         Ok(found)
+    }
+
+    /// Forgets each new member in `added` whose id is the id of a different person here.
+    ///
+    /// The save then keeps the name and the address of such a member, as in `details`.
+    fn forget_other_persons(&mut self, added: &BTreeSet<String>, details: &Map<String, Value>) {
+        for key in added {
+            if let (Some(card), Some(detail)) = (self.cards.get(key), details.get(key))
+                && person::is_other_person(card, detail)
+            {
+                tracing::info!(key, "a new contact list member names a different person");
+                self.by_key.remove(key);
+            }
+        }
     }
 
     /// The keys in `keys` that name no card on the server.
@@ -1173,7 +1192,8 @@ fn refuse_any_of(unknown: &BTreeSet<Id>, keys: &BTreeSet<String>) -> Result<(), 
 /// has its name and address (see [`uids_of_deleted`]).
 ///
 /// An added member that names no card with a `uid` becomes a bare member with
-/// its name and address (see [`keep_as_bare_members`]).
+/// its name and address (see [`keep_as_bare_members`]). The same applies to an added
+/// member that is a different person than its card (see [`person::is_other_person`]).
 fn merge_members(
     client: &Client,
     account_id: &Id,
@@ -1186,6 +1206,16 @@ fn merge_members(
     let keys: BTreeSet<String> = before.iter().flatten().chain(&after).cloned().collect();
     let mut uids = MemberUids::look_up(client, account_id, &keys)?;
     let details = member_details(card);
+    let stored = member_keys(current);
+    let is_new = |key: &&String| match &before {
+        Some(before) => !before.contains(*key),
+        None => uids
+            .by_key
+            .get(*key)
+            .is_some_and(|uid| !stored.contains(uid)),
+    };
+    let new = after.iter().filter(is_new).cloned().collect();
+    uids.forget_other_persons(&new, &details);
     uids.rekey(card);
     let is_group = states_group_kind(card.kind.as_deref());
     let (Some(base), Some(before)) = (base, before) else {

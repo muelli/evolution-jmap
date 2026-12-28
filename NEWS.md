@@ -509,6 +509,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   addresses. The same happened offline. Now the contacts stay in the list,
   also if the list comes first in the file, or if you deleted the contacts
   and import the file again.
+- A contact list that you copied or imported from another account could name
+  different persons, because both accounts can use the same short id for a
+  contact. Mail to the list then went to these persons. Now such a list keeps
+  the names and addresses that it came with.
 - When you removed an address from an open contact list, and the list got the
   contact of this address before you saved, the contact stayed in the list.
   Now it goes away.

@@ -1167,3 +1167,88 @@ fn a_contact_that_the_user_kept_stays_when_its_address_also_goes() {
         assert_eq!(after, before, "deleted: {deleted}");
     }
 }
+
+/// A list from another account names its members by the ids of that account. Such an
+/// id can be the id of a different person here.
+#[test]
+fn an_added_member_with_the_id_of_a_different_person_stays_with_its_address_only() {
+    for case in ["create", "no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let eve = fixture.seed(&fixture.ours, "Eve Evans", "eve@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[]), None)
+            .unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let edited = list_with_details("Club", &[(&eve, "Dora Dean", "dora@example.com")]);
+
+        let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(saved.uid.as_str()));
+        assert_eq!(member_keys(&stored), BTreeSet::new(), "{case}");
+        assert_eq!(
+            stored.extra.get(VENDOR_BARE_MEMBERS),
+            Some(&json!([{ "name": "Dora Dean", "email": "dora@example.com" }])),
+            "{case}"
+        );
+    }
+}
+
+/// A list keeps the old name and the old address of its members, so one of the two is enough.
+#[test]
+fn an_added_member_with_an_old_name_or_an_old_address_keeps_its_contact() {
+    for (name, address) in [
+        ("Vera Oldenburg", "old@example.com"),
+        ("Vera Newman", "Vera@Example.com"),
+        ("Vera Oldenburg", "vera@example.com"),
+    ] {
+        for case in ["create", "no base", "base"] {
+            let fixture = Fixture::start();
+            let sync = fixture.sync();
+            let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+            let created = sync
+                .save_contact(&list_with_details("Club", &[]), None)
+                .unwrap();
+            let shown = sync.load_contact(&created.uid).unwrap().vcard;
+            let edited = list_with_details("Club", &[(&vera, name, address)]);
+
+            let saved = save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+            let stored = fixture.card(&Id::from(saved.uid.as_str()));
+            let vera_uid = fixture.card(&vera).uid.unwrap();
+            assert_eq!(member_keys(&stored), [vera_uid].into(), "{case} {name}");
+            assert_eq!(stored.extra.get(VENDOR_BARE_MEMBERS), None, "{case} {name}");
+        }
+    }
+}
+
+/// Another client gave the contact a new name and a new address. The list on the
+/// server names it already, so a new name of the list does not change its members.
+#[test]
+fn a_member_that_the_list_has_stays_when_its_contact_changed() {
+    for case in ["no base", "base"] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let vera = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let entry = (&vera, "Vera Oldenburg", "vera@example.com");
+        let created = sync
+            .save_contact(&list_with_details("Club", &[entry]), None)
+            .unwrap();
+        let shown = sync.load_contact(&created.uid).unwrap().vcard;
+        let email = fixture.card(&vera).emails.unwrap().into_keys().next();
+        let patch = json!({
+            "name": { "full": "Vera Newman" },
+            format!("emails/{}/address", email.unwrap()): "newman@example.com",
+        });
+        fixture.patch(&vera, patch);
+        let edited = shown.replace("Club", "Team");
+
+        save_as(&sync, case, &created.uid, &shown, &edited).unwrap();
+
+        let stored = fixture.card(&Id::from(created.uid.as_str()));
+        let vera_uid = fixture.card(&vera).uid.unwrap();
+        assert_eq!(member_keys(&stored), [vera_uid].into(), "{case}");
+        assert_eq!(stored.extra.get(VENDOR_BARE_MEMBERS), None, "{case}");
+        assert_eq!(stored.name.unwrap().full.as_deref(), Some("Team"));
+    }
+}
