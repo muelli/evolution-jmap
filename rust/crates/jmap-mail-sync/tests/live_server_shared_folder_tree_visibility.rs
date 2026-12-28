@@ -181,6 +181,8 @@ fn a_shared_mailbox_is_visible_in_the_folder_tree_regardless_of_the_grantees_sub
         )
         .expect("Mailbox/set shareWith failed against the real server");
 
+    // A session from before the first share does not list the owner.
+    let (recipient, _) = connect_recipient_with_user().expect("the recipient is still there");
     let recipient_account_id = recipient
         .primary_account(CAPABILITY_MAIL)
         .expect("the recipient account needs the mail capability");
