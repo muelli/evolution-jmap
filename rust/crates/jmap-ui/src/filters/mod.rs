@@ -39,8 +39,10 @@
 //! - [`external_editor`] picks the command for step (d)'s "Edit in External
 //!   Editor" button: the External Editor plugin's GSettings key, then
 //!   `$VISUAL`, then `$EDITOR`, else the desktop's default handler.
+//! - [`highlight`] finds the language and style files for the colours of the
+//!   text-mode editor, also when the modules are in a prefix of their own.
 //!
-//! Only [`page`], [`extension`] and the second half of [`rule_dialog`] have
+//! Only [`page`], [`extension`], [`highlight`] and the second half of [`rule_dialog`] have
 //! FFI. Every decision those widgets show belongs to [`form`] or to the
 //! pure half of [`rule_dialog`], both of which have unit tests.
 
@@ -49,6 +51,7 @@ pub mod completion;
 pub mod extension;
 pub mod external_editor;
 pub mod form;
+pub mod highlight;
 pub mod io;
 pub mod page;
 pub mod rule_dialog;

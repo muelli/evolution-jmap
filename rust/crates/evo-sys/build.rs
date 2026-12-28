@@ -453,6 +453,14 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_source_language_manager_get_default",
     "gtk_source_language_manager_get_language",
     "gtk_source_buffer_set_language",
+    // The language and style files of the extension's own prefix, which the
+    // default search path does not have in a Flatpak.
+    "gtk_source_language_manager_new",
+    "gtk_source_language_manager_get_search_path",
+    "gtk_source_language_manager_set_search_path",
+    "gtk_source_style_scheme_manager_get_default",
+    "gtk_source_style_scheme_manager_get_search_path",
+    "gtk_source_style_scheme_manager_append_search_path",
     // Item 180(e): with no completion suggestion showing, Tab moves focus
     // out of the editor (`gtk_text_view_set_accepts_tab` above, FALSE), so
     // auto-indent takes over the indenting work Tab no longer does.
@@ -461,6 +469,11 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // A test reads the language back to confirm `set_sieve_language` found
     // and applied it, without needing a display to inspect highlighting.
     "gtk_source_buffer_get_language",
+    // A test highlights a buffer with no view, and thus with no display.
+    "gtk_source_buffer_new",
+    "gtk_source_buffer_get_style_scheme",
+    "gtk_source_buffer_ensure_highlight",
+    "gtk_source_buffer_iter_has_context_class",
     // Item 171b: a red underline on the line a local Sieve parse rejects.
     // One anonymous tag, created once and kept, applied to and removed from
     // a line range as the user types. `GtkTextIter` is the one struct this
@@ -902,6 +915,8 @@ const GTK_HANDLES: &[&str] = &[
     "GtkSourceBuffer",
     "GtkSourceLanguageManager",
     "GtkSourceLanguage",
+    "GtkSourceStyleScheme",
+    "GtkSourceStyleSchemeManager",
     // Item 171b's error tag and its table. This crate never reads a field
     // of either, only creates the tag once, adds it to the table
     // `gtk_text_buffer_get_tag_table` returns, and later hands the same

@@ -47,19 +47,18 @@ use evo_sys::{
     GDK_KEY_Return, GDK_KEY_Right, GDK_KEY_Tab, GDK_KEY_Up, GDK_KEY_space,
     GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL, GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK,
     GTK_SELECTION_BROWSE, GTK_TEXT_WINDOW_WIDGET, GTK_WINDOW_POPUP, GdkEventKey, GdkRectangle,
-    GtkListStore, GtkSourceBuffer, GtkTextBuffer, GtkTextIter, GtkTextTag, GtkTreeModel, GtkWidget,
-    GtkWindow, e_mail_config_page_get_type, gdk_event_get_keyval, gdk_event_get_state,
-    gdk_window_get_origin, gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic,
+    GtkListStore, GtkTextBuffer, GtkTextIter, GtkTextTag, GtkTreeModel, GtkWidget, GtkWindow,
+    e_mail_config_page_get_type, gdk_event_get_keyval, gdk_event_get_state, gdk_window_get_origin,
+    gtk_box_new, gtk_box_pack_start, gtk_button_new_with_mnemonic,
     gtk_check_button_new_with_mnemonic, gtk_container_add, gtk_container_get_children,
     gtk_container_set_border_width, gtk_dialog_add_button, gtk_dialog_get_content_area,
     gtk_dialog_new, gtk_dialog_run, gtk_dialog_set_default_response, gtk_entry_new,
     gtk_entry_set_activates_default, gtk_label_new, gtk_label_new_with_mnemonic,
     gtk_label_set_mnemonic_widget, gtk_label_set_text, gtk_label_set_xalign, gtk_list_store_clear,
     gtk_list_store_insert_with_valuesv, gtk_list_store_newv, gtk_scrolled_window_get_type,
-    gtk_source_buffer_set_language, gtk_source_language_manager_get_default,
-    gtk_source_language_manager_get_language, gtk_source_view_new, gtk_source_view_set_auto_indent,
-    gtk_text_buffer_apply_tag, gtk_text_buffer_delete, gtk_text_buffer_get_end_iter,
-    gtk_text_buffer_get_insert, gtk_text_buffer_get_iter_at_line, gtk_text_buffer_get_iter_at_mark,
+    gtk_source_view_new, gtk_source_view_set_auto_indent, gtk_text_buffer_apply_tag,
+    gtk_text_buffer_delete, gtk_text_buffer_get_end_iter, gtk_text_buffer_get_insert,
+    gtk_text_buffer_get_iter_at_line, gtk_text_buffer_get_iter_at_mark,
     gtk_text_buffer_get_start_iter, gtk_text_buffer_get_tag_table, gtk_text_buffer_get_text,
     gtk_text_buffer_insert, gtk_text_buffer_place_cursor, gtk_text_buffer_remove_tag,
     gtk_text_iter_backward_chars, gtk_text_iter_forward_to_line_end, gtk_text_iter_get_line,
@@ -104,6 +103,7 @@ use crate::filters::cache;
 use crate::filters::completion;
 use crate::filters::external_editor;
 use crate::filters::form::{Buttons, FiltersForm, NO_SCRIPT_SELECTED, ScriptEntry};
+use crate::filters::highlight;
 use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan, Saved};
 use crate::filters::rule_dialog;
 use crate::filters::rule_form::{self, NO_RULE_SELECTED, RuleDraft, RulesEditor};
@@ -699,29 +699,6 @@ unsafe impl InterfaceImpl for PageInterface {
     }
 }
 
-/// Looks up this project's "sieve" language definition and tags `buffer`
-/// with it, so GtkSourceView highlights the text-mode editor's content.
-/// Does nothing if the language cannot be found (an install with no
-/// `sieve.lang` in GtkSourceView's search path): the buffer still edits and
-/// saves Sieve text correctly, just without colour, the same fallback a
-/// missing `.lang` file gives any other GtkSourceView application.
-///
-/// # Safety
-///
-/// `buffer` must be a live `GtkSourceBuffer`, on the main thread.
-unsafe fn set_sieve_language(buffer: *mut GtkSourceBuffer) {
-    // SAFETY: the default manager is a process-wide singleton GtkSourceView
-    // owns; the language it returns, if any, is owned by the manager too
-    // and outlives this call.
-    unsafe {
-        let manager = gtk_source_language_manager_get_default();
-        let language = gtk_source_language_manager_get_language(manager, c"sieve".as_ptr());
-        if !language.is_null() {
-            gtk_source_buffer_set_language(buffer, language);
-        }
-    }
-}
-
 /// Builds the only child of the page and stores the [`UiState`]. Every
 /// control starts insensitive; the load makes the usable ones sensitive.
 ///
@@ -791,7 +768,10 @@ unsafe fn build_widgets(page: *mut GObject) {
 
         // The text-mode editor (item 171a): a GtkSourceView, a GtkTextView
         // subclass, so every call below keeps working against the same
-        // pointer. `set_sieve_language` tags its buffer for highlighting.
+        // pointer. `highlight` tags its buffer for highlighting.
+        let highlight_dir = highlight::own_data_dir();
+        // Before the view: its buffer takes a style scheme when it is made.
+        highlight::add_style_schemes(&highlight_dir);
         let source_view = gtk_source_view_new();
         gtk_text_view_set_monospace(source_view.cast(), GTRUE);
         // Item 180(e): with no completion suggestion showing, Tab moves
@@ -807,7 +787,7 @@ unsafe fn build_widgets(page: *mut GObject) {
         gtk_box_pack_start(content.cast(), source_label, GFALSE, GFALSE, 0);
         gtk_box_pack_start(content.cast(), source_view, GTRUE, GTRUE, 0);
         let buffer = gtk_text_view_get_buffer(source_view.cast());
-        set_sieve_language(buffer.cast());
+        highlight::set_sieve_language(buffer.cast(), &highlight_dir);
 
         // Item 171b: a themed error underline for the line a local Sieve
         // parse rejects. One anonymous tag, created once and kept for the
@@ -4224,7 +4204,7 @@ mod tests {
             unsafe {
                 let view = gtk_source_view_new();
                 let buffer = gtk_text_view_get_buffer(view.cast());
-                set_sieve_language(buffer.cast());
+                highlight::set_sieve_language(buffer.cast(), &highlight::own_data_dir());
                 assert!(
                     !gtk_source_buffer_get_language(buffer.cast()).is_null(),
                     "the script view's buffer has no \"sieve\" language; is \
