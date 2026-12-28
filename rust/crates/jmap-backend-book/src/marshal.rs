@@ -4,7 +4,7 @@
 //! Marshaling between Rust types and `EBookMetaBackend` C representations.
 //! Allocates with GLib and transfers ownership to callers per EDS contracts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -15,14 +15,14 @@ use eds_sys::{
     E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
     e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
     e_contact_new_from_vcard, e_contact_set, e_vcard_append_attribute_with_value,
-    e_vcard_attribute_add_param_with_value, e_vcard_attribute_get_name,
-    e_vcard_attribute_get_param, e_vcard_attribute_get_value, e_vcard_attribute_new,
-    e_vcard_attribute_param_new, e_vcard_attribute_remove_param, e_vcard_get_attributes,
-    e_vcard_remove_attribute,
+    e_vcard_attribute_add_param_with_value, e_vcard_attribute_add_value,
+    e_vcard_attribute_get_name, e_vcard_attribute_get_param, e_vcard_attribute_get_value,
+    e_vcard_attribute_new, e_vcard_attribute_param_new, e_vcard_attribute_remove_param,
+    e_vcard_attribute_remove_values, e_vcard_get_attributes, e_vcard_remove_attribute,
 };
 use glib_sys::{GSList, g_filename_from_uri, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
-use jmap_backend_core::marshal::{dup_string, read_string};
+use jmap_backend_core::marshal::{dup_string, read_string, take_string};
 use jmap_backend_core::owned::Owned;
 
 use jmap_book_sync::{ContactInfo, NamedMember, edit_base, named_members};
@@ -316,19 +316,27 @@ pub unsafe fn member_uids(contact: *mut EContact) -> BTreeSet<String> {
     members.into_iter().map(|(_, uid)| uid).collect()
 }
 
-/// Makes each member of the list `contact` with the uid `old` name the contact `new`.
+/// Gives each member of the list `contact` the uid that `new_uids` has for its uid.
+///
+/// The new uid of a member can be the old uid of a different one, so this is one step.
 ///
 /// # Safety
 ///
 /// As [`member_uids`], and nothing else may use `contact`.
-pub unsafe fn replace_member_uid(contact: *mut EContact, old: &str, new: &str) {
-    let new = c_string(new);
-    // SAFETY: the attributes belong to `contact`. Each takes its new parameter.
+pub unsafe fn replace_member_uids(contact: *mut EContact, new_uids: &BTreeMap<String, String>) {
+    // SAFETY: the attributes belong to `contact`. Each takes its new parameter and value.
     unsafe {
-        for (attribute, uid) in member_attributes(contact) {
-            if uid == old {
-                e_vcard_attribute_remove_param(attribute, MEMBER_UID.as_ptr());
-                add_member_uid(attribute, &new);
+        for (attribute, old) in member_attributes(contact) {
+            let Some(new) = new_uids.get(&old) else {
+                continue;
+            };
+            let new = c_string(new);
+            e_vcard_attribute_remove_param(attribute, MEMBER_UID.as_ptr());
+            add_member_uid(attribute, &new);
+            // The value of a member with no address is its uid.
+            if take_string(e_vcard_attribute_get_value(attribute)).as_deref() == Some(&*old) {
+                e_vcard_attribute_remove_values(attribute);
+                e_vcard_attribute_add_value(attribute, new.as_ptr());
             }
         }
     }

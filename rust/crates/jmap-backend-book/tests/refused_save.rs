@@ -1467,6 +1467,34 @@ fn an_import_from_another_account_keeps_a_person_with_the_address_of_another_one
     assert_eq!(fixture.cards_on_the_server().len(), 2);
 }
 
+/// The new id of the one member is the old id of the other one.
+#[test]
+fn members_that_swap_their_ids_stay_two_contacts() {
+    let line = |id: &str| format!("EMAIL;X-EVOLUTION-DEST-CONTACT-UID={id}:{id}\r\n");
+    let list = list_vcard("list-1", &[("C3", "dora@example.com")]).replace(
+        "END:VCARD",
+        &format!("{}{}END:VCARD", line("C1"), line("C2")),
+    );
+    let new_uids = [("C1", "C2"), ("C2", "C1"), ("C3", "C4")];
+    let new_uids = new_uids.map(|(old, new)| (old.to_owned(), new.to_owned()));
+    // SAFETY: this test owns the contact.
+    let replaced = unsafe {
+        let list = marshal::contact_from_vcard(&list);
+        marshal::replace_member_uids(list, &new_uids.into());
+        let text = marshal::vcard_from_contact(list).unwrap();
+        gobject_sys::g_object_unref(list.cast());
+        text.replace("\r\n ", "")
+    };
+
+    let members = jmap_book_sync::named_members(&replaced);
+    assert_eq!(members.len(), 1, "{replaced}");
+    assert_eq!(members[0].uid, "C4");
+    assert_eq!(members[0].address, "dora@example.com");
+    let (first, second) = (line("C2"), line("C1"));
+    assert!(replaced.find(&first) < replaced.find(&second), "{replaced}");
+    assert!(replaced.contains(&first), "{replaced}");
+}
+
 /// The export is older than the new name and the new address of the contact.
 #[test]
 fn an_old_export_of_a_contact_makes_no_second_card() {

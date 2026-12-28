@@ -5,7 +5,7 @@
 //!
 //! Bridges instance and class structs to [`ops`], managing connection and push lifecycles.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::path::Path;
@@ -1077,7 +1077,7 @@ unsafe fn name_members_by_server_id(
             return Ok(BTreeSet::new());
         };
         let members = marshal::list_members(contact);
-        let mut known_members = BTreeSet::new();
+        let mut new_uids = BTreeMap::new();
         for uid in uids {
             let pending = refused_uploads::pending(cache.as_ptr().cast(), &uid);
             let id = if pending == Some(Pending::Created) {
@@ -1118,11 +1118,11 @@ unsafe fn name_members_by_server_id(
                 None
             };
             if let Some(id) = id {
-                marshal::replace_member_uid(contact, &uid, &id);
-                known_members.insert(id);
+                new_uids.insert(uid, id);
             }
         }
-        Ok(known_members)
+        marshal::replace_member_uids(contact, &new_uids);
+        Ok(new_uids.into_values().collect())
     }
 }
 
@@ -1481,13 +1481,13 @@ unsafe fn with_free_uid(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Opt
             let waits = create_attempts::content(cache.as_ptr(), &new)?;
             (!is_other_than_member(&waits, &member.named())).then_some(new)
         };
-        let mut changed = false;
-        for member in members_to_wait_for(cache.as_ptr(), contact.as_ptr(), &BTreeSet::new()) {
-            if let Some(new) = new_uid(&member) {
-                marshal::replace_member_uid(contact.as_ptr(), &member.uid, &new);
-                changed = true;
-            }
-        }
+        let members = members_to_wait_for(cache.as_ptr(), contact.as_ptr(), &BTreeSet::new());
+        let new_uids: BTreeMap<String, String> = members
+            .into_iter()
+            .filter_map(|member| Some((member.uid.clone(), new_uid(&member)?)))
+            .collect();
+        marshal::replace_member_uids(contact.as_ptr(), &new_uids);
+        let mut changed = !new_uids.is_empty();
         let uid = marshal::contact_uid(contact.as_ptr()).filter(|uid| {
             match create_attempts::content(cache.as_ptr(), uid) {
                 Some(known) => is_other_contact(&known, vcard),
