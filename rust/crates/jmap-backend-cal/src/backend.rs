@@ -4,17 +4,17 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use eds_sys::{
-    E_CACHE_ERROR_NOT_FOUND, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
     E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_OFFLINE_STATE_LOCALLY_DELETED,
@@ -25,7 +25,7 @@ use eds_sys::{
     I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
     I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
     I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
-    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
     e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
     e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
     e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
@@ -120,6 +120,9 @@ pub struct JmapCalBackend {
     color_retry_pending: AtomicBool,
     /// Server ids of temporary declined events whose cleanup destroy failed transiently.
     pending_decline_removals: Slot<Mutex<BTreeSet<String>>>,
+    /// The offline uid of each new event that this process uploaded.
+    /// A save of a new event holds the lock.
+    uploaded: Slot<Mutex<HashSet<String>>>,
 }
 
 /// Class struct holding vfunc pointers.
@@ -148,6 +151,7 @@ impl JmapCalBackend {
         backend.cal_email_scope.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
+        backend.uploaded.init(Mutex::default());
         backend
             .pending_decline_removals
             .init(Mutex::new(BTreeSet::new()));
@@ -329,6 +333,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance)
                 .pending_decline_removals
                 .init(Mutex::new(BTreeSet::new()));
+            (*instance).uploaded.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -356,6 +361,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).cal_email_scope.clear();
             (*instance).saved_answer.clear();
             (*instance).pending_decline_removals.clear();
+            (*instance).uploaded.clear();
         }
     }
 }
@@ -1102,10 +1108,39 @@ unsafe extern "C" fn save_component_sync(
             let pending = refused_uploads::pending(cache.as_ptr().cast(), &row);
             Some((cache, row, pending))
         });
+        // EDS takes no lock, so the user can save a new event while its upload runs.
+        let mut uploaded = match &row {
+            Some((_, _, Some(Pending::Created))) => lock_uploaded(meta_backend),
+            _ => None,
+        };
+        let earlier: Option<CString>;
         // The server does not know an event that no upload brought to it.
-        let overwrite_existing = match &row {
-            Some((_, _, Some(Pending::Created))) => GFALSE,
-            _ => overwrite_existing,
+        let (overwrite_existing, extra) = match &row {
+            Some((cache, row, Some(Pending::Created))) => {
+                // The other save can have changed the extra. Read it before the check of the row.
+                earlier = component_extra(cache.as_ptr(), row);
+                if !has_row(cache.as_ptr(), row) && !ClientSave::runs() {
+                    tracing::debug!("the offline event has no row any more, so nothing waits");
+                    return GTRUE;
+                }
+                (
+                    GFALSE,
+                    earlier.as_ref().map_or(ptr::null(), |text| text.as_ptr()),
+                )
+            }
+            // The upload ended after EDS read the row for this save.
+            Some((cache, row, None))
+                if ClientSave::runs() == (overwrite_existing != GFALSE)
+                    && !has_row(cache.as_ptr(), row)
+                    && lock_uploaded(meta_backend).is_some_and(|uids| uids.contains(row)) =>
+            {
+                if !ClientSave::runs() {
+                    tracing::debug!("a client sent the offline event, so nothing waits");
+                    return GTRUE;
+                }
+                (GFALSE, extra)
+            }
+            _ => (overwrite_existing, extra),
         };
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
@@ -1134,51 +1169,14 @@ unsafe extern "C" fn save_component_sync(
                 // Inline any local `file:` attachments on a cloned list so direct
                 // callers and ECalMetaBackend both hand inline binary ATTACH lines
                 // to the sync layer without mutating the caller's list.
-                let mut has_attachments = false;
-                let mut node = instances;
-                while !node.is_null() {
-                    let comp = (*node).data.cast::<ECalComponent>();
-                    if !comp.is_null() && e_cal_component_has_attachments(comp) != GFALSE {
-                        has_attachments = true;
-                        break;
-                    }
-                    node = (*node).next;
-                }
-                let mut cloned: *mut GSList = ptr::null_mut();
-                let effective_instances = if has_attachments {
-                    let mut ok = true;
-                    let mut node = instances;
-                    while !node.is_null() {
-                        let comp = (*node).data.cast::<ECalComponent>();
-                        if !comp.is_null() {
-                            let copy = e_cal_component_clone(comp);
-                            if !copy.is_null() {
-                                if ok && e_cal_component_has_attachments(copy) != GFALSE {
-                                    let ical = e_cal_component_get_icalcomponent(copy);
-                                    if !ical.is_null()
-                                        && e_cal_meta_backend_inline_local_attachments_sync(
-                                            meta_backend,
-                                            ical,
-                                            cancellable,
-                                            error,
-                                        ) == GFALSE
-                                    {
-                                        ok = false;
-                                    }
-                                }
-                                cloned = g_slist_prepend(cloned, copy.cast());
-                            }
-                        }
-                        node = (*node).next;
-                    }
-                    cloned = g_slist_reverse(cloned);
-                    if !ok {
-                        e_util_free_nullable_object_slist(cloned);
-                        return GFALSE;
-                    }
-                    cloned.cast_const()
-                } else {
+                let Ok(cloned) = with_inline_files(meta_backend, instances, cancellable, error)
+                else {
+                    return GFALSE;
+                };
+                let effective_instances = if cloned.is_null() {
                     instances
+                } else {
+                    cloned.cast_const()
                 };
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
@@ -1198,9 +1196,7 @@ unsafe extern "C" fn save_component_sync(
                     &mut retry_uid,
                     error,
                 );
-                if !cloned.is_null() {
-                    e_util_free_nullable_object_slist(cloned);
-                }
+                e_util_free_nullable_object_slist(cloned);
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
                     if !out_new_uid.is_null()
@@ -1221,17 +1217,22 @@ unsafe extern "C" fn save_component_sync(
         let Some((cache, row, Some(pending))) = row else {
             return saved;
         };
-        let cache = cache.as_ptr().cast();
+        let cal_cache = cache.as_ptr();
+        let cache = cal_cache.cast();
         if saved != GFALSE {
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &row);
+                if let Some(uploaded) = &mut uploaded {
+                    note_uploaded(meta_backend, cal_cache, &row, instances, cancellable);
+                    uploaded.insert(row);
+                }
             });
             return saved;
         }
         // The server can have the event although its answer got lost.
         if let Some(sent) = sent {
             guard("note_sent_create", (), || {
-                note_sent_create(cache.cast(), &row, &sent)
+                note_sent_create(cal_cache, &row, &sent)
             });
         }
         if ClientSave::runs() {
@@ -1285,6 +1286,152 @@ unsafe extern "C" fn save_component_sync(
             _ => {}
         }
         saved
+    }
+}
+
+/// Waits until no other thread saves a new event of this calendar.
+///
+/// # Safety
+///
+/// `meta_backend` must be NULL or an instance of this type that outlives the guard.
+unsafe fn lock_uploaded<'a>(
+    meta_backend: *mut ECalMetaBackend,
+) -> Option<MutexGuard<'a, HashSet<String>>> {
+    // SAFETY: the contract of this function.
+    let backend = unsafe { instance(meta_backend) }?;
+    backend.uploaded.get().map(lock)
+}
+
+/// Whether the cache has the row `row`, also one that waits for its deletion.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn has_row(cache: *mut ECalCache, row: &str) -> bool {
+    let row = cstring_lossy(row);
+    // SAFETY: a live cache and a NUL-terminated string.
+    unsafe { e_cache_contains(cache.cast(), row.as_ptr(), E_CACHE_INCLUDE_DELETED) != GFALSE }
+}
+
+/// The extra of the row `row`.
+///
+/// # Safety
+///
+/// As [`has_row`].
+unsafe fn component_extra(cache: *mut ECalCache, row: &str) -> Option<CString> {
+    let row = cstring_lossy(row);
+    let mut extra: *mut gchar = ptr::null_mut();
+    // SAFETY: a live cache, a NUL-terminated string and a valid out pointer. The call gives
+    // an owned string.
+    let extra = unsafe {
+        e_cal_cache_get_component_extra(
+            cache,
+            row.as_ptr(),
+            ptr::null(),
+            &mut extra,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        take_string(extra)
+    };
+    extra.map(|extra| cstring_lossy(&extra))
+}
+
+/// Notes in the row of a new event which text the server has now.
+///
+/// EDS removes the row a moment later. Until then, another save must send only what
+/// differs from this text. An upload that waits has the text of the row, which is older
+/// than the edit of a client.
+///
+/// # Safety
+///
+/// As [`save_component_sync`], and `cache` must be the live cache of `meta_backend`.
+unsafe fn note_uploaded(
+    meta_backend: *mut ECalMetaBackend,
+    cache: *mut ECalCache,
+    row: &str,
+    instances: *const GSList,
+    cancellable: *mut GCancellable,
+) {
+    // SAFETY: the contract of this function. This function owns the two other lists.
+    unsafe {
+        let mut in_row: *mut GSList = ptr::null_mut();
+        if ClientSave::runs() {
+            e_cal_cache_get_components_by_uid(
+                cache,
+                cstring_lossy(row).as_ptr(),
+                &mut in_row,
+                cancellable,
+                ptr::null_mut(),
+            );
+        }
+        let source = if ClientSave::runs() {
+            in_row.cast_const()
+        } else {
+            instances
+        };
+        if let Ok(cloned) = with_inline_files(meta_backend, source, cancellable, ptr::null_mut()) {
+            let list = if cloned.is_null() {
+                source
+            } else {
+                cloned.cast_const()
+            };
+            if let Some(text) = marshal::icalendar_from_instances(list, meta_backend.cast()) {
+                note_sent_create(cache, row, &edit_base::unstamp(&text.icalendar).0);
+            }
+            e_util_free_nullable_object_slist(cloned);
+        }
+        e_util_free_nullable_object_slist(in_row);
+    }
+}
+
+/// Copies `instances` with each local `file:` attachment as data. Gives NULL if no
+/// component has an attachment. The caller frees the list.
+///
+/// # Safety
+///
+/// As [`save_component_sync`].
+unsafe fn with_inline_files(
+    meta_backend: *mut ECalMetaBackend,
+    instances: *const GSList,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<*mut GSList, Failed> {
+    let has_files = |component: *mut ECalComponent| {
+        // SAFETY: the list has NULL or live components.
+        !component.is_null() && unsafe { e_cal_component_has_attachments(component) } != GFALSE
+    };
+    // SAFETY: the contract of this function. The copies are owned by the new list.
+    unsafe {
+        let components: Vec<*mut ECalComponent> =
+            std::iter::successors(instances.as_ref(), |link| link.next.as_ref())
+                .map(|link| link.data.cast())
+                .collect();
+        if !components.iter().any(|component| has_files(*component)) {
+            return Ok(ptr::null_mut());
+        }
+        let mut copies: *mut GSList = ptr::null_mut();
+        for component in components.into_iter().filter(|one| !one.is_null()) {
+            let copy = e_cal_component_clone(component);
+            if copy.is_null() {
+                continue;
+            }
+            copies = g_slist_prepend(copies, copy.cast());
+            let event = e_cal_component_get_icalcomponent(copy);
+            if has_files(copy)
+                && !event.is_null()
+                && e_cal_meta_backend_inline_local_attachments_sync(
+                    meta_backend,
+                    event,
+                    cancellable,
+                    error,
+                ) == GFALSE
+            {
+                e_util_free_nullable_object_slist(copies);
+                return Err(Failed);
+            }
+        }
+        Ok(g_slist_reverse(copies))
     }
 }
 

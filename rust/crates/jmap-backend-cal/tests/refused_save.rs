@@ -14,21 +14,25 @@ mod offline_upload;
 use std::ffi::CString;
 use std::ptr;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use eds_sys::{
-    E_CACHE_IS_OFFLINE, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_OFFLINE_STATE_LOCALLY_CREATED,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
-    E_OFFLINE_STATE_UNKNOWN, ECalBackendSync, ECalObjModType, e_cache_clear_offline_changes,
+    E_CACHE_IS_OFFLINE, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
+    ECalBackendSync, ECalObjModType, e_cache_clear_offline_changes,
     e_cal_backend_sync_modify_objects, e_cal_backend_sync_remove_objects,
     e_cal_cache_get_component_extra, e_cal_cache_put_component, e_cal_cache_remove_component,
     e_cal_component_id_free, e_cal_component_id_new, e_cal_component_new_from_string,
-    e_cal_meta_backend_set_sync_tag, e_util_free_nullable_object_slist,
+    e_cal_meta_backend_save_component_sync, e_cal_meta_backend_set_sync_tag,
+    e_util_free_nullable_object_slist,
 };
 use glib_sys::{GError, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_prepend, gchar};
 use gobject_sys::{g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
-use jmap_backend_core::marshal::read_string;
-use jmap_backend_core::refused_uploads::{self, Pending};
+use jmap_backend_core::marshal::{read_string, take_string};
+use jmap_backend_core::refused_uploads::{self, ClientSave, Pending};
 use jmap_backend_core::subclass::register_static;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
@@ -56,6 +60,8 @@ struct Refused {
     lose_create_answers: bool,
     /// Whether each `CalendarEvent/get` gets an answer about no event.
     unusable_reads: bool,
+    /// How long each create takes to reach the server.
+    create_delay: Duration,
 }
 
 impl Refusal {
@@ -84,6 +90,10 @@ impl Refuse for Refusal {
     fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)> {
         let request: Value = serde_json::from_slice(body).ok()?;
         let call = &request["methodCalls"][0];
+        if call[1]["create"].is_object() {
+            let delay = self.0.lock().unwrap().create_delay;
+            thread::sleep(delay);
+        }
         let mut refused = self.0.lock().unwrap();
         if call[0] == "CalendarEvent/get" && refused.unusable_reads {
             let answer = json!({
@@ -1196,4 +1206,190 @@ fn an_edit_after_the_first_listing_goes_to_the_new_server() {
         |event: &String| event.contains("Zoo") && event.contains("for the new server");
     assert!(events.iter().any(has_the_edit), "{events:#?}");
     assert_eq!(fixture.notices(), [""; 0]);
+}
+
+/// A new event that waits offline, and the text that its open editor saves.
+fn new_event_with_an_open_editor() -> (Fixture, Id, String) {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    let edited = fixture.cached(dinner.as_str()).replace(BAD, "corrected");
+    fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+    (fixture, dinner, edited)
+}
+
+fn assert_one_corrected_dinner(fixture: &Fixture, dinner: &Id) {
+    fixture.upload_and_refresh();
+    let events = fixture.events_on_the_server();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert!(events[0].contains("corrected"), "{events:#?}");
+    let cached = fixture.backend.cached_components();
+    assert_eq!(cached.len(), 1, "{cached:?}");
+    assert!(cached.values().all(|ical| ical.contains("corrected")));
+    assert_eq!(fixture.offline_state(dinner), E_OFFLINE_STATE_UNKNOWN);
+    assert_eq!(fixture.notices(), [""; 0]);
+}
+
+#[test]
+fn an_edit_during_the_upload_of_its_event_makes_no_second_event() {
+    let (fixture, dinner, edited) = new_event_with_an_open_editor();
+
+    let saved = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.modify(&edited, E_CAL_OBJ_MOD_ALL)
+    });
+
+    assert_eq!(saved, Ok(()));
+    assert_one_corrected_dinner(&fixture, &dinner);
+}
+
+#[test]
+fn an_upload_during_an_edit_of_its_event_does_not_undo_the_edit() {
+    let (fixture, dinner, edited) = new_event_with_an_open_editor();
+
+    let saved = thread::scope(|scope| {
+        let edit = scope.spawn(|| fixture.modify(&edited, E_CAL_OBJ_MOD_ALL));
+        thread::sleep(Duration::from_millis(200));
+        fixture.upload_and_refresh();
+        edit.join().unwrap()
+    });
+
+    assert_eq!(saved, Ok(()));
+    assert_one_corrected_dinner(&fixture, &dinner);
+}
+
+impl Fixture {
+    /// Runs `save_component_sync` as EDS does it, with `ical` as the only component.
+    /// The rows of the cache stay. Gives the server id.
+    fn save_only(&self, ical: &str, overwrite: bool, by_client: bool) -> Option<String> {
+        let _save = by_client.then(ClientSave::start);
+        let ical = CString::new(ical).unwrap();
+        let (mut id, mut extra, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a live backend, a list that this function owns, and valid out pointers.
+        unsafe {
+            let component = e_cal_component_new_from_string(ical.as_ptr());
+            let instances = g_slist_prepend(ptr::null_mut(), component.cast());
+            let ok = e_cal_meta_backend_save_component_sync(
+                self.backend.raw,
+                overwrite.into(),
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                instances,
+                ptr::null(),
+                0,
+                &mut id,
+                &mut extra,
+                ptr::null_mut(),
+                &mut error,
+            );
+            e_util_free_nullable_object_slist(instances);
+            assert_eq!(result(error), Ok(()));
+            assert_eq!(ok, GTRUE);
+            drop(take_string(extra));
+            take_string(id)
+        }
+    }
+
+    /// Adds a location to the event `id`, as a different client does it.
+    fn move_to_roma(&self, id: &str) {
+        let patch = json!({ "locations": { "1": { "@type": "Location", "name": "Roma" } } });
+        self.client
+            .event_update(&self.server.account_id(), &Id::new(id), patch)
+            .unwrap();
+    }
+}
+
+/// The upload read the row before the edit reached the server, and EDS did not remove the row yet.
+#[test]
+fn an_upload_with_the_old_text_does_not_undo_an_edit_that_the_server_has() {
+    let file = std::env::temp_dir().join(format!("jmap-upload-race-{}.txt", std::process::id()));
+    std::fs::write(&file, "menu").unwrap();
+    let attach = format!("ATTACH:file://{}", file.display());
+    // The edit keeps the line, or removes it.
+    for (line, keeps) in [("CLASS:PRIVATE", true), (&attach, true), (&attach, false)] {
+        let fixture = Fixture::start();
+        let dinner = fixture.create_offline();
+        let old = with_line(&fixture.cached(dinner.as_str()), line);
+        fixture.save_offline(&old, None);
+
+        let text = if keeps {
+            &old
+        } else {
+            &fixture
+                .cached("local-1")
+                .replace(&format!("{line}\r\n"), "")
+        };
+        let edited = text.replace(BAD, "corrected");
+        assert_eq!(edited.contains(line), keeps);
+        let id = fixture.save_only(&edited, true, true).expect("an id");
+        fixture.move_to_roma(&id);
+        let before = fixture.events_on_the_server();
+        assert_eq!(
+            before[0].contains("\"links\""),
+            line == attach && keeps,
+            "{before:?}"
+        );
+        let uploaded = fixture.save_only(&old, false, false);
+
+        assert_eq!(uploaded.as_deref(), Some(id.as_str()), "{line}");
+        assert_eq!(fixture.events_on_the_server(), before, "{line}");
+        assert!(fixture.server_has(&["corrected", "Roma"]), "{before:#?}");
+    }
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// The edit waited for the upload, and EDS did not remove the row yet.
+#[test]
+fn an_edit_after_the_upload_keeps_a_change_of_another_client() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    let old = fixture.cached(dinner.as_str());
+
+    let id = fixture.save_only(&old, false, false).expect("an id");
+    fixture.move_to_roma(&id);
+    let saved = fixture.save_only(&old.replace(BAD, "corrected"), true, true);
+
+    assert_eq!(saved.as_deref(), Some(id.as_str()));
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert!(fixture.server_has(&["corrected", "Roma"]));
+}
+
+/// EDS read the row, then the upload ended and EDS removed the row.
+#[test]
+fn a_save_of_a_row_that_is_gone_changes_the_uploaded_event_only_for_a_client() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    let old = fixture.cached(dinner.as_str());
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+
+    let saved = fixture.save_only(&old.replace(BAD, "corrected"), true, true);
+
+    assert!(saved.is_some());
+    // An upload that read the row before that has nothing to send.
+    assert_eq!(fixture.save_only(&old, false, false), None);
+    let events = fixture.events_on_the_server();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert!(events[0].contains("corrected"));
+}
+
+/// The user imports the same event again, after another client deleted it.
+#[test]
+fn a_new_event_with_the_uid_of_an_earlier_upload_goes_to_the_server() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.upload_and_refresh();
+    let id = fixture.backend.cached_components().into_keys().next();
+    let id = Id::new(id.expect("the event is in the cache").trim());
+    fixture
+        .client
+        .event_destroy(&fixture.server.account_id(), &id)
+        .unwrap();
+    fixture.upload_and_refresh();
+    assert!(fixture.events_on_the_server().is_empty());
+
+    fixture.create_offline();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
 }

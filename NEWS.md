@@ -505,6 +505,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed a contact at the moment its upload ended, the server could
   get two copies of it, or your change could be lost. Now there is one copy,
   with your change.
+- When you changed a new event while its upload ran, for example because its
+  editor was open when the computer went online, the save could fail with
+  "already exists", or the upload could undo your change. Now the server has
+  one event, with your change.
 
 ## 0.8.2 (2026-12-28)
 
