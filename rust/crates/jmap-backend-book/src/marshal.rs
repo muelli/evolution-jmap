@@ -25,7 +25,7 @@ use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::{dup_string, read_string};
 use jmap_backend_core::owned::Owned;
 
-use jmap_book_sync::{ContactInfo, edit_base};
+use jmap_book_sync::{ContactInfo, NamedMember, edit_base, named_members};
 
 /// Replaces interior NUL bytes with U+FFFD so C strings do not truncate payloads.
 fn c_string(text: &str) -> CString {
@@ -243,6 +243,9 @@ const MEMBER_UID: &CStr = c"X-EVOLUTION-DEST-CONTACT-UID";
 /// The parameter with the address of a list member.
 const MEMBER_ADDRESS: &CStr = c"X-EVOLUTION-DEST-EMAIL";
 
+/// The parameter with the name of a list member.
+const MEMBER_NAME: &CStr = c"X-EVOLUTION-DEST-NAME";
+
 /// The first value of the parameter `name` of `attribute`.
 ///
 /// # Safety
@@ -335,6 +338,7 @@ pub unsafe fn replace_member_uid(contact: *mut EContact, old: &str, new: &str) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListMember {
     pub uid: String,
+    pub name: Option<String>,
     pub address: String,
     /// Whether the server keeps the address in the list while it has no contact for it.
     pub address_is_kept: bool,
@@ -346,19 +350,18 @@ pub struct ListMember {
 ///
 /// As [`member_uids`].
 pub unsafe fn list_members(contact: *mut EContact) -> Vec<ListMember> {
-    // SAFETY: the contract of this function. The attributes are live.
-    unsafe {
-        member_attributes(contact)
-            .into_iter()
-            .filter_map(|(attribute, uid)| {
-                Some(ListMember {
-                    uid,
-                    address: param(attribute, MEMBER_ADDRESS)?,
-                    address_is_kept: true,
-                })
-            })
-            .collect()
-    }
+    // SAFETY: the contract of this function.
+    let vcard = unsafe { vcard_from_contact(contact) };
+    let members = vcard.map(|vcard| named_members(&vcard)).unwrap_or_default();
+    members
+        .into_iter()
+        .map(|NamedMember { uid, name, address }| ListMember {
+            uid,
+            name,
+            address,
+            address_is_kept: true,
+        })
+        .collect()
 }
 
 /// The attribute of `list` with the address `address` and no contact.
@@ -408,6 +411,14 @@ pub fn name_members(vcard: &str, members: &[ListMember]) -> Option<String> {
                 add_member_uid(attribute, &uid);
                 let param = e_vcard_attribute_param_new(MEMBER_ADDRESS.as_ptr());
                 e_vcard_attribute_add_param_with_value(attribute, param, address.as_ptr());
+                if let Some(name) = &member.name {
+                    let param = e_vcard_attribute_param_new(MEMBER_NAME.as_ptr());
+                    e_vcard_attribute_add_param_with_value(
+                        attribute,
+                        param,
+                        c_string(name).as_ptr(),
+                    );
+                }
                 e_vcard_append_attribute_with_value(
                     list.as_ptr().cast(),
                     attribute,

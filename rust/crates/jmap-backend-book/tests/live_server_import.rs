@@ -56,7 +56,7 @@ fn an_imported_list_keeps_its_contacts_on_the_real_server() {
     let file = [
         format!(
             "{head}-list\r\nFN:Friends\r\nX-EVOLUTION-LIST:TRUE\r\n\
-             {member}-1;X-EVOLUTION-DEST-EMAIL=one@example.com:one@example.com\r\n\
+             {member}-1;X-EVOLUTION-DEST-EMAIL-NUM=0:Person One <one@example.com>\r\n\
              {member}-2;X-EVOLUTION-DEST-EMAIL=two@example.com:two@example.com\r\nEND:VCARD\r\n"
         ),
         format!("{head}-1\r\nFN:Person One\r\nEMAIL:one@example.com\r\nEND:VCARD\r\n"),
@@ -67,6 +67,13 @@ fn an_imported_list_keeps_its_contacts_on_the_real_server() {
         .iter()
         .map(|entry| backend.create_contact(entry))
         .collect();
+    backend.refresh();
+    // A list from another account. Person One has the id of its member here.
+    let foreign = backend.create_contact(&format!(
+        "{head}-other\r\nFN:Colleagues\r\nX-EVOLUTION-LIST:TRUE\r\n\
+         EMAIL;X-EVOLUTION-DEST-CONTACT-UID={}:Dora Dean <dora@example.com>\r\nEND:VCARD\r\n",
+        imported[1].as_ref().map_or("", |entry| entry.0.as_str())
+    ));
     backend.refresh();
 
     let contacts = backend.cached_contacts();
@@ -83,4 +90,6 @@ fn an_imported_list_keeps_its_contacts_on_the_real_server() {
         let link = format!("X-EVOLUTION-DEST-CONTACT-UID={id}");
         assert_eq!(list.matches(&link).count(), 1, "{list}");
     }
+    let foreign = &contacts[&foreign.unwrap().0];
+    assert!(!foreign.contains("DEST-CONTACT-UID"), "{foreign}");
 }

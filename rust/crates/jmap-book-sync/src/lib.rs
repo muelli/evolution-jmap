@@ -1298,6 +1298,33 @@ fn member_details(card: &ContactCard) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// A member of a contact list that names a contact and has an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedMember {
+    pub uid: String,
+    pub name: Option<String>,
+    pub address: String,
+}
+
+/// The members of the contact list `vcard` that name a contact and have an address.
+///
+/// Evolution writes the name and the address in the value: `Name <address>`.
+pub fn named_members(vcard: &str) -> Vec<NamedMember> {
+    let Ok(card) = vcard_to_card(vcard) else {
+        return Vec::new();
+    };
+    let member = |(uid, detail): (String, Value)| {
+        let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
+        Some(NamedMember {
+            name: text("name"),
+            address: text("email")?,
+            uid,
+        })
+    };
+    let details = member_details(&card).into_iter();
+    details.filter_map(member).collect()
+}
+
 /// Adds each member in `keys` to the bare members of `card`, with its name and
 /// address from `details`. `members` cannot hold such a member: no card with a
 /// `uid` names it (RFC 9553 section 2.1.8).

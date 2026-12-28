@@ -1023,7 +1023,8 @@ impl Fixture {
 
     /// Checks that Dora is a member of the one list, on the server and in the cache.
     fn assert_dora_is_in_the_list(&self, case: &str) {
-        let (dora, list) = (self.card_with("Dora Dean"), self.card_with("Friends"));
+        let dora = self.card_with(r#""full":"Dora Dean""#);
+        let list = self.card_with("Friends");
         let dora_uid = dora["uid"].as_str().unwrap();
         assert_eq!(list["members"][dora_uid], true, "{case}: {list:#}");
         let shown = self.cached(list["id"].as_str().unwrap());
@@ -1175,6 +1176,67 @@ fn an_imported_list_keeps_its_contact_in_each_order_of_the_file() {
             fixture.upload_and_refresh();
 
             fixture.assert_dora_is_in_the_list(&format!("{uid}, list first: {list_first}"));
+        }
+    }
+}
+
+/// Evolution writes the address of a member in the value only, for example in an export.
+#[test]
+fn an_imported_list_of_evolution_keeps_its_contact_in_each_order_of_the_file() {
+    for no_vendor_properties in [false, true] {
+        for list_first in [false, true] {
+            let fixture = Fixture::start();
+            fixture.refusal.0.lock().unwrap().no_vendor_properties = no_vendor_properties;
+            let uid = IMPORTED_UIDS[0];
+            let list = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:list-1\r\nFN:Friends\r\n\
+                 X-EVOLUTION-LIST:TRUE\r\nEMAIL;X-EVOLUTION-DEST-CONTACT-UID={uid};\
+                 X-EVOLUTION-DEST-EMAIL-NUM=0;X-EVOLUTION-DEST-HTML-MAIL=FALSE;\
+                 X-EVOLUTION-PARENT-CL=0:Dora Dean <old@example.com>\r\nEND:VCARD\r\n"
+            );
+            let contact = dora_vcard(uid).replace("FN:", "EMAIL:dora@example.com\r\nFN:");
+            let mut file = [contact, list];
+            if list_first {
+                file.reverse();
+            }
+            for entry in file {
+                fixture
+                    .backend
+                    .create_contact(&entry)
+                    .expect("the server made the card");
+            }
+            fixture.upload_and_refresh();
+
+            fixture.assert_dora_is_in_the_list(&format!(
+                "no vendor properties: {no_vendor_properties}, list first: {list_first}"
+            ));
+        }
+    }
+}
+
+/// An export of another account names each contact by its id there. Eve has that id here.
+#[test]
+fn a_list_from_another_account_names_no_different_person() {
+    for offline in [false, true] {
+        for no_vendor_properties in [false, true] {
+            let fixture = Fixture::start();
+            fixture.refusal.0.lock().unwrap().no_vendor_properties = no_vendor_properties;
+            let eve = fixture.add_contact("Eve Evans");
+            fixture.upload_and_refresh();
+            let list = list_vcard("list-1", &[(eve.as_str(), "dora@example.com")]);
+            if offline {
+                fixture.save_offline(&list, None);
+            } else {
+                fixture
+                    .backend
+                    .create_contact(&list)
+                    .expect("the server made the list");
+            }
+
+            fixture.upload_and_refresh();
+
+            let addresses = usize::from(!no_vendor_properties);
+            assert_eq!(fixture.list_sizes(), (0, addresses), "offline: {offline}");
         }
     }
 }
@@ -2094,6 +2156,7 @@ fn a_second_copy_with_the_same_uid_after_a_deletion_is_a_new_contact() {
 fn a_member_that_names_a_contact_stays_as_it_is() {
     let member = |id: &str| marshal::ListMember {
         uid: id.to_owned(),
+        name: None,
         address: "dora@example.com".to_owned(),
         address_is_kept: id != "C1",
     };
