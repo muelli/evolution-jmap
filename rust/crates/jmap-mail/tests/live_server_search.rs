@@ -39,6 +39,7 @@ mod common;
 
 use std::ffi::CStr;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use common::Account;
 use common::array::StringArray;
@@ -146,33 +147,39 @@ fn a_translatable_expression_is_answered_by_the_real_server() {
 
     let expression = c"(header-contains \"Subject\" \"lunch\")";
 
-    let mut error: *mut GError = ptr::null_mut();
-    // SAFETY: a live folder, a NUL-terminated expression live for the call,
-    // and a writable, currently-NULL out-parameter.
-    let result = unsafe {
-        eds_sys::camel_folder_search_by_expression(
-            folder,
-            expression.as_ptr(),
-            ptr::null_mut(),
-            &mut error,
-        )
+    // A server can index a new message some time after the import.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let found = loop {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live folder, a NUL-terminated expression live for the call,
+        // and a writable, currently-NULL out-parameter.
+        let result = unsafe {
+            eds_sys::camel_folder_search_by_expression(
+                folder,
+                expression.as_ptr(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert!(
+            error.is_null(),
+            "search_by_expression reported an error against the real server"
+        );
+        assert!(
+            !result.is_null(),
+            "the search answered with no array at all"
+        );
+        // SAFETY: `result` is the array just returned, still owned by this call.
+        let found = unsafe { collect(result) };
+        // SAFETY: the folder and array match. This call frees the array that
+        // `camel_folder_search_by_expression` returned.
+        unsafe { eds_sys::camel_folder_search_free(folder, result) };
+        if !found.is_empty() || Instant::now() >= deadline {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(
-        error.is_null(),
-        "search_by_expression reported an error against the real server"
-    );
-    assert!(
-        !result.is_null(),
-        "the search answered with no array at all"
-    );
-    // SAFETY: `result` is the array just returned, still owned by this call.
-    assert_eq!(
-        unsafe { collect(result) },
-        vec![lunch_uid.as_str().to_owned()]
-    );
-    // SAFETY: the folder and array match. This call frees the array that
-    // `camel_folder_search_by_expression` returned.
-    unsafe { eds_sys::camel_folder_search_free(folder, result) };
+    assert_eq!(found, vec![lunch_uid.as_str().to_owned()]);
 
     // Narrowed to both uids. The match must come from the filter, not from
     // the restriction excluding the other row.
