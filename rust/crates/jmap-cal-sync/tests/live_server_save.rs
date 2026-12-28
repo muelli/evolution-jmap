@@ -40,6 +40,7 @@ use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_test_support::{connect_for_write, unique_suffix};
+use serde_json::json;
 
 /// Saves a new iCalendar VEVENT with `CalSync::save_component` and confirms it
 /// with `list_existing`. Changes the summary, as the appointment editor of
@@ -424,6 +425,62 @@ fn adding_a_tag_to_an_events_categories_reaches_the_real_server() {
 
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
+}
+
+/// Another client can store a tag with more spaces than the `CATEGORIES` line
+/// shows. The removal must name the key of the server.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn removing_a_tag_with_more_spaces_reaches_the_real_server() {
+    let (Some(client), Some(writer)) = (connect_for_write(), connect_for_write()) else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client
+        .calendars(&account_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the write-test account needs a default calendar")
+        .id
+        .expect("the server named the calendar");
+    let sync = CalSync::new(writer, account_id.clone(), calendar_id);
+
+    let name = format!("agent-calsync-spacedtag-{}", unique_suffix());
+    let saved = sync
+        .save_component(
+            &format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}@localhost\r\n\
+                 SUMMARY:{name}\r\nDTSTART:20260922T130000Z\r\nDURATION:PT1H\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+            None,
+        )
+        .expect("CalendarEvent/set create failed against the real server");
+    let id = Id::from(saved.uid.as_str());
+    let tags = json!({"keywords": {" big  trip": true, "offsite": true}});
+    client
+        .event_update(&account_id, &id, tags)
+        .expect("CalendarEvent/set update failed against the real server");
+
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let line = categories_line(&shown).expect("a line with the tags");
+    assert!(line.contains("trip"), "{line}");
+    sync.save_component(&shown.replace(line, "CATEGORIES:offsite"), Some(&saved.uid))
+        .expect("the removal of the tag failed against the real server");
+    let kept = client
+        .event_get(&account_id, std::slice::from_ref(&id))
+        .unwrap()
+        .list
+        .remove(0)
+        .keywords;
+    sync.remove_component(&saved.uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+
+    assert_eq!(kept, Some([("offsite".to_owned(), json!(true))].into()));
 }
 
 /// Returns the `LOCATION` line of an iCalendar document, or `None`.
