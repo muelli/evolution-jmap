@@ -526,6 +526,7 @@ pub struct CalSync {
     account_id: Id,
     calendar_id: Id,
     server_schedules: bool,
+    shown_files: attachments::ShownFiles,
 }
 
 impl CalSync {
@@ -535,6 +536,7 @@ impl CalSync {
             account_id,
             calendar_id,
             server_schedules: false,
+            shown_files: attachments::ShownFiles::default(),
         }
     }
 
@@ -667,12 +669,7 @@ impl CalSync {
             }
             fetched => fetched?,
         };
-        ComponentInfo::render_keeping_status(
-            &self.client,
-            &self.account_id,
-            &event,
-            Kept::Earlier(earlier),
-        )
+        self.render_keeping_status(&event, earlier)
     }
 
     /// Renders the event that a save just wrote, with the `iCalendar` member from `kept`.
@@ -703,6 +700,7 @@ impl CalSync {
             &[],
             &contents,
         )?;
+        self.shown_files.note(&event, &downloaded.files);
         let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
         let info = ComponentInfo::render_with_files(&event, &files, kept)?;
         Ok(LoadedComponent { info, retry_files })
@@ -717,11 +715,29 @@ impl CalSync {
         earlier: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(ComponentInfo, Option<Id>), SyncError> {
         let earlier = event.id.as_ref().and_then(|id| earlier(id.as_str()));
-        let (files, later) =
-            attachments::download_attachments(&self.client, &self.account_id, event)?;
-        let info =
-            ComponentInfo::render_with_files(event, &files, Kept::Earlier(earlier.as_deref()))?;
-        Ok((info, event.id.clone().filter(|_| later.is_some())))
+        let loaded = self.render_keeping_status(event, earlier.as_deref())?;
+        let retry = event.id.clone().filter(|_| loaded.retry_files);
+        Ok((loaded.info, retry))
+    }
+
+    /// Renders `event`, with the lines and the files that `earlier`, the component in EDS, has.
+    fn render_keeping_status(
+        &self,
+        event: &CalendarEvent,
+        earlier: Option<&str>,
+    ) -> Result<LoadedComponent, SyncError> {
+        let (files, later) = attachments::download_attachments(
+            &self.client,
+            &self.account_id,
+            event,
+            &self.shown_files,
+            earlier,
+        )?;
+        let info = ComponentInfo::render_with_files(event, &files, Kept::Earlier(earlier))?;
+        Ok(LoadedComponent {
+            info,
+            retry_files: later.is_some(),
+        })
     }
 
     /// Stores an iCalendar object (`save_component_sync`).
@@ -1153,6 +1169,7 @@ impl CalSync {
         if patch.is_empty() {
             return match files.unchanged {
                 Some(downloaded) => {
+                    self.shown_files.note(&current, &downloaded.files);
                     let (files, retry_files) =
                         attachments::keep_failed_from_base(downloaded, &files.base);
                     let info = ComponentInfo::render_with_files(&current, &files, kept)?;
@@ -1337,12 +1354,7 @@ impl CalSync {
             answers.insert(key.clone(), Value::Object(entry));
         }
         if answers.is_empty() {
-            return ComponentInfo::render_keeping_status(
-                &self.client,
-                &self.account_id,
-                &current,
-                Kept::Earlier(None),
-            );
+            return self.render_keeping_status(&current, None);
         }
         // RFC 8620 section 5.3: the parent of a patch path must exist.
         let patch: Map<String, Value> = if current.recurrence_overrides.is_some() {
@@ -1809,22 +1821,6 @@ enum Kept<'a> {
 }
 
 impl ComponentInfo {
-    /// Renders an event with the `iCalendar` member from `kept` when `event` has
-    /// none, also reporting whether an attachment failed to download transiently.
-    fn render_keeping_status(
-        client: &Client,
-        account_id: &Id,
-        event: &CalendarEvent,
-        kept: Kept<'_>,
-    ) -> Result<LoadedComponent, SyncError> {
-        let (files, later) = attachments::download_attachments(client, account_id, event)?;
-        let info = Self::render_with_files(event, &files, kept)?;
-        Ok(LoadedComponent {
-            info,
-            retry_files: later.is_some(),
-        })
-    }
-
     /// Renders `event` with the downloaded `files` and calculates its revision.
     fn render_with_files(
         event: &CalendarEvent,

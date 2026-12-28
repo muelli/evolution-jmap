@@ -256,6 +256,25 @@ fn a_new_attachment_is_not_downloaded() {
     );
 }
 
+/// The refresh gets the save as a change of the server.
+#[test]
+fn the_refresh_after_a_save_does_not_download_its_attachment() {
+    let fixture = Fixture::start();
+    fixture.save(&lunch(ATTACHMENT), true);
+    let (uid, _) = fixture.cached();
+    fixture.backend.refresh();
+    assert_eq!(fixture.downloads.load(Ordering::SeqCst), 0);
+
+    fixture.change(&uid, json!({ "title": "Dinner" }));
+    fixture.backend.refresh();
+
+    let (_, ical) = fixture.cached();
+    let ical = ical.replace("\r\n ", "").replace("\n ", "");
+    assert!(ical.contains("SUMMARY:Dinner"), "{ical}");
+    assert!(ical.contains("file://"), "{ical}");
+    assert_eq!(fixture.downloads.load(Ordering::SeqCst), 0);
+}
+
 /// Only the load of the save itself uses the answer.
 #[test]
 fn a_later_load_asks_the_server() {

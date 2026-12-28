@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A save knows the content of each file that it uploaded or read. It does not
-//! download that file again to give the stored event to EDS.
+//! download that file again to give the stored event to EDS. A refresh also does
+//! not download a file that EDS already shows.
 
 mod common;
 
@@ -10,7 +11,7 @@ use common::Fixture;
 use common::blob_faults::{BlobFault, blob_client};
 use jmap_cal_sync::{Base, CalSync, ComponentInfo, Itip, OnConflict};
 use jmap_ical::read_inline_attachments;
-use jmap_proto::Id;
+use jmap_proto::{Id, State};
 use serde_json::json;
 
 fn sync(fixture: &Fixture) -> (CalSync, BlobFault) {
@@ -260,5 +261,112 @@ fn a_file_that_another_client_replaced_after_the_write_is_downloaded() {
     let saved = sync.save_component(&text, None).unwrap();
 
     assert_eq!(files(&saved), named(&[("a.txt", "world")]));
+    assert_eq!(fault.downloads(), 1);
+}
+
+/// The only event that changed since `since`, when EDS shows `shown`.
+fn refreshed(sync: &CalSync, since: &State, shown: &ComponentInfo) -> ComponentInfo {
+    let earlier = |uid: &str| (uid == shown.uid).then(|| shown.icalendar.clone());
+    let changes = sync.get_changes_with_earlier(since, &earlier).unwrap();
+    assert_eq!(changes.changed.len(), 1);
+    changes.changed.into_iter().next().unwrap()
+}
+
+#[test]
+fn the_refresh_after_a_save_does_not_download_the_files_again() {
+    for renamed in [false, true] {
+        let fixture = Fixture::start();
+        let (sync, fault) = sync(&fixture);
+        if renamed {
+            fault.rename_stored_blobs();
+        }
+        let (before, _) = sync.list_existing().unwrap();
+        let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+        let created = sync.save_component(&text, None).unwrap();
+
+        let after_create = refreshed(&sync, &before, &created);
+
+        assert_eq!(after_create, created);
+        assert_eq!(fault.downloads(), 0, "renamed: {renamed}");
+
+        let edited = save(&sync, &created, |line| {
+            Some(line.replace("SUMMARY:Budget", "SUMMARY:Costs"))
+        });
+        fault.reset_downloads();
+        let after_edit = refreshed(&sync, &before, &edited);
+
+        assert_eq!(after_edit, edited);
+        assert_eq!(fault.downloads(), 0, "renamed: {renamed}");
+    }
+}
+
+#[test]
+fn a_new_title_from_another_client_does_not_download_the_files_again() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let uid = sync.save_component(&text, None).unwrap().uid;
+    // The first listing after a start reads each file.
+    let sync = fixture.sync_with(blob_client(fixture.server.origin(), &fault));
+    let (tag, listed) = sync.list_existing().unwrap();
+    assert_eq!(fault.downloads(), 1);
+    fixture.patch(&Id::from(uid.as_str()), json!({"title": "Costs"}));
+
+    let shown = refreshed(&sync, &tag, &listed[0]);
+
+    assert!(shown.icalendar.contains("SUMMARY:Costs"));
+    assert_eq!(files(&shown), named(&[("a.txt", "hello")]));
+    assert_eq!(fault.downloads(), 1, "only the download of the listing");
+}
+
+/// The file has the same key, name, size and media type as before, but another blob.
+#[test]
+fn a_refresh_downloads_a_file_that_another_client_replaced() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    let (tag, _) = sync
+        .list_existing_with_earlier(&|_| Some(shown.icalendar.clone()))
+        .unwrap();
+    assert_eq!(fault.downloads(), 0);
+    let id = Id::from(shown.uid.as_str());
+    let links = fixture.event(&id).links.unwrap();
+    let (key, _) = links.iter().find(|(_, l)| l["title"] == "a.txt").unwrap();
+    let blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"other".to_vec())
+        });
+    fixture.patch(&id, json!({format!("links/{key}/blobId"): blob.as_str()}));
+
+    let now = refreshed(&sync, &tag, &shown);
+
+    assert_eq!(
+        files(&now),
+        named(&[("a.txt", "other"), ("b.txt", "world")])
+    );
+    assert_eq!(fault.downloads(), 1);
+}
+
+/// The text that EDS shows can miss a file, for example after a failed download.
+#[test]
+fn a_refresh_downloads_a_file_that_eds_does_not_show() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let (before, _) = sync.list_existing().unwrap();
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let mut shown = sync.save_component(&text, None).unwrap();
+    let unfolded = shown.icalendar.replace("\r\n ", "");
+    let kept = unfolded.split("\r\n").filter(|l| !l.contains("a.txt"));
+    shown.icalendar = kept.collect::<Vec<_>>().join("\r\n");
+    assert_eq!(files(&shown), named(&[("b.txt", "world")]));
+
+    let now = refreshed(&sync, &before, &shown);
+
+    assert_eq!(
+        files(&now),
+        named(&[("a.txt", "hello"), ("b.txt", "world")])
+    );
     assert_eq!(fault.downloads(), 1);
 }

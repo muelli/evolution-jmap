@@ -9,6 +9,8 @@
 //! untouched and continue to be handled by [`crate::patch`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Mutex, PoisonError};
 
 use jmap_client::Client;
 use jmap_ical::{
@@ -130,6 +132,59 @@ impl FileContents {
     }
 }
 
+/// Which blob each file has that this process gave to EDS.
+///
+/// The text that EDS shows has the content of the files, but not their `blobId`. With
+/// both, a refresh does not download a file that EDS already shows.
+#[derive(Default)]
+pub(crate) struct ShownFiles {
+    hasher: RandomState,
+    /// The hash of the content by `blobId`, for each event with files.
+    by_event: Mutex<BTreeMap<Id, BTreeMap<String, u64>>>,
+}
+
+impl ShownFiles {
+    /// Notes that EDS gets `files` for `event`.
+    pub fn note(&self, event: &CalendarEvent, files: &[ResolvedAttachment]) {
+        let Some(id) = &event.id else { return };
+        let links = event.links.as_ref();
+        let hashes: BTreeMap<String, u64> = files
+            .iter()
+            .filter_map(|file| {
+                let blob = blob_id(links?.get(&file.key)?)?;
+                Some((blob, self.hasher.hash_one(&file.data)))
+            })
+            .collect();
+        let mut by_event = self.by_event.lock().unwrap_or_else(PoisonError::into_inner);
+        if hashes.is_empty() {
+            by_event.remove(id);
+        } else {
+            by_event.insert(id.clone(), hashes);
+        }
+    }
+
+    /// The content of the files of `event` that `shown`, the component in EDS, has.
+    pub fn contents(&self, event: &CalendarEvent, shown: Option<&str>) -> FileContents {
+        let mut contents = FileContents::default();
+        let (Some(id), Some(shown)) = (&event.id, shown) else {
+            return contents;
+        };
+        let by_event = self.by_event.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(hashes) = by_event.get(id).cloned() else {
+            return contents;
+        };
+        drop(by_event);
+        for file in read_inline_attachments(shown).unwrap_or_default() {
+            let hash = self.hasher.hash_one(&file.data);
+            // Two blobs can have the same content.
+            for (blob, _) in hashes.iter().filter(|(_, known)| **known == hash) {
+                contents.by_blob.insert(blob.clone(), file.data.clone());
+            }
+        }
+        contents
+    }
+}
+
 /// What [`patch_attachments_with_downloaded`] learned about the files of an event.
 #[derive(Default)]
 pub(crate) struct SavedFiles {
@@ -160,15 +215,20 @@ pub(crate) struct FailedAttachment {
 /// Links beyond [`MAX_ATTACHMENTS_PER_EVENT`] are logged and skipped without
 /// triggering a retry on later refreshes.
 ///
+/// A file that `shown`, the component in EDS, already has is not downloaded.
+///
 /// The second value is the first of those failures that can pass, so that a
 /// later download can succeed.
-pub fn download_attachments(
+pub(crate) fn download_attachments(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
+    shown_files: &ShownFiles,
+    shown: Option<&str>,
 ) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
-    let out =
-        download_attachments_detailed(client, account_id, event, &[], &FileContents::default())?;
+    let contents = shown_files.contents(event, shown);
+    let out = download_attachments_detailed(client, account_id, event, &[], &contents)?;
+    shown_files.note(event, &out.files);
     Ok((out.files, out.later))
 }
 

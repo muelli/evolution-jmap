@@ -932,6 +932,8 @@ fn a_save_does_not_download_its_own_file_again() {
          END:VEVENT\r\nEND:VCALENDAR\r\n"
     );
 
+    let (tag, _) = sync.list_existing().unwrap();
+    fault.reset_downloads();
     let saved = sync.save_component(&icalendar, None).unwrap();
     let after_create = fault.downloads();
     fault.reset_downloads();
@@ -939,6 +941,11 @@ fn a_save_does_not_download_its_own_file_again() {
     let edited = saved.icalendar.replace(&title, &format!("{title}-2"));
     let changed = sync.save_component(&edited, Some(&saved.uid)).unwrap();
     let after_edit = fault.downloads();
+    fault.reset_downloads();
+    let earlier = |uid: &str| (uid == saved.uid).then(|| changed.icalendar.clone());
+    let changes = sync.get_changes_with_earlier(&tag, &earlier).unwrap();
+    let refreshed = changes.changed.iter().find(|info| info.uid == saved.uid);
+    let after_refresh = fault.downloads();
     let loaded = sync.load_component(&saved.uid).unwrap();
     sync.remove_component(&saved.uid).unwrap();
 
@@ -947,7 +954,8 @@ fn a_save_does_not_download_its_own_file_again() {
     assert_eq!(files[0].data, b"hello");
     assert!(changed.icalendar.contains(&format!("{title}-2")));
     assert_eq!(changed.icalendar, loaded.icalendar);
-    assert_eq!((after_create, after_edit), (0, 1));
+    assert_eq!(refreshed.unwrap().icalendar, loaded.icalendar);
+    assert_eq!((after_create, after_edit, after_refresh), (0, 1, 0));
 }
 
 /// Saves a `VEVENT` with one `ATTACH`, then saves an edit that changes only the
