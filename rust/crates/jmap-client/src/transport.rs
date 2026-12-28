@@ -306,11 +306,13 @@ pub use ureq_transport::UreqTransport;
 #[cfg(feature = "transport-ureq")]
 mod ureq_transport {
     use std::io::Read;
+    use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
     use super::{HttpMethod, HttpRequest, HttpResponse, Transport, TransportError};
+    use crate::suspend::SuspendWatch;
     use crate::tls::RootCertificates;
 
     /// The longest idle time after which a request uses a connection again.
@@ -324,9 +326,24 @@ mod ureq_transport {
 
     /// Default [`Transport`] built on `ureq` (blocking, rustls).
     pub struct UreqTransport {
-        agent: ureq::Agent,
+        pool: Mutex<Pool>,
         read: Duration,
         total: Duration,
+    }
+
+    /// The agent, which keeps the idle connections, and the suspends since its start.
+    struct Pool {
+        agent: ureq::Agent,
+        suspend_watch: SuspendWatch,
+    }
+
+    impl Pool {
+        fn new(config: ureq::config::Config) -> Self {
+            Self {
+                agent: config.into(),
+                suspend_watch: SuspendWatch::new(),
+            }
+        }
     }
 
     /// Timeouts for a blob: each read or write, and the whole call.
@@ -446,10 +463,21 @@ mod ureq_transport {
                 .max_redirects(0)
                 .build();
             Self {
-                agent: config.into(),
+                pool: Mutex::new(Pool::new(config)),
                 read,
                 total,
             }
+        }
+
+        /// The agent for the next request, with no connection from before a suspend.
+        fn agent(&self) -> ureq::Agent {
+            let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+            // `ureq` measures the idle age with `Instant`, which does not count a suspend.
+            if pool.suspend_watch.suspended() > pool.agent.config().max_idle_age() {
+                tracing::debug!("the computer was suspended: leaving the idle HTTP connections");
+                *pool = Pool::new(pool.agent.config().clone());
+            }
+            pool.agent.clone()
         }
 
         fn blob_timeouts(&self, bytes: u64) -> BlobTimeouts {
@@ -674,7 +702,7 @@ mod ureq_transport {
             let cancel = request.cancel.cloned().or_else(super::observed);
             let Some(flag) = cancel else {
                 let (response, retry_after) = execute_inner(
-                    &self.agent,
+                    &self.agent(),
                     RequestExecution {
                         original_url: request.url,
                         current_method: request.method,
@@ -695,7 +723,7 @@ mod ureq_transport {
                 return Err(TransportError::Cancelled);
             }
 
-            let agent = self.agent.clone();
+            let agent = self.agent();
             let original_url = request.url.to_string();
             let method = request.method;
             let url = request.url.to_string();
@@ -759,7 +787,7 @@ mod ureq_transport {
                         "failed to spawn transport worker thread: {e}; executing synchronously"
                     );
                     let (response, retry_after) = execute_inner(
-                        &self.agent,
+                        &self.agent(),
                         RequestExecution {
                             original_url: request.url,
                             current_method: request.method,
@@ -784,6 +812,8 @@ mod ureq_transport {
 
     #[cfg(test)]
     mod tests {
+        use std::io::Write;
+        use std::net::TcpListener;
         use std::sync::{Arc, Mutex};
 
         use tracing::field::{Field, Visit};
@@ -1021,6 +1051,64 @@ mod ureq_transport {
             for error in &reachable {
                 assert!(!is_unreachable(error), "{error} is not unreachable");
             }
+        }
+
+        /// Answer the first request of each connection and no later one, like a dead path.
+        fn spawn_server_that_forgets_connections() -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+            let url = format!("http://{}/", listener.local_addr().expect("local addr"));
+            std::thread::spawn(move || {
+                let mut open = Vec::new();
+                for stream in listener.incoming() {
+                    let mut stream = stream.expect("a connection");
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).expect("a request head");
+                        head.push(byte[0]);
+                    }
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .expect("write the answer");
+                    open.push(stream);
+                }
+            });
+            url
+        }
+
+        /// Send a request before a suspend of `time` and two after it. Tell which of the two got an answer.
+        fn requests_after_a_suspend(time: Duration) -> [bool; 2] {
+            let url = spawn_server_that_forgets_connections();
+            let transport = UreqTransport::new(Duration::from_secs(2));
+            let get = || {
+                let request = HttpRequest {
+                    method: HttpMethod::Get,
+                    url: &url,
+                    headers: &[],
+                    body: None,
+                    cancel: None,
+                    max_response_bytes: 1024,
+                };
+                transport.execute(request).is_ok()
+            };
+            assert!(get());
+            let mut pool = transport.pool.lock().unwrap();
+            pool.suspend_watch.pretend_suspend(time);
+            drop(pool);
+            [get(), get()]
+        }
+
+        #[test]
+        fn a_suspend_ends_the_use_of_the_idle_connections_once() {
+            // The second request uses the new connection again, so it gets no answer.
+            let answered = requests_after_a_suspend(Duration::from_secs(60));
+            assert_eq!(answered, [true, false]);
+        }
+
+        #[test]
+        fn a_short_suspend_keeps_the_idle_connection() {
+            let answered = requests_after_a_suspend(Duration::from_secs(5));
+            assert_eq!(answered, [false, true]);
         }
     }
 }

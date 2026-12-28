@@ -106,6 +106,8 @@ pub mod resolver;
 pub(crate) mod set;
 pub mod sieve;
 mod snooze;
+#[cfg(any(feature = "transport-ureq", feature = "websocket"))]
+mod suspend;
 pub mod tls;
 mod transfer;
 pub mod transport;

@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A request after a suspend of more than 30 seconds does not use the old
   WebSocket. Before, it waited for the request timeout, and a write failed.
+- A request after a suspend does not use an idle HTTP connection from before it,
+  if the suspend was longer than the idle limit of 15 seconds.
+  Before, it waited for the timeout, and a write failed.
 - The WebSocket keepalive counts each part of an answer. Before, it closed a
   connection on which one large answer took longer than the ping timeout.
 - A request that the server refuses because of `maxConcurrentRequests` or

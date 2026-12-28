@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
@@ -64,6 +64,7 @@ use jmap_proto::websocket::{WebSocketRequest, WebSocketRequestError, WebSocketRe
 use crate::concurrency::ConcurrencyLimiter;
 use crate::eventsource::SharedHeaders;
 use crate::host_lookup::{self, LookupError};
+use crate::suspend::SuspendWatch;
 use crate::tls::RootCertificates;
 use crate::transport::CancelFlag;
 use crate::{Client, Error};
@@ -536,51 +537,6 @@ impl WsStream {
 ///
 /// After a longer one, the server or the path often dropped the connection.
 const MAX_SUSPEND: Duration = Duration::from_secs(30);
-
-/// Finds a suspend of the computer: on Linux, [`Instant`] does not count that time.
-#[derive(Clone, Copy, Debug)]
-struct SuspendWatch {
-    monotonic: Instant,
-    with_suspend: Option<Duration>,
-}
-
-impl SuspendWatch {
-    fn new() -> Self {
-        Self {
-            monotonic: Instant::now(),
-            with_suspend: time_with_suspend(),
-        }
-    }
-
-    fn was_suspended(&self) -> bool {
-        let (Some(start), Some(now)) = (self.with_suspend, time_with_suspend()) else {
-            return false;
-        };
-        let suspended = now
-            .saturating_sub(start)
-            .saturating_sub(self.monotonic.elapsed());
-        suspended > MAX_SUSPEND
-    }
-}
-
-/// The time since a fixed moment, with the time of each suspend.
-///
-/// The system clock can step while a request runs, so Linux uses the time since the boot.
-fn time_with_suspend() -> Option<Duration> {
-    if cfg!(target_os = "linux") {
-        parse_uptime(&std::fs::read_to_string("/proc/uptime").ok()?)
-    } else {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()
-    }
-}
-
-/// Read the first field of `/proc/uptime`, in seconds.
-fn parse_uptime(text: &str) -> Option<Duration> {
-    let seconds = text.split_whitespace().next()?.parse().ok()?;
-    Duration::try_from_secs_f64(seconds).ok()
-}
 
 /// An established RFC 8887 WebSocket connection to a JMAP server.
 pub struct WebSocketConnection {
@@ -1063,8 +1019,7 @@ impl WebSocketConnection {
     /// Move the start of the connection back by `time`, but not for [`Instant`], as a suspend does.
     #[cfg(test)]
     pub(crate) fn pretend_suspend(&mut self, time: Duration) {
-        let start = self.suspend_watch.with_suspend.unwrap();
-        self.suspend_watch.with_suspend = Some(start.checked_sub(time).expect("a longer uptime"));
+        self.suspend_watch.pretend_suspend(time);
     }
 
     /// Whether the WebSocket connection has been closed.
@@ -1150,7 +1105,7 @@ impl WebSocketConnection {
                 self.pending.lock().unwrap().remove(&id);
                 SendRequestError::NotSent(Error::Transport("websocket lock poisoned".into()))
             })?;
-            if !self.is_closed() && self.suspend_watch.was_suspended() {
+            if !self.is_closed() && self.suspend_watch.suspended() > MAX_SUSPEND {
                 tracing::debug!("websocket connection is older than a suspend: closing it");
                 self.closed.store(true, Ordering::Release);
                 // Wake the reader thread: it ends the other requests of this connection.
@@ -2282,23 +2237,6 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::mpsc;
-
-    #[test]
-    fn the_uptime_is_the_first_field_in_seconds() {
-        assert_eq!(
-            parse_uptime("221304.65 851234.10\n"),
-            Some(Duration::from_millis(221_304_650))
-        );
-        for text in ["", "up 3 days", "-1.00 2.00", "NaN 1.00"] {
-            assert_eq!(parse_uptime(text), None, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn the_clock_with_suspends_can_be_read_here() {
-        assert!(time_with_suspend().is_some());
-        assert!(!SuspendWatch::new().was_suspended());
-    }
 
     #[test]
     fn counting_ws_stream_tracks_bytes_written_and_unchanged_on_closed_socket() {
