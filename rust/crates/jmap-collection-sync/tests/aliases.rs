@@ -29,7 +29,8 @@ fn update(
     added: &[Alias],
     identities: &[Identity],
 ) -> Option<Update> {
-    update_as_read(own, aliases, added, identities, |alias| Some(alias.clone()))
+    let as_read = |alias: &Alias| Some(alias.clone());
+    update_as_read(own, aliases, added, identities, as_read, |a| a.into())
 }
 
 #[test]
@@ -126,7 +127,7 @@ fn an_entry_goes_into_the_list_as_evolution_reads_it() {
     };
     let entry = aliases(&[("sales", "sales@example.com")]);
     assert_eq!(
-        update_as_read(OWN, &[], &[], &server, as_read),
+        update_as_read(OWN, &[], &[], &server, as_read, |a| a.into()),
         Some(Update {
             aliases: entry.clone(),
             added: entry,

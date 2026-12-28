@@ -13,6 +13,8 @@
 //! An address that the user deleted from the list stays deleted, because it is
 //! remembered too.
 
+use std::borrow::Cow;
+
 use jmap_proto::mail::Identity;
 
 /// One entry of the alias list of Evolution.
@@ -37,7 +39,8 @@ pub struct Update {
 /// `None` when nothing changes.
 ///
 /// `as_read` gives an entry as Evolution reads it back from the list, and
-/// `None` for one that Evolution reads as another address.
+/// `None` for one that Evolution reads as another address. `ascii` gives an
+/// address with its domain in ASCII, as the server has it.
 ///
 /// An empty list of identities changes nothing: an account that can send has
 /// at least the identity of its own address.
@@ -47,16 +50,18 @@ pub fn update(
     added: &[Alias],
     identities: &[Identity],
     as_read: impl Fn(&Alias) -> Option<Alias>,
+    ascii: fn(&str) -> Cow<'_, str>,
 ) -> Option<Update> {
     if identities.is_empty() {
         return None;
     }
+    let own = ascii(own);
     let mut offered: Vec<Alias> = Vec::new();
     for identity in identities {
         let address = identity.email.trim();
         if identity.may_send != Some(false)
             && is_one_address(address)
-            && !address.eq_ignore_ascii_case(own)
+            && !address.eq_ignore_ascii_case(&own)
             && !offered.iter().any(|alias| alias.is(address))
         {
             offered.extend(as_read(&Alias {
@@ -81,7 +86,8 @@ pub fn update(
             .collect(),
     };
     for alias in &offered {
-        if !remembered(&alias.address) && !aliases.iter().any(|a| a.is(&alias.address)) {
+        let listed = |a: &Alias| alias.is(&a.address) || alias.is(&ascii(&a.address));
+        if !remembered(&alias.address) && !aliases.iter().any(listed) {
             new.aliases.push(alias.clone());
             new.added.push(alias.clone());
         }

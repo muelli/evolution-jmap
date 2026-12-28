@@ -92,11 +92,12 @@ unsafe fn sync_one(
         let aliases = decode(&list)?;
         let added = decode(&added_aliases::read(source))?;
         let Some(new) = update(
-            &ascii_address(own.trim()),
+            own.trim(),
             &aliases,
             &added,
             identities,
             as_read,
+            ascii_address,
         ) else {
             return Some(false);
         };

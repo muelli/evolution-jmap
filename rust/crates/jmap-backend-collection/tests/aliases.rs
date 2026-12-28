@@ -174,6 +174,15 @@ fn the_own_address_with_an_internationalised_domain_is_no_alias() {
 }
 
 #[test]
+fn an_alias_that_the_user_wrote_with_an_internationalised_domain_is_not_added_again() {
+    let mail = Mail::new(c"jmap");
+    mail.set_aliases("info@b\u{fc}cher.example");
+    let server = [("Vera", OWN), ("Info", "info@xn--bcher-kva.example")];
+    assert_eq!(mail.sync(&server), 0);
+    assert_eq!(mail.parsed(), map(&[("info@b\u{fc}cher.example", "")]));
+}
+
+#[test]
 fn only_an_alias_that_the_server_gave_goes_away() {
     let mail = Mail::new(c"jmap");
     mail.set_aliases("Mine <mine@example.org>, bare@example.org");
