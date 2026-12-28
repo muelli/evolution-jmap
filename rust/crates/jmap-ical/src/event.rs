@@ -4935,12 +4935,14 @@ pub fn read_virtual_locations(vevent: &ICalendarComponent) -> Option<BTreeMap<St
         if let Some(name) = entry_param(line, "LABEL").filter(|name| !name.is_empty()) {
             place["name"] = Value::String(name);
         }
+        // libical puts two features in one quoted value.
         let features: Map<String, Value> = entry_param_values(line, "FEATURE")
-            .into_iter()
+            .iter()
+            .flat_map(|raw| raw.split(','))
             .filter_map(|feature| {
                 CONFERENCE_FEATURES
                     .iter()
-                    .find(|(_, ical)| ical.eq_ignore_ascii_case(&feature))
+                    .find(|(_, ical)| ical.eq_ignore_ascii_case(feature.trim()))
                     .map(|(jscalendar, _)| ((*jscalendar).to_owned(), Value::Bool(true)))
             })
             .collect();

@@ -36,6 +36,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   matching libical's expansion and preserving `showWithoutTime`.
 - `ical_to_event` read a `;` without an escape in `X-ALT-DESC` as a `,`, which
   damaged an HTML description. libical writes this line without the escape.
+- `ical_to_event` read no feature from a `CONFERENCE` line with `FEATURE="AUDIO,VIDEO"`,
+  which is how libical writes two features.
 
 ## [0.9.1] - 2026-12-23
 

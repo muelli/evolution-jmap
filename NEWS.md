@@ -287,6 +287,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you moved an event whose description is formatted text (HTML), or changed
   it in another way outside the editor, each semicolon in the description became
   a comma on the server, for example in `&amp;`. Now the description stays.
+- When you changed an event with an online meeting that has two or more features,
+  for example audio and video, the server lost the list of features. Now it stays.
 
 ## 0.8.2 (unreleased)
 
