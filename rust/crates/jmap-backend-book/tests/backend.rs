@@ -506,6 +506,19 @@ fn finalize_drops_the_connection_the_instance_still_holds() {
     assert!(!backend.0.is_connected(), "finalize kept the connection");
 }
 
+/// GObject frees the instance without a `Drop`, so a value that finalize keeps leaks.
+#[test]
+fn finalize_empties_each_slot_of_the_instance() {
+    let mut backend = Detached::new();
+    assert!(backend.0.owns_data());
+
+    // SAFETY: nothing else can reach this instance, which is what GObject
+    // guarantees the real finalize.
+    unsafe { JmapBookBackend::finalize(ptr::from_mut(&mut *backend.0)) };
+
+    assert!(!backend.0.owns_data(), "finalize kept a value");
+}
+
 // ---------------------------------------------------------------------------
 // push subscriptions: teardown and stale-header reconnect
 

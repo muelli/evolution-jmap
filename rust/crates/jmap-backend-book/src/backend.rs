@@ -179,6 +179,28 @@ impl JmapBookBackend {
         self.refresh_queued.load(Ordering::Acquire)
     }
 
+    /// Whether a slot of the instance still owns a value; for testing only.
+    #[cfg(feature = "testing")]
+    pub fn owns_data(&self) -> bool {
+        // Name each field, so that a new slot does not compile until it is here.
+        let Self {
+            parent: _,
+            state,
+            refresh_queued: _,
+            refresh_generation: _,
+            refresh_cancel,
+            saved_answer,
+            online_creates,
+            creates,
+        } = self;
+        state.session.get().is_some()
+            || state.push.get().is_some()
+            || refresh_cancel.get().is_some()
+            || saved_answer.get().is_some()
+            || online_creates.get().is_some()
+            || creates.get().is_some()
+    }
+
     /// Stops the push refreshes that run or wait in the queue.
     ///
     /// EDS cancels only the refresh that it scheduled itself.
@@ -303,7 +325,10 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         // SAFETY: as above.
         unsafe { (*instance).saved_answer.clear() };
         // SAFETY: as above.
-        unsafe { (*instance).creates.clear() };
+        unsafe {
+            (*instance).online_creates.clear();
+            (*instance).creates.clear();
+        };
     }
 }
 
