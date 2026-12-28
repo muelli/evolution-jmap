@@ -22,7 +22,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   of the trash and deleted it again, and the server was busy at the reconnect,
   Evolution could delete that message for good. Now it stays, and shows again.
 - When you declined an invitation, the connection failed, and you then accepted
-  the invitation, Evolution could delete the meeting. Now it stays.
+  the invitation or one meeting of its series, Evolution could delete the meeting.
+  Now it stays.
 - When the first address of the server never answered, as with a broken IPv6
   network, new mail and other changes on the server showed only at the next
   refresh. Now the client also tries the other addresses in time.

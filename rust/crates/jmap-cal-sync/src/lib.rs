@@ -464,11 +464,37 @@ fn own_participant<'a>(event: &'a CalendarEvent, own: &[String]) -> Option<(&'a 
         })
 }
 
-/// Whether the user's own status in `event` is `declined`.
+/// Whether the user declined `event`, with each occurrence that has an answer of its own.
 fn declined_here(event: &CalendarEvent, own: &[String]) -> bool {
-    own_participant(event, own)
-        .and_then(|(_, participant)| participant.get("participationStatus"))
+    let Some((id, participant)) = own_participant(event, own) else {
+        return false;
+    };
+    participant
+        .get("participationStatus")
         .is_some_and(|status| status == "declined")
+        && event
+            .recurrence_overrides
+            .iter()
+            .flatten()
+            .filter_map(|(_, entry)| pinned_status(entry, id))
+            .all(|status| status == "declined")
+}
+
+/// The `participationStatus` of `participant` that the override PatchObject `entry` sets.
+fn pinned_status<'a>(entry: &'a Value, participant: &str) -> Option<&'a Value> {
+    let whole = format!(
+        "participants/{}",
+        jmap_proto::text::escape_pointer_segment(participant)
+    );
+    entry
+        .get(format!("{whole}/participationStatus"))
+        .or_else(|| entry.get(&whole)?.get("participationStatus"))
+        .or_else(|| {
+            entry
+                .get("participants")?
+                .get(participant)?
+                .get("participationStatus")
+        })
 }
 
 /// What [`CalSync::remove_read`] removes.
@@ -1949,6 +1975,39 @@ mod tests {
             Value::Object(one),
             serde_json::json!({"title": "Moved", "participants/p1": {"participationStatus": "declined"}})
         );
+    }
+
+    #[test]
+    fn an_answer_to_one_occurrence_ends_a_declined_series() {
+        let own = vec!["mailto:olga@example.com".to_owned()];
+        let series = |status: &str, entry: Value| {
+            let mut event = CalendarEvent::default();
+            let olga = serde_json::json!({
+                "calendarAddress": "mailto:olga@example.com",
+                "participationStatus": status,
+            });
+            event.participants = Some([("p/1".to_owned(), olga)].into());
+            event.recurrence_overrides = Some([("2026-11-17T09:00:00".to_owned(), entry)].into());
+            event
+        };
+        for status in ["accepted", "tentative"] {
+            for entry in [
+                serde_json::json!({"participants/p~11/participationStatus": status}),
+                serde_json::json!({"participants/p~11": {"participationStatus": status}}),
+                serde_json::json!({"participants": {"p/1": {"participationStatus": status}}}),
+            ] {
+                let event = series("declined", entry);
+                assert!(!declined_here(&event, &own), "{event:?}");
+            }
+        }
+        for entry in [
+            serde_json::json!({"excluded": true}),
+            serde_json::json!({"participants/p~11/participationStatus": "declined"}),
+            serde_json::json!({"participants/p2/participationStatus": "accepted"}),
+        ] {
+            assert!(declined_here(&series("declined", entry.clone()), &own));
+            assert!(!declined_here(&series("accepted", entry), &own));
+        }
     }
 
     #[test]

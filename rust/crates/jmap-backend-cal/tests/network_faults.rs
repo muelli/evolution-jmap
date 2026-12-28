@@ -965,6 +965,64 @@ fn a_meeting_that_the_user_accepts_after_a_failed_decline_stays() {
     assert_eq!(f.backend.cached_components().len(), 1);
 }
 
+/// A weekly series as [`invitation`], which the user declined and the server still has.
+fn decline_a_series_with_a_failed_cleanup(f: &Fixture, uid: &str) {
+    let series = invitation(uid, "DECLINED").replace("SUMMARY:", "RRULE:FREQ=WEEKLY\r\nSUMMARY:");
+    f.faults.on_call("CalendarEvent/set", 2, Fault::DropRequest);
+    // SAFETY: a live instance of `JmapCalBackend`.
+    let result =
+        unsafe { (*f.backend.raw.cast::<JmapCalBackend>()).answer_declined(&series, false) };
+    assert!(result.is_err(), "the cleanup must fail");
+    assert_eq!(f.server_events().len(), 1);
+}
+
+/// The second occurrence of the weekly series, which the user accepts.
+fn accepted_occurrence(uid: &str) -> String {
+    invitation(uid, "ACCEPTED")
+        .replace("20261110T", "20261117T")
+        .replace("SUMMARY:", "RECURRENCE-ID:20261117T090000Z\r\nSUMMARY:")
+}
+
+#[test]
+fn an_occurrence_that_another_client_accepts_keeps_a_declined_series() {
+    let f = Fixture::start();
+    let uid = "one-elsewhere@example.com";
+    decline_a_series_with_a_failed_cleanup(&f, uid);
+
+    let client = Client::connect(f.server.origin(), Credentials::none()).expect("client");
+    CalSync::new(client, f.server.account_id(), f.calendar_id.clone())
+        .with_server_scheduling(true)
+        .answer_occurrences(&accepted_occurrence(uid))
+        .expect("accept one occurrence");
+    f.upload_and_refresh();
+
+    assert_eq!(
+        f.server_events().len(),
+        1,
+        "the accepted occurrence is gone"
+    );
+    assert_eq!(f.backend.cached_components().len(), 2);
+}
+
+#[test]
+fn an_occurrence_that_the_user_accepts_keeps_a_declined_series() {
+    let f = Fixture::start();
+    let uid = "one-here@example.com";
+    decline_a_series_with_a_failed_cleanup(&f, uid);
+    f.faults.on_next("CalendarEvent/set", Fault::DropRequest);
+    f.upload_and_refresh();
+
+    f.receive_objects(&accepted_occurrence(uid), E_CAL_OPERATION_FLAG_NONE)
+        .expect("accept one occurrence");
+    f.upload_and_refresh();
+
+    assert_eq!(
+        f.server_events().len(),
+        1,
+        "the accepted occurrence is gone"
+    );
+}
+
 #[test]
 fn a_cleanup_that_fails_again_does_not_stop_the_refresh() {
     let f = Fixture::start();
