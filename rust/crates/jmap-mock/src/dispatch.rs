@@ -159,6 +159,13 @@ fn handle_api_body(state: &mut ServerState, body: &[u8], caller: Option<&Id>) ->
             Err(method_error) => error_invocation(method_error, &call.call_id),
         };
         responses.push(invocation);
+        // RFC 8621 §7.5: this answer comes after that of `EmailSubmission/set`, with its call id.
+        if let Some(implicit) = state.implicit_email_set.take() {
+            responses.push(match implicit {
+                Ok(answer) => Invocation::from_value("Email/set", answer, call.call_id.clone()),
+                Err(method_error) => error_invocation(method_error, &call.call_id),
+            });
+        }
     }
 
     if let Some(change) = state_change_since(&type_states_before, &state.type_state_snapshot()) {

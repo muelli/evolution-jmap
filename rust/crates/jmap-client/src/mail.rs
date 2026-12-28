@@ -17,7 +17,7 @@ use jmap_proto::methods::{
     Comparator, CopyRequest, CopyResponse, Filter, GetRequest, GetResponse, QueryRequest,
     QueryResponse, SetRequest, SetResponse, UploadResponse,
 };
-use jmap_proto::request::{Request, ResultReference};
+use jmap_proto::request::{Invocation, Request, ResultReference};
 use jmap_proto::session::{
     CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_PRINCIPALS, CAPABILITY_SUBMISSION,
     CAPABILITY_VACATION_RESPONSE,
@@ -136,6 +136,45 @@ fn submission_request(
         request = request.with_on_success_update_email([(format!("#{SUBMISSION}"), patch)].into());
     }
     request
+}
+
+/// An accepted submission, from [`Client::submit_email_and_update`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SubmittedEmail {
+    /// The submission that the server created.
+    pub submission: EmailSubmission,
+    /// Why the server did not apply the update to the email. The message goes
+    /// out also if this is set. `None` if the server reported no failure.
+    pub update_error: Option<Error>,
+}
+
+/// The failure that the implicit `Email/set` after an `EmailSubmission/set`
+/// reports for `email_id` (RFC 8621 Section 7.5).
+///
+/// `answers` are the method responses after that of the `EmailSubmission/set`.
+fn implicit_update_error(answers: Vec<Invocation>, email_id: &Id) -> Option<Error> {
+    let answer = answers
+        .into_iter()
+        .find(|answer| answer.is_error() || answer.name == "Email/set")?;
+    let mut arguments = match Client::unwrap_invocation(answer, "Email/set") {
+        Ok(arguments) => arguments,
+        Err(error) => return Some(error),
+    };
+    let refusal = arguments
+        .get_mut("notUpdated")?
+        .get_mut(email_id.as_str())?
+        .take();
+    Some(serde_json::from_value(refusal).map_or_else(Error::from, Error::Set))
+}
+
+/// Logs that the server sent a message and did not update it.
+fn warn_not_updated(email_id: &Id, error: &Error) {
+    tracing::warn!(
+        email_id = email_id.as_str(),
+        %error,
+        "the server sent the message but did not apply its update"
+    );
 }
 
 /// Mailbox properties defined in RFC 8621 Section 2 plus `shareWith`.
@@ -737,6 +776,11 @@ impl Client {
         let submission_response: SetResponse<EmailSubmission> =
             serde_json::from_value(submission_arguments)?;
         let submission = expect_created(&submission_response, SUBMISSION)?;
+        if let Some(email_id) = &created_email.id
+            && let Some(error) = implicit_update_error(response.method_responses, email_id)
+        {
+            warn_not_updated(email_id, &error);
+        }
 
         Ok((created_email, submission))
     }
@@ -751,7 +795,6 @@ impl Client {
         on_success_update: Option<Value>,
     ) -> Result<(Email, EmailSubmission), Error> {
         const DRAFT: &str = "draft";
-        const SUBMISSION: &str = "submission";
 
         let arguments =
             self.single_call(&[CAPABILITY_CORE, CAPABILITY_MAIL], "Email/set", email_set)?;
@@ -763,22 +806,8 @@ impl Client {
             .clone()
             .ok_or_else(|| Error::Protocol("Email/set created a draft without an id".to_owned()))?;
 
-        let submission_set = submission_request(
-            account_id,
-            identity_id,
-            email_id.clone(),
-            None,
-            on_success_update,
-        );
-        let arguments = self.single_call(
-            &[CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION],
-            "EmailSubmission/set",
-            &submission_set,
-        )?;
-        let submission_response: SetResponse<EmailSubmission> = serde_json::from_value(
-            backfill_submission_created(arguments, SUBMISSION, identity_id, &email_id),
-        )?;
-        let submission = expect_created(&submission_response, SUBMISSION)?;
+        let submission =
+            self.submit_email(account_id, &email_id, identity_id, None, on_success_update)?;
 
         Ok((created_email, submission))
     }
@@ -789,7 +818,10 @@ impl Client {
     /// Submits an existing email (such as an imported MIME message) by ID.
     ///
     /// `on_success_update` is a patch applied to the message once the server
-    /// accepts the submission (RFC 8621 §7.5), moving it out of Drafts.
+    /// accepts the submission (RFC 8621 §7.5), moving it out of Drafts. If the
+    /// server refuses the patch, this logs a warning and gives the submission:
+    /// the message goes out. [`Client::submit_email_and_update`] gives the
+    /// reason to the caller.
     pub fn submit_email(
         &self,
         account_id: &Id,
@@ -798,6 +830,33 @@ impl Client {
         envelope: Option<Envelope>,
         on_success_update: Option<Value>,
     ) -> Result<EmailSubmission, Error> {
+        let submitted = self.submit_email_and_update(
+            account_id,
+            email_id,
+            identity_id,
+            envelope,
+            on_success_update,
+        )?;
+        if let Some(error) = &submitted.update_error {
+            warn_not_updated(email_id, error);
+        }
+        Ok(submitted.submission)
+    }
+
+    /// [`Client::submit_email`] that also tells if the server applied
+    /// `on_success_update`.
+    ///
+    /// An error means that the server did not accept the submission. A refused
+    /// update is in [`SubmittedEmail::update_error`], because the message goes
+    /// out and must not be sent again.
+    pub fn submit_email_and_update(
+        &self,
+        account_id: &Id,
+        email_id: &Id,
+        identity_id: &Id,
+        envelope: Option<Envelope>,
+        on_success_update: Option<Value>,
+    ) -> Result<SubmittedEmail, Error> {
         const SUBMISSION: &str = "submission";
 
         if let Some(envelope) = &envelope {
@@ -810,15 +869,21 @@ impl Client {
             envelope,
             on_success_update,
         );
-        let arguments = self.single_call(
+        let (arguments, answers) = self.call_with_reads(
             &[CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION],
             "EmailSubmission/set",
             &submission_set,
+            &BTreeMap::new(),
+            &[],
+            |_| false,
         )?;
         let response: SetResponse<EmailSubmission> = serde_json::from_value(
             backfill_submission_created(arguments, SUBMISSION, identity_id, email_id),
         )?;
-        expect_created(&response, SUBMISSION)
+        Ok(SubmittedEmail {
+            submission: expect_created(&response, SUBMISSION)?,
+            update_error: implicit_update_error(answers, email_id),
+        })
     }
 
     /// Submit email with delayed release via SMTP FUTURERELEASE (RFC 4865).

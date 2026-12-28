@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server refused the credentials of a push connection. Before, push tried the
   same credentials again and again, and the caller did not know it.
 
+- `Client::submit_email_and_update` gives a `SubmittedEmail`: the submission, and
+  the reason when the server did not apply the update to the sent email.
+
 ### Changed
 - An idle WebSocket connection and its push subscription sleep until something
   happens. Before, their threads woke 67 times each second.
@@ -52,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- A submission whose `onSuccessUpdateEmail` failed with a method-level error gave
+  an error, although the server sent the message. Now it gives the submission.
+  A refused update is no longer silent: it is a warning in the log.
 - `Client::query_every_id`, and the calls for contacts, events, mailboxes and
   emails that use it, no longer miss an object when another client removes a
   different one between two pages.

@@ -17,8 +17,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   an id that no event can have out of the whole answer, as Stalwart does.
 - `MockServerBuilder::event_get_finds_uids`: `CalendarEvent/get` for the `uid` of
   an event gives that event under its own id, as Cyrus does.
+- `ServerState::fail_next_submission_update` makes the `onSuccessUpdateEmail` of
+  the next accepted submission fail, with a `SubmissionUpdateFault`.
 
 ### Changed
+- `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the
+  implicit `Email/set`, as RFC 8621 section 7.5 states.
 - `MockServerBuilder::query_page_size` also caps each `Principal/query` page,
   and the capped page reports its `limit`, as RFC 8620 section 5.5 states.
   `query_hides_limit` applies to it too.

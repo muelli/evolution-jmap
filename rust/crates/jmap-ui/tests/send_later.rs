@@ -8,7 +8,7 @@
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
-use jmap_mock::MockServer;
+use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::mail::{Envelope, EnvelopeAddress, keyword, role};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_ui::link::AccountLink;
@@ -34,6 +34,19 @@ fn link_to(server: &MockServer) -> AccountLink {
 
 #[test]
 fn a_scheduled_message_is_staged_held_and_filed_as_sent() {
+    schedule_and_check(None);
+}
+
+/// The server holds the message but refuses the first move to Sent. An error
+/// would make the user send the message again.
+#[test]
+fn a_held_message_that_the_server_did_not_file_is_filed_by_a_second_request() {
+    let error = || "serverFail".to_owned();
+    schedule_and_check(Some(SubmissionUpdateFault::NotUpdated(error())));
+    schedule_and_check(Some(SubmissionUpdateFault::Method(error())));
+}
+
+fn schedule_and_check(fault: Option<SubmissionUpdateFault>) {
     let server = MockServer::builder().max_delayed_send(86_400).start();
     let account_id = server.account_id();
     {
@@ -43,6 +56,7 @@ fn a_scheduled_message_is_staged_held_and_filed_as_sent() {
         account.seed_identity("Alice", "alice@example.com");
         account.seed_mailbox("Drafts", Some(role::DRAFTS));
         account.seed_mailbox("Sent", Some(role::SENT));
+        state.fail_next_submission_update = fault;
     }
     let link = link_to(&server);
 

@@ -8,11 +8,22 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::Sender;
 
+use jmap_proto::error::MethodError;
 use jmap_proto::push::StateChange;
 use jmap_proto::{Id, State};
 
 /// Per-account type counters from [`ServerState::type_state_snapshot`].
 pub type TypeStateSnapshot = BTreeMap<Id, BTreeMap<&'static str, u64>>;
+
+/// How the implicit `Email/set` of an accepted `EmailSubmission/set` fails (RFC 8621 §7.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubmissionUpdateFault {
+    /// Each update is in `notUpdated` with a `SetError` of this type.
+    NotUpdated(String),
+    /// The answer is a method-level error of this type.
+    Method(String),
+}
 
 /// Mock server state for fixture seeding and assertions.
 #[non_exhaustive]
@@ -184,6 +195,10 @@ pub struct ServerState {
     pub refuse_email_copy: Option<String>,
     /// Answer every `Email/copy` item with `alreadyExists` and this `existingId`.
     pub email_copy_already_exists: Option<Id>,
+    /// One-shot failure of the `onSuccessUpdateEmail` of an accepted `EmailSubmission/set`.
+    pub fail_next_submission_update: Option<SubmissionUpdateFault>,
+    /// The implicit `Email/set` answer of the current `EmailSubmission/set` (RFC 8621 §7.5).
+    pub(crate) implicit_email_set: Option<Result<serde_json::Value, MethodError>>,
     /// One-shot HTTP status failures armed by method name.
     pub fail_next_method_with_status: VecDeque<(String, u16)>,
     /// One-shot `SetError` failures for `Email/set` `update` calls targeting a named id.
@@ -313,6 +328,8 @@ impl ServerState {
             reject_email_import: None,
             refuse_email_copy: None,
             email_copy_already_exists: None,
+            fail_next_submission_update: None,
+            implicit_email_set: None,
             fail_next_method_with_status: VecDeque::new(),
             fail_next_email_set_update: VecDeque::new(),
             fail_next_email_set_destroy: VecDeque::new(),

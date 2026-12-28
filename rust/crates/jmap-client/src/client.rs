@@ -996,14 +996,13 @@ impl Client {
 
         let mut seen = std::collections::HashSet::new();
         for resp in resp_calls {
-            // Cyrus quirk: for EmailSubmission/set with
-            // onSuccessUpdateEmail or onSuccessDestroyEmail, Cyrus emits an extraneous Email/set
-            // response with the same call_id as EmailSubmission/set.
-            let is_cyrus_submission_subreq = resp.name == "Email/set"
+            // RFC 8621 §7.5: the answer to the implicit Email/set of an EmailSubmission/set has
+            // the same call id. It is an error if the server refused the whole Email/set.
+            let is_implicit_email_set = (resp.name == "Email/set" || resp.is_error())
                 && req_calls
                     .iter()
                     .any(|req| req.call_id == resp.call_id && req.name == "EmailSubmission/set");
-            if !is_cyrus_submission_subreq && !seen.insert(resp.call_id.as_str()) {
+            if !is_implicit_email_set && !seen.insert(resp.call_id.as_str()) {
                 return Err(Error::Protocol(format!(
                     "duplicate method response call id {}",
                     resp.call_id

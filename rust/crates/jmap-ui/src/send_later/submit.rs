@@ -35,6 +35,7 @@
 //! a sent message that never appears in Sent.
 
 use jmap_backend_core::i18n::{translate, translate_with};
+use jmap_mail_sync::send::file_sent;
 use jmap_proto::mail::{EmailImport, Envelope, Schedule, keyword, role};
 
 use crate::link::AccountLink;
@@ -103,22 +104,32 @@ pub fn schedule_send(
         );
     }
 
-    let submission = link
+    let on_success = serde_json::Value::Object(on_success);
+    let held = envelope.with_schedule(&Schedule::HoldFor(hold));
+
+    let submitted = link
         .call(|client| {
-            client.submit_email_at(
+            client.submit_email_and_update(
                 account_id,
                 &email_id,
                 &identity_id,
-                envelope.clone(),
-                &Schedule::HoldFor(hold),
-                Some(serde_json::Value::Object(on_success.clone())),
+                Some(held.clone()),
+                Some(on_success.clone()),
             )
         })
         .map_err(|error| crate::link::describe(&error))?;
+    if let Some(refusal) = &submitted.update_error {
+        // The server holds the message, so a failure here is not a failed send.
+        let _ = link.call(|client| {
+            let patch = on_success.clone();
+            Ok(file_sent(client, account_id, &email_id, patch, refusal))
+        });
+    }
 
     // No `sendAt` is not an error: the server holds the message. A refusal
     // would make the user send it a second time.
-    Ok(submission
+    Ok(submitted
+        .submission
         .send_at
         .map(|send_at| send_at.as_str().to_owned()))
 }

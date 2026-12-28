@@ -2071,25 +2071,35 @@ impl MailSync {
     /// The second request of [`MailSync::send_message`]: gives `uid` to the
     /// submission function of the server. [`MailSync::stage_outgoing_message`]
     /// must import `uid` first.
-    pub fn submit_staged_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<(), SyncError> {
+    ///
+    /// Tells if the message is in the mailbox where `outgoing` puts it. If the
+    /// server sends the message but does not file it, see [`send::file_sent`].
+    pub fn submit_staged_message(&self, uid: &Id, outgoing: &Outgoing) -> Result<bool, SyncError> {
         let account_id = self.account_id().to_string();
         let identity_id = outgoing.identity.to_string();
         let message_uid = uid.to_string();
         tracing::debug!(account_id, identity_id, message_uid, "submitting message");
 
-        self.client
-            .submit_email(
+        let patch = outgoing.accepted_patch();
+        let submitted = self
+            .client
+            .submit_email_and_update(
                 &self.account_id,
                 uid,
                 &outgoing.identity,
                 outgoing.envelope.clone(),
-                outgoing.accepted_patch(),
+                patch.clone(),
             )
             .map_err(|error| {
                 tracing::warn!(account_id, identity_id, uid = message_uid, %error, "message submission failed");
                 error
             })?;
-        Ok(())
+        let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
+            return Ok(true);
+        };
+        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, &refusal);
+        // With no destination, the message is already in its last mailbox.
+        Ok(filed || outgoing.destination.is_none())
     }
 
     /// The identity for a message sent from `address`. A `CamelTransport`

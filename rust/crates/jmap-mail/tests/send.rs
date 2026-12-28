@@ -53,7 +53,7 @@ use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::transport::transport_type;
 use jmap_mail_sync::{MailSync, MessageSummary};
-use jmap_mock::MockServer;
+use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
 use jmap_proto::mail::Envelope;
 
@@ -426,6 +426,38 @@ fn an_account_whose_only_outgoing_mailbox_is_sent_has_already_saved_the_copy() {
         outcome.saved,
         "the copy is in Sent and Evolution was told to save another"
     );
+}
+
+/// The server sends the message and refuses two times to put it into Sent.
+/// Then Evolution must save its own copy.
+#[test]
+fn a_sent_message_that_the_server_did_not_file_leaves_the_copy_to_evolution() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    fixture.seed_mailbox("Sent", Some("sent"));
+    fixture.seed_identity("Alice", "alice@example.com");
+    let transport = fixture.transport();
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state.fail_next_submission_update =
+            Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+        state
+            .fail_next_method_with_status
+            .push_back(("Email/set".to_owned(), 500));
+    }
+
+    let outcome = send(
+        &transport,
+        &Message::parsed(MESSAGE),
+        &Addresses::of(&[("Alice", "alice@example.com")]),
+        &Addresses::of(&[("Bob", "bob@example.com")]),
+    );
+
+    assert!(outcome.sent, "the send failed: {:?}", outcome.message());
+    assert!(!outcome.saved, "Evolution was told that Sent has the copy");
+    let row = only(fixture.listing(&drafts));
+    assert!(!row.flags.draft, "still a draft after being sent");
 }
 
 /// The opposite case: an account with a Drafts mailbox and no Sent mailbox

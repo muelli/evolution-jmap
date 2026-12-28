@@ -142,6 +142,7 @@ pub use jmap_proto;
 pub use jmap_proto::methods::Comparator;
 pub use jmap_proto::{Id, State};
 pub use listing::Listing;
+pub use mail::SubmittedEmail;
 pub use set::{expect_created, expect_destroyed, expect_updated};
 pub use sieve::{Activation, SieveSetErrorKind, set_error_kind};
 pub use tls::RootCertificates;

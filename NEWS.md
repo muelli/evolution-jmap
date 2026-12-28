@@ -20,6 +20,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folder two times after the next save. Now Evolution looks for the first one.
 - When Evolution crashed while offline, a deleted message could come back,
   for example the old version of a draft. Now the deletion stays.
+- When the server sent a message but could not move it from Drafts to Sent,
+  the message stayed in Drafts as an unsent draft, with no notice. Now
+  Evolution tries the move again. If that fails too, the message is no longer
+  marked as a draft, and Evolution saves its own copy in Sent. For some of
+  these failures, `Send Later` said that the message was not sent.
 - In a shared folder where you may change only the read state, a message that
   you read and starred at the same time stayed unread on the server. Now the
   read state goes to the server.

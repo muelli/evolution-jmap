@@ -14,7 +14,7 @@
 //! - A sent message is no longer a draft, and it goes to the expected mailbox.
 
 use jmap_mail_sync::{EarlierSend, MessageSummary, Outgoing, SyncError};
-use jmap_mock::MockServer;
+use jmap_mock::{MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 
@@ -314,4 +314,90 @@ fn find_earlier_send_finds_the_copy_a_previous_submission_sent() {
         Some(EarlierSend::Submitted(uid)),
         "the just-submitted copy is an earlier send of the same outgoing message"
     );
+}
+
+/// An outgoing [`MESSAGE`] from Drafts to `destination`.
+fn outgoing(identity: Id, drafts: &Id, destination: &Id) -> Outgoing {
+    Outgoing {
+        source: MESSAGE.to_vec(),
+        identity,
+        envelope: Some(envelope("alice@example.com", &["bob@example.com"])),
+        staging: drafts.clone(),
+        destination: Some(destination.clone()),
+    }
+}
+
+#[test]
+fn a_sent_message_that_the_server_did_not_file_is_filed_by_a_second_request() {
+    for fault in [
+        SubmissionUpdateFault::NotUpdated("serverFail".to_owned()),
+        SubmissionUpdateFault::Method("serverFail".to_owned()),
+    ] {
+        let fixture = Fixture::start();
+        let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+        let sent = fixture.seed_mailbox("Sent", Some("sent"));
+        let identity = fixture.seed_identity("Alice", "alice@example.com");
+        let sync = fixture.sync();
+        let outgoing = outgoing(identity, &drafts, &sent);
+        let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+        let state = fixture.server.state();
+        state.lock().unwrap().fail_next_submission_update = Some(fault);
+
+        let filed = sync
+            .submit_staged_message(&uid, &outgoing)
+            .expect("the message went out");
+
+        assert!(filed);
+        assert_eq!(fixture.only_submission().email_id, uid);
+        assert!(sync.messages(&drafts).expect("lists").1.is_empty());
+        let row = only(sync.messages(&sent).expect("lists").1);
+        assert!(!row.flags.draft, "a sent message is marked as a draft");
+    }
+}
+
+#[test]
+fn a_sent_message_with_no_place_to_go_is_not_a_draft() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    // Another client deleted the Sent mailbox after the lookup of its id.
+    let outgoing = outgoing(identity, &drafts, &Id::new("gone"));
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+
+    let filed = sync
+        .submit_staged_message(&uid, &outgoing)
+        .expect("the message went out");
+
+    assert!(!filed, "the message is not in the Sent mailbox");
+    let row = only(sync.messages(&drafts).expect("lists").1);
+    assert!(!row.flags.draft, "a sent message is marked as a draft");
+}
+
+#[test]
+fn a_message_that_waits_in_its_last_mailbox_is_filed_there_after_a_refusal() {
+    let fixture = Fixture::start();
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let outgoing = Outgoing {
+        destination: None,
+        ..outgoing(identity, &sent, &sent)
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        state.fail_next_submission_update =
+            Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+        state
+            .fail_next_method_with_status
+            .push_back(("Email/set".to_owned(), 500));
+    }
+
+    let filed = sync
+        .submit_staged_message(&uid, &outgoing)
+        .expect("the message went out");
+
+    assert!(filed, "the message is in Sent");
 }

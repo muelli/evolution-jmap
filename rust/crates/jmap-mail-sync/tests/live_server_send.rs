@@ -383,3 +383,51 @@ fn an_unfinished_send_is_found_again_on_the_real_server() {
     let found = sync.find_earlier_send(&outgoing).expect("found");
     assert_eq!(found, Some(EarlierSend::Submitted(uid)));
 }
+
+/// The server sends the message and cannot move it, because the Sent mailbox is
+/// gone. The send succeeds, and the message does not stay a draft.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_sent_message_that_the_real_server_cannot_file_is_not_a_draft() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the send test");
+        return;
+    };
+    let email = env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account_id);
+    let mailboxes = sync.outgoing_mailboxes().expect("mailboxes for a send");
+    let address = match email.contains('@') {
+        true => email.clone(),
+        false => format!("{email}@example.com"),
+    };
+    let subject = format!("agent-send-unfiled-{}", unique_suffix());
+    let outgoing = Outgoing {
+        source: format!(
+            "From: {address}\r\nTo: {address}\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}@agent-livewrite.net>\r\n\r\nHello.\r\n"
+        )
+        .into_bytes(),
+        identity: resolve_sender_identity(&sync, &email),
+        envelope: Some(Envelope::new(
+            EnvelopeAddress::new(address.clone()),
+            [EnvelopeAddress::new(address)],
+        )),
+        staging: mailboxes.staging.clone(),
+        destination: Some("zzzzzz".into()),
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+
+    let filed = sync.submit_staged_message(&uid, &outgoing).expect("sent");
+
+    assert!(!filed, "no such mailbox");
+    let (_, rows) = sync
+        .messages(&mailboxes.staging)
+        .expect("the mailbox lists");
+    let row = rows.iter().find(|row| row.uid == uid).expect("the message");
+    assert!(!row.flags.draft, "a sent message is marked as a draft");
+    sync.expunge_message(&uid, &mailboxes.staging)
+        .expect("the message to go away");
+}
