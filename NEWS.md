@@ -55,6 +55,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the change stays on your computer, a message gives the reason of the
   server, and the other changes go on. You can correct the contact and
   save it again.
+- When you added a contact offline and saved it again at the moment of the
+  reconnect, the server got two copies of it. Now there is one, with your
+  last change.
 - When you added a contact offline and the connection broke before the answer
   of the server arrived, the next upload added the contact one more time. Now
   the upload finds the contact that the server already has.

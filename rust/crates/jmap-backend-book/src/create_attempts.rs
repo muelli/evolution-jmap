@@ -11,11 +11,17 @@
 use std::ffi::CString;
 use std::ptr;
 
-use eds_sys::{ECache, e_cache_dup_key, e_cache_set_key};
-use glib_sys::GFALSE;
+use eds_sys::{
+    E_CACHE_ERROR_NOT_FOUND, EBookCache, ECache, e_book_cache_get_contact,
+    e_book_cache_get_contact_extra, e_book_cache_set_contact_extra, e_cache_dup_key,
+    e_cache_error_quark, e_cache_set_key,
+};
+use glib_sys::{GFALSE, g_clear_error, g_error_matches};
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::take_string;
 use jmap_book_sync::CreateAttempt;
+
+use crate::marshal;
 
 fn key(uid: &str) -> CString {
     cstring_lossy(&format!("jmap-create-attempt:{uid}"))
@@ -63,14 +69,90 @@ pub unsafe fn server_id(cache: *mut ECache, uid: &str) -> Option<String> {
     }
 }
 
+/// The row of an offline contact in the cache.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Row {
+    /// EDS removed the row, because the upload of the contact ended or the user deleted it.
+    Gone,
+    /// The row is there. `uploaded` is its content at the end of a successful upload.
+    Waits { uploaded: Option<String> },
+}
+
+/// The state of the row `uid`.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+pub unsafe fn row(cache: *mut EBookCache, uid: &str) -> Row {
+    let (mut extra, mut error) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live cache and valid out pointers. The call gives an owned string and error.
+    let (uploaded, gone) = unsafe {
+        let uid = cstring_lossy(uid);
+        e_book_cache_get_contact_extra(
+            cache,
+            uid.as_ptr(),
+            &mut extra,
+            ptr::null_mut(),
+            &mut error,
+        );
+        let gone = g_error_matches(error, e_cache_error_quark(), E_CACHE_ERROR_NOT_FOUND as i32);
+        g_clear_error(&mut error);
+        (take_string(extra), gone != GFALSE)
+    };
+    if gone {
+        Row::Gone
+    } else {
+        Row::Waits { uploaded }
+    }
+}
+
+/// Notes the content of the row `uid` in the row, which has no server version of its own.
+///
+/// EDS removes the row a moment later. Until then, another save of the row must
+/// send only what differs from this content.
+///
+/// # Safety
+///
+/// As [`row`].
+unsafe fn note_uploaded(cache: *mut EBookCache, uid: &str) {
+    let uid = cstring_lossy(uid);
+    let mut contact = ptr::null_mut();
+    // SAFETY: a live cache and NUL-terminated strings. This function owns `contact`.
+    unsafe {
+        e_book_cache_get_contact(
+            cache,
+            uid.as_ptr(),
+            GFALSE,
+            &mut contact,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        if let Some(vcard) = marshal::vcard_from_contact(contact) {
+            e_book_cache_set_contact_extra(
+                cache,
+                uid.as_ptr(),
+                cstring_lossy(&vcard).as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+        }
+        marshal::contact_unref(contact);
+    }
+}
+
 /// Replaces the note of `uid` with the server id `id`.
 ///
 /// A contact list of the same offline time names the contact by `uid`.
 ///
 /// # Safety
 ///
-/// As [`start`].
-pub unsafe fn finish(cache: *mut ECache, uid: &str, id: Option<&str>) {
+/// As [`row`].
+pub unsafe fn finish(cache: *mut EBookCache, uid: &str, id: Option<&str>) {
+    if id.is_some() {
+        // SAFETY: the contract of this function.
+        unsafe { note_uploaded(cache, uid) };
+    }
+    let cache = cache.cast::<ECache>();
     if let Some(id) = id {
         let id = cstring_lossy(id);
         // SAFETY: a live cache and NUL-terminated strings.

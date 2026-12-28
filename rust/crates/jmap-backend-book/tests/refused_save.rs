@@ -17,15 +17,15 @@ use std::time::Duration;
 
 use common::live::LiveBookBackend;
 use eds_sys::{
-    E_CACHE_IS_OFFLINE, E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
-    EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
-    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_schedule_refresh,
-    e_book_meta_backend_set_sync_tag, e_cache_clear_offline_changes, e_cache_dup_key,
-    e_cache_get_offline_state,
+    E_CACHE_IS_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_CREATED,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
+    E_OFFLINE_STATE_UNKNOWN, EBookBackend, EOfflineState, e_book_backend_schedule_custom_operation,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_save_contact_sync,
+    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag,
+    e_cache_clear_offline_changes, e_cache_dup_key, e_cache_get_offline_state,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GTRUE, gchar, gpointer};
+use glib_sys::{GError, GFALSE, GTRUE, gchar, gpointer};
 use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_book::marshal;
 use jmap_backend_core::marshal::take_string;
@@ -1366,4 +1366,191 @@ fn an_edit_after_the_first_listing_goes_to_the_new_server() {
     let has_the_edit = |card: &String| card.contains("Zoe") && card.contains("for the new server");
     assert!(cards.iter().any(has_the_edit), "{cards:#?}");
     assert_eq!(fixture.notices(), [""; 0]);
+}
+
+/// Saves the contact `uid` with a connection, with `text` in place of `BAD`.
+fn correct_online(fixture: &Fixture, vcard: &str, text: &str) {
+    fixture
+        .backend
+        .modify_contact(&vcard.replace(BAD, text))
+        .expect("the server took the edit");
+}
+
+/// The editor of a new contact is open when the computer goes online.
+#[test]
+fn an_edit_during_the_upload_of_its_contact_makes_no_second_contact() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        let vcard = fixture.cached(dora);
+        fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+        thread::scope(|scope| {
+            scope.spawn(|| fixture.upload_and_refresh());
+            thread::sleep(Duration::from_millis(200));
+            correct_online(&fixture, &vcard, "corrected");
+        });
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"), "{uid}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+#[test]
+fn an_upload_during_an_edit_of_its_contact_does_not_undo_the_edit() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        let vcard = fixture.cached(dora);
+        fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+        thread::scope(|scope| {
+            scope.spawn(|| correct_online(&fixture, &vcard, "corrected"));
+            thread::sleep(Duration::from_millis(200));
+            fixture.upload_and_refresh();
+        });
+        fixture.upload_and_refresh();
+
+        assert!(fixture.only_dora().contains("corrected"), "{uid}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+impl Fixture {
+    /// Runs the save of an upload for the new contact `vcard`. Gives its server id.
+    fn upload_only(&self, vcard: &str) -> Option<String> {
+        let (mut id, mut extra, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a live backend, a contact that this function owns, and valid out pointers.
+        unsafe {
+            let contact = marshal::contact_from_vcard(vcard);
+            let ok = e_book_meta_backend_save_contact_sync(
+                self.backend.raw,
+                GFALSE,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                contact,
+                ptr::null(),
+                0,
+                &mut id,
+                &mut extra,
+                ptr::null_mut(),
+                &mut error,
+            );
+            marshal::contact_unref(contact);
+            common::live::assert_no_gerror(error, "e_book_meta_backend_save_contact_sync");
+            assert_eq!(ok, GTRUE);
+            drop(take_string(extra));
+            take_string(id)
+        }
+    }
+}
+
+/// Uploads Dora, and stops as if EDS ended before it removed her row.
+fn upload_and_keep_the_row(uid: &'static str) -> (Fixture, Id) {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(uid);
+    let id = fixture.upload_only(&fixture.cached(dora));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+    (fixture, Id::new(id.expect("the server gave an id")))
+}
+
+/// EDS read the row for the upload, and then the user deleted the contact.
+#[test]
+fn an_upload_of_a_row_that_is_gone_makes_no_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let vcard = fixture.cached(dora);
+    let uid = CString::new(dora).unwrap();
+    // SAFETY: a live cache and a NUL-terminated string.
+    let removed = unsafe {
+        e_book_cache_remove_contact(
+            fixture.backend.cache,
+            uid.as_ptr(),
+            0,
+            E_CACHE_IS_OFFLINE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(removed, GTRUE);
+
+    assert_eq!(fixture.upload_only(&vcard), None);
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+}
+
+#[test]
+fn a_row_that_stayed_after_its_upload_changes_nothing_on_the_server() {
+    for uid in LOCAL_UIDS {
+        let (fixture, id) = upload_and_keep_the_row(uid);
+        let patch = json!({ "name/full": "Dora Dean-Smith", "notes": null });
+        fixture
+            .client
+            .contact_update(&fixture.server.account_id(), &id, patch)
+            .expect("the server took the change");
+
+        fixture.upload_and_refresh();
+
+        let dora = fixture.only_dora();
+        assert!(
+            dora.contains("Dora Dean-Smith") && !dora.contains(BAD),
+            "{dora}"
+        );
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+        assert_eq!(fixture.offline_state(uid), E_OFFLINE_STATE_UNKNOWN);
+    }
+}
+
+#[test]
+fn an_offline_edit_of_a_row_that_stayed_after_its_upload_goes_to_the_same_card() {
+    for uid in LOCAL_UIDS {
+        let (fixture, id) = upload_and_keep_the_row(uid);
+        change_on_the_server(&fixture, &id);
+        let edited = fixture.cached(uid).replace(BAD, "corrected");
+        fixture.save_offline(&edited, fixture.backend.cached_extra(uid).as_deref());
+
+        fixture.upload_and_refresh();
+
+        let dora = fixture.only_dora();
+        assert!(dora.contains("corrected"), "{dora}");
+        assert!(dora.contains("new@example.com"), "{dora}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+    }
+}
+
+#[test]
+fn a_row_that_stayed_goes_when_another_client_deleted_its_card() {
+    let (fixture, id) = upload_and_keep_the_row(LOCAL_UIDS[0]);
+    fixture
+        .client
+        .contact_destroy(&fixture.server.account_id(), &id)
+        .expect("the server deleted the card");
+
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+    assert_eq!(fixture.backend.cached_contacts().len(), 0);
+}
+
+/// A copy of a contact of a local address book has the same uid each time.
+#[test]
+fn a_second_copy_with_the_same_uid_after_a_deletion_is_a_new_contact() {
+    let fixture = Fixture::start();
+    let uid = "pas-id-0123456789abcdef0123456789abcdef01234567";
+    fixture.create_offline_as(uid);
+    fixture.upload_and_refresh();
+    let id = Id::new(fixture.card_with("Dora Dean")["id"].as_str().unwrap());
+    fixture
+        .client
+        .contact_destroy(&fixture.server.account_id(), &id)
+        .expect("the server deleted the card");
+    fixture.upload_and_refresh();
+
+    fixture.create_offline_as(uid);
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
 }

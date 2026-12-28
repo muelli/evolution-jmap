@@ -14,9 +14,10 @@ use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
     e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
-    e_contact_new_from_vcard, e_vcard_attribute_add_param_with_value, e_vcard_attribute_get_name,
-    e_vcard_attribute_get_param, e_vcard_attribute_get_value, e_vcard_attribute_param_new,
-    e_vcard_attribute_remove_param, e_vcard_get_attributes, e_vcard_remove_attribute,
+    e_contact_new_from_vcard, e_contact_set, e_vcard_attribute_add_param_with_value,
+    e_vcard_attribute_get_name, e_vcard_attribute_get_param, e_vcard_attribute_get_value,
+    e_vcard_attribute_param_new, e_vcard_attribute_remove_param, e_vcard_get_attributes,
+    e_vcard_remove_attribute,
 };
 use glib_sys::{GSList, g_filename_from_uri, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
@@ -287,6 +288,18 @@ pub unsafe fn replace_member_uid(contact: *mut EContact, old: &str, new: &str) {
                 e_vcard_attribute_add_param_with_value(attribute, param, new.as_ptr());
             }
         }
+    }
+}
+
+/// Sets the `UID` of `contact`.
+///
+/// # Safety
+///
+/// `contact` must be NULL or a live `EContact` that nothing else uses.
+pub unsafe fn set_contact_uid(contact: *mut EContact, uid: &str) {
+    if !contact.is_null() {
+        // SAFETY: a live contact. The call copies the string.
+        unsafe { e_contact_set(contact, E_CONTACT_UID, c_string(uid).as_ptr().cast()) }
     }
 }
 

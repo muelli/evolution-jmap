@@ -103,7 +103,7 @@ use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
-use crate::create_attempts;
+use crate::create_attempts::{self, Row};
 use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome};
@@ -723,19 +723,45 @@ unsafe extern "C" fn save_contact_sync(
             let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
             let uid = marshal::contact_uid(contact)?;
             let pending = refused_uploads::pending(cache.as_ptr().cast(), &uid);
-            Some((cache, uid, pending))
+            let creates = match pending {
+                Some(Pending::Created) => lock_creates(meta_backend),
+                _ => None,
+            };
+            Some((cache, uid, pending, creates))
         });
-        // The server does not know a contact that no upload brought to it.
-        let overwrite_existing = match &row {
-            Some((_, _, Some(Pending::Created))) => GFALSE,
-            _ => overwrite_existing,
+        let (row, _creates) = match row {
+            Some((cache, uid, pending, creates)) => (Some((cache, uid, pending)), creates),
+            None => (None, None),
         };
-        let _creates = match &row {
-            Some((_, _, Some(Pending::Created))) => lock_creates(meta_backend),
-            _ => None,
+        let uploaded = guard("uploaded_contact", Uploaded::No, || match &row {
+            Some((cache, uid, pending)) => {
+                uploaded_contact(cache.as_ptr(), uid, *pending, overwrite_existing != GFALSE)
+            }
+            None => Uploaded::No,
+        });
+        let is_uploaded = matches!(uploaded, Uploaded::As { .. });
+        let base: Option<CString>;
+        // The server does not know a contact that no upload brought to it.
+        let (overwrite_existing, extra) = match uploaded {
+            Uploaded::Dropped => {
+                tracing::debug!("the offline contact has no row any more, so nothing waits");
+                return GTRUE;
+            }
+            Uploaded::As { id, content } => {
+                marshal::set_contact_uid(contact, &id);
+                base = content.map(|content| cstring_lossy(&content));
+                (
+                    GTRUE,
+                    base.as_ref().map_or(ptr::null(), |base| base.as_ptr()),
+                )
+            }
+            Uploaded::No => match &row {
+                Some((_, _, Some(Pending::Created))) => (GFALSE, extra),
+                _ => (overwrite_existing, extra),
+            },
         };
         let mut attempt = match &row {
-            Some((cache, uid, Some(Pending::Created))) => {
+            Some((cache, uid, Some(Pending::Created))) if !is_uploaded => {
                 guard("start_create_attempt", None, || {
                     Some(create_attempts::start(cache.as_ptr().cast(), uid))
                 })
@@ -794,13 +820,14 @@ unsafe extern "C" fn save_contact_sync(
         let Some((cache, uid, Some(pending))) = row else {
             return saved;
         };
-        let cache = cache.as_ptr().cast();
+        let book_cache = cache.as_ptr();
+        let cache = book_cache.cast();
         if saved != GFALSE {
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &uid);
                 if pending == Pending::Created {
                     let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
-                    create_attempts::finish(cache, &uid, id.as_deref());
+                    create_attempts::finish(book_cache, &uid, id.as_deref());
                 }
             });
             return saved;
@@ -829,7 +856,7 @@ unsafe extern "C" fn save_contact_sync(
                 }
             }
             // The deletion of another client wins, as in a refresh.
-            Some(RefusedSave::Deleted) if pending == Pending::Modified => {
+            Some(RefusedSave::Deleted) if pending == Pending::Modified || is_uploaded => {
                 let message = guard("drop_deleted_contact", None, || {
                     let message = ops::changed_after_deletion(&display_name(contact, uid));
                     let cstring = message_cstring(&message);
@@ -845,6 +872,50 @@ unsafe extern "C" fn save_contact_sync(
             _ => {}
         }
         saved
+    }
+}
+
+/// What an earlier save did with a contact that the user added offline.
+enum Uploaded {
+    /// No save brought the contact to the server, or the contact is not an offline one.
+    No,
+    /// The server has the contact as `id`. `content` is what the row had then.
+    As { id: String, content: Option<String> },
+    /// The row is gone, so its upload has nothing to send.
+    Dropped,
+}
+
+/// Finds out if a different thread uploaded the contact `uid` before this save.
+///
+/// EDS takes no lock, so the user can save a contact while its upload runs.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+unsafe fn uploaded_contact(
+    cache: *mut EBookCache,
+    uid: &str,
+    pending: Option<Pending>,
+    is_edit: bool,
+) -> Uploaded {
+    // SAFETY: the contract of this function.
+    let (row, id) = unsafe {
+        (
+            create_attempts::row(cache, uid),
+            create_attempts::server_id(cache.cast(), uid),
+        )
+    };
+    match (row, id) {
+        // A client that adds a contact has no row yet.
+        (Row::Gone, _) if !is_edit && !ClientSave::runs() => Uploaded::Dropped,
+        (Row::Gone, Some(id)) if is_edit => Uploaded::As { id, content: None },
+        (
+            Row::Waits {
+                uploaded: content @ Some(_),
+            },
+            Some(id),
+        ) if pending == Some(Pending::Created) => Uploaded::As { id, content },
+        _ => Uploaded::No,
     }
 }
 
