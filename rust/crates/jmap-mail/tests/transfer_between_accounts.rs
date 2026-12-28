@@ -103,6 +103,7 @@ impl Fixture {
             let own = state.account_mut(&own_account).unwrap();
             let own_inbox = own.seed_mailbox("Inbox", Some(role::INBOX));
             let own_archive = own.seed_mailbox("Archive", None);
+            own.seed_mailbox("Later", None);
             let own_uid = own.seed_email(
                 EmailSeed::new(
                     own_inbox,
@@ -781,6 +782,54 @@ fn a_held_copy_into_a_shared_mailbox_goes_first_when_the_row_is_filed_again() {
         listed(fixture.own_inbox).is_empty(),
         "the row of the moved message must leave the Inbox"
     );
+}
+
+/// The row in the Inbox is the only record of the filing for Bob. A move of
+/// an earlier copy in the own account must not write over it.
+#[test]
+fn a_held_filing_into_a_shared_mailbox_stays_when_an_earlier_copy_moves_on() {
+    for (moves_to_bob, back) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fixture = Fixture::start();
+        let later = open(&fixture.account, "Later");
+        let last = match back {
+            false => later,
+            true => fixture.own_inbox,
+        };
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to, moves) in [
+            (fixture.own_inbox, fixture.own_archive, false),
+            (fixture.own_inbox, fixture.shared_archive, moves_to_bob),
+            (fixture.own_archive, last, true),
+        ] {
+            fixture
+                .transfer_straight(from, to, &fixture.own_uid, moves)
+                .expect_ok();
+        }
+
+        fixture.reconnect();
+        for folder in [fixture.own_inbox, fixture.own_archive, later] {
+            assert!(synchronize(folder));
+        }
+        // SAFETY: the reference that `open` took.
+        unsafe { g_object_unref(later.cast()) };
+
+        assert_eq!(
+            fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
+            vec![(print(&fixture.own_raw), vec!["$seen".to_owned()])],
+            "for Bob: {moves_to_bob} {back}"
+        );
+        assert!(
+            fixture
+                .in_mailbox(&fixture.own_account, &fixture.own_archive_id)
+                .is_empty()
+        );
+        let stays = usize::from(back || !moves_to_bob);
+        assert_eq!(
+            listed(fixture.own_inbox).len(),
+            stays,
+            "{moves_to_bob} {back}"
+        );
+    }
 }
 
 /// The copy that waits on the row is refused after the reconnect. A new

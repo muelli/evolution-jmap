@@ -2763,6 +2763,36 @@ fn a_move_of_a_copy_keeps_a_newer_move_of_the_original() {
     assert_eq!(kept, Some(moved));
 }
 
+/// The user copies the message and then moves the original into the same
+/// folder. A move out of that folder moves the one message that is left.
+#[test]
+fn a_move_out_of_a_folder_with_the_copy_and_the_original_takes_both() {
+    for back in [false, true] {
+        let fixture = Fixture::start();
+        let projects = open(&fixture.account, "Projects");
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        let (last, last_id) = match back {
+            false => (fixture.archive, &fixture.archive_id),
+            true => (fixture.inbox, &fixture.inbox_id),
+        };
+        for (from, to, moves) in [
+            (fixture.inbox, projects, false),
+            (fixture.inbox, projects, true),
+            (projects, last, true),
+        ] {
+            fixture
+                .transfer_straight(from, to, &[fixture.uid()], moves)
+                .expect_ok();
+        }
+
+        fixture.reconnect();
+        fixture.synchronize(fixture.archive).expect_ok();
+        let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        assert_eq!(mailboxes, vec![last_id.clone()], "back: {back}");
+    }
+}
+
 /// The two steps together are a copy: the message is in both folders.
 #[test]
 fn a_copy_back_out_of_a_queued_move_keeps_the_message_in_both_folders() {

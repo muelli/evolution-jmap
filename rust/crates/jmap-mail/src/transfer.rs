@@ -1226,9 +1226,7 @@ unsafe fn rechain(
     marked: Option<*mut CamelMessageInfo>,
 ) -> Option<Filed> {
     // SAFETY: the contract above.
-    if !unsafe { rewrite_origin_row(folder, uid, origin, &joined, marked) } {
-        return None;
-    }
+    let joined = unsafe { rewrite_origin_row(folder, uid, origin, joined, marked) }?;
     tracing::trace!(
         uid = uid.to_string_lossy().as_ref(),
         "rechained queued filing"
@@ -1279,8 +1277,13 @@ pub(crate) unsafe fn open_folder(
 
 /// Writes `joined` on the row that holds the first filing, in the folder
 /// that shows `origin`. An empty `joined` clears that row's filing instead.
-/// A row with a newer move of its own keeps it, unless `joined` is empty.
-/// Returns `false` if that folder is open and has no such row.
+/// Gives back the filing for the other row, or `None` if that folder is open
+/// and has no such row.
+///
+/// The row can have a newer filing of its own. It keeps a move into a third
+/// folder, unless `joined` is empty. A move into `folder` goes on with the
+/// message. A filing into a different account always stays, as a copy if the
+/// message comes back.
 ///
 /// # Safety
 ///
@@ -1290,31 +1293,42 @@ unsafe fn rewrite_origin_row(
     folder: *mut CamelFolder,
     uid: &CStr,
     origin: &Id,
-    joined: &Filing,
+    mut joined: Filing,
     marked: Option<*mut CamelMessageInfo>,
-) -> bool {
+) -> Option<Filing> {
     // SAFETY: the contract above.
     let Some(opened) = (unsafe { open_folder(folder, origin, joined.origin_owner()) }) else {
-        return true;
+        return Some(joined);
     };
     // SAFETY: a live folder, thus a live summary or NULL.
     let summary = unsafe { camel_folder_get_folder_summary(opened.as_ptr()) };
     if summary.is_null() {
-        return true;
+        return Some(joined);
     }
     // SAFETY: a live summary, and a uid that outlives the call. `Owned`
     // releases the row's reference when it drops at the end of this function.
-    let Some(info) = (unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) })
-    else {
-        return false;
-    };
-    // The user moved this row after the copy that the chain starts with. Only
-    // a way back to this folder ends that move.
+    let info = unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) }?;
+    let mut held = None;
     // SAFETY: as above.
-    let own = unsafe { pending_filing(info.as_ptr()) };
-    let moved = own.is_some_and(|own| own.out_of_mailbox().is_some());
-    if moved && joined.out_of_mailbox().is_none() && !joined.is_empty() {
-        return true;
+    if let Some(own) = unsafe { pending_filing(info.as_ptr()) } {
+        if let Some(account) = own.other_account() {
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+            let copy = Filing::copied_into(own.into_mailbox().clone());
+            held = Some(copy.into_other_account(account.clone()));
+        } else if own.out_of_mailbox().is_some() && joined.out_of_mailbox().is_none() {
+            // SAFETY: the contract above.
+            if unsafe { arrived_here(folder, &own) } {
+                joined = Filing::moved_from_account(
+                    origin.clone(),
+                    joined.origin_owner().cloned(),
+                    joined.into_mailbox().clone(),
+                );
+            } else if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
@@ -1323,16 +1337,20 @@ unsafe fn rewrite_origin_row(
             copy_keywords(marked, info.as_ptr());
             set_junk_click(info.as_ptr(), None);
         }
-        if joined.is_empty() {
-            set_pending_filing(info.as_ptr(), None);
+        let back = joined.is_empty();
+        let next = if back { held } else { Some(joined.clone()) };
+        let waits = next.is_some();
+        set_pending_filing(info.as_ptr(), next);
+        if back {
             // Undo the hide first: `camel_message_info_set_flags` sets
             // `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change it makes,
             // so the clear below must come after it.
             camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-            clear_mark_unless_clicked(summary, info.as_ptr());
-        } else {
-            set_pending_filing(info.as_ptr(), Some(joined.clone()));
+        }
+        if waits {
             camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
+        } else {
+            clear_mark_unless_clicked(summary, info.as_ptr());
         }
     }
     // Write the row to the database now. The filing itself is a column that
@@ -1342,7 +1360,7 @@ unsafe fn rewrite_origin_row(
     // reference to it, so it can go as soon as the reference below does.
     // SAFETY: a live row, and the live summary that row belongs to.
     unsafe { save_row(summary, info.as_ptr()) };
-    true
+    Some(joined)
 }
 
 /// Writes a changed row to the summary database now.

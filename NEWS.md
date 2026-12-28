@@ -485,6 +485,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   in the new folder after the reconnect. Now it is in both folders. A message
   that you copied and then moved could get into the Trash too, when the folder
   of the copy was gone on the server. Now it does not.
+- Offline, a copy into a shared account was lost with no message, when you had
+  also copied the message inside your account and then moved that copy. Now
+  both reach the server.
 
 ## 0.8.2 (2026-12-28)
 
