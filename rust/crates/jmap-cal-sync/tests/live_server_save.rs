@@ -2035,6 +2035,30 @@ fn an_occurrence_with_an_answer_is_renamed_and_deleted_on_the_real_server() {
         .expect("deleted");
     assert_eq!(own()["excluded"], true, "{}", own());
 
+    // The guest leaves the series, and an answer for a second occurrence goes too.
+    const SECOND: &str = "2026-09-25T13:00:00";
+    let mut patch = serde_json::Map::new();
+    let answer = format!("participants/{key}/participationStatus");
+    patch.insert(
+        format!("recurrenceOverrides/{SECOND}"),
+        serde_json::json!({ answer: "declined", "title": "Own" }),
+    );
+    sync.client()
+        .event_update(&account_id, &id, patch.into())
+        .expect("the second answer");
+    let shown = sync.load_component(&saved.uid).unwrap().icalendar;
+    let shown = shown.replace("\r\n ", "");
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with("ATTENDEE") && line.ends_with(&vera))
+        .expect("the guest");
+    let left = shown.replacen(&format!("{line}\r\n"), "", 1);
+    sync.save_component(&left, Some(&saved.uid)).expect("left");
+    let second = held().recurrence_overrides.expect("overrides")[SECOND].clone();
+    eprintln!("after the guest left: {second}");
+    assert_eq!(second["title"], "Own", "{second}");
+    assert!(!second.to_string().contains("participants/"), "{second}");
+
     sync.remove_component(&saved.uid)
         .expect("CalendarEvent/set destroy failed against the real server");
 }

@@ -292,6 +292,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a guest answered for one occurrence of a meeting, your later changes to
   that occurrence were lost without an error. A deleted occurrence came back.
   Now the change goes to the server, and the answer of the guest stays.
+- When the organizer cancelled one occurrence that you had answered, the
+  cancelled occurrence stayed in the calendar. Now it goes away.
 
 ## 0.8.2 (unreleased)
 

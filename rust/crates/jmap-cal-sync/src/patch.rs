@@ -1302,10 +1302,12 @@ fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> 
 }
 
 /// Removes the entries for the overrides that the component shows only in part.
+/// A removed occurrence stays: the organizer cancelled it.
 pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &CalendarEvent) {
     for id in current.recurrence_overrides.iter().flat_map(BTreeMap::keys) {
-        if shown_in_part(current, id).is_some() {
-            patch.remove(&format!("{OVERRIDES}/{}", escaped(id)));
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        if shown_in_part(current, id).is_some() && !patch.get(&entry).is_some_and(excluded) {
+            patch.remove(&entry);
         }
     }
 }
@@ -1329,9 +1331,10 @@ impl OccurrenceEdit<'_> {
             return Some(after.clone());
         }
         let (before, after) = (self.before?.as_object()?, after.as_object()?);
-        // Each property that `held` names, as a whole value.
-        let shown = override_fields(self.current, held)?;
         let mut merged = held.as_object()?.clone();
+        merged.retain(|path, _| !is_below_a_missing_guest(path, self.current));
+        // Each property that the override names, as a whole value.
+        let shown = override_fields(self.current, &Value::Object(merged.clone()))?;
         let names: BTreeSet<&str> = before
             .keys()
             .chain(after.keys())
@@ -1455,6 +1458,24 @@ fn set_member(guest: &mut Map<String, Value>, member: &str, value: Value) {
     }
 }
 
+/// Whether the override path changes a guest that the series does not have.
+/// RFC 8984 section 1.4.9 makes such an override invalid.
+fn is_below_a_missing_guest(path: &str, series: &CalendarEvent) -> bool {
+    guest_segment(path).is_some_and(|segment| {
+        let guests = series.participants.as_ref();
+        path.len() > PARTICIPANTS.len() + 1 + segment.len()
+            && !guests.is_some_and(|guests| guests.contains_key(&unescaped(segment)))
+    })
+}
+
+/// The escaped key of the guest that the path names, or is below.
+fn guest_segment(path: &str) -> Option<&str> {
+    path.strip_prefix(PARTICIPANTS)?
+        .strip_prefix('/')?
+        .split('/')
+        .next()
+}
+
 /// The key that [`escaped`] gave the segment for.
 fn unescaped(segment: &str) -> String {
     segment.replace("~1", "/").replace("~0", "~")
@@ -1469,6 +1490,7 @@ pub(crate) fn complete(
     current: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
+    drop_answers_of_removed_guests(patch, current);
     for (property, held) in [
         (OVERRIDES, &current.recurrence_overrides),
         (ALERTS, &current.alerts),
@@ -1482,6 +1504,30 @@ pub(crate) fn complete(
     }
     whole_set_for_star(patch, KEYWORDS, current.keywords.as_ref());
     diff_time_zones(patch, current, edited);
+}
+
+/// Removes the override paths below each guest that `patch` removes from the
+/// series. RFC 8984 section 1.4.9 makes an override with such a path invalid.
+fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &CalendarEvent) {
+    let mut series = current.clone();
+    let guests = series.participants.get_or_insert_default();
+    guests.retain(|key, _| {
+        patch.get(&format!("{PARTICIPANTS}/{}", escaped(key))) != Some(&Value::Null)
+    });
+    if guests.len() == current.participants.as_ref().map_or(0, BTreeMap::len) {
+        return;
+    }
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let Some(fields) = patch.get(&entry).unwrap_or(held).as_object() else {
+            continue;
+        };
+        let mut kept = fields.clone();
+        kept.retain(|path, _| !is_below_a_missing_guest(path, &series));
+        if kept.len() < fields.len() {
+            patch.insert(entry, Value::Object(kept));
+        }
+    }
 }
 
 const ALERTS: &str = "alerts";
@@ -1629,7 +1675,15 @@ fn diff_participants(
             }
         }
     }
-    let mut taken: BTreeSet<String> = held.keys().cloned().collect();
+    // An occurrence can have a guest of its own under a key that the series does not use.
+    let own_keys = current
+        .recurrence_overrides
+        .iter()
+        .flat_map(BTreeMap::values)
+        .filter_map(Value::as_object)
+        .flat_map(Map::keys)
+        .filter_map(|path| Some(unescaped(guest_segment(path)?)));
+    let mut taken: BTreeSet<String> = held.keys().cloned().chain(own_keys).collect();
     let added: Vec<&Value> = now
         .iter()
         .filter(|(address, after)| {

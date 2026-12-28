@@ -678,3 +678,115 @@ fn an_occurrence_with_no_place_and_no_guests_gets_both() {
         json!("mailto:carol@example.com")
     );
 }
+
+const NEW_GUEST: &str = "PARTSTAT=NEEDS-ACTION:mailto:";
+
+/// The document with a new guest line at the end of a component.
+fn guest_line(name: &str) -> String {
+    format!("ATTENDEE;{NEW_GUEST}{name}@example.com\r\nEND:VEVENT")
+}
+
+/// The document without the occurrence, with `line` added to the series.
+fn series_only(icalendar: &str, line: &str) -> String {
+    let occurrence = icalendar.rfind("BEGIN:VEVENT").expect("two components");
+    let end = format!("{line}END:VEVENT\r\nEND:VCALENDAR\r\n");
+    icalendar[..occurrence].replacen("END:VEVENT\r\n", &end, 1)
+}
+
+#[test]
+fn a_new_guest_of_the_series_takes_no_key_of_a_guest_of_an_occurrence() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({DECLINED: "declined"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "END:VEVENT", &guest_line("carol"));
+    let shown = sync
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("dave"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let shown = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(shown.matches("mailto:dave@example.com").count(), 2);
+    assert_eq!(shown.matches("mailto:carol@example.com").count(), 1);
+}
+
+#[test]
+fn a_received_cancel_removes_an_occurrence_with_an_answer_of_its_own() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({DECLINED: "declined"}));
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = series_only(&shown, "EXDATE:20260120T090000Z\r\n");
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"excluded": true}));
+}
+
+/// The document without the line of Bob in the series.
+fn without_bob(icalendar: &str) -> String {
+    let unfolded = icalendar.replace("\r\n ", "");
+    let line = unfolded
+        .lines()
+        .find(|line| line.ends_with(":mailto:bob@example.com"))
+        .expect("the guest");
+    in_the_series(&unfolded, &format!("{line}\r\n"), "")
+}
+
+#[test]
+fn a_guest_that_leaves_the_series_takes_the_answer_for_an_occurrence_along() {
+    for with_base in [false, true] {
+        let fixture = Fixture::start();
+        let own = json!({DECLINED: "declined", "title": "Own"});
+        let id = seed_shown_in_part(&fixture, own);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+        let edited = without_bob(&shown);
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+
+        let guests = fixture.event(&id).participants.expect("guests");
+        assert_eq!(guests.keys().collect::<Vec<_>>(), ["ann"]);
+        assert_eq!(occurrence(&fixture, &id), json!({"title": "Own"}));
+    }
+}
+
+#[test]
+fn an_occurrence_with_the_answer_of_a_guest_that_is_gone_can_change() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Review"}));
+    let sync = fixture.sync();
+    let wanted = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"participants/bob": null}));
+    let lost = json!({MOVED: {DECLINED: "declined"}});
+    fixture.patch(&id, json!({"recurrenceOverrides": lost}));
+
+    sync.save_component(&wanted, Some(id.as_str())).unwrap();
+
+    assert_eq!(occurrence(&fixture, &id)["title"], json!("Review"));
+    assert_eq!(occurrence(&fixture, &id).get(DECLINED), None);
+}
+
+#[test]
+fn a_guest_can_leave_in_the_save_that_changes_the_occurrence() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({DECLINED: "declined"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+
+    let edited = in_the_occurrence(&shown, "SUMMARY:Standup", "SUMMARY:Review");
+    sync.save_component(&without_bob(&edited), Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Review"}));
+}
