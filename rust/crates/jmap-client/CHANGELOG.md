@@ -55,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- The state of a `/get` that needs more than one request (`Client::get_chunked`,
+  `Client::contact_get` and others) is that of the first request. Before, it was
+  that of the last one, so a change to an earlier object went unseen.
+- `Client::current_user_principal` gives an error if the server did not answer.
+  Before, it gave `None`, the same as for an account without a principal.
+- Dropping an old `UnifiedPushSubscription` no longer stops a newer one of the
+  same client.
+- The session trace and the error about an endpoint without TLS no longer show
+  the query of a WebSocket URL or of the endpoint.
 - A submission whose `onSuccessUpdateEmail` failed with a method-level error gave
   an error, although the server sent the message. Now it gives the submission.
   A refused update is no longer silent: it is a warning in the log.

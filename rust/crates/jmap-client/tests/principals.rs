@@ -4,7 +4,7 @@
 //! Principal lookup against the mock server (RFC 9670): the shared floor
 //! for scheduling and per-source sharing.
 
-use jmap_blocking::{Client, Credentials};
+use jmap_blocking::{Client, Credentials, Error};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
@@ -358,5 +358,53 @@ fn current_user_principal_does_not_accept_an_unverified_decoy_candidate() {
         principal.id.as_ref(),
         Some(&real_principal_id),
         "must not resolve to a principal that merely shares a substring with the account's own name"
+    );
+}
+
+/// "The server has no such principal" and "the server did not answer" need
+/// different results: a caller can keep the first and must ask again after the second.
+#[test]
+fn a_lookup_that_gets_no_answer_is_an_error_and_not_a_missing_principal() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let state = server.state();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    assert!(
+        client
+            .current_user_principal(&account_id)
+            .unwrap()
+            .is_none()
+    );
+
+    for method in ["Principal/query", "Principal/query", "Principal/get"] {
+        let mut state = state.lock().unwrap();
+        let failure = (method.to_owned(), 503);
+        state.fail_next_method_with_status.push_back(failure);
+    }
+
+    let outcome = client.current_user_principal(&account_id);
+    assert!(
+        matches!(outcome, Err(Error::Http { status: 503, .. })),
+        "{outcome:?}"
+    );
+}
+
+/// A server that advertises principals and refuses each lookup has no
+/// principal to give. That is an answer, not a failure of the connection.
+#[test]
+fn a_lookup_that_the_server_refuses_finds_no_principal() {
+    let server = MockServer::builder()
+        .failing_capability("Principal/")
+        .start();
+    let account_id = server.account_id();
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+
+    let refused = client.principals(&account_id);
+    assert!(matches!(refused, Err(Error::Method(_))), "{refused:?}");
+    assert!(
+        client
+            .current_user_principal(&account_id)
+            .unwrap()
+            .is_none()
     );
 }
