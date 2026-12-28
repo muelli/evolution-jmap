@@ -75,9 +75,9 @@ use evo_sys::{
     gtk_window_set_accept_focus, gtk_window_set_title, gtk_window_set_transient_for,
 };
 use gio_sys::{
-    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark, g_task_new,
-    g_task_propagate_boolean, g_task_return_boolean, g_task_return_error, g_task_run_in_thread,
-    g_task_set_task_data,
+    GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark,
+    g_task_get_source_object, g_task_new, g_task_propagate_boolean, g_task_return_boolean,
+    g_task_return_error, g_task_run_in_thread, g_task_set_task_data,
 };
 use glib_sys::{
     G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GError, GFALSE, GTRUE, GType, g_error_new_literal,
@@ -327,6 +327,9 @@ pub(crate) struct UiState {
     /// flight. [`show_selected`] keeps the list, the editor and every button
     /// insensitive while this is set.
     busy: bool,
+    /// True from the start of the write of [`submit`] to [`submit_finish`].
+    /// The debounce waits, so that it does not write the same text again.
+    submitting: bool,
     /// True while a nested dialog of the page runs. The debounce waits, so
     /// that no write starts and no answer changes the form under the dialog.
     in_dialog: bool,
@@ -997,6 +1000,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     error_tag,
                     validate_timeout: 0,
                     saving_text: false,
+                    submitting: false,
                     save_waits: false,
                     busy: false,
                     in_dialog: false,
@@ -1728,10 +1732,10 @@ fn shown_text_is_edited(cell: &RefCell<UiState>, text: &str) -> bool {
 unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     let in_flight = {
         let ui = cell.borrow();
-        ui.saving_text || ui.busy || ui.in_dialog
+        ui.saving_text || ui.busy || ui.submitting || ui.in_dialog
     };
     if in_flight {
-        // A save from an earlier debounce or a button write is still in
+        // An earlier save, a button write or a submit is still in
         // flight, or a dialog is open: reschedule instead of dropping this
         // edit, so it is retried once that one answers.
         // SAFETY: `page` is live for the duration of this call; the timeout
@@ -3685,7 +3689,14 @@ unsafe extern "C" fn submit_thread(
     }
 }
 
+/// How often a submit looks if the write in flight has ended.
+const SUBMIT_WAIT_MS: c_uint = 50;
+
 /// `EMailConfigPage.submit`: the save button of the account editor.
+///
+/// A write of the page in flight changes the state that a second write
+/// checks, so the submit waits for its answer. That answer can also leave
+/// nothing to write.
 ///
 /// # Safety
 ///
@@ -3698,63 +3709,118 @@ unsafe extern "C" fn submit(
     user_data: gpointer,
 ) {
     guard("JmapFiltersPage::submit", (), || {
-        // SAFETY: the page is live, per the vfunc contract. This function
-        // releases the task after hand-off (GTask stays alive until it returns).
-        let task = unsafe { g_task_new(page.cast(), cancellable, callback, user_data) };
-
-        // A panic in the plan gives an error too. A task with no value never
-        // calls back, and the editor waits.
-        let panicked = Err(dispatch::worker_panicked_message());
-        let planned = guard("JmapFiltersPage::submit plan", panicked, || {
-            // SAFETY: the page is live, and the text view is its live child.
-            Ok(unsafe { state(page.cast()) }.map(|cell| {
-                // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
-                unsafe { flush(cell) };
-                let ui = cell.borrow();
-                let plan = match ui.form.plan() {
-                    Ok(Some(_)) if ui.offline => Err(translate(OFFLINE)),
-                    plan => plan,
-                };
-                (ui.link.clone(), plan)
-            }))
-        });
-
-        match planned {
-            // No link, no plan, or nothing changed: Evolution submits every
-            // page on every save, and a page without changes must not write.
-            Ok(None | Some((None, _)) | Some((_, Ok(None)))) => {
-                // SAFETY: completes the new task and releases the local reference.
-                unsafe {
-                    g_task_return_boolean(task, GTRUE);
-                    g_object_unref(task.cast());
-                }
-            }
-            Err(reason) | Ok(Some((_, Err(reason)))) => {
-                let text = cstring_lossy(&reason);
-                // SAFETY: as above. The task gets the ownership of the error.
-                unsafe {
-                    let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
-                    g_task_return_error(task, error);
-                    g_object_unref(task.cast());
-                }
-            }
-            Ok(Some((Some(link), Ok(Some(plan))))) => {
-                let job = Box::new(SubmitJob {
-                    link,
-                    plan,
-                    save: io::save,
-                });
-                // SAFETY: the task is live and gets the ownership of the
-                // data (drop_job). run_in_thread keeps its own reference,
-                // so this releases the local reference.
-                unsafe {
-                    g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
-                    g_task_run_in_thread(task, Some(submit_thread));
-                    g_object_unref(task.cast());
-                }
+        // SAFETY: the page is live, per the vfunc contract. `submit_task`
+        // releases the task after hand-off (GTask stays alive until it
+        // returns). While the timeout waits, it owns this reference, and the
+        // task keeps the page alive.
+        unsafe {
+            let task = g_task_new(page.cast(), cancellable, callback, user_data);
+            if write_in_flight(page.cast()) {
+                g_timeout_add(SUBMIT_WAIT_MS, Some(on_submit_wait), task.cast());
+            } else {
+                submit_task(page.cast(), task);
             }
         }
     });
+}
+
+/// Whether a text save or a button write of the page waits for its answer.
+/// A destroyed page has none.
+///
+/// # Safety
+///
+/// `page` must be a live `JmapFiltersPage`.
+unsafe fn write_in_flight(page: *mut GObject) -> bool {
+    // SAFETY: per the contract.
+    // A borrow that fails here also fails in the plan, which reports it.
+    unsafe { state(page) }
+        .is_some_and(|cell| cell.try_borrow().is_ok_and(|ui| ui.saving_text || ui.busy))
+}
+
+/// The timeout of a [`submit`] that waits for a write in flight.
+///
+/// # Safety
+///
+/// `task` is the task of the submit. The timeout owns one reference to it
+/// until this returns `G_SOURCE_REMOVE`.
+unsafe extern "C" fn on_submit_wait(task: gpointer) -> gboolean {
+    guard("JmapFiltersPage::submit_wait", G_SOURCE_REMOVE, || {
+        let task = task.cast::<GTask>();
+        // SAFETY: the live task keeps its source object, the page, alive.
+        unsafe {
+            let page = g_task_get_source_object(task).cast::<GObject>();
+            if write_in_flight(page) {
+                return G_SOURCE_CONTINUE;
+            }
+            submit_task(page, task);
+        }
+        G_SOURCE_REMOVE
+    })
+}
+
+/// Plans the save and gives it to the thread of `task`.
+///
+/// # Safety
+///
+/// `page` is the live page of `task`, on the main thread. This takes the
+/// reference to `task` of the caller.
+unsafe fn submit_task(page: *mut GObject, task: *mut GTask) {
+    // A panic in the plan gives an error too. A task with no value never
+    // calls back, and the editor waits.
+    let panicked = Err(dispatch::worker_panicked_message());
+    let planned = guard("JmapFiltersPage::submit plan", panicked, || {
+        // SAFETY: the page is live, and the text view is its live child.
+        Ok(unsafe { state(page) }.map(|cell| {
+            // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
+            unsafe { flush(cell) };
+            let ui = cell.borrow();
+            let plan = match ui.form.plan() {
+                Ok(Some(_)) if ui.offline => Err(translate(OFFLINE)),
+                plan => plan,
+            };
+            (ui.link.clone(), plan)
+        }))
+    });
+
+    match planned {
+        // No link, no plan, or nothing changed: Evolution submits every
+        // page on every save, and a page without changes must not write.
+        Ok(None | Some((None, _)) | Some((_, Ok(None)))) => {
+            // SAFETY: completes the new task and releases the local reference.
+            unsafe {
+                g_task_return_boolean(task, GTRUE);
+                g_object_unref(task.cast());
+            }
+        }
+        Err(reason) | Ok(Some((_, Err(reason)))) => {
+            let text = cstring_lossy(&reason);
+            // SAFETY: as above. The task gets the ownership of the error.
+            unsafe {
+                let error = g_error_new_literal(g_io_error_quark(), 0, text.as_ptr());
+                g_task_return_error(task, error);
+                g_object_unref(task.cast());
+            }
+        }
+        Ok(Some((Some(link), Ok(Some(plan))))) => {
+            // SAFETY: the page is live, per the contract.
+            if let Some(cell) = unsafe { state(page) } {
+                cell.borrow_mut().submitting = true;
+            }
+            let job = Box::new(SubmitJob {
+                link,
+                plan,
+                save: io::save,
+            });
+            // SAFETY: the task is live and gets the ownership of the
+            // data (drop_job). run_in_thread keeps its own reference,
+            // so this releases the local reference.
+            unsafe {
+                g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
+                g_task_run_in_thread(task, Some(submit_thread));
+                g_object_unref(task.cast());
+            }
+        }
+    }
 }
 
 /// `EMailConfigPage.submit_finish`.
@@ -3764,14 +3830,32 @@ unsafe extern "C" fn submit(
 /// The interface vtable calls this. `result` is the `GTask` that [`submit`]
 /// made for this page. `error` is NULL or writable.
 unsafe extern "C" fn submit_finish(
-    _page: *mut EMailConfigPage,
+    page: *mut EMailConfigPage,
     result: *mut GAsyncResult,
     error: *mut *mut GError,
 ) -> gboolean {
     guard("JmapFiltersPage::submit_finish", GFALSE, || {
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
-        unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) }
+        let saved = unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) };
+        // SAFETY: the page is live, per the vfunc contract.
+        if let Some(cell) = unsafe { state(page.cast()) } {
+            let pending = {
+                let mut ui = cell.borrow_mut();
+                let submitted = std::mem::take(&mut ui.submitting);
+                if submitted && saved != GFALSE {
+                    std::mem::take(&mut ui.validate_timeout)
+                } else {
+                    0
+                }
+            };
+            if pending != 0 {
+                // The text is on the server, so the debounce has no work.
+                // SAFETY: a source id of this page that did not fire yet.
+                unsafe { g_source_remove(pending) };
+            }
+        }
+        saved
     })
 }
 
@@ -4836,6 +4920,7 @@ mod tests {
             error_tag: ptr::null_mut(),
             validate_timeout: 0,
             saving_text: false,
+            submitting: false,
             save_waits: false,
             busy: false,
             in_dialog: false,
@@ -6440,6 +6525,174 @@ mod tests {
                 pump_until_status_is_not(cell, ACTIVATING);
                 gtk_widget_destroy(window);
             }
+        });
+    }
+
+    /// Replaces the script text in the editor, as typing does.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live.
+    unsafe fn type_text(cell: &RefCell<UiState>, text: &str) {
+        let buffer = cell.borrow().buffer;
+        // SAFETY: a live buffer, and no borrow of `cell` is held.
+        unsafe { set_text(buffer.cast(), text) };
+    }
+
+    /// The scripts of `server`: name, text and whether the script is active.
+    fn scripts_on(server: &jmap_mock::MockServer) -> Vec<(String, String, bool)> {
+        use jmap_client::{Client, Credentials};
+
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let features =
+            crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
+        let link = AccountLink::without_refresh(client, features);
+        let loaded = io::load(&link).expect("the server answers SieveScript/get");
+        loaded
+            .scripts
+            .into_iter()
+            .map(|found| (found.script.name, found.text, found.script.is_active))
+            .collect()
+    }
+
+    /// The count of `SieveScript/set` calls that got to `server`.
+    fn sets_on(server: &jmap_mock::MockServer) -> usize {
+        let calls = server.method_calls();
+        calls.iter().filter(|m| *m == "SieveScript/set").count()
+    }
+
+    /// Submits `page` while the next `SieveScript/set` waits on the server
+    /// for 1500 ms, longer than the debounce. `start` starts that write; the
+    /// submit follows when `start` returns.
+    ///
+    /// # Safety
+    ///
+    /// `page` is a live, loaded page on the GTK test thread.
+    unsafe fn submit_with_slow_set(
+        server: &jmap_mock::MockServer,
+        page: *mut GObject,
+        start: impl FnOnce(),
+    ) -> Option<String> {
+        let hold = server.hold_next_method("SieveScript/set");
+        start();
+        let release = std::thread::spawn(move || {
+            hold.wait_until_held(Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1500));
+            hold.release();
+        });
+        // SAFETY: a live page, per the contract.
+        let answer = unsafe { crate::gtk_test_main::submit(submit, page) };
+        release.join().unwrap();
+        answer
+    }
+
+    /// OK in the account editor during an Activate: the page wrote the
+    /// activation a second time, and the server refused one of the two.
+    #[test]
+    fn a_submit_during_a_button_write_waits_for_it() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || activate_now(page.cast()));
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "keep;\n".to_owned(), true)]
+            );
+        });
+    }
+
+    /// OK in the account editor during the save of the typed text.
+    #[test]
+    fn a_submit_during_a_text_save_waits_for_it() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || {
+                    type_text(cell, "discard;\n");
+                    pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                    // The user types more, then clicks OK.
+                    type_text(cell, "discard;\nstop;\n");
+                });
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 2, "one save for each text");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "discard;\nstop;\n".to_owned(), false)]
+            );
+        });
+    }
+
+    /// The editor closes while a submit waits for a button write.
+    #[test]
+    fn a_submit_that_waits_ends_when_the_page_is_destroyed() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above. The window is live until the idle destroys it.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let answer = submit_with_slow_set(&server, page, || {
+                    activate_now(page.cast());
+                    dispatch::after_signal(page, "test", move |_| gtk_widget_destroy(window));
+                });
+                assert_eq!(answer, None);
+            }
+        });
+    }
+
+    /// The user types and clicks OK before the debounce fires. The debounce
+    /// then wrote the same text during the save of the editor, and that save
+    /// failed because the scripts on the server had changed.
+    #[test]
+    fn a_debounce_that_fires_during_a_submit_writes_nothing() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let answer = submit_with_slow_set(&server, page, || type_text(cell, "discard;\n"));
+                assert_eq!(answer, None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "discard;\n".to_owned(), false)]
+            );
         });
     }
 

@@ -300,6 +300,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Now the change goes to the server, and the answer of the guest stays.
 - When the organizer cancelled one occurrence that you had answered, the
   cancelled occurrence stayed in the calendar. Now it goes away.
+- When you changed a filter script and clicked OK at once in the account
+  editor, on a slow connection the save could fail with the message that the
+  filters on the server had changed. Now the save works.
 
 ## 0.8.2 (unreleased)
 
