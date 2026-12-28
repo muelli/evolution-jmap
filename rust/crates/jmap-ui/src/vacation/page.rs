@@ -487,7 +487,7 @@ impl LoadedPage for VacationPage {
         true
     }
 
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let (enabled, grid, status) = {
             let ui = cell.borrow();
             (ui.enabled, ui.grid, ui.status)
@@ -649,12 +649,18 @@ unsafe extern "C" fn submit(
                     return None; // no changes: nothing to write
                 }
                 let source = ui.load.source();
-                Some((link, form, baseline, ui.state.clone(), source))
+                Some((link, form, baseline, ui.state.clone(), source, ui.offline))
             });
-            Ok(job.map(|(link, form, baseline, if_in_state, source)| {
-                let patch = form.patch_from(&baseline).map_err(translate);
-                (link, patch, if_in_state, source)
-            }))
+            Ok(
+                job.map(|(link, form, baseline, if_in_state, source, offline)| {
+                    let patch = if offline {
+                        Err(translate(OFFLINE))
+                    } else {
+                        form.patch_from(&baseline).map_err(translate)
+                    };
+                    (link, patch, if_in_state, source)
+                }),
+            )
         });
 
         match job {
@@ -1995,5 +2001,49 @@ mod tests {
             last.contains(script_id.as_str()) && last.contains("my-rules"),
             "the registry did not get the remembered script: {written:?}"
         );
+    }
+
+    /// The shell goes offline while the page has a change. The save must fail
+    /// with the offline note and send nothing, also when the network works.
+    /// A page with no change must not stop the save of the editor.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_save_after_the_shell_went_offline_is_refused_and_sends_nothing() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = MockServer::builder().start();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let page = page_for(&server, "token:vacation-offline-save");
+                let cell = state(page).unwrap();
+                let shell = ShellOffline::set(false);
+                start_load(page);
+                assert!(pump_until(|| cell.borrow().link.is_some()), "no load");
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let before = server.api_requests();
+                let unchanged = crate::gtk_test_main::submit(submit, page);
+                let subject = cell.borrow().subject;
+                set_text(subject.cast(), "Away");
+                let changed = crate::gtk_test_main::submit(submit, page);
+                let sent = server.api_requests() - before;
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                let online = crate::gtk_test_main::submit(submit, page);
+                gtk_widget_destroy(page.cast());
+                assert_eq!(unchanged, None, "a page with no change stopped the save");
+                assert_eq!(changed, Some(translate(OFFLINE)));
+                assert_eq!(sent, 0, "an offline save sent a request");
+                assert_eq!(online, None, "the save did not work online");
+            }
+        });
     }
 }

@@ -244,7 +244,7 @@ pub(crate) trait LoadedPage: 'static {
     /// # Safety
     ///
     /// As [`LoadedPage::fill`].
-    unsafe fn show_offline(cell: &RefCell<Self::State>, offline: bool);
+    unsafe fn show_offline(page: *mut GObject, cell: &RefCell<Self::State>, offline: bool);
 }
 
 /// Makes the page `P` for the account of `connect_source` and starts its
@@ -372,7 +372,7 @@ pub(crate) unsafe fn apply_offline_change<P: LoadedPage>(page: *mut GObject, off
         ShellChange::Apply => {
             tracing::trace!(page = P::LOG_NAME, offline, "page offline state changed");
             // SAFETY: the page is live, and no borrow of `cell` is held.
-            unsafe { P::show_offline(cell, offline) };
+            unsafe { P::show_offline(page, cell, offline) };
         }
     }
 }

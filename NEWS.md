@@ -201,6 +201,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - `Load image` for the photo of a contact gave no message when the photo did
   not load. Now the preview tells you, and while you are offline it asks you
   to reconnect and does not try.
+- When Evolution went offline while the account settings were open, a save of
+  `Server Filters` or `Vacation Responder`, and a search with `Find…`, still
+  used the network. Now each one tells you that you are offline, and sends
+  nothing. The text of a filter script that you changed before that is saved
+  after the reconnect.
 
 ## 0.8.2 (unreleased)
 

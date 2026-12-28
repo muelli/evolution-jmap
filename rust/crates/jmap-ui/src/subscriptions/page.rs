@@ -513,7 +513,7 @@ impl LoadedPage for SubscriptionsPage {
         true
     }
 
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let status = cell.borrow().status;
         // SAFETY: the widgets are live; no borrow is held.
         unsafe {

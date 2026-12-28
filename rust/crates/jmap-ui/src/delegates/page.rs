@@ -1276,7 +1276,7 @@ impl LoadedPage for DelegatesPage {
 
     /// Keeps the list and the parallel `delegates` vector. Only the
     /// sensitivity of the list and its buttons, and the status note, change.
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let status = cell.borrow().status;
         let (text, kind) = if offline {
             (translate(OFFLINE), StatusKind::Warning)

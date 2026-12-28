@@ -42,7 +42,7 @@ use crate::delegates::io;
 use crate::delegation::{PrincipalSearch, shown_label};
 use crate::dispatch;
 use crate::hold::Hold;
-use crate::link::AccountLink;
+use crate::link::{AccountLink, shell_is_offline};
 use crate::status_bar::{StatusBar, StatusKind};
 use crate::tree_list::{add_ellipsized_column, append_text_row, selected_row};
 use crate::unicode::composed;
@@ -86,6 +86,9 @@ const EMAIL_COLUMN_TITLE: &CStr = N_(c"Email");
 const SEARCHING: &CStr = N_(c"Searching…");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const SEARCH_FAILED: &CStr = N_(c"The search failed: %1$s");
+
+const OFFLINE: &CStr =
+    N_(c"You are offline. The directory cannot be searched until you reconnect.");
 
 const NOT_COMPLETE: &CStr =
     N_(c"The list is not complete. Other people can match too, even with the same address.");
@@ -440,8 +443,12 @@ unsafe fn trigger_search(dialog: *mut GObject) {
             ui.status,
         )
     };
-    // SAFETY: the three widgets are live children of the picker.
+    // SAFETY: the three widgets are live children of the picker, on the main loop.
     unsafe {
+        if shell_is_offline() {
+            status.set(&translate(OFFLINE), StatusKind::Warning);
+            return;
+        }
         gtk_widget_set_sensitive(search_entry, GFALSE);
         gtk_widget_set_sensitive(search_button, GFALSE);
         status.set(&translate(SEARCHING), StatusKind::Info);
@@ -1446,6 +1453,47 @@ mod tests {
                     translate(TEST_NO_RESULTS),
                     "expected the seeded search for an unseeded principal to find no matches"
                 );
+            }
+        });
+    }
+
+    /// The shell goes offline while the Find dialog is open. A search must
+    /// send nothing and show the offline note, and it works again online.
+    #[test]
+    fn a_search_while_the_shell_is_offline_sends_nothing() {
+        use crate::link::ShellOffline;
+
+        with_display(|| {
+            let server = MockServer::builder().start();
+            let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+            let features = AccountFeatures::from_session(&client.session()).unwrap();
+            let link = Arc::new(AccountLink::without_refresh(client, features));
+            // SAFETY: a parent and a picker on the GTK thread; both are destroyed below.
+            unsafe {
+                let parent = gtk_dialog_new();
+                let shell = ShellOffline::set(true);
+                let before = server.api_requests();
+                let dialog = build(parent, link, &TEST_TEXTS, "bob".to_owned());
+                let (status, button) = {
+                    let ui = PICKER_STATE.get(dialog.cast()).unwrap().borrow();
+                    (ui.status, ui.search_button)
+                };
+                let offline = label_text(status.label());
+                let usable = gtk_widget_get_sensitive(button);
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                let sent = server.api_requests() - before;
+                gtk_button_clicked(button);
+                let found = crate::gtk_test_main::pump_until(|| {
+                    label_text(status.label()) == translate(TEST_NO_RESULTS)
+                });
+                gtk_widget_destroy(dialog);
+                gtk_widget_destroy(parent);
+                assert_eq!(offline, translate(OFFLINE));
+                assert_eq!(usable, GTRUE, "the user cannot search again");
+                assert_eq!(sent, 0, "an offline search sent a request");
+                assert!(found, "the search did not work after the reconnect");
             }
         });
     }

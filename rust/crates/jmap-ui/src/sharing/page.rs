@@ -1056,7 +1056,7 @@ impl LoadedPage for SharingPage {
         true
     }
 
-    unsafe fn show_offline(cell: &RefCell<UiState>, _offline: bool) {
+    unsafe fn show_offline(_page: *mut GObject, cell: &RefCell<UiState>, _offline: bool) {
         // SAFETY: widgets are live and no borrow is held.
         unsafe { refresh_selected_collection(cell, false) };
     }

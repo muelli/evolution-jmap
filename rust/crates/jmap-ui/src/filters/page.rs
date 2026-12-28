@@ -318,6 +318,9 @@ pub(crate) struct UiState {
     /// instant-apply writes rely on insensitive controls to block a second
     /// click.
     saving_text: bool,
+    /// The save of the text came due while the shell was offline. It runs
+    /// when the shell is online again.
+    save_waits: bool,
     /// True while an Activate, Deactivate, Rename, Add or Remove write is in
     /// flight. [`show_selected`] keeps the list, the editor and every button
     /// insensitive while this is set.
@@ -967,6 +970,7 @@ unsafe fn build_widgets(page: *mut GObject) {
                     error_tag,
                     validate_timeout: 0,
                     saving_text: false,
+                    save_waits: false,
                     busy: false,
                     in_dialog: false,
                     completion_window,
@@ -1150,7 +1154,7 @@ impl LoadedPage for FiltersPage {
     /// [`show_selected`], whose own sensitivity computation clears every
     /// control while [`UiState::offline`] is set, and sets or clears the
     /// offline note.
-    unsafe fn show_offline(cell: &RefCell<UiState>, offline: bool) {
+    unsafe fn show_offline(page: *mut GObject, cell: &RefCell<UiState>, offline: bool) {
         let (note, kind) = if offline {
             (translate(OFFLINE), StatusKind::Warning)
         } else {
@@ -1161,6 +1165,10 @@ impl LoadedPage for FiltersPage {
             flush(cell);
             show_selected(cell);
             set_status(cell, &note, kind);
+        }
+        if !offline && std::mem::take(&mut cell.borrow_mut().save_waits) {
+            // SAFETY: the page is live, per the contract of this method.
+            unsafe { restart_validate_timeout(cell, page.cast()) };
         }
     }
 }
@@ -1544,24 +1552,32 @@ unsafe extern "C" fn on_script_changed(_buffer: *mut GObject, page: gpointer) {
         let Some(cell) = (unsafe { state(page.cast()) }) else {
             return;
         };
-        let pending = std::mem::replace(&mut cell.borrow_mut().validate_timeout, 0);
-        if pending != 0 {
-            // SAFETY: a source id this page added, not yet fired (it would
-            // have cleared the field itself).
-            unsafe { g_source_remove(pending) };
-        }
-        // SAFETY: `page` is live for the duration of this call; the timeout
-        // either fires on this same main loop while it still is, or this
-        // page's `Drop` cancels it first.
-        let id = unsafe {
-            g_timeout_add(
-                VALIDATE_DEBOUNCE_MS,
-                Some(on_validate_timeout as unsafe extern "C" fn(gpointer) -> gboolean),
-                page,
-            )
-        };
-        cell.borrow_mut().validate_timeout = id;
+        // SAFETY: the page is live, as above.
+        unsafe { restart_validate_timeout(cell, page) };
     });
+}
+
+/// Starts the debounce timeout of [`on_validate_timeout`] again.
+///
+/// # Safety
+///
+/// `cell` is the state of the live page `page`. No borrow of it is held.
+unsafe fn restart_validate_timeout(cell: &RefCell<UiState>, page: gpointer) {
+    let pending = std::mem::replace(&mut cell.borrow_mut().validate_timeout, 0);
+    // SAFETY: `pending` is a source id this page added, not yet fired (it
+    // would have cleared the field itself). The page is live; the new timeout
+    // fires on this same main loop, or this page's `Drop` cancels it first.
+    let id = unsafe {
+        if pending != 0 {
+            g_source_remove(pending);
+        }
+        g_timeout_add(
+            VALIDATE_DEBOUNCE_MS,
+            Some(on_validate_timeout as unsafe extern "C" fn(gpointer) -> gboolean),
+            page,
+        )
+    };
+    cell.borrow_mut().validate_timeout = id;
 }
 
 /// The debounce timeout `on_script_changed` schedules. Runs the local Sieve
@@ -1711,6 +1727,11 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     }
     // SAFETY: the widgets are live, and no borrow is held.
     unsafe { flush(cell) };
+    if cell.borrow().offline {
+        // The text stays in the form. `show_offline` starts the save again.
+        cell.borrow_mut().save_waits = true;
+        return;
+    }
     let Some(row) = cell.borrow().form.selected() else {
         return;
     };
@@ -2825,6 +2846,16 @@ unsafe fn write_now(
     reselect: Reselect,
     undo: impl FnOnce(&mut FiltersForm) + Send + 'static,
 ) {
+    // The shell can go offline while the name dialog is open.
+    if cell.borrow().offline {
+        undo(&mut cell.borrow_mut().form);
+        // SAFETY: as the contract of this function.
+        unsafe {
+            set_status(cell, &translate(OFFLINE), StatusKind::Warning);
+            refresh(cell);
+        }
+        return;
+    }
     let planned = {
         let ui = cell.borrow();
         (ui.link.clone(), ui.form.plan())
@@ -3652,7 +3683,11 @@ unsafe extern "C" fn submit(
                 // SAFETY: a live page on the main thread, and no borrow of `cell` is held.
                 unsafe { flush(cell) };
                 let ui = cell.borrow();
-                (ui.link.clone(), ui.form.plan())
+                let plan = match ui.form.plan() {
+                    Ok(Some(_)) if ui.offline => Err(translate(OFFLINE)),
+                    plan => plan,
+                };
+                (ui.link.clone(), plan)
             }))
         });
 
@@ -4772,6 +4807,7 @@ mod tests {
             error_tag: ptr::null_mut(),
             validate_timeout: 0,
             saving_text: false,
+            save_waits: false,
             busy: false,
             in_dialog: false,
             completion_window: ptr::null_mut(),
@@ -8457,6 +8493,128 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 assert_eq!(status_text(cell), translate(CHANGED_DURING_DIALOG));
                 pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
                 gtk_widget_destroy(window);
+            }
+        });
+    }
+
+    /// Adds a line to the shown script, as typing does.
+    ///
+    /// # Safety
+    ///
+    /// The widgets of `cell` are live, and no borrow of `cell` is held.
+    unsafe fn type_stop(cell: &RefCell<UiState>) {
+        let buffer = cell.borrow().buffer;
+        let mut end = GtkTextIter::default();
+        // SAFETY: the buffer is a live child of the page, per the contract.
+        unsafe {
+            gtk_text_buffer_get_end_iter(buffer, &mut end);
+            gtk_text_buffer_insert(buffer, &mut end, c"stop;\n".as_ptr(), -1);
+        }
+    }
+
+    /// The shell goes offline just after an edit. The save of the text and the
+    /// save button must send nothing, and the text goes out after the
+    /// reconnect with no new edit. Needs a display; skips without one.
+    #[test]
+    fn a_text_edited_before_the_shell_went_offline_is_saved_after_the_reconnect() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                type_stop(cell);
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                let before = server.api_requests();
+                pump_until(
+                    || cell.borrow().validate_timeout == 0,
+                    Duration::from_secs(5),
+                );
+                let saving = cell.borrow().saving_text;
+                let submitted = crate::gtk_test_main::submit(submit, page);
+                let sent = server.api_requests() - before;
+                let note = status_text(cell);
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_until(
+                    || {
+                        let ui = cell.borrow();
+                        !ui.saving_text && matches!(ui.form.plan(), Ok(None))
+                    },
+                    Duration::from_secs(5),
+                );
+                let saved = matches!(cell.borrow().form.plan(), Ok(None));
+                let text = cell.borrow().form.entries()[0].text.clone();
+                gtk_widget_destroy(window);
+
+                assert!(!saving, "the text save started while offline");
+                assert_eq!(submitted, Some(translate(OFFLINE)));
+                assert_eq!(sent, 0, "an offline page sent a request");
+                assert_eq!(note, translate(OFFLINE));
+                assert!(saved, "the text was not saved after the reconnect");
+                assert_eq!(text, "keep;\nstop;\n");
+            }
+        });
+    }
+
+    /// The shell goes offline while the Rename dialog is open. The OK must
+    /// send nothing, and the script keeps its name. Needs a display; skips
+    /// without one.
+    #[test]
+    fn a_name_dialog_answered_after_the_shell_went_offline_sends_nothing() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let _shell = ShellOffline::set(true);
+                let page_for_step = page as usize;
+                DURING_DIALOG.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        apply_offline_change(page_for_step as *mut GObject, true);
+                    }));
+                });
+                let before = server.api_requests();
+                g_idle_add(Some(run_step_then_answer_rename), ptr::null_mut());
+                rename_now(page.cast());
+
+                let busy = cell.borrow().busy;
+                pump_until(|| !cell.borrow().busy, Duration::from_secs(5));
+                let sent = server.api_requests() - before;
+                let names = script_names(cell);
+                let note = status_text(cell);
+                let usable = usable_controls(cell);
+                gtk_widget_destroy(window);
+                assert!(!busy, "the rename started a write while offline");
+                assert_eq!(sent, 0, "an offline page sent a request");
+                assert_eq!(names, vec!["custom".to_owned()]);
+                assert_eq!(note, translate(OFFLINE));
+                assert_eq!(
+                    usable,
+                    vec!["list"],
+                    "a control other than the list is usable"
+                );
             }
         });
     }
