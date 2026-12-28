@@ -42,12 +42,16 @@ pub fn is_other_than_member(vcard: &str, member: &NamedMember) -> bool {
 
 /// Whether the vCards `a` and `b`, which have the same `UID`, are different contacts.
 ///
-/// One equal name or address is enough for the same contact, because each can change
+/// Two exports of JMAP accounts name the uid of the card, and then only this uid counts.
+/// Else one equal name or address is enough for the same contact, because each can change
 /// after an export. For two contact lists, only the name counts.
 pub fn is_other_contact(a: &str, b: &str) -> bool {
     let (Ok(card_a), Ok(card_b)) = (vcard_to_card(a), vcard_to_card(b)) else {
         return false;
     };
+    if let (Some(uid_a), Some(uid_b)) = (card_uid(&card_a), card_uid(&card_b)) {
+        return uid_a != uid_b;
+    }
     let is_list = |card: &ContactCard| states_group_kind(card.kind.as_deref());
     if is_list(&card_a) != is_list(&card_b) {
         return true;
@@ -61,6 +65,12 @@ pub fn is_other_contact(a: &str, b: &str) -> bool {
     }
     let mut addresses = card_b.emails.iter().flatten().map(|(_, email)| email);
     is_list(&card_a) || !addresses.any(|email| has_address(&card_a, &email.address))
+}
+
+/// The uid of `card`, a card from a vCard, if the vCard has it beside its `UID`.
+fn card_uid(card: &ContactCard) -> Option<&str> {
+    let uid = card.uid.as_deref()?;
+    (card.id.as_ref().map(|id| id.as_str()) != Some(uid)).then_some(uid)
 }
 
 /// The names of `card`, a card from a vCard: the full name and the file-as.

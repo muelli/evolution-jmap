@@ -1453,6 +1453,42 @@ fn import_from_another_account(
     }
 }
 
+/// Alice and Bob have one address, and the same id in their accounts.
+#[test]
+fn an_import_from_another_account_keeps_a_person_with_the_address_of_another_one() {
+    let fixture = Fixture::start();
+    let alice = fixture.add_contact("Alice Adams");
+    fixture.upload_and_refresh();
+    let bob = exported(alice.as_str(), "Bob Adams", "a@example.com");
+    let bob = bob.replace("FN:", "X-JMAP-UID:urn:uuid:bob\r\nFN:");
+
+    fixture.backend.create_contact(&bob).expect("a new contact");
+
+    assert_eq!(fixture.cards_on_the_server().len(), 2);
+}
+
+/// The export is older than the new name and the new address of the contact.
+#[test]
+fn an_old_export_of_a_contact_makes_no_second_card() {
+    let fixture = Fixture::start();
+    let alice = fixture.add_contact("Alice Adams");
+    fixture.upload_and_refresh();
+    let export = fixture.cached(alice.as_str());
+    let renamed = export
+        .replace("Alice Adams", "Alice Baker")
+        .replace("Adams\\, Alice", "Baker\\, Alice")
+        .replace("a@example.com", "b@example.com");
+    fixture
+        .backend
+        .modify_contact(&renamed)
+        .expect("the server took the edit");
+
+    let again = fixture.backend.create_contact(&export);
+
+    assert!(again.is_err(), "{again:?}");
+    assert_eq!(fixture.cards_on_the_server().len(), 1);
+}
+
 /// The importer of Evolution ignores the error, so a second import adds nothing.
 #[test]
 fn a_second_import_of_the_same_contact_makes_no_second_card() {
