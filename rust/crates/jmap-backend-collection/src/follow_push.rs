@@ -65,6 +65,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -273,7 +274,11 @@ impl Subscription {
 #[derive(Default)]
 struct Follower {
     follow: Follow,
+    /// The lock is held while an old push stops, up to about one second.
+    /// Do not take it on the main thread.
     subscription: Mutex<Option<Subscription>>,
+    /// The number of calls of [`follow`] and [`unfollow`]. The last call decides.
+    calls: AtomicU64,
 }
 
 impl Follower {
@@ -281,6 +286,16 @@ impl Follower {
         self.subscription
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a call of [`follow`] or [`unfollow`], and gives its number.
+    fn next_call(&self) -> u64 {
+        self.calls.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether no other call came after `call`.
+    fn is_last_call(&self, call: u64) -> bool {
+        self.calls.load(Ordering::Relaxed) == call
     }
 }
 
@@ -377,7 +392,11 @@ pub unsafe fn follow(backend: *mut EBackend, client: Client, watch: Watch) {
     let Some(follower) = (unsafe { follower(backend) }) else {
         return;
     };
+    let call = follower.next_call();
     let mut subscription = follower.subscription();
+    if !follower.is_last_call(call) {
+        return;
+    }
     if subscription
         .as_ref()
         .is_some_and(|old| old.watch == watch && old.push.is_some())
@@ -433,18 +452,31 @@ unsafe fn subscribe(backend: *mut EBackend, client: &Client, watch: &Watch) -> O
 }
 
 /// Ends the subscription of `backend`, for an account that has contacts and
-/// calendars both off.
+/// calendars both off. Returns at once: the caller is the main thread, and the
+/// lock and the stop can wait for the network.
 ///
 /// # Safety
 ///
 /// `backend` must be a live `EBackend`.
 pub unsafe fn unfollow(backend: *mut EBackend) {
     // SAFETY: the contract above.
-    let old = unsafe { follower(backend) }.and_then(|follower| follower.subscription().take());
-    if let Some(old) = old {
-        // The stop can wait for the network, and the caller is the main thread.
-        thread::spawn(move || drop(old));
-    }
+    let Some(call) = (unsafe { follower(backend) }).map(Follower::next_call) else {
+        return;
+    };
+    // SAFETY: the contract above.
+    let weak = unsafe { WeakBackend::new(backend.cast()) };
+    thread::spawn(move || {
+        weak.with_strong(|object| {
+            // SAFETY: a strong reference to the backend, held for the call.
+            let Some(follower) = (unsafe { follower(object.cast()) }) else {
+                return;
+            };
+            let mut subscription = follower.subscription();
+            if follower.is_last_call(call) {
+                *subscription = None;
+            }
+        });
+    });
 }
 
 /// The `notify::online` handler of [`install`].

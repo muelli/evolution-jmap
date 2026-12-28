@@ -4,6 +4,7 @@
 //! The push subscription of the collection backend follows its online state.
 
 use std::ffi::CString;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
@@ -19,7 +20,9 @@ use eds_sys::{
 use glib_sys::{GError, GFALSE, GTRUE, gchar};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_backend_collection::backend::{JmapCollectionBackend, JmapCollectionBackendClass};
-use jmap_backend_collection::follow_push::{Fire, MAX_DELAY, follow, follow_of, watch_of};
+use jmap_backend_collection::follow_push::{
+    Fire, MAX_DELAY, Watch, follow, follow_of, unfollow, watch_of,
+};
 use jmap_backend_core::subclass::register_static;
 use jmap_client::{Client, Credentials, WebSocketTransportConfig};
 use jmap_collection_sync::{CollectionLayout, Fanout, Parts, ServiceAccount};
@@ -47,6 +50,38 @@ fn scratch() -> &'static PathBuf {
         unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };
         dir
     })
+}
+
+/// The client and the watch of a fan-out with `credentials`.
+fn login(server: &MockServer, credentials: &Credentials) -> (Client, Watch) {
+    let account = ServiceAccount {
+        id: server.account_id(),
+        name: "user@example.com".to_owned(),
+        read_only: false,
+    };
+    let fanout = Fanout {
+        parts: Parts::ALL,
+        layout: CollectionLayout {
+            mail: None,
+            contacts: Some(account.clone()),
+            calendars: Some(account),
+        },
+        address_books: Vec::new(),
+        calendars: Vec::new(),
+        shared: Vec::new(),
+    };
+    let config = WebSocketTransportConfig {
+        initial_backoff: Duration::from_millis(30),
+        max_backoff: Duration::from_millis(120),
+        ..WebSocketTransportConfig::default()
+    };
+    let client = Client::builder()
+        .use_websocket(true)
+        .websocket_config(config)
+        .connect(server.origin(), credentials.clone())
+        .expect("connect");
+    let watch = watch_of(&fanout, credentials).expect("a watch");
+    (client, watch)
 }
 
 /// A real collection backend after its first populate, online.
@@ -121,33 +156,7 @@ impl Backend {
 
     /// Follows as a fan-out with `credentials` does.
     fn follow(&self, server: &MockServer, credentials: &Credentials) {
-        let account = ServiceAccount {
-            id: server.account_id(),
-            name: "user@example.com".to_owned(),
-            read_only: false,
-        };
-        let fanout = Fanout {
-            parts: Parts::ALL,
-            layout: CollectionLayout {
-                mail: None,
-                contacts: Some(account.clone()),
-                calendars: Some(account),
-            },
-            address_books: Vec::new(),
-            calendars: Vec::new(),
-            shared: Vec::new(),
-        };
-        let config = WebSocketTransportConfig {
-            initial_backoff: Duration::from_millis(30),
-            max_backoff: Duration::from_millis(120),
-            ..WebSocketTransportConfig::default()
-        };
-        let client = Client::builder()
-            .use_websocket(true)
-            .websocket_config(config)
-            .connect(server.origin(), credentials.clone())
-            .expect("connect");
-        let watch = watch_of(&fanout, credentials).expect("a watch");
+        let (client, watch) = login(server, credentials);
         // SAFETY: a live backend after its first populate.
         unsafe { follow(self.backend.cast(), client, watch) };
     }
@@ -267,5 +276,78 @@ fn a_populate_with_contacts_and_calendars_off_stops_the_push() {
     wait_for_no_push(&server);
     backend.set_online(false);
     backend.set_online(true);
+    wait_for_no_push(&server);
+}
+
+/// A listener that answers no new connection, as a server behind a lost network.
+struct Unreachable {
+    listener: TcpListener,
+    _queue: Vec<TcpStream>,
+}
+
+impl Unreachable {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("an address");
+        // Nobody accepts, so the kernel drops each connect after the queue is full.
+        let mut queue = Vec::new();
+        while let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+            queue.push(stream);
+            assert!(queue.len() < 10_000, "the queue of the listener has no end");
+        }
+        Self {
+            listener,
+            _queue: queue,
+        }
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.listener.local_addr().expect("an address"))
+    }
+}
+
+/// The stop of a push that connects waits about 1 s. A populate on the main
+/// thread must not wait for that stop.
+#[test]
+fn turning_the_parts_off_does_not_wait_for_a_push_that_stops() {
+    scratch();
+    let unreachable = Unreachable::new();
+    let server = MockServer::builder()
+        .advertise_origin(unreachable.origin())
+        .start();
+    let backend = Backend::new();
+    backend.follow(&server, &Credentials::none());
+    // The push connects now, and gets no answer.
+    std::thread::sleep(Duration::from_millis(300));
+
+    backend.set_online(false);
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    // SAFETY: a live backend after its first populate.
+    unsafe { unfollow(backend.backend.cast()) };
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(300), "waited for {took:?}");
+}
+
+/// The stop runs on its own thread, so it can come after the next login.
+#[test]
+fn a_login_directly_after_the_parts_were_off_keeps_its_push() {
+    scratch();
+    let server = MockServer::builder().with_websocket().start();
+    let backend = Backend::new();
+    backend.follow(&server, &Credentials::none());
+    wait_for_push(&server);
+
+    let (client, watch) = login(&server, &Credentials::bearer("a new login"));
+    // SAFETY: a live backend after its first populate.
+    unsafe {
+        unfollow(backend.backend.cast());
+        follow(backend.backend.cast(), client, watch);
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    wait_for_push(&server);
+
+    // SAFETY: as above.
+    unsafe { unfollow(backend.backend.cast()) };
     wait_for_no_push(&server);
 }
