@@ -877,13 +877,14 @@ unsafe extern "C" fn save_contact_sync(
         }
         if overwrite_existing == GFALSE
             && saved != GFALSE
-            && let Some((_, uid, None)) = &row
+            && let Some((cache, uid, None)) = &row
             && !is_eds_local_uid(uid)
         {
             guard("note_imported_contact", (), || {
                 let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
                 let imported = instance(meta_backend).and_then(|backend| backend.imported.get());
                 if let (Some(id), Some(imported)) = (id, imported) {
+                    create_attempts::replace_server_id(cache.as_ptr().cast(), uid, &id);
                     imported.note(uid.clone(), id);
                 }
             });

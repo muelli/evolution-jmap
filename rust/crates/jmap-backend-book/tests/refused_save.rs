@@ -1096,6 +1096,31 @@ fn a_list_that_is_imported_with_its_contact_keeps_the_contact() {
     fixture.assert_dora_is_in_the_list("import");
 }
 
+/// The first import was offline, so the cache keeps the server id of that contact.
+#[test]
+fn a_list_names_the_import_with_a_connection_and_not_an_earlier_offline_one() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.upload_and_refresh();
+    let first = fixture.card_with("Dora Dean");
+    fixture.delete_offline(&Id::from(first["id"].as_str().unwrap()));
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+
+    fixture
+        .backend
+        .create_contact(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{dora}\r\nFN:Dora Dean\r\nEND:VCARD\r\n"
+        ))
+        .expect("the server made the contact");
+    fixture
+        .backend
+        .create_contact(&list_vcard("list-1", &[(dora, "dora@example.com")]))
+        .expect("the server made the list");
+
+    fixture.assert_dora_is_in_the_list("second import");
+}
+
 /// A file from another account can have a `UID` that is an id on this server.
 #[test]
 fn a_list_names_the_contact_in_the_cache_and_not_an_import_with_that_uid() {

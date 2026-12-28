@@ -144,6 +144,34 @@ pub unsafe fn server_id(cache: *mut ECache, uid: &str) -> Option<String> {
     }
 }
 
+/// Notes `id` as the server id of the contact `uid`.
+///
+/// # Safety
+///
+/// As [`start`].
+unsafe fn note_server_id(cache: *mut ECache, uid: &str, id: &str) {
+    let (key, id) = (server_id_key(uid), cstring_lossy(id));
+    // SAFETY: a live cache and NUL-terminated strings.
+    let stored = unsafe { e_cache_set_key(cache, key.as_ptr(), id.as_ptr(), ptr::null_mut()) };
+    if stored == GFALSE {
+        tracing::warn!(uid, "could not note the server id of a contact");
+    }
+}
+
+/// Replaces the server id of an earlier contact `uid`, if the cache has one.
+///
+/// # Safety
+///
+/// As [`start`].
+pub unsafe fn replace_server_id(cache: *mut ECache, uid: &str, id: &str) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        if server_id(cache, uid).is_some() {
+            note_server_id(cache, uid, id);
+        }
+    }
+}
+
 /// The row of an offline contact in the cache.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
@@ -254,19 +282,8 @@ pub unsafe fn finish_with(
     }
     let cache = cache.cast::<ECache>();
     if let Some(id) = id {
-        let id = cstring_lossy(id);
-        // SAFETY: a live cache and NUL-terminated strings.
-        let stored = unsafe {
-            e_cache_set_key(
-                cache,
-                server_id_key(uid).as_ptr(),
-                id.as_ptr(),
-                ptr::null_mut(),
-            )
-        };
-        if stored == GFALSE {
-            tracing::warn!(uid, "could not note the server id of a contact");
-        }
+        // SAFETY: a live cache.
+        unsafe { note_server_id(cache, uid, id) };
     }
     // SAFETY: a live cache and a NUL-terminated string. NULL removes the key.
     let removed =
