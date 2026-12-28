@@ -358,8 +358,9 @@ fn eventsource_reports_a_401_one_time_until_something_changes() {
                     break;
                 }
             }
-            let _ = stream.write_all(answer.as_bytes());
+            // Count first: the client can act on the answer before this thread runs again.
             answered_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(answer.as_bytes());
         }
     });
 
