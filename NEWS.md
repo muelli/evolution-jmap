@@ -10,8 +10,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you added a contact or an event and only the read back from the server
   failed, Evolution showed an error even though the server had already saved
   it, and a second click on Save could create a duplicate. Now the save
-  succeeds with the copy you sent, and a second online save of a contact after
-  a lost create answer updates the card that landed.
+  succeeds with the copy you sent. When the answer of the server got lost, a
+  second click on Save now finds the contact that the first one made.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

@@ -230,6 +230,10 @@ impl BookSync {
             && let Some(id) = self.card_with_uid(&uid)?
         {
             // An imported contact can have the `uid` of an older card. Do not change such a card.
+            // The earlier try sent all of this contact. A write could undo a later change.
+            if uid == attempt.uid && attempt.same {
+                return self.load_contact(&id);
+            }
             if uid == attempt.uid || self.patch_for(&id, None, &card)?.0.is_empty() {
                 return self.write_update(&id, None, &card, WRITE_TRIES);
             }
@@ -689,6 +693,8 @@ pub struct CreateAttempt {
     pub uid: String,
     /// Whether an earlier try can have created the card.
     pub again: bool,
+    /// Whether that earlier try sent the same contact.
+    pub same: bool,
 }
 
 impl CreateAttempt {
@@ -697,8 +703,18 @@ impl CreateAttempt {
         Self {
             uid: new_uid(),
             again: false,
+            same: false,
         }
     }
+}
+
+/// Equal for two vCards that differ only in their `UID` and `REV`. `None` for a
+/// vCard that does not parse.
+pub fn content_key(vcard: &str) -> Option<String> {
+    let mut card = vcard_to_card(vcard).ok()?;
+    (card.id, card.uid, card.updated) = (None, None, None);
+    let content = serde_json::to_string(&card).ok()?;
+    Some(revision_of(&content))
 }
 
 /// A `UID` that EDS gives a new contact: `e_util_generate_uid()` (40 hex digits)

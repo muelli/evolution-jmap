@@ -232,6 +232,57 @@ fn a_second_online_save_after_a_lost_create_answer_updates_the_first_card() {
     assert_eq!(note.as_deref(), Some("Lunch"));
 }
 
+/// The contact editor sends no `UID`, so EDS makes a new one for each click.
+#[test]
+fn a_second_click_in_the_contact_editor_finds_the_first_card() {
+    let fixture = Fixture::start(MockServer::builder());
+    fixture
+        .transport
+        .set(|s| s.drop_next_create_response = true);
+    let dora = DORA.replace("UID:pas-id-68A2F1C400000001\r\n", "");
+    assert!(fixture.backend.create_contact(&dora).is_err());
+    // A different client changes the card before the second click.
+    let first = fixture.cards().remove(0).id.expect("an id");
+    let account_id = fixture.server.account_id();
+    fixture.server.with_account_mut(account_id, |account| {
+        account.contact_cards.transaction(|cards| {
+            let mut card = cards.get(&first).expect("the card").clone();
+            card.notes = None;
+            cards.update(&first, card);
+        });
+    });
+
+    let (uid, note) = fixture.backend.create_contact(&dora).expect("second click");
+
+    assert_eq!(fixture.cards().len(), 1);
+    assert_eq!(uid, first.as_str());
+    assert_eq!(note, None, "the second click undid a change");
+
+    // The first save is complete, so an equal contact is a new one.
+    fixture
+        .backend
+        .create_contact(&dora)
+        .expect("a third contact");
+    assert_eq!(fixture.cards().len(), 2);
+}
+
+/// A different contact must not take the place of the one that got no answer.
+#[test]
+fn a_different_contact_after_a_lost_create_answer_is_a_new_card() {
+    let fixture = Fixture::start(MockServer::builder());
+    fixture
+        .transport
+        .set(|s| s.drop_next_create_response = true);
+    let dora = DORA.replace("UID:pas-id-68A2F1C400000001\r\n", "");
+    assert!(fixture.backend.create_contact(&dora).is_err());
+
+    let other = dora.replace("Lunch", "Dinner");
+    let (_, note) = fixture.backend.create_contact(&other).expect("saved");
+
+    assert_eq!(note.as_deref(), Some("Dinner"));
+    assert_eq!(fixture.cards().len(), 2);
+}
+
 #[test]
 fn an_unreachable_online_contact_create_still_fails() {
     let fixture = Fixture::start(MockServer::builder());

@@ -253,8 +253,6 @@ fn is_format(c: char) -> bool {
     )
 }
 
-/// Uploads inline binary attachments from `icalendar` and adds them to `event.links`
-/// for a `CalendarEvent/set` create.
 /// One attachment that [`upload_for_create_keeping`] uploaded for a new event.
 ///
 /// Kept so a create whose follow-up read fails can still render its inline
@@ -266,7 +264,8 @@ pub(crate) struct UploadedAttachment {
     data: Vec<u8>,
 }
 
-/// Uploads inline attachments of `icalendar` and records their links on `event`.
+/// Uploads inline binary attachments from `icalendar` and adds them to `event.links`
+/// for a `CalendarEvent/set` create.
 pub fn upload_for_create(
     client: &Client,
     account_id: &Id,

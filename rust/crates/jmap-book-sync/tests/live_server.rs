@@ -132,6 +132,8 @@ fn a_second_try_finds_the_card_of_the_first_one() {
     attempt.again = true;
 
     let second = sync.create_contact(&vcard, &attempt);
+    attempt.same = true;
+    let third = sync.create_contact(&vcard, &attempt);
 
     let (_, listed) = sync.list_existing().unwrap();
     let made: Vec<_> = listed
@@ -142,5 +144,6 @@ fn a_second_try_finds_the_card_of_the_first_one() {
         sync.remove_contact(&contact.uid).unwrap();
     }
     assert_eq!(second.unwrap().uid, first.uid);
+    assert_eq!(third.unwrap().uid, first.uid);
     assert_eq!(made.len(), 1);
 }

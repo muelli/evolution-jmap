@@ -5,7 +5,6 @@
 //!
 //! Bridges instance and class structs to [`ops`], managing connection and push lifecycles.
 
-use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::path::Path;
@@ -92,18 +91,19 @@ use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
 use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave};
 use jmap_backend_core::retry::retry_on_authentication_failure;
+use jmap_backend_core::saved_answer::{SavedAnswer, SavedMatch};
 use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
 use jmap_book_sync::{
-    BookSync, ContactInfo, CreateAttempt, SyncError, edit_base, is_eds_local_uid,
+    BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_eds_local_uid,
 };
 use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
-use crate::create_attempts::{self, Row};
+use crate::create_attempts::{self, OnlineCreates, Row};
 use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome};
@@ -121,81 +121,12 @@ pub struct JmapBookBackend {
     refresh_generation: AtomicU64,
     /// The cancellable of the push refreshes in the queue and in work.
     refresh_cancel: Slot<Mutex<Option<RefreshCancel>>>,
-    /// The server copy of the last save and in-memory online create attempts.
-    saved_answer: Slot<SavedState>,
+    /// The server copy of the last save, for the load that follows it.
+    saved_answer: Slot<SavedAnswer>,
+    /// The online creates that ended with no usable answer.
+    online_creates: Slot<OnlineCreates>,
     /// Held during the create of an offline contact, so that two threads do not create it.
     creates: Slot<Mutex<()>>,
-}
-
-/// Maximum number of failed online create attempts kept in memory.
-const MAX_ONLINE_CREATE_ATTEMPTS: usize = 64;
-
-/// How a load matches the last save of this backend.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SavedMatch {
-    /// No refresh ran since the save: `extra` holds the current server copy.
-    Fresh,
-    /// A refresh ran since the save: try the server first, and keep `extra` on read failure.
-    Stale,
-    /// Not the saved answer.
-    None,
-}
-
-/// Last saved answer and pending online create attempts for this backend.
-#[derive(Default)]
-struct SavedState {
-    last_save: Mutex<Option<SavedCopy>>,
-    online_creates: Mutex<VecDeque<(String, String)>>,
-}
-
-struct SavedCopy {
-    uid: String,
-    extra: String,
-    generation: u64,
-}
-
-impl SavedState {
-    fn note_save(&self, uid: String, extra: String, generation: u64) {
-        *lock(&self.last_save) = Some(SavedCopy {
-            uid,
-            extra,
-            generation,
-        });
-    }
-
-    fn take_save(&self, uid: &str, extra: &str, generation: u64) -> SavedMatch {
-        match lock(&self.last_save).take() {
-            Some(saved) if saved.uid == uid && saved.extra == extra => {
-                if saved.generation == generation {
-                    SavedMatch::Fresh
-                } else {
-                    SavedMatch::Stale
-                }
-            }
-            _ => SavedMatch::None,
-        }
-    }
-
-    fn start_online_create(&self, uid: &str) -> CreateAttempt {
-        let mut creates = lock(&self.online_creates);
-        if let Some((_, js_uid)) = creates.iter().find(|(local, _)| local == uid) {
-            return CreateAttempt {
-                uid: js_uid.clone(),
-                again: true,
-            };
-        }
-        let first = CreateAttempt::first();
-        if creates.len() >= MAX_ONLINE_CREATE_ATTEMPTS {
-            creates.pop_front();
-        }
-        creates.push_back((uid.to_owned(), first.uid.clone()));
-        first
-    }
-
-    fn finish_online_create(&self, uid: &str) {
-        let mut creates = lock(&self.online_creates);
-        creates.retain(|(local, _)| local != uid);
-    }
 }
 
 /// A reference to the cancellable that stops the push refreshes.
@@ -228,7 +159,8 @@ impl JmapBookBackend {
         backend.state.session.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.refresh_cancel.init(Mutex::new(None));
-        backend.saved_answer.init(SavedState::default());
+        backend.saved_answer.init(SavedAnswer::default());
+        backend.online_creates.init(OnlineCreates::default());
         backend.creates.init(Mutex::new(()));
         backend
     }
@@ -323,7 +255,10 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         // SAFETY: as above.
         unsafe { (*instance).refresh_cancel.init(Mutex::new(None)) };
         // SAFETY: as above.
-        unsafe { (*instance).saved_answer.init(SavedState::default()) };
+        unsafe {
+            (*instance).saved_answer.init(SavedAnswer::default());
+            (*instance).online_creates.init(OnlineCreates::default());
+        }
         // SAFETY: as above.
         unsafe { (*instance).creates.init(Mutex::new(())) };
         // SAFETY: a live instance and a handler with the signature of `notify`.
@@ -764,7 +699,7 @@ unsafe extern "C" fn load_contact_sync(
                 SavedMatch::Stale => {
                     ops::load_saved_contact(sync, uid, extra, true, out_contact, out_extra, error)
                 }
-                SavedMatch::None => {
+                SavedMatch::Other => {
                     ops::load_contact(sync, uid, extra, out_contact, out_extra, error)
                 }
             },
@@ -834,18 +769,21 @@ unsafe extern "C" fn save_contact_sync(
                 _ => (overwrite_existing, extra),
             },
         };
-        let mut online_create_uid = None;
+        let mut online_create = None;
         let mut attempt = match &row {
             Some((cache, uid, Some(Pending::Created))) if !is_uploaded => {
                 guard("start_create_attempt", None, || {
                     Some(create_attempts::start(cache.as_ptr().cast(), uid))
                 })
             }
-            Some((_, uid, None)) if overwrite_existing == GFALSE && !is_uploaded => {
-                online_create_uid = Some(uid.clone());
-                instance(meta_backend)
-                    .and_then(|this| this.saved_answer.get())
-                    .map(|state| state.start_online_create(uid))
+            Some((_, _, None)) if overwrite_existing == GFALSE && !is_uploaded => {
+                guard("start_online_create", None, || {
+                    let content = content_key(&marshal::vcard_from_contact(contact)?)?;
+                    let creates = instance(meta_backend)?.online_creates.get()?;
+                    let attempt = creates.start(&content);
+                    online_create = Some((creates, content));
+                    Some(attempt)
+                })
             }
             _ => None,
         }
@@ -897,11 +835,10 @@ unsafe extern "C" fn save_contact_sync(
                 saved
             },
         );
-        if let Some(uid) = &online_create_uid
+        if let Some((creates, content)) = &online_create
             && (saved != GFALSE || refused.is_some())
-            && let Some(state) = instance(meta_backend).and_then(|this| this.saved_answer.get())
         {
-            state.finish_online_create(uid);
+            creates.finish(content);
         }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, uid, Some(pending))) = row else {
@@ -1930,7 +1867,7 @@ unsafe fn note_saved_answer(
     if let (Some(answer), Some(uid), Some(extra)) =
         (this.and_then(|this| this.saved_answer.get()), uid, extra)
     {
-        answer.note_save(uid, extra, generation);
+        answer.note(uid, extra, generation);
     }
 }
 
@@ -1954,8 +1891,8 @@ unsafe fn saved_answer_state(
         )
     };
     match (this.and_then(|this| this.saved_answer.get()), uid, extra) {
-        (Some(answer), Some(uid), Some(extra)) => answer.take_save(&uid, &extra, generation),
-        _ => SavedMatch::None,
+        (Some(answer), Some(uid), Some(extra)) => answer.take(&uid, &extra, generation),
+        _ => SavedMatch::Other,
     }
 }
 

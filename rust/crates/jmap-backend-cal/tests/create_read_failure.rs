@@ -42,6 +42,7 @@ END:VEVENT\r\n";
 struct FaultState {
     fail_get_status: Option<u16>,
     fail_set_status: Option<u16>,
+    drop_next_create_response: bool,
 }
 
 #[derive(Clone, Default)]
@@ -90,7 +91,16 @@ impl Transport for FaultTransport {
             }
         }
 
-        self.inner.execute(request)
+        let is_create = first_call.is_some_and(|body| {
+            body["methodCalls"][0][0] == "CalendarEvent/set"
+                && body["methodCalls"][0][1]["create"].is_object()
+        });
+        let response = self.inner.execute(request)?;
+        let mut state = self.state.lock().unwrap();
+        if is_create && std::mem::take(&mut state.drop_next_create_response) {
+            return Err(TransportError::Failed("reset after the create".to_owned()));
+        }
+        Ok(response)
     }
 }
 
@@ -214,6 +224,22 @@ fn an_online_event_create_survives_a_failed_load_after_a_concurrent_refresh() {
     let (key, ical) = cached.into_iter().next().unwrap();
     assert_eq!(key.trim(), events[0].id.as_ref().unwrap().as_str());
     assert!(ical.contains("SUMMARY:Lunch"), "{ical}");
+}
+
+/// The event editor keeps the `UID` of a new event, so the second click finds the first event.
+#[test]
+fn a_second_online_save_after_a_lost_create_answer_makes_no_second_event() {
+    let fixture = Fixture::start(MockServer::builder());
+    fixture
+        .transport
+        .set(|s| s.drop_next_create_response = true);
+    assert!(fixture.create(LUNCH).is_err());
+    assert_eq!(fixture.events().len(), 1);
+
+    let second = fixture.create(LUNCH);
+
+    assert_eq!(fixture.events().len(), 1, "{second:?}");
+    assert!(second.is_ok(), "{second:?}");
 }
 
 #[test]

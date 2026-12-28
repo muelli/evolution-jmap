@@ -7,9 +7,13 @@
 //! must then find that card. Thus the cache keeps the JSContact `uid` of the
 //! first try until the contact has its server id. After that, the cache keeps
 //! the server id, for a contact list that still names the offline uid.
+//!
+//! A contact that the user adds online has no row, so [`OnlineCreates`] keeps its tries.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::ptr;
+use std::sync::Mutex;
 
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, EBookCache, ECache, e_book_cache_get_contact,
@@ -19,9 +23,46 @@ use eds_sys::{
 use glib_sys::{GFALSE, g_clear_error, g_error_matches};
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::take_string;
+use jmap_backend_core::poison::lock;
 use jmap_book_sync::CreateAttempt;
 
 use crate::marshal;
+
+/// The most online creates that [`OnlineCreates`] keeps.
+const MAX_ONLINE_CREATES: usize = 64;
+
+/// The tries to create a contact online, each with its content and JSContact `uid`.
+///
+/// After an error, the user can click Save again. The contact editor sends no
+/// `UID`, and EDS then makes a new one for each click. Thus only the content
+/// shows that it is the same contact.
+#[derive(Default)]
+pub struct OnlineCreates(Mutex<VecDeque<(String, String)>>);
+
+impl OnlineCreates {
+    /// The next try for a contact with the [`content_key`](jmap_book_sync::content_key) `content`.
+    pub fn start(&self, content: &str) -> CreateAttempt {
+        let mut creates = lock(&self.0);
+        if let Some((_, uid)) = creates.iter().find(|(earlier, _)| earlier == content) {
+            return CreateAttempt {
+                uid: uid.clone(),
+                again: true,
+                same: true,
+            };
+        }
+        let first = CreateAttempt::first();
+        if creates.len() >= MAX_ONLINE_CREATES {
+            creates.pop_front();
+        }
+        creates.push_back((content.to_owned(), first.uid.clone()));
+        first
+    }
+
+    /// Forgets the tries for `content`, because the server gave a usable answer.
+    pub fn finish(&self, content: &str) {
+        lock(&self.0).retain(|(earlier, _)| earlier != content);
+    }
+}
 
 fn key(uid: &str) -> CString {
     cstring_lossy(&format!("jmap-create-attempt:{uid}"))
@@ -37,7 +78,11 @@ pub unsafe fn start(cache: *mut ECache, uid: &str) -> CreateAttempt {
     // SAFETY: a live cache; the call gives an owned string or NULL.
     let earlier = unsafe { take_string(e_cache_dup_key(cache, key.as_ptr(), ptr::null_mut())) };
     if let Some(uid) = earlier {
-        return CreateAttempt { uid, again: true };
+        return CreateAttempt {
+            uid,
+            again: true,
+            same: false,
+        };
     }
     let first = CreateAttempt::first();
     let value = cstring_lossy(&first.uid);

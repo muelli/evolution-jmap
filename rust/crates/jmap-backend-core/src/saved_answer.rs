@@ -9,11 +9,23 @@
 //! request.
 //!
 //! The copy is valid only until the next refresh. A refresh stores a newer sync
-//! tag, and then no later refresh corrects an older copy in the cache.
+//! tag, and then no later refresh corrects an older copy in the cache. After a
+//! refresh, the copy is only a replacement for a load that fails.
 
 use std::sync::Mutex;
 
 use crate::poison::lock;
+
+/// How a load matches the last save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedMatch {
+    /// No refresh ran since the save: the `extra` holds the present server copy.
+    Fresh,
+    /// A refresh ran since the save, so the server can have a newer copy.
+    Stale,
+    /// The load is not for the last save.
+    Other,
+}
 
 /// The last save of a backend that no load has followed yet.
 #[derive(Default)]
@@ -37,13 +49,20 @@ impl SavedAnswer {
         });
     }
 
-    /// Whether `extra` holds the present server copy of `uid`. Forgets the save.
+    /// How a load of `uid` with `extra` matches the last save. Forgets the save.
     ///
     /// `generation` is the number of refreshes up to now.
-    pub fn take(&self, uid: &str, extra: &str, generation: u64) -> bool {
-        lock(&self.0).take().is_some_and(|saved| {
-            saved.uid == uid && saved.extra == extra && saved.generation == generation
-        })
+    pub fn take(&self, uid: &str, extra: &str, generation: u64) -> SavedMatch {
+        match lock(&self.0).take() {
+            Some(saved) if saved.uid == uid && saved.extra == extra => {
+                if saved.generation == generation {
+                    SavedMatch::Fresh
+                } else {
+                    SavedMatch::Stale
+                }
+            }
+            _ => SavedMatch::Other,
+        }
     }
 }
 
@@ -60,18 +79,18 @@ mod tests {
     #[test]
     fn the_load_after_a_save_uses_the_answer_one_time() {
         let answer = saved();
-        assert!(answer.take("C1", "v2", 7));
-        assert!(!answer.take("C1", "v2", 7));
+        assert_eq!(answer.take("C1", "v2", 7), SavedMatch::Fresh);
+        assert_eq!(answer.take("C1", "v2", 7), SavedMatch::Other);
     }
 
     #[test]
     fn a_different_load_does_not_use_the_answer() {
-        assert!(!saved().take("C2", "v2", 7));
-        assert!(!saved().take("C1", "v1", 7));
+        assert_eq!(saved().take("C2", "v2", 7), SavedMatch::Other);
+        assert_eq!(saved().take("C1", "v1", 7), SavedMatch::Other);
     }
 
     #[test]
     fn a_refresh_after_the_save_makes_the_answer_old() {
-        assert!(!saved().take("C1", "v2", 8));
+        assert_eq!(saved().take("C1", "v2", 8), SavedMatch::Stale);
     }
 }
