@@ -29,6 +29,10 @@ const TLS_SERVER: &CStr = c"1.3.6.1.5.5.7.3.1";
 /// `OVERWRITE_TRUSTMOD_EXT` puts the limits of the trust store into the
 /// certificate. Without it, a CA for mail only looks like a CA for servers.
 const TRUSTED_CAS: c_uint = 1 << 1 | 1 << 10 | 1 << 11 | 1 << 14 | 1 << 18;
+/// `GNUTLS_PKCS11_OBJ_FLAG_` `RETRIEVE_DISTRUSTED` and `PRESENT_IN_TRUSTED_MODULE`.
+const BLOCKED: c_uint = 1 << 8 | 1 << 10;
+/// All PKCS #11 modules.
+const ANY_MODULE: &CStr = c"pkcs11:";
 
 type ListImport =
     unsafe extern "C" fn(*mut *mut *mut c_void, *mut c_uint, *const c_char, c_uint) -> c_int;
@@ -36,6 +40,7 @@ type ObjectDeinit = unsafe extern "C" fn(*mut c_void);
 type CrtInit = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
 type CrtImport = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 type CrtCheckPurpose = unsafe extern "C" fn(*mut c_void, *const c_char, c_uint) -> c_uint;
+type CrtIsKnown = unsafe extern "C" fn(*const c_char, *mut c_void, c_uint) -> c_uint;
 type CrtExport = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_void, *mut usize) -> c_int;
 type CrtDeinit = unsafe extern "C" fn(*mut c_void);
 type Free = unsafe extern "C" fn(*mut c_void);
@@ -46,6 +51,7 @@ struct GnuTls {
     crt_init: CrtInit,
     crt_import: CrtImport,
     crt_check_purpose: CrtCheckPurpose,
+    crt_is_known: CrtIsKnown,
     crt_export: CrtExport,
     crt_deinit: CrtDeinit,
     free: Free,
@@ -77,6 +83,7 @@ impl GnuTls {
         let crt_init = symbol(c"gnutls_x509_crt_init")?;
         let crt_import = symbol(c"gnutls_x509_crt_import_pkcs11")?;
         let crt_check_purpose = symbol(c"gnutls_x509_crt_check_key_purpose")?;
+        let crt_is_known = symbol(c"gnutls_pkcs11_crt_is_known")?;
         let crt_export = symbol(c"gnutls_x509_crt_export")?;
         let crt_deinit = symbol(c"gnutls_x509_crt_deinit")?;
         let free = symbol(c"gnutls_free")?;
@@ -92,6 +99,7 @@ impl GnuTls {
                 crt_check_purpose: std::mem::transmute::<*mut c_void, CrtCheckPurpose>(
                     crt_check_purpose,
                 ),
+                crt_is_known: std::mem::transmute::<*mut c_void, CrtIsKnown>(crt_is_known),
                 crt_export: std::mem::transmute::<*mut c_void, CrtExport>(crt_export),
                 crt_deinit: std::mem::transmute::<*mut c_void, CrtDeinit>(crt_deinit),
                 free: *free.cast::<Free>(),
@@ -104,7 +112,7 @@ impl GnuTls {
         let mut count = 0;
         // SAFETY: both places are valid, and the URL is a C string.
         let status = unsafe {
-            (self.list_import)(&mut objects, &mut count, c"pkcs11:".as_ptr(), TRUSTED_CAS)
+            (self.list_import)(&mut objects, &mut count, ANY_MODULE.as_ptr(), TRUSTED_CAS)
         };
         if status < 0 {
             return Err(format!("GnuTLS error {status}"));
@@ -122,7 +130,8 @@ impl GnuTls {
         Ok(found)
     }
 
-    /// Returns `None` for a certificate that is not for TLS servers.
+    /// Returns `None` for a certificate that is not for TLS servers, or that
+    /// the host blocks. The list also has a blocked CA that is an anchor too.
     /// `object` must be a PKCS #11 object of GnuTLS.
     fn server_ca(&self, object: *mut c_void) -> Option<Vec<u8>> {
         let mut crt = null_mut();
@@ -130,10 +139,11 @@ impl GnuTls {
         if unsafe { (self.crt_init)(&mut crt) } < 0 {
             return None;
         }
-        // SAFETY: `crt` and `object` are initialized, and the purpose is a C string.
+        // SAFETY: `crt` and `object` are initialized, and both strings are C strings.
         let usable = unsafe {
             (self.crt_import)(crt, object) >= 0
                 && (self.crt_check_purpose)(crt, TLS_SERVER.as_ptr(), 0) != 0
+                && (self.crt_is_known)(ANY_MODULE.as_ptr(), crt, BLOCKED) == 0
         };
         let der = if usable { self.export(crt) } else { None };
         // SAFETY: this code owns `crt`, and nothing uses it after this.

@@ -33,7 +33,7 @@ ePtwU3tgtWStzW8gEzYw9EIwHwYDVR0jBBgwFoAUzrskePtwU3tgtWStzW8gEzYw
 -----END TRUSTED CERTIFICATE-----
 ";
 
-/// A CA that the administrator of the host blocked.
+/// A CA of the distribution that the administrator of the host blocked.
 const BLOCKED_CA: &str = "\
 -----BEGIN CERTIFICATE-----
 MIIBgjCCASegAwIBAgIUaUjluXDNCnm1DT3sPt+g5ft1JPkwCgYIKoZIzj0EAwIw
@@ -99,6 +99,7 @@ fn only_the_cas_of_the_host_for_servers_are_found() {
     );
     fs::write(anchors.join("private.pem"), private_ca).unwrap();
     fs::write(anchors.join("mail.pem"), MAIL_ONLY_CA).unwrap();
+    fs::write(anchors.join("blocked.pem"), BLOCKED_CA).unwrap();
     fs::write(store.join("blocklist/blocked.pem"), BLOCKED_CA).unwrap();
     fs::write(
         config.join("host.module"),
