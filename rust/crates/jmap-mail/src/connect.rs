@@ -199,6 +199,8 @@ pub enum StoreError {
     /// `G_IO_ERROR_NOT_SUPPORTED`, the code of [`Self::NoQuota`] for the same
     /// type of "no data".
     NoLocalFile,
+    /// The server refused an upload for its size, and its limit is not known.
+    MessageTooLarge,
 }
 
 impl From<SourceError> for StoreError {
@@ -290,6 +292,9 @@ impl fmt::Display for StoreError {
             )),
             Self::NoQuota => f.write_str("no quota information available for this account"),
             Self::NoLocalFile => f.write_str("this message has no local file"),
+            Self::MessageTooLarge => {
+                f.write_str(&translate(c"the message is too large for the server"))
+            }
         }
     }
 }
@@ -465,7 +470,7 @@ impl StoreError {
             // unusable message.
             //
             // SAFETY: as above.
-            Self::Client(Error::TooLarge { .. }) => unsafe {
+            Self::Client(Error::TooLarge { .. }) | Self::MessageTooLarge => unsafe {
                 (
                     camel_folder_error_quark(),
                     CAMEL_FOLDER_ERROR_INVALID as i32,

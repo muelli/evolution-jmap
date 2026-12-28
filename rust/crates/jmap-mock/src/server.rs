@@ -177,6 +177,7 @@ pub struct MockServerBuilder {
     query_page_size: Option<u64>,
     size_request: Option<u64>,
     size_upload: Option<u64>,
+    proxy_size_upload: Option<u64>,
     max_concurrent_requests: Option<u64>,
     max_concurrent_upload: Option<u64>,
     well_known_redirect_to: Option<String>,
@@ -471,6 +472,14 @@ impl MockServerBuilder {
     /// Omit `maxSizeUpload` and accept any upload size.
     pub fn no_size_upload(mut self) -> Self {
         self.size_upload = None;
+        self
+    }
+
+    /// Answer a larger upload with HTTP 413 and an HTML page, as a reverse proxy does.
+    ///
+    /// The session does not advertise this limit.
+    pub fn proxy_size_upload(mut self, bytes: u64) -> Self {
+        self.proxy_size_upload = Some(bytes);
         self
     }
 
@@ -889,6 +898,7 @@ impl MockServerBuilder {
         state.query_hides_limit = self.faults.query_hides_limit;
         state.size_request = self.size_request;
         state.size_upload = self.size_upload;
+        state.proxy_size_upload = self.proxy_size_upload;
         state.max_concurrent_requests = self.max_concurrent_requests;
         state.max_concurrent_upload = self.max_concurrent_upload;
         state.session_via_redirect = self.faults.session_via_redirect;
@@ -1084,6 +1094,7 @@ impl MockServer {
             query_page_size: None,
             size_request: Some(DEFAULT_SIZE_REQUEST),
             size_upload: Some(DEFAULT_SIZE_UPLOAD),
+            proxy_size_upload: None,
             max_concurrent_requests: Some(4),
             max_concurrent_upload: Some(4),
             well_known_redirect_to: None,
@@ -1869,6 +1880,13 @@ fn handle_request(
             let mut state = state.lock().expect("mock state lock");
             let size = data.len() as u64;
             state.request_bytes_received += size;
+            if state.proxy_size_upload.is_some_and(|limit| size > limit) {
+                drop(state);
+                let page = "<html><h1>413 Request Entity Too Large</h1></html>";
+                let _ =
+                    request.respond(tiny_http::Response::from_string(page).with_status_code(413));
+                return;
+            }
             // RFC 8620 §6.1: oversize uploads return a request-level limit error.
             if state.size_upload.is_some_and(|limit| size > limit) {
                 drop(state);

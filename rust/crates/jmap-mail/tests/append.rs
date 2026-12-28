@@ -1376,10 +1376,15 @@ fn appending_a_message_over_the_accounts_upload_limit_fails_before_it_is_sent() 
     );
 }
 
-/// A fixture with an upload limit, and [`MESSAGE`] with a body over that limit
-/// saved offline. The connection is back, but nothing is sent yet.
+/// A fixture with an upload limit, and a queued message over that limit.
 fn with_a_queued_append_over_the_limit() -> (Fixture, String) {
-    let fixture = Fixture::started_with(MockServer::builder().size_upload(512));
+    with_a_large_queued_append(MockServer::builder().size_upload(512))
+}
+
+/// [`MESSAGE`] with a body of more than 512 bytes, saved offline. The connection
+/// is back, but nothing is sent yet.
+fn with_a_large_queued_append(builder: jmap_mock::MockServerBuilder) -> (Fixture, String) {
+    let fixture = Fixture::started_with(builder);
     let message = [MESSAGE, "A long line.\r\n".repeat(50).as_bytes()].concat();
     watch_alerts(fixture.account.store);
     fixture.account.jmap().drop_connection();
@@ -1445,6 +1450,58 @@ fn a_queued_append_that_was_too_large_lands_after_the_server_raises_its_limit() 
 
     assert_eq!(fixture.only().subject.as_deref(), Some("Lunch?"));
     assert!(fixture.pending_append(&uid).is_none());
+}
+
+/// A reverse proxy can have a limit that the session does not show. It answers
+/// HTTP 413, and each retry sends the full message for the same answer.
+#[test]
+fn a_queued_append_too_large_for_a_proxy_stays_and_the_user_is_told_once() {
+    let context = Context::push();
+    let builder = MockServer::builder().proxy_size_upload(512);
+    let (fixture, uid) = with_a_large_queued_append(builder);
+
+    fixture.synchronize_ok();
+    assert_eq!(
+        alerts(&context),
+        [
+            "The message “Lunch?” in the folder “Archive” is too large for the server. \
+             The message is only on this computer."
+        ]
+    );
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"));
+
+    // The body has 700 bytes, and a small request can run beside the walk.
+    let sends_the_message = || {
+        let before = fixture.server.request_bytes_received();
+        fixture.synchronize_ok();
+        fixture.server.request_bytes_received() - before > 700
+    };
+    assert!(!sends_the_message(), "sent again");
+
+    // Each new connection is worth one try, but no second alert.
+    fixture.reconnect();
+    assert!(sends_the_message(), "no new try");
+    assert!(alerts(&context).is_empty(), "the alert came again");
+
+    fixture.server.state().lock().unwrap().proxy_size_upload = None;
+    fixture.reconnect();
+    fixture.synchronize_ok();
+    assert_eq!(fixture.only().subject.as_deref(), Some("Lunch?"));
+    assert!(fixture.pending_append(&uid).is_none());
+}
+
+/// The same for a server that enforces a `maxSizeUpload` that its session does
+/// not have (RFC 8620 section 3.6.1).
+#[test]
+fn a_queued_append_over_a_limit_that_the_session_does_not_have_stays() {
+    let context = Context::push();
+    let (fixture, uid) = with_a_large_queued_append(MockServer::builder().no_size_upload());
+    fixture.server.state().lock().unwrap().size_upload = Some(512);
+
+    fixture.synchronize_ok();
+
+    assert_eq!(alerts(&context).len(), 1);
+    assert_eq!(fixture.opened(&uid).as_deref(), Ok("Lunch?"));
 }
 
 /// A queued move hides the row. The message never gets to the server, so
@@ -1739,6 +1796,34 @@ fn a_queued_append_whose_bytes_are_gone_leaves_at_the_next_refresh() {
         Vec::<String>::new(),
         "the row with no message stays after a refresh"
     );
+}
+
+/// The bytes are gone, and the next refresh takes the row away. Without an
+/// alert, the message disappears with only a line in the log.
+#[test]
+fn the_user_is_told_when_the_bytes_of_a_queued_append_are_gone() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    watch_alerts(fixture.account.store);
+    fixture.account.jmap().drop_connection();
+    let appended = fixture.append_straight(&Message::parsed(MESSAGE), ptr::null_mut());
+    appended.expect_ok();
+    let local_uid = appended.reported().expect("a queued append reports a uid");
+    fixture.lose_pending_append_bytes(&local_uid);
+    fixture.reconnect();
+
+    fixture.synchronize_ok();
+    assert_eq!(
+        alerts(&context),
+        [
+            "The content of the message “Lunch?” is not on this computer any more, so it cannot \
+             go to the server. If the folder “Archive” does not show the message after the next \
+             refresh, the message is lost."
+        ]
+    );
+
+    fixture.synchronize_ok();
+    assert!(alerts(&context).is_empty(), "the alert came again");
 }
 
 /// The stored bytes of a queued append, made to fail each read for a time.

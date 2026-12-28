@@ -149,7 +149,8 @@ const HEADER_VERSION: i64 = 2;
 /// The format that stores the state only. It loads as a state with no origin.
 const HEADER_VERSION_STATE_ONLY: i64 = 1;
 
-/// The format that stores the origin only, for rows whose state was removed.
+/// The format that stores the origin, for rows whose state was removed. The
+/// number after the origin is 1 if a listing gave the rows.
 const HEADER_VERSION_ORIGIN_ONLY: i64 = 3;
 
 /// What the summary records about its rows: the state and the origin of the
@@ -163,6 +164,9 @@ pub struct Recorded {
     origin: Option<String>,
     /// Whether the last load of the rows from the disk failed (see [`load_missed_rows`]).
     not_loaded: bool,
+    /// Whether a listing gave the rows. It stays when the state goes, so that a
+    /// folder with no rows is known to be empty.
+    listed: bool,
 }
 
 /// The instance struct: the summary of Camel, plus the one fact about its rows
@@ -358,7 +362,11 @@ pub unsafe fn adopt_origin(
                 Adopted::Same
             }
             Some(_) => {
-                recorded().state = None;
+                {
+                    let mut recorded = recorded();
+                    recorded.state = None;
+                    recorded.listed = false;
+                }
                 let changes = remove_foreign_rows(summary, mailbox);
                 camel_folder_summary_touch(summary);
                 if not_loaded || !changes.kept().is_empty() {
@@ -432,6 +440,24 @@ pub unsafe fn summary_rows(summary: *mut CamelFolderSummary) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
+/// Whether a listing gave the rows of `summary` and they are all in memory. With
+/// no rows, the folder is then empty, not unknown.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub unsafe fn was_listed(summary: *mut CamelFolderSummary) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    unsafe { JmapSummary::borrow(summary) }
+        .and_then(|summary| summary.state.get())
+        .is_some_and(|slot| {
+            let recorded = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recorded.listed && !recorded.not_loaded
+        })
+}
+
 /// Records the state of one listing, and replaces the state that the summary
 /// had.
 ///
@@ -464,6 +490,7 @@ pub unsafe fn set_summary_state(summary: *mut CamelFolderSummary, state: State) 
             return;
         }
         slot.state = Some(state);
+        slot.listed = true;
     }
     // SAFETY: the summary is live and of this type, by the borrow above.
     unsafe { camel_folder_summary_touch(summary) };
@@ -599,6 +626,7 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
         if state.is_none() && origin.is_none() {
             return;
         }
+        let only_origin = state.is_none();
         let bdata = g_string_new(ptr::null());
         if let Some(state) = state {
             camel_util_bdata_put_number(bdata, HEADER_VERSION);
@@ -607,6 +635,9 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
             camel_util_bdata_put_number(bdata, HEADER_VERSION_ORIGIN_ONLY);
         }
         camel_util_bdata_put_string(bdata, c_string(&origin.unwrap_or_default()).as_ptr());
+        if only_origin {
+            camel_util_bdata_put_number(bdata, i64::from(was_listed(summary)));
+        }
         g_free((*record).bdata.cast());
         (*record).bdata = g_string_free(bdata, GFALSE);
     }
@@ -638,7 +669,7 @@ unsafe extern "C" fn summary_header_load(
         // its `bdata` pointer that the reads below move through the string
         // without taking ownership of it; `get_string` gives a `g_malloc`ed
         // copy that this function frees.
-        let (stored, origin) = unsafe {
+        let (stored, origin, listed) = unsafe {
             let mut cursor = (*record).bdata;
             if cursor.is_null() {
                 return GTRUE;
@@ -659,15 +690,19 @@ unsafe extern "C" fn summary_header_load(
             } else {
                 take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
             };
-            (state, origin)
+            let listed = version == HEADER_VERSION_ORIGIN_ONLY
+                && camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0) == 1;
+            (state, origin, listed)
         };
 
         // SAFETY: `summary` is of this type, by the guard above.
         unsafe {
             if let Some(slot) = JmapSummary::borrow(summary).and_then(|s| s.state.get()) {
-                slot.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .origin = origin;
+                let mut recorded = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                recorded.origin = origin;
+                recorded.listed = listed;
             }
             if let Some(stored) = stored {
                 set_summary_state(summary, State::new(stored));

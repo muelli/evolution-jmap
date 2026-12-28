@@ -159,6 +159,7 @@ pub mod changes;
 pub mod connect;
 pub mod envelope;
 pub mod expunge;
+mod failures;
 pub mod folder;
 pub mod folder_info;
 pub mod folders;

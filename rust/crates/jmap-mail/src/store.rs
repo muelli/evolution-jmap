@@ -56,6 +56,7 @@ use jmap_mail_sync::{
     ListingUpdate, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
     folder_tree_from_json, folder_tree_to_json,
 };
+use jmap_proto::error::request;
 use jmap_proto::mail::EmailQueryFilter;
 use jmap_proto::methods::Filter;
 use jmap_proto::{Id, State};
@@ -86,6 +87,26 @@ fn leaves_import_unknown(failure: &StoreError) -> bool {
         Error::Http { status, .. } => *status >= 500,
         _ => false,
     }
+}
+
+/// Whether the server, or a proxy in front of it, refused an upload because of
+/// its size. A session with the correct `maxSizeUpload` prevents this answer.
+fn refuses_size(failure: &SyncError) -> bool {
+    let SyncError::Client(Error::Http { status, problem }) = failure else {
+        return false;
+    };
+    let names_limit = problem.as_ref().is_some_and(|problem| {
+        problem.error_type == request::LIMIT
+            && problem.extra.get("limit").and_then(|limit| limit.as_str()) == Some("maxSizeUpload")
+    });
+    *status == 413 || names_limit
+}
+
+/// A queued append that was too large for the server.
+struct Oversized {
+    size: u64,
+    /// The server refused it on the present connection and gave no limit.
+    refused: bool,
 }
 
 /// A folder listing and the state that it is current for.
@@ -187,9 +208,8 @@ pub struct JmapStore {
     /// Each changes the connection, the listing, the refresher and the push in
     /// several steps, and the steps must not interleave.
     transition: Slot<Mutex<()>>,
-    /// The size of each queued append that was too large for the server, by its
-    /// local uid. The store keeps it, because Camel closes and opens folders.
-    oversized: Slot<Mutex<HashMap<String, u64>>>,
+    /// Each queued append that was too large for the server, by its local uid. The store keeps it, because Camel closes and opens folders.
+    oversized: Slot<Mutex<HashMap<String, Oversized>>>,
     /// Each transfer between accounts that started and did not succeed yet, as
     /// the account and the id of the message, and the filing. The server can
     /// have the copy.
@@ -227,6 +247,12 @@ impl JmapStore {
             self.forget_folders();
             tracing::debug!("storing mail connection in store");
             *guard = Some(Arc::new(sync));
+            // The new connection can go to a server that takes the message.
+            if let Some(known) = self.oversized.get() {
+                lock(known)
+                    .values_mut()
+                    .for_each(|append| append.refused = false);
+            }
         }
         // Start the push subscription after the connection is installed: it
         // authenticates with this connection and refreshes over it. In the
@@ -1610,7 +1636,10 @@ impl JmapStore {
                     ?failure,
                     "importing message failed"
                 );
-                Err(failure.into())
+                Err(match refuses_size(&failure) {
+                    true => StoreError::MessageTooLarge,
+                    false => failure.into(),
+                })
             }
         }
     }
@@ -1672,18 +1701,23 @@ impl JmapStore {
     /// The refusal of a queued append that is still too large for the server.
     /// It costs no request. `None` means that an upload is worth a try.
     pub(crate) fn still_too_large(&self, uid: &str) -> Option<StoreError> {
-        let size = *lock(self.oversized.get()?).get(uid)?;
+        let size = match lock(self.oversized.get()?).get(uid)? {
+            Oversized { refused: true, .. } => return Some(StoreError::MessageTooLarge),
+            Oversized { size, .. } => *size,
+        };
         let connection = read(self.connection()?);
         let limit = connection.as_ref()?.client().session().max_size_upload()?;
         (size > limit).then_some(StoreError::Client(Error::TooLarge { size, limit }))
     }
 
-    /// Remembers the size of a queued append that the server refused. Returns
+    /// Remembers a queued append that was too large, as `refusal` says. Returns
     /// whether this is the first refusal since the start of the process.
-    pub(crate) fn note_too_large(&self, uid: &str, size: u64) -> bool {
+    pub(crate) fn note_too_large(&self, uid: &str, size: u64, refusal: &StoreError) -> bool {
+        let refused = matches!(refusal, StoreError::MessageTooLarge);
+        let noted = Oversized { size, refused };
         self.oversized
             .get()
-            .is_some_and(|sizes| lock(sizes).insert(uid.to_owned(), size).is_none())
+            .is_some_and(|known| lock(known).insert(uid.to_owned(), noted).is_none())
     }
 
     /// Sets if the user wants to see a folder. This is the write of

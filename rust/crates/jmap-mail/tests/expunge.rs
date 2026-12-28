@@ -52,7 +52,7 @@ use std::ptr;
 
 use common::Account;
 use common::array::StringArray;
-use common::signals::{Context, close, emissions, watch};
+use common::signals::{self, Context, close, emissions, watch};
 use common::sync_against;
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
@@ -497,22 +497,28 @@ impl Drop for Expunged {
     }
 }
 
-fn open(account: &Account, path: &str) -> *mut CamelFolder {
+/// The folder at `path`, or `None` if it does not open.
+fn try_open(account: &Account, path: &str) -> Option<*mut CamelFolder> {
     let path = CString::new(path).unwrap();
     let mut error: *mut GError = ptr::null_mut();
-    // SAFETY: a live store of ours, a NUL-terminated path it lists, and an
-    // out-parameter that is writable and currently NULL.
+    // SAFETY: a live store of ours, a NUL-terminated path, and an out-parameter
+    // that is writable and currently NULL. This function owns the error.
     let folder = unsafe {
-        eds_sys::camel_store_get_folder_sync(
+        let folder = eds_sys::camel_store_get_folder_sync(
             account.store,
             path.as_ptr(),
             0,
             ptr::null_mut(),
             &mut error,
-        )
+        );
+        glib_sys::g_clear_error(&mut error);
+        folder
     };
-    assert!(!folder.is_null(), "the folder would not open");
-    folder
+    (!folder.is_null()).then_some(folder)
+}
+
+fn open(account: &Account, path: &str) -> *mut CamelFolder {
+    try_open(account, path).expect("the folder would not open")
 }
 
 #[test]
@@ -706,6 +712,42 @@ fn a_folder_opens_offline_after_a_notfound_answer_to_an_expunge() {
     assert_eq!(listed(inbox.0), [fixture.second().to_string()]);
 }
 
+/// The same when the expunge took the last message: the folder is known, and it
+/// is empty.
+#[test]
+fn an_empty_folder_opens_offline_after_a_notfound_answer_to_an_expunge() {
+    let fixture = Fixture::start();
+    save_summary(fixture.inbox);
+    for uid in &fixture.uids {
+        fixture.destroy_elsewhere(uid);
+        fixture.mark_deleted(uid);
+    }
+    fixture.expunge().expect_ok();
+    save_summary(fixture.inbox);
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.set_online(false);
+    let inbox = Opened(open(&restarted, "Inbox"));
+    assert_eq!(listed(inbox.0), Vec::<String>::new());
+}
+
+/// A folder that never listed must not look empty, also when an open with a
+/// connection failed before.
+#[test]
+fn a_folder_that_never_listed_does_not_open_offline() {
+    let fixture = Fixture::start();
+    fixture
+        .server
+        .fail_next_method_with_status("Email/query", 400);
+    let opened = try_open(&fixture._account, "Archive").map(Opened);
+    assert!(opened.is_none(), "the listing failed");
+
+    let restarted = Account::open_at(fixture._account.directory());
+    restarted.set_online(false);
+    let opened = try_open(&restarted, "Archive").map(Opened);
+    assert!(opened.is_none(), "it shows an empty folder");
+}
+
 /// The same with a connection, and a server that refuses the listing. The
 /// folder still has no state, so the next refresh lists it in full.
 #[test]
@@ -810,6 +852,33 @@ fn a_refused_move_into_the_trash_fails_a_synchronisation() {
         "the server moved the message after all"
     );
     assert_eq!(fixture.rows(), 2, "the marked row stays for the next try");
+}
+
+/// The two messages show again. One error cannot tell the user both reasons.
+#[test]
+fn two_refused_removals_give_both_reasons() {
+    let context = Context::push();
+    let fixture = Fixture::with_trash();
+    signals::watch_alerts(fixture._account.store);
+    fixture.mark_deleted(fixture.uid());
+    fixture.mark_deleted(fixture.second());
+    for (uid, reason) in [
+        (fixture.uid(), "forbidden"),
+        (fixture.second(), "invalidProperties"),
+    ] {
+        fixture
+            .server
+            .fail_next_email_set_update(uid.clone(), reason);
+    }
+
+    let answered = fixture.synchronize(false);
+
+    let mut told = signals::alerts(&context);
+    told.push(answered.message());
+    for reason in ["forbidden", "invalidProperties"] {
+        let count = told.iter().filter(|text| text.contains(reason)).count();
+        assert_eq!(count, 1, "{reason} in {told:?}");
+    }
 }
 
 /// No retry lands such a removal. The message shows again, and the folder

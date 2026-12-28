@@ -114,6 +114,7 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
+use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{pending_filing, removal_requested, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -152,9 +153,11 @@ unsafe extern "C" fn expunge_sync(
             // outlives this observation. The observation stops every request
             // below when the user clicks Stop.
             let _cancel = observe(cancellable);
-            match expunge_folder(folder, Walk::Expunge) {
-                Ok(()) => GTRUE,
-                Err(problem) => {
+            let mut failures = Failures::default();
+            expunge_folder(folder, Walk::Expunge, &mut failures);
+            match failures.report(folder) {
+                None => GTRUE,
+                Some(problem) => {
                     // SAFETY: `to_gerror` gives an owned GError. The contract
                     // of this function makes `error` agree with the contract of
                     // `set_raw_gerror`.
@@ -197,13 +200,15 @@ pub(crate) unsafe fn send_requested_removals(
         if camel_folder_summary_get_deleted_count(summary) == 0 {
             return;
         }
-        if let Err(problem) = expunge_folder(folder, Walk::Requested) {
+        let mut failures = Failures::default();
+        if let Err(problem) = walk_rows(folder, Walk::Requested, &mut failures) {
             tracing::debug!(%problem, "a removal waits");
         }
     }
 }
 
-/// Walks the summary and removes the marked messages.
+/// Walks the summary, removes the marked messages, and adds each failure to
+/// `failures`.
 ///
 /// Two Camel paths call this: the vfunc above ("Expunge" and "Empty Trash"),
 /// and `synchronize_sync` in [`crate::synchronize`]. Evolution sets its
@@ -217,9 +222,23 @@ pub(crate) unsafe fn send_requested_removals(
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-pub(crate) unsafe fn expunge_folder(
+pub(crate) unsafe fn expunge_folder(folder: *mut CamelFolder, walk: Walk, failures: &mut Failures) {
+    // SAFETY: the contract above.
+    if let Err(problem) = unsafe { walk_rows(folder, walk, failures) } {
+        failures.add(problem);
+    }
+}
+
+/// The walk of [`expunge_folder`]. `failures` gets the refusal of each message,
+/// and an error means that the walk stopped.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn walk_rows(
     folder: *mut CamelFolder,
     walk: Walk,
+    failures: &mut Failures,
 ) -> Result<(), StoreError> {
     // SAFETY: the contract above.
     let summary = unsafe { camel_folder_get_folder_summary(folder) };
@@ -296,7 +315,6 @@ pub(crate) unsafe fn expunge_folder(
             Err(problem) => return Err(problem),
         }
     }
-    let mut failure = None;
     // The user can undelete or move a row during an earlier request.
     let wanted = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.
@@ -389,7 +407,7 @@ pub(crate) unsafe fn expunge_folder(
                     // SAFETY: a live summary and a NUL-terminated uid.
                     unsafe { undelete(summary, &row) };
                 }
-                failure.get_or_insert(problem);
+                failures.add(problem);
             }
         };
         let still_wanted =
@@ -441,10 +459,7 @@ pub(crate) unsafe fn expunge_folder(
         unsafe { camel_folder_changed(folder, changes.as_ptr()) };
     }
 
-    match failure {
-        Some(problem) => Err(problem),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// Returns the uid of each row that this walk can touch, and if the user

@@ -32,6 +32,7 @@ use jmap_proto::mail::role;
 mod common;
 use common::Account;
 use common::race::{DelayedDeliveryTransport, Gate};
+use common::signals::{Context, alerts, watch_alerts};
 
 /// An open, refreshed inbox with some unread messages. The server sends no
 /// push, so no refresh runs beside the test.
@@ -297,6 +298,67 @@ fn a_change_that_the_server_refuses_for_good_is_undone() {
     assert_eq!(fixture.waiting(), []);
     let writes = fixture.writes(|| fixture.synchronize().expect("nothing waits"));
     assert_eq!(writes, 0);
+}
+
+/// The error of the call holds one reason. The other changes are undone too, so
+/// the user must know about them.
+#[test]
+fn each_reason_of_a_refusal_for_good_reaches_the_user() {
+    let context = Context::push();
+    let fixture = Fixture::start(5);
+    watch_alerts(fixture._account.store);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[0], "tooManyKeywords");
+    fixture.refuse_next_change(&fixture.uids[1], "forbidden");
+    fixture.refuse_next_change(&fixture.uids[2], "forbidden");
+    fixture.refuse_next_change(&fixture.uids[3], "tooManyKeywords");
+
+    let message = fixture.synchronize().expect_err("a refusal");
+
+    // The order of the rows is not fixed.
+    let alerts = alerts(&context);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("“Inbox”"), "{alerts:?}");
+    for reason in ["tooManyKeywords", "forbidden"] {
+        let told = message.matches(reason).count() + alerts[0].matches(reason).count();
+        assert_eq!(told, 1, "{reason} in {message:?} and {alerts:?}");
+    }
+}
+
+/// A failure that a retry can fix must not hide a change that is undone.
+#[test]
+fn a_refusal_for_good_after_a_failure_for_now_reaches_the_user() {
+    let context = Context::push();
+    let fixture = Fixture::start(3);
+    watch_alerts(fixture._account.store);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[0], "rateLimit");
+    fixture.refuse_next_change(&fixture.uids[1], "tooManyKeywords");
+
+    let message = fixture.synchronize().expect_err("a refusal");
+
+    // The order of the rows is not fixed.
+    let mut told = alerts(&context);
+    told.push(message);
+    assert!(
+        told.iter().any(|text| text.contains("tooManyKeywords")),
+        "{told:?}"
+    );
+}
+
+/// A change that waits is not lost, so the first reason is enough.
+#[test]
+fn two_failures_for_now_give_no_alert() {
+    let context = Context::push();
+    let fixture = Fixture::start(3);
+    watch_alerts(fixture._account.store);
+    fixture.mark_all_read();
+    fixture.refuse_next_change(&fixture.uids[0], "rateLimit");
+    fixture.refuse_next_change(&fixture.uids[1], "overQuota");
+
+    fixture.synchronize().expect_err("a refusal");
+
+    assert_eq!(alerts(&context), Vec::<String>::new());
 }
 
 #[test]

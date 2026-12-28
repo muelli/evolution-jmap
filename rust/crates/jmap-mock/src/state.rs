@@ -97,6 +97,8 @@ pub struct ServerState {
     pub size_request: Option<u64>,
     /// Optional `maxSizeUpload` in bytes; `None` means unlimited.
     pub size_upload: Option<u64>,
+    /// Largest upload in bytes that a proxy in front of the server passes on; `None` means no proxy.
+    pub proxy_size_upload: Option<u64>,
     /// Optional `maxConcurrentRequests`; `None` means unlimited.
     pub max_concurrent_requests: Option<u64>,
     /// Optional `maxConcurrentUpload`; `None` means unlimited.
@@ -281,6 +283,7 @@ impl ServerState {
             query_hides_limit: false,
             size_request: Some(crate::DEFAULT_SIZE_REQUEST),
             size_upload: Some(crate::DEFAULT_SIZE_UPLOAD),
+            proxy_size_upload: None,
             max_concurrent_requests: Some(4),
             max_concurrent_upload: Some(4),
             session_via_redirect: false,

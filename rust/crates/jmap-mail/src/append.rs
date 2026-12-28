@@ -42,12 +42,13 @@
 //! `queue_append` saves the summary at once. A `CamelOfflineStore` stops the
 //! automatic save of Camel while it is offline, so a crash would lose the draft.
 //!
-//! A pending append that is too large for the server ([`Error::TooLarge`])
-//! stays in the folder, because it is the only copy of the message. It does not
+//! A pending append that is too large for the server ([`Error::TooLarge`], or
+//! [`StoreError::MessageTooLarge`] when only the server knows the limit) stays in the folder, because it is the only copy of the message. It does not
 //! fail the synchronise, or no later synchronise of the folder could succeed.
 //! `announce_too_large` tells the user, who can copy or delete the message.
 //! Any other refusal keeps the row queued and fails the synchronise. Bytes that
-//! do not read keep the row queued. A row with no bytes leaves at the next refresh.
+//! do not read keep the row queued. A row with no bytes leaves at the next refresh,
+//! and the user gets an alert.
 //!
 //! [`Error::TooLarge`]: jmap_client::Error::TooLarge
 //! [`Client::upload_blob`]: jmap_client::Client::upload_blob
@@ -58,23 +59,21 @@ use std::ffi::{CStr, CString, c_int};
 use std::ptr;
 
 use eds_sys::{
-    CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_DELETED, CAMEL_SESSION_ALERT_WARNING, CamelFolder,
-    CamelFolderClass, CamelFolderSummary, CamelMessageInfo, CamelMimeMessage, CamelService,
-    camel_folder_changed, camel_folder_error_quark, camel_folder_get_folder_summary,
-    camel_folder_get_full_name, camel_folder_get_parent_store, camel_folder_summary_add,
-    camel_folder_summary_get, camel_folder_summary_save, camel_message_info_clone,
-    camel_message_info_get_date_received, camel_message_info_get_flags,
+    CAMEL_FOLDER_ERROR_INVALID, CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass,
+    CamelFolderSummary, CamelMessageInfo, CamelMimeMessage, camel_folder_changed,
+    camel_folder_error_quark, camel_folder_get_folder_summary, camel_folder_get_full_name,
+    camel_folder_summary_add, camel_folder_summary_get, camel_folder_summary_save,
+    camel_message_info_clone, camel_message_info_get_date_received, camel_message_info_get_flags,
     camel_message_info_get_subject, camel_message_info_property_lock,
     camel_message_info_property_unlock, camel_message_info_set_dirty,
-    camel_message_info_set_folder_flagged, camel_message_info_set_uid, camel_service_ref_session,
-    camel_session_user_alert,
+    camel_message_info_set_folder_flagged, camel_message_info_set_uid,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
     GError, GFALSE, GTRUE, g_clear_error, g_format_size, g_free, g_strdup, gboolean, gchar,
 };
 use jmap_backend_core::cancel::observe;
-use jmap_backend_core::error::{fail_bool, message_cstring, set_raw_gerror};
+use jmap_backend_core::error::{fail_bool, set_raw_gerror};
 use jmap_backend_core::i18n::translate_with;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
@@ -85,6 +84,7 @@ use jmap_proto::Id;
 
 use crate::changes::Changes;
 use crate::connect::StoreError;
+use crate::failures::warn_user;
 use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
     clear_pending_write, drop_pending_filing, new_pending_append_row, pending_append, row_keywords,
@@ -344,8 +344,7 @@ pub(crate) enum Replayed {
 }
 
 /// Tells the user that the message `uid` stays on this computer only, because
-/// `refusal` says that it is too large. A message that the user deleted needs no
-/// alert.
+/// `refusal` says that it is too large.
 ///
 /// # Safety
 ///
@@ -356,42 +355,61 @@ pub(crate) unsafe fn announce_too_large(
     uid: &CStr,
     refusal: &StoreError,
 ) {
-    let StoreError::Client(Error::TooLarge { limit, .. }) = refusal else {
-        return;
+    let limit = match refusal {
+        StoreError::Client(Error::TooLarge { limit, .. }) => Some(*limit),
+        _ => None,
     };
-    // SAFETY: the contract above. `info` and `session` are references that this
-    // function owns. The lock is recursive and keeps the subject for the copy.
-    unsafe {
-        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
-            return;
+    let text = |subject: &str, folder: &str| {
+        let Some(limit) = limit else {
+            return translate_with(
+                // TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder.
+                c"The message “%1$s” in the folder “%2$s” is too large for the server. The message is only on this computer.",
+                &[subject, folder],
+            );
         };
-        if camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0 {
-            return;
-        }
-        let service = camel_folder_get_parent_store(folder).cast::<CamelService>();
-        let Some(session) = Owned::from_raw(camel_service_ref_session(service)) else {
-            return;
+        // SAFETY: `g_format_size` gives a new string, and this frees it.
+        let size = unsafe {
+            let size = g_format_size(limit);
+            let copy = read_string(size).unwrap_or_default();
+            g_free(size.cast());
+            copy
         };
-        camel_message_info_property_lock(info.as_ptr());
-        let subject = read_string(camel_message_info_get_subject(info.as_ptr()));
-        camel_message_info_property_unlock(info.as_ptr());
-        let size = g_format_size(*limit);
-        let message = message_cstring(&translate_with(
+        translate_with(
             // TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
             c"The message “%1$s” in the folder “%2$s” is too large for the server, which accepts at most %3$s. The message is only on this computer.",
-            &[
-                &subject.unwrap_or_default(),
-                &name_of(folder),
-                &read_string(size).unwrap_or_default(),
-            ],
-        ));
-        g_free(size.cast());
-        camel_session_user_alert(
-            session.as_ptr(),
-            service,
-            CAMEL_SESSION_ALERT_WARNING,
-            message.as_ptr(),
-        );
+            &[subject, folder, &size],
+        )
+    };
+    // SAFETY: the contract above.
+    unsafe {
+        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
+            warn_about(folder, info.as_ptr(), text);
+        }
+    }
+}
+
+/// Shows the user the `text` for the subject of the row `info` and the name of
+/// the folder. A message that the user deleted needs no alert.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `info` at one of its rows.
+unsafe fn warn_about(
+    folder: *mut CamelFolder,
+    info: *mut CamelMessageInfo,
+    text: impl FnOnce(&str, &str) -> String,
+) {
+    // SAFETY: the contract above. The lock is recursive and keeps the subject
+    // for the copy.
+    unsafe {
+        if camel_message_info_get_flags(info) & CAMEL_MESSAGE_DELETED != 0 {
+            return;
+        }
+        camel_message_info_property_lock(info);
+        let subject = read_string(camel_message_info_get_subject(info));
+        camel_message_info_property_unlock(info);
+        let text = text(&subject.unwrap_or_default(), &name_of(folder));
+        warn_user(folder, &text);
     }
 }
 
@@ -455,6 +473,13 @@ pub(crate) unsafe fn replay_append(
                 set_pending_append(info.as_ptr(), None);
                 clear_pending_write(info.as_ptr());
                 clear_summary_state(summary);
+                warn_about(folder, info.as_ptr(), |subject, folder| {
+                    translate_with(
+                        // TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder.
+                        c"The content of the message “%1$s” is not on this computer any more, so it cannot go to the server. If the folder “%2$s” does not show the message after the next refresh, the message is lost.",
+                        &[subject, folder],
+                    )
+                });
             }
             return Ok(Replayed::Nothing);
         }
@@ -466,6 +491,7 @@ pub(crate) unsafe fn replay_append(
         }
     };
 
+    let size = source.len() as u64;
     // SAFETY: `info` is still the live row.
     let (keywords, recv) = unsafe { (row_keywords(info.as_ptr()), received_at(info.as_ptr())) };
 
@@ -504,9 +530,11 @@ pub(crate) unsafe fn replay_append(
             unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
             return Ok(Replayed::Nothing);
         }
-        Err(refusal @ StoreError::Client(Error::TooLarge { size, .. })) => {
+        Err(
+            refusal @ (StoreError::Client(Error::TooLarge { .. }) | StoreError::MessageTooLarge),
+        ) => {
             tracing::warn!(uid = text, %refusal, "a queued append stays on this computer");
-            let first = store.is_some_and(|store| store.note_too_large(text, size));
+            let first = store.is_some_and(|store| store.note_too_large(text, size, &refusal));
             // A queued move hides the row, and the server gets no message to move.
             // SAFETY: `info` is still the live row.
             let dropped = unsafe { drop_pending_filing(info.as_ptr()) };

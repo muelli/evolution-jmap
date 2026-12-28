@@ -114,7 +114,7 @@ use crate::folder::{JmapFolder, new_folder};
 use crate::folder_info::{FolderInfoChain, c_string};
 use crate::refresh::refresh_info_sync;
 use crate::store::JmapStore;
-use crate::summary::{summary_rows, summary_state};
+use crate::summary::{summary_rows, summary_state, was_listed};
 
 /// The part of the store's folder tree that one `get_folder_info_sync` call
 /// asks for.
@@ -504,13 +504,13 @@ unsafe extern "C" fn get_folder_sync(
             if summary_state(summary).is_none() {
                 let ok = refresh_info_sync(folder.as_ptr(), cancellable, error);
                 if ok == GFALSE {
-                    if summary_rows(summary) == 0 {
+                    if summary_rows(summary) == 0 && !was_listed(summary) {
                         // `folder` drops here and releases the reference from
                         // `new_folder`.
                         return ptr::null_mut();
                     }
-                    // The rows of an earlier listing open without a
-                    // connection. The next refresh lists the folder in full.
+                    // The rows of an earlier listing, or a folder that it found
+                    // empty, open without a connection. The next refresh lists the folder in full.
                     tracing::debug!("the first refresh failed, opening the folder from the cache");
                     g_clear_error(error);
                 }

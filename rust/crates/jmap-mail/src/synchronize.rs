@@ -53,6 +53,7 @@
 //! ## The effect of one row's failure on the other rows
 //!
 //! The walk tries every dirty row and, at the end, reports the first failure.
+//! An alert gives the other reasons that undo a change (`crate::failures`).
 //! A stop at the first failure is cheaper on a dead network but wrong on a live
 //! one. A keyword that the server refuses for one message says nothing about the
 //! next message. Also, every row after the refusal would wait for a write that
@@ -151,6 +152,7 @@ use crate::append::{Replayed, announce_too_large, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::expunge::Walk;
+use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{
     pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
@@ -207,7 +209,7 @@ unsafe extern "C" fn synchronize_sync(
                 return GTRUE;
             }
 
-            let mut failure = None;
+            let mut failures = Failures::default();
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
             let mut kept = false;
@@ -219,9 +221,7 @@ unsafe extern "C" fn synchronize_sync(
                 match unwritten.problem {
                     // The row keeps its mark for the reconnect flush.
                     StoreError::Disconnected if offline => kept = true,
-                    problem => {
-                        failure.get_or_insert(problem);
-                    }
+                    problem => failures.add(problem),
                 }
             }
             let mut landed_filings = Vec::new();
@@ -246,7 +246,7 @@ unsafe extern "C" fn synchronize_sync(
                         {
                             unsent_keywords |= !unwritten.problem.refuses_retry();
                             unwritten.undo_if_final(summary);
-                            failure.get_or_insert(unwritten.problem);
+                            failures.add(unwritten.problem);
                         }
                         landed = Some(new_uid);
                     }
@@ -259,9 +259,7 @@ unsafe extern "C" fn synchronize_sync(
                         }
                     }
                     Ok(Replayed::Nothing) => {}
-                    Err(problem) => {
-                        failure.get_or_insert(problem);
-                    }
+                    Err(problem) => failures.add(problem),
                 }
                 // The keyword walk skips such a row, but the user can change it.
                 kept |= landed.is_none() && is_unsaved_append(summary, &uid);
@@ -290,7 +288,7 @@ unsafe extern "C" fn synchronize_sync(
                     changes.remove(text);
                 }
                 if let Some(problem) = replay.failure {
-                    failure.get_or_insert(problem);
+                    failures.add(problem);
                 }
             }
 
@@ -319,11 +317,9 @@ unsafe extern "C" fn synchronize_sync(
             } else {
                 Walk::FileInTrash
             };
-            if let Err(problem) = crate::expunge::expunge_folder(folder, walk) {
-                failure.get_or_insert(problem);
-            }
+            crate::expunge::expunge_folder(folder, walk, &mut failures);
 
-            match failure {
+            match failures.report(folder) {
                 Some(problem) => fail_bool(error, &problem, StoreError::to_gerror),
                 None => GTRUE,
             }

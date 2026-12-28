@@ -19,6 +19,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   an event gives that event under its own id, as Cyrus does.
 - `ServerState::fail_next_submission_update` makes the `onSuccessUpdateEmail` of
   the next accepted submission fail, with a `SubmissionUpdateFault`.
+- `MockServerBuilder::proxy_size_upload` and `ServerState::proxy_size_upload`: a
+  larger upload gets HTTP 413 with no problem details, as from a reverse proxy.
 
 ### Changed
 - `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the

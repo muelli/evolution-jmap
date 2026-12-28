@@ -72,3 +72,15 @@ fn an_upload_of_exactly_the_advertised_limit_is_taken() {
         "an upload of exactly the limit was not stored"
     );
 }
+
+#[test]
+fn an_upload_over_the_limit_of_a_proxy_gets_a_413_with_no_problem_details() {
+    let server = MockServer::builder().proxy_size_upload(1024).start();
+
+    let (status, body) = post_upload(&server, &vec![b'x'; 1025]);
+    assert!(status.contains("413"), "{status}");
+    assert!(body.starts_with("<html>"), "{body}");
+
+    let (status, _) = post_upload(&server, &vec![b'x'; 1024]);
+    assert!(status.contains("201"), "{status}");
+}
