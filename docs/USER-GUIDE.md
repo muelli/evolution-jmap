@@ -203,7 +203,9 @@ The menu is enabled only if both conditions are true:
 
 In the context menu of a message list, use the `Snooze` presets. While you are offline, the menu has no `Snooze` item.
 
-Snooze needs the Cyrus snooze capability. Stalwart and Fastmail do not offer it. The menu therefore stays disabled for their accounts. This is the expected behavior.
+Snooze needs the Cyrus snooze capability. Stalwart and Fastmail do not offer it, so the menu has no `Snooze` item for their accounts. This is the expected behavior.
+
+On these servers, you can use an appointment as a reminder. In the context menu of the message, use `Create` > `Create an Appointment`.
 
 ### Externally hosted contact photos
 
@@ -490,7 +492,7 @@ evolution --force-shutdown
 - Check `Server`, `Port` and `Username` first.
 - If mail authentication fails, check the account credentials. Also check whether the provider uses OAuth or password authentication.
 - If `Send Later` is disabled, make sure that the active From account is a JMAP account. Also make sure that the server supports delayed send.
-- If `Snooze` is disabled, check whether your server advertises the snooze capability. Many servers do not. This is not necessarily a bug.
+- If the context menu has no `Snooze` item, check whether you are online and whether your server advertises the snooze capability. Many servers do not. This is not necessarily a bug.
 
 For developer test steps and more diagnostics, see:
 

@@ -104,8 +104,8 @@ this only with a test account.
 1. In the message list, select one or more messages. Open the context menu.
    The **Snooze** submenu has the same kind of presets.
 2. The submenu is sensitive only for a folder on a JMAP account whose server
-   advertises the Cyrus snooze capability. Against Stalwart and Fastmail, it
-   stays insensitive with a tooltip. The trace log shows
+   advertises the Cyrus snooze capability. Against Stalwart and Fastmail,
+   Evolution hides it, because its action is insensitive. The trace log shows
    `snooze gate: capability fetched`. This is the expected result.
 3. On a server with the capability, pick a preset. The messages move into the
    snoozed mailbox of the server (created if it does not exist) with a wake
