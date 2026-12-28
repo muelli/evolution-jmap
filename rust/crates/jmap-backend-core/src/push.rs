@@ -70,11 +70,7 @@ use jmap_proto::session::{CAPABILITY_CYRUS_MAIL, CAPABILITY_WEBSOCKET, Session};
 
 use crate::weak::WeakBackend;
 
-/// How often the pump of a subscription with its own socket examines the
-/// cancellation flag. A stop cannot wake this pump while the subscription connects.
-const POLL_INTERVAL: Duration = Duration::from_millis(200);
-
-/// The longest sleep of the pump on the shared WebSocket. A stop wakes this pump.
+/// The longest sleep of the pump. A stop wakes the pump.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 /// How often to ask the server for a `ping` event (RFC 8620 §7.3).
@@ -371,7 +367,7 @@ impl PushRefresh {
             crate::tls::system_roots(),
         );
         let drop_conn = Box::new(subscription.connection_dropper());
-        let wake_pump = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.canceller());
         Self::spawn_pump(
             cancel,
             headers,
@@ -380,7 +376,7 @@ impl PushRefresh {
             false,
             accounts,
             types,
-            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
+            move |wait| match subscription.recv_item_timeout(wait)? {
                 EventSourceItem::State(change) => Some(PushEvent::State(change)),
                 EventSourceItem::Reconnected { .. } => Some(PushEvent::Reconnected),
                 EventSourceItem::Connected => Some(PushEvent::Connected),
@@ -401,7 +397,7 @@ impl PushRefresh {
         let cancel = subscription.cancel_flag();
         let headers = subscription.shared_headers();
         let drop_conn = Box::new(subscription.connection_dropper());
-        let wake_pump = Box::new(subscription.connection_dropper());
+        let wake_pump = Box::new(subscription.canceller());
         Self::spawn_pump(
             cancel,
             headers,
@@ -410,7 +406,7 @@ impl PushRefresh {
             true,
             accounts,
             types,
-            move |wait| match subscription.recv_item_timeout(wait.min(POLL_INTERVAL))? {
+            move |wait| match subscription.recv_item_timeout(wait)? {
                 WebSocketPushItem::State { change, .. } => Some(PushEvent::State(change)),
                 WebSocketPushItem::Reconnected { .. } => Some(PushEvent::Reconnected),
                 WebSocketPushItem::Connected => Some(PushEvent::Connected),

@@ -298,7 +298,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   its first list needs one request and not three.
 - With a server that has WebSocket, each mail account and each calendar woke
   the processor about 70 times each second when nothing happened, which used
-  battery. Now they sleep until the server sends something.
+  battery. Without WebSocket it was five times each second. Now they sleep
+  until the server sends something.
 - Evolution waited up to 0.2 seconds for each mail account when you closed it.
   Now it does not wait.
 - When you saved a message into a folder while offline, and the connection
