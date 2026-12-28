@@ -15,7 +15,9 @@ set -euo pipefail
 tag="${1:?usage: ci/check-release-metainfo.sh <tag> [metainfo-file]}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 metainfo="${2:-${script_dir}/../data/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml}"
+# AppStream sorts 0.8.2-rc1 above 0.8.2, but 0.8.2~rc1 below it.
 version="${tag#v}"
+version="${version/-rc/\~rc}"
 
 command -v python3 >/dev/null 2>&1 ||
     { echo "check-release-metainfo.sh: python3 is required" >&2; exit 1; }
