@@ -1202,7 +1202,9 @@ fn merge_members(
         }
         return Ok(());
     };
+    let mut linked = BTreeMap::new();
     if is_group {
+        linked = linked_members(current, base, card);
         rebase_bare_members(current, base, card);
         let removed: BTreeSet<String> = before.difference(&after).cloned().collect();
         let deleted = uids.deleted(&removed);
@@ -1215,8 +1217,9 @@ fn merge_members(
         return Ok(());
     }
     let shown_in_base = member_keys(base);
+    linked.retain(|uid, _| !shown_in_base.contains(uid));
     // Nothing to merge. This saves a query for each hidden member.
-    if before == after {
+    if before == after && !linked.values().any(|removed| *removed) {
         let shown = member_keys(card);
         base.members.clone_from(&current.members);
         card.members.clone_from(&current.members);
@@ -1230,6 +1233,11 @@ fn merge_members(
     refuse_any_of(&uids.without_uid, &removed)?;
     refuse_any_of(&uids.unparsed, &added)?;
     let kept = keep_unshown_members(client, account_id, current, base, &uids)?;
+    // A link is no change of another client.
+    if !linked.is_empty() {
+        let links = linked.keys().map(|uid| (uid.clone(), true));
+        base.members.get_or_insert_default().extend(links);
+    }
     keep_unshown_details(current, base, &shown_in_base);
     let mut unresolved = uids.unresolved(&added);
     unresolved.retain(|key| !kept.contains(&Id::from(key.as_str())));
@@ -1241,7 +1249,7 @@ fn merge_members(
         )));
     }
     let mut members = current.members.clone().unwrap_or_default();
-    members.retain(|uid, _| !removed.contains(uid));
+    members.retain(|uid, _| !removed.contains(uid) && linked.get(uid) != Some(&true));
     for uid in uids.of(&added) {
         members.insert(uid.clone(), true);
     }
@@ -1314,6 +1322,39 @@ fn keep_as_bare_members(
             .insert(VENDOR_BARE_MEMBERS.to_owned(), Value::Array(bare));
     }
     Ok(())
+}
+
+/// Each member of `current` that `base` shows as a bare member: its `uid`, and
+/// whether the user removed it from `card`.
+///
+/// A link of a bare member to its card, for example after an import, makes it such
+/// a member. An address that two members of `current` have gives no entry.
+fn linked_members(
+    current: &ContactCard,
+    base: &ContactCard,
+    card: &ContactCard,
+) -> BTreeMap<String, bool> {
+    let email = |item: &Value| item.get("email").and_then(Value::as_str).map(str::to_owned);
+    let bare = |card: &ContactCard| -> BTreeSet<String> {
+        let items = card.extra.get(VENDOR_BARE_MEMBERS);
+        let items = items.and_then(Value::as_array).into_iter().flatten();
+        items.filter_map(email).collect()
+    };
+    let has = |detail: &Value, address: &String| email(detail).as_ref() == Some(address);
+    let current = with_current_vendor_names(current);
+    let stored = member_details(&current);
+    let (theirs, ours) = (bare(&current), bare(card));
+    let mut linked = BTreeMap::new();
+    for address in bare(base).difference(&theirs) {
+        let members = current.members.iter().flatten().map(|(uid, _)| uid);
+        let matches: Vec<&String> = members
+            .filter(|uid| stored.get(*uid).is_some_and(|detail| has(detail, address)))
+            .collect();
+        if let [uid] = matches[..] {
+            linked.insert(uid.clone(), !ours.contains(address));
+        }
+    }
+    linked
 }
 
 /// Gives `base` and `card` the changes of another client to the bare members.

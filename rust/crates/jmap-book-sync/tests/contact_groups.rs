@@ -983,3 +983,146 @@ fn a_save_with_a_base_keeps_the_bare_members_that_another_client_changed() {
         }
     }
 }
+
+/// A list that shows two addresses, and then gets the contacts of both of them.
+struct LinkedList {
+    fixture: Fixture,
+    id: Id,
+    shown: String,
+    contacts: [Id; 2],
+}
+
+const VERA: &str = "vera@example.com";
+const ALEX: &str = "alex@example.com";
+
+fn linked_list(addresses: [&str; 2]) -> LinkedList {
+    let fixture = Fixture::start();
+    let contacts = [
+        fixture.seed(&fixture.ours, "Vera Oldenburg", VERA),
+        fixture.seed(&fixture.ours, "Alex Bauer", ALEX),
+    ];
+    let lines = [VERA, ALEX].map(|to| format!("EMAIL;X-EVOLUTION-DEST-EMAIL={to}:{to}\r\n"));
+    let list = list_with_details("Club", &[])
+        .replace("END:VCARD", &format!("{}END:VCARD", lines.concat()));
+    let id = Id::from(fixture.sync().save_contact(&list, None).unwrap().uid);
+    let shown = fixture.sync().load_contact(id.as_str()).unwrap().vcard;
+    let uids = [0, 1].map(|n| fixture.card(&contacts[n]).uid.unwrap());
+    let [vera, alex] = addresses;
+    fixture.patch(
+        &id,
+        json!({
+            "members": { &uids[0]: true, &uids[1]: true },
+            VENDOR_MEMBER_DETAILS: { &uids[0]: { "email": vera }, &uids[1]: { "email": alex } },
+            VENDOR_BARE_MEMBERS: null,
+        }),
+    );
+    LinkedList {
+        fixture,
+        id,
+        shown,
+        contacts,
+    }
+}
+
+impl LinkedList {
+    /// Saves the list with `lines` in place of its members, and gives the contacts in it.
+    fn save(&self, lines: &str, on_conflict: OnConflict) -> Vec<&Id> {
+        let edited = list_with_details("Club", &[]);
+        let edited = edited.replace("END:VCARD", &format!("{lines}END:VCARD"));
+        let base = Base {
+            vcard: &self.shown,
+            on_conflict,
+        };
+        self.fixture
+            .sync()
+            .save_contact_since(Some(base), &edited, Some(self.id.as_str()))
+            .unwrap_or_else(|error| panic!("{on_conflict:?}: {error}"));
+        let stored = self.fixture.card(&self.id);
+        assert_eq!(stored.extra.get(VENDOR_BARE_MEMBERS), None);
+        let members = member_keys(&stored);
+        let details = stored.extra.get(VENDOR_MEMBER_DETAILS);
+        let details = details
+            .and_then(|all| all.as_object())
+            .into_iter()
+            .flatten();
+        assert_eq!(
+            details.map(|(uid, _)| uid.clone()).collect::<BTreeSet<_>>(),
+            members
+        );
+        let has = |id: &&Id| members.contains(&self.fixture.card(id).uid.unwrap());
+        self.contacts.iter().filter(has).collect()
+    }
+}
+
+/// The contact of a removed address goes away, and the other contact stays.
+#[test]
+fn removing_an_address_that_got_its_contact_removes_the_contact() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let list = linked_list([VERA, ALEX]);
+        let alex = format!("EMAIL;X-EVOLUTION-DEST-EMAIL={ALEX}:{ALEX}\r\n");
+        assert_eq!(list.save(&alex, on_conflict), [&list.contacts[1]]);
+        let list = linked_list([VERA, ALEX]);
+        assert_eq!(list.save("", on_conflict), [&list.contacts[0]; 0]);
+    }
+}
+
+/// The user selected the contact in place of its address.
+#[test]
+fn an_address_that_the_user_replaced_by_its_contact_keeps_the_contact() {
+    let list = linked_list([VERA, ALEX]);
+    let [vera, alex] = &list.contacts;
+    let lines = format!(
+        "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={vera};X-EVOLUTION-DEST-EMAIL={VERA}:{VERA}\r\n\
+         EMAIL;X-EVOLUTION-DEST-EMAIL={ALEX}:{ALEX}\r\n"
+    );
+    assert_eq!(list.save(&lines, OnConflict::Fail), [vera, alex]);
+}
+
+/// Nothing tells which one of the two contacts had the address.
+#[test]
+fn an_address_of_two_contacts_removes_none_of_them() {
+    let list = linked_list([VERA, VERA]);
+    let alex = format!("EMAIL;X-EVOLUTION-DEST-EMAIL={ALEX}:{ALEX}\r\n");
+    let [vera, other] = &list.contacts;
+    assert_eq!(list.save(&alex, OnConflict::KeepLocal), [vera, other]);
+}
+
+/// Another client gave a shown contact the address that the user removed.
+#[test]
+fn a_contact_that_the_user_saw_stays_when_it_gets_the_removed_address() {
+    let mut list = linked_list([VERA, ALEX]);
+    let alex = list.fixture.card(&list.contacts[1]).uid.unwrap();
+    let details = |email| json!({ VENDOR_MEMBER_DETAILS: { &alex: { "email": email } } });
+    let mut before = details("old@example.com");
+    before["members"] = json!({ &alex: true });
+    before[VENDOR_BARE_MEMBERS] = json!([{ "email": ALEX }]);
+    list.fixture.patch(&list.id, before);
+    let shown = list.fixture.sync().load_contact(list.id.as_str());
+    list.shown = shown.unwrap().vcard;
+    let mut after = details(ALEX);
+    after[VENDOR_BARE_MEMBERS] = json!(null);
+    list.fixture.patch(&list.id, after);
+
+    let line = format!(
+        "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={};X-EVOLUTION-DEST-EMAIL=old@example.com:\
+         old@example.com\r\n",
+        list.contacts[1]
+    );
+    assert_eq!(list.save(&line, OnConflict::KeepLocal), [&list.contacts[1]]);
+}
+
+/// The address did not become the contact, so the removal is of the address only.
+#[test]
+fn a_removed_address_that_is_still_in_the_list_keeps_a_contact_with_it() {
+    let list = linked_list([VERA, ALEX]);
+    let bare = json!([{ "email": VERA }]);
+    list.fixture
+        .patch(&list.id, json!({ VENDOR_BARE_MEMBERS: bare }));
+    let alex = format!("EMAIL;X-EVOLUTION-DEST-EMAIL={ALEX}:{ALEX}\r\n");
+    let [vera, other] = &list.contacts;
+    assert_eq!(list.save(&alex, OnConflict::KeepLocal), [vera, other]);
+}

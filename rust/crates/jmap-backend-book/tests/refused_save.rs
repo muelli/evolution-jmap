@@ -2089,3 +2089,32 @@ fn a_member_that_names_a_contact_stays_as_it_is() {
         None
     );
 }
+
+/// The editor of the list was open when the refresh gave the list its contacts.
+#[test]
+fn a_member_that_the_user_removes_after_the_refresh_does_not_stay() {
+    for (removed, left) in [("one@example.com", 1), ("@example.com", 0)] {
+        let fixture = Fixture::start();
+        let list = fixture.import_list(&[
+            ("pas-id-1", "one@example.com"),
+            ("pas-id-2", "two@example.com"),
+        ]);
+        let shown = fixture.cached(list.as_str()).replace("\r\n ", "");
+        fixture.import("pas-id-1", "Person One");
+        fixture.import("pas-id-2", "Person Two");
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.list_sizes(), (2, 0));
+
+        let lines = shown.lines().filter(|line| !line.contains(removed));
+        let edited: String = lines.map(|line| format!("{line}\r\n")).collect();
+        fixture
+            .backend
+            .modify_contact(&edited)
+            .expect("the server took the edit");
+
+        assert_eq!(fixture.list_sizes(), (left, 0), "{removed}");
+        let kept = fixture.card_with("Person Two")["uid"].clone();
+        let members = &fixture.card_with("Friends")["members"];
+        assert_eq!(members[kept.as_str().unwrap()] == true, left == 1);
+    }
+}
