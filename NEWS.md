@@ -274,6 +274,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   server. Now Evolution shows the organizer, and your change keeps it.
 - A text with a NUL character in an event or a contact was changed on the
   server when you edited a different field. Now it stays.
+- The name of a file of an event could look like a different type of file. A
+  hidden character that changes the text direction can show a program as a
+  PDF. Evolution now shows the name without such characters. The name on the
+  server stays the same.
 
 ## 0.8.2 (unreleased)
 

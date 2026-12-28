@@ -620,6 +620,7 @@ fn a_title_edit_keeps_files_whose_names_eds_maps_to_one_file() {
         &["notes", "notes"],
         &[".profile", ".profile"],
         &["a\"^;:,.pdf", "a\"^;:,.pdf"],
+        &["invoice\u{202e}fdp.exe", "invoicefdp.exe"],
     ] {
         a_title_edit_keeps_the_links(titles);
     }
@@ -643,6 +644,8 @@ fn a_title_edit_keeps_the_links(titles: &[&str]) {
     let id = seed_event_with_links(&h, links.into());
     h.backend.refresh();
     let cached = h.backend.cached_component_ical(id.as_str());
+    // Evolution shows the `FILENAME` as it is.
+    assert!(!cached.contains('\u{202e}'), "{titles:?}: {cached}");
     let contents: Vec<_> = (0..titles.len()).map(|i| format!("file {i}")).collect();
     assert_eq!(local_files(&cached), contents, "{titles:?}: {cached}");
 

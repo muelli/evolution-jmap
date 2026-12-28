@@ -168,7 +168,12 @@ fn local_names(uid: &str, files: &[(&str, String)]) -> Vec<String> {
 }
 
 /// `title` with `suffix` before the extension, cut to `room` bytes.
+///
+/// Evolution shows this name, so it has no character that changes the text
+/// direction. With one, `invoice<U+202E>fdp.exe` looks like `invoiceexe.pdf`.
 fn local_name(title: &str, suffix: &str, room: usize) -> String {
+    let title = title.replace(changes_direction, "");
+    let title = title.as_str();
     let (stem, extension) = match title.rfind('.') {
         Some(dot) if dot > 0 && title.len() - dot <= MAX_EXTENSION => title.split_at(dot),
         _ => (title, ""),
@@ -210,6 +215,14 @@ fn replace_unsafe(name: &str, keep: impl Fn(char) -> bool) -> String {
             }
         })
         .collect()
+}
+
+/// True for the characters with the Unicode property `Bidi_Control`.
+fn changes_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// True for a format character (Unicode category Cf) or an unassigned character
@@ -648,6 +661,26 @@ mod tests {
             ("a1", "notes", "notes (a1)"),
             ("a/2", "notes", "notes (a2)"),
             ("0123456789", "notes", "notes (23456789)"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_has_no_characters_that_change_the_direction_of_the_text() {
+        assert_names(&[
+            // Drawn as `invoiceexe.pdf`.
+            ("a1", "invoice\u{202e}fdp.exe", "invoicefdp.exe"),
+            ("a2", "\u{2067}a\u{2069}\u{200f}\u{61c}.pdf", "a.pdf"),
+            ("a3", "\u{202e}", "attachment.dat"),
+            // A joiner is part of the text.
+            (
+                "a4",
+                "\u{645}\u{6cc}\u{200c}\u{62e}.pdf",
+                "\u{645}\u{6cc}\u{200c}\u{62e}.pdf",
+            ),
+        ]);
+        assert_names(&[
+            ("a1", "one\u{202e}.pdf", "one (a1).pdf"),
+            ("a2", "one.pdf", "one (a2).pdf"),
         ]);
     }
 
