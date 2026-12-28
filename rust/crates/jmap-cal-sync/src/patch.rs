@@ -237,7 +237,7 @@ pub(crate) fn keep_unedited_occurrences(
 /// Names the zone of the start of an occurrence, when `patch` leaves the series in a different one.
 ///
 /// A start with no zone of its own is a time in the zone of the series, and that zone can change
-/// after the user read the event. A new start has the zone of the series in `edited`. A start
+/// after the user read the event. A new time has the zone of the series in `edited`. A time
 /// that stays has the zone of the series on the server, unless the edit from `shown` states it.
 pub(crate) fn name_zones_of_starts(
     patch: &mut Map<String, Value>,
@@ -269,7 +269,11 @@ pub(crate) fn name_zones_of_starts(
         let Some(start) = fields.get(START).filter(|_| !fields.contains_key(EXCLUDED)) else {
             continue;
         };
-        let zone = if held.and_then(|held| held.get(START)) != Some(start) {
+        // An edit can also remove the zone and keep the start.
+        let new_time = [START, TIME_ZONE]
+            .iter()
+            .any(|name| held.and_then(|held| held.get(name)) != fields.get(*name));
+        let zone = if new_time {
             match own_value(edited, id).and_then(|own| own.get(TIME_ZONE)) {
                 Some(zone) => zone.clone(),
                 None if maps_time_zone(edited) => json!(edited.time_zone),
@@ -325,13 +329,13 @@ pub(crate) fn keep_length_with_all_day_flag(
     base: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
+    // The default of the flag is false, and a server can send it.
+    let all_day = |event: &CalendarEvent| event.show_without_time == Some(true);
     if patch.contains_key(ALL_DAY) {
         if current.duration != edited.duration {
             set(patch, DURATION, edited.duration.as_deref());
         }
-    } else if base.show_without_time != edited.show_without_time
-        && current.show_without_time != edited.show_without_time
-    {
+    } else if all_day(base) != all_day(edited) && all_day(current) != all_day(edited) {
         // The conflict kept the flag of the server.
         patch.remove(DURATION);
     }

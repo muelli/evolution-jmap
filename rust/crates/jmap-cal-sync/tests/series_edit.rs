@@ -1884,3 +1884,31 @@ fn a_date_in_a_custom_zone_of_the_server_does_not_stop_the_edit_of_another_date(
         &json!({"start": "2026-01-22T05:00:00", "timeZone": ZONE})
     );
 }
+
+/// The user gives a date the zone of the series, and another client gives the series a new one.
+#[test]
+fn an_occurrence_put_in_the_zone_of_the_series_keeps_the_zone_that_the_user_saw() {
+    let in_london = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/London"});
+    let mut declined = in_london.clone();
+    declined[DECLINED] = json!("declined");
+    for own in [in_london, declined] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, own.clone());
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, json!({"timeZone": "America/New_York"}));
+        let edited = in_the_occurrence(&shown, "TZID=Europe/London", "TZID=Europe/Berlin");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        let mut expected = own;
+        expected["timeZone"] = json!("Europe/Berlin");
+        assert_eq!(occurrence(&fixture, &id), expected);
+    }
+}

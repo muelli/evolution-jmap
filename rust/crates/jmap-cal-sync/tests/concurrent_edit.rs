@@ -428,3 +428,39 @@ fn the_length_comes_from_the_side_that_gives_the_all_day_flag() {
         );
     }
 }
+
+/// A server can send the default of the flag, `false`.
+#[test]
+fn a_length_that_the_user_gives_stays_when_both_give_the_event_a_time() {
+    for policy in [OnConflict::KeepLocal, OnConflict::KeepServer] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T00:00:00");
+        let all_day = json!({"showWithoutTime": true, "duration": "P1D", "timeZone": null});
+        fixture.patch(&id, all_day);
+        let shown = fixture.sync().load_component(id.as_str()).unwrap();
+        let shown = shown.icalendar;
+        let theirs = json!({"showWithoutTime": false, "duration": "PT1H",
+            "start": "2026-01-15T14:00:00", "timeZone": "Europe/Berlin"});
+        fixture.patch(&id, theirs);
+        let edited = shown
+            .replace(
+                "DTSTART;VALUE=DATE:20260115",
+                "DTSTART;TZID=Europe/Berlin:20260115T120000",
+            )
+            .replace("DURATION:P1D", "DURATION:PT2H");
+        assert!(
+            edited.contains("T120000") && edited.contains("PT2H"),
+            "{edited}"
+        );
+
+        save(&fixture, &id, &edited, &shown, policy).unwrap();
+
+        let stored = fixture.event(&id);
+        let time = (stored.start.as_deref(), stored.duration.as_deref());
+        let expected = match policy {
+            OnConflict::KeepLocal => (Some("2026-01-15T12:00:00"), Some("PT2H")),
+            _ => (Some("2026-01-15T14:00:00"), Some("PT1H")),
+        };
+        assert_eq!(time, expected, "{policy:?}");
+    }
+}
