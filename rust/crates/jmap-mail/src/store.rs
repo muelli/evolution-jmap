@@ -472,11 +472,6 @@ impl JmapStore {
     pub fn drop_connection_unless(&self, superseded: &dyn Fn() -> bool) -> Option<bool> {
         let _transition = self.transition.get().map(lock);
         if superseded() {
-            // A pushed refresh skips the folders while a disconnect runs.
-            self.request_folder_refresh(crate::push::Work {
-                refresh_messages: true,
-                check_folder_list: false,
-            });
             return None;
         }
         // Stop push first, before its connection goes. Otherwise a push can

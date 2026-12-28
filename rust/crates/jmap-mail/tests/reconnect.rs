@@ -21,8 +21,8 @@ use common::race::StorePtr;
 use common::signals::Context;
 use eds_sys::{
     CAMEL_NETWORK_SECURITY_METHOD_NONE, CAMEL_SERVICE_CONNECTED, CAMEL_SERVICE_CONNECTING,
-    CAMEL_STORE_SETUP_DRAFTS_FOLDER, CAMEL_STORE_SETUP_SENT_FOLDER, CamelFolder,
-    CamelNetworkSettings, CamelOfflineStore, CamelService, CamelStore,
+    CAMEL_SERVICE_DISCONNECTING, CAMEL_STORE_SETUP_DRAFTS_FOLDER, CAMEL_STORE_SETUP_SENT_FOLDER,
+    CamelFolder, CamelNetworkSettings, CamelOfflineStore, CamelService, CamelStore,
     camel_folder_refresh_info_sync, camel_network_settings_set_host,
     camel_network_settings_set_port, camel_network_settings_set_security_method,
     camel_offline_store_set_online_sync, camel_service_connect_sync, camel_service_disconnect,
@@ -30,6 +30,7 @@ use eds_sys::{
     camel_service_ref_settings, camel_session_set_online, camel_store_get_folder_sync,
     camel_store_get_inbox_folder_sync, camel_store_initial_setup_sync,
 };
+use gio_sys::{g_cancellable_cancel, g_cancellable_new};
 use glib_sys::{
     G_PRIORITY_DEFAULT, GError, GFALSE, GHashTable, GTRUE, g_error_free, g_hash_table_destroy,
     g_hash_table_lookup,
@@ -988,12 +989,14 @@ fn a_disconnect_that_still_runs_during_a_pushed_refresh_stays() {
     }
     assert!(account.jmap().is_connected());
     hold.release();
-    pass.join().unwrap();
+    // Without the check, the pass replaces the disconnect in this time.
+    std::thread::sleep(Duration::from_millis(300));
     drop(go_on);
     blocker.join().unwrap();
     disconnect
         .join()
         .expect("the pushed refresh must not replace the disconnect");
+    pass.join().unwrap();
     assert!(!account.jmap().is_connected());
     for folder in folders {
         // SAFETY: the reference that the open gave.
@@ -1001,11 +1004,17 @@ fn a_disconnect_that_still_runs_during_a_pushed_refresh_stays() {
     }
 }
 
-/// A pushed refresh skips the folders while a disconnect runs. When a connect
-/// replaces that disconnect early, the push stays, and nothing else asks for
-/// the skipped refresh.
+/// A cancel or a new connect ends a disconnect, and the store stays connected.
+/// Until then, Camel marks the store as disconnecting. A push in that time must
+/// still refresh the folders.
 #[test]
-fn a_replaced_disconnect_refreshes_the_folders() {
+fn a_push_during_a_disconnect_that_does_not_complete_refreshes_the_folders() {
+    push_during_a_disconnect(false);
+    push_during_a_disconnect(true);
+}
+
+fn push_during_a_disconnect(replaced: bool) {
+    let context = Context::push();
     let server = MockServer::builder().start();
     let account_id = server.account_id();
     server
@@ -1040,8 +1049,42 @@ fn a_replaced_disconnect_refreshes_the_folders() {
         folder
     };
 
+    // SAFETY: a live service, and a new cancellable that is released below.
+    unsafe {
+        let cancellable = g_cancellable_new();
+        g_cancellable_cancel(cancellable);
+        camel_service_disconnect(
+            service,
+            GTRUE,
+            G_PRIORITY_DEFAULT,
+            cancellable,
+            None,
+            ptr::null_mut(),
+        );
+        g_object_unref(cancellable.cast());
+        assert_eq!(
+            camel_service_get_connection_status(service),
+            CAMEL_SERVICE_DISCONNECTING
+        );
+    }
     let hold = server.hold_next_method("Email/changes");
-    assert_eq!(account.jmap().drop_connection_unless(&|| true), None);
+    account.jmap().request_folder_refresh(Work {
+        refresh_messages: true,
+        check_folder_list: false,
+    });
+    // The pass reads the status in this time.
+    std::thread::sleep(Duration::from_millis(300));
+    if replaced {
+        // SAFETY: a live service.
+        let connected = unsafe { camel_service_connect_sync(service, ptr::null_mut(), &mut error) };
+        assert_eq!(connected, GTRUE, "connect: {}", message(error));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: a live service.
+    while unsafe { camel_service_get_connection_status(service) } != CAMEL_SERVICE_CONNECTED {
+        assert!(Instant::now() < deadline, "the disconnect did not end");
+        context.pump();
+    }
     hold.wait_until_held(Duration::from_secs(10));
     hold.release();
     // SAFETY: the reference that the open gave.

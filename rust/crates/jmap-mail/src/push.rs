@@ -159,6 +159,9 @@ const APPEND_QUIET: Duration = Duration::from_millis(200);
 /// mail of another client shows after this time.
 const APPEND_WAIT: Duration = Duration::from_secs(2);
 
+/// The time between two looks at a disconnect that runs.
+const DISCONNECT_POLL: Duration = Duration::from_millis(20);
+
 /// The work that a merged pass on the worker of [`FolderRefresh`] must do.
 /// One `StateChange` can request one kind, both kinds or neither. For
 /// neither, no pass starts. See `Actions` for the source of these values.
@@ -506,7 +509,8 @@ pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
 ///
 /// The pass ends when the store disconnects. Camel connects such a store before
 /// it refreshes a folder, and that undoes a disconnect of the user. The next
-/// connect refreshes the folders.
+/// connect refreshes the folders. While a disconnect runs, the pass waits for its
+/// result, because a connect or a cancel can end it with the store connected.
 ///
 /// Nobody cancels the `GCancellable` of the pass. It tells the refresh that the
 /// folders belong to one pass, so one request serves all of them.
@@ -541,7 +545,7 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
             unsafe { Owned::from_raw((*(*folders).pdata.add(index)).cast::<CamelFolder>()) };
         let Some(folder) = folder else { continue };
         // SAFETY: a live store by the contract of this function.
-        if unsafe { is_disconnecting(store) } {
+        if !unsafe { stays_connected(store) } {
             tracing::debug!("the mail store disconnected; skipping its pushed refresh");
             // The loop goes on, because it releases each folder.
             continue;
@@ -569,21 +573,24 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
     unsafe { g_ptr_array_free(folders, GTRUE) };
 }
 
-/// Tells if the store has no connection, or if a disconnect runs. A disconnect
-/// drops the connection only after the push has ended.
+/// Tells if the store has a connection. Waits for the end of a disconnect that
+/// runs. The disconnect does not wait for the pass, so this cannot block it.
 ///
 /// # Safety
 ///
 /// `store` must be a live `CamelStore` of this provider.
-unsafe fn is_disconnecting(store: *mut CamelStore) -> bool {
+unsafe fn stays_connected(store: *mut CamelStore) -> bool {
     // SAFETY: a live store, by the contract above.
-    let (status, jmap_store) = unsafe {
-        (
-            camel_service_get_connection_status(store.cast()),
-            JmapStore::borrow(store),
-        )
-    };
-    status == CAMEL_SERVICE_DISCONNECTING || !jmap_store.is_some_and(JmapStore::is_connected)
+    let jmap_store = unsafe { JmapStore::borrow(store) };
+    while jmap_store.is_some_and(JmapStore::is_connected) {
+        // SAFETY: as above.
+        let status = unsafe { camel_service_get_connection_status(store.cast()) };
+        if status != CAMEL_SERVICE_DISCONNECTING {
+            return true;
+        }
+        thread::sleep(DISCONNECT_POLL);
+    }
+    false
 }
 
 /// The folder-list half of [`Work`]. It gets the tree again and tells Camel
