@@ -243,7 +243,7 @@ use crate::message_info::{
     swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
-use crate::summary::{remove_settled_row, summary_origin};
+use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
 use crate::synchronize::{
     Marks, Pushed, Unwritten, one_change_can_cause, permitted_by_rights, push_row, push_rows,
     unsent,
@@ -1503,6 +1503,7 @@ pub(crate) unsafe fn arrive(
         if !waits {
             // A click during the request goes with the message.
             set_junk_click(copy.as_ptr(), junk_click(info.as_ptr()));
+            settled_elsewhere(target, uid);
         }
     }
     // The question and the add are one step. `force_keep_uid` keeps the uid of
@@ -1927,6 +1928,7 @@ unsafe fn settle_rows_of(
             if pending_filing(info.as_ptr()).as_ref() != Some(sent) {
                 continue;
             }
+            settled_elsewhere(summary, uid);
             if left_here(folder, sent) {
                 // The row is the only record of its keyword change. It keeps the
                 // filing until it goes: a hidden row with no filing is a removal.
@@ -1985,6 +1987,7 @@ unsafe fn land_arrival_first(
         if !arrives_here(folder, summary, uid) {
             return Ok(());
         }
+        settled_elsewhere(summary, uid);
         let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
         if let Some(sent) = replay.landed {
             settle_other_rows(folder, vec![(uid.to_owned(), sent)]);

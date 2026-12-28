@@ -126,6 +126,7 @@ use gobject_sys::g_object_new;
 use jmap_backend_core::instance::Slot;
 use jmap_backend_core::marshal::checked_borrow;
 use jmap_backend_core::owned::Owned;
+use jmap_backend_core::poison::lock;
 use jmap_backend_core::subclass::{self, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
 use jmap_mail_sync::{MessageFlags, MessageSummary};
@@ -167,6 +168,9 @@ pub struct Recorded {
     /// Whether a listing gave the rows. It stays when the state goes, so that a
     /// folder with no rows is known to be empty.
     listed: bool,
+    /// The uids that another folder settled since the refresh that runs sent
+    /// its request. `None` while no refresh runs (see [`Refreshing`]).
+    settled: Option<BTreeSet<String>>,
 }
 
 /// The instance struct: the summary of Camel, plus the one fact about its rows
@@ -533,6 +537,82 @@ pub unsafe fn clear_summary_state(summary: *mut CamelFolderSummary) {
     }
     // SAFETY: the summary is live and of this type, by the borrow above.
     unsafe { camel_folder_summary_touch(summary) };
+}
+
+/// A refresh that waits for its answer, until the drop.
+///
+/// A queued filing has a row in two folders, and the folder that sends it
+/// settles both ([`settled_elsewhere`]). The folder lock of a refresh covers
+/// only its own folder, so its answer can be older than the filing. The answer
+/// then does not add or remove that row, and the next refresh lists in full.
+pub(crate) struct Refreshing(*mut CamelFolderSummary);
+
+impl Refreshing {
+    /// # Safety
+    ///
+    /// `summary` must be NULL or point at a `CamelFolderSummary` that lives
+    /// longer than the result.
+    pub(crate) unsafe fn start(summary: *mut CamelFolderSummary) -> Self {
+        // SAFETY: the contract above.
+        unsafe { with_recorded(summary, |recorded| recorded.settled = Some(BTreeSet::new())) };
+        Self(summary)
+    }
+}
+
+impl Drop for Refreshing {
+    fn drop(&mut self) {
+        // SAFETY: the contract of `start`.
+        unsafe { with_recorded(self.0, |recorded| recorded.settled = None) };
+    }
+}
+
+/// Notes that a different folder settles the row of `uid`. Call this before
+/// the change of the row, so that a refresh cannot see the change alone.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn settled_elsewhere(summary: *mut CamelFolderSummary, uid: &CStr) {
+    let uid = uid.to_string_lossy();
+    // SAFETY: the contract above.
+    unsafe {
+        with_recorded(summary, |recorded| {
+            if let Some(settled) = &mut recorded.settled {
+                settled.insert(uid.into_owned());
+            }
+        });
+    }
+}
+
+/// Whether the answer of the refresh that runs can be too old for `uid`.
+///
+/// # Safety
+///
+/// As [`settled_elsewhere`].
+unsafe fn answer_is_old(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    let uid = uid.to_string_lossy();
+    // SAFETY: the contract above.
+    unsafe {
+        with_recorded(summary, |recorded| {
+            let settled = recorded.settled.as_ref();
+            settled.is_some_and(|settled| settled.contains(uid.as_ref()))
+        })
+    }
+    .unwrap_or(false)
+}
+
+/// Runs `with` on the record of `summary`, if the summary is of this type.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+unsafe fn with_recorded<R>(
+    summary: *mut CamelFolderSummary,
+    with: impl FnOnce(&mut Recorded) -> R,
+) -> Option<R> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let recorded = unsafe { JmapSummary::borrow(summary) }?.state.get()?;
+    Some(with(&mut lock(recorded)))
 }
 
 /// `CamelFolderSummaryClass.summary_header_save`, up to EDS 3.52: writes the
@@ -1107,7 +1187,7 @@ unsafe fn remove_row(summary: *mut CamelFolderSummary, uid: &str, changes: &mut 
         if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
             return;
         }
-        if !remove_uid(summary, key.as_ptr()) {
+        if answer_is_old(summary, &key) || !remove_uid(summary, key.as_ptr()) {
             changes.keep(uid);
             return;
         }
@@ -1167,7 +1247,7 @@ unsafe fn remove_absent(
             if pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some() {
                 continue;
             }
-            let removed = remove_uid(summary, uid);
+            let removed = !answer_is_old(summary, CStr::from_ptr(uid)) && remove_uid(summary, uid);
             // Report the removal under the name that Camel uses, when there is
             // one. A removal under a name that the message list does not have
             // leaves the line on the screen.
@@ -1271,6 +1351,10 @@ unsafe fn apply_listed_row(
             }
             return;
         }
+        if answer_is_old(summary, &uid) {
+            changes.keep(listed.uid.as_str());
+            return;
+        }
         let Some(info) = listed.row else {
             return;
         };
@@ -1321,6 +1405,10 @@ unsafe fn apply_message(
         // that the summary knows but has no row for, because the database of
         // the summary is missing. For that second case, the recovery is to
         // build the row again from the listing, which the code below does.
+        if answer_is_old(summary, &uid) {
+            changes.keep(message.uid.as_str());
+            return false;
+        }
 
         let Some(info) = Owned::from_raw(new_message_info(summary, message)) else {
             return false;

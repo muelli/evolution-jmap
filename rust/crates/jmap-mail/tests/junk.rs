@@ -448,8 +448,12 @@ impl Fixture {
 
     /// A new connection, which holds the first answer to an `Email/set`.
     fn go_online_with_a_gate(&self) -> Arc<Gate> {
+        self.go_online_with_a_gate_on("Email/set")
+    }
+
+    fn go_online_with_a_gate_on(&self, method: &'static str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
-        let transport = DelayedDeliveryTransport::new(Arc::clone(&gate), "Email/set");
+        let transport = DelayedDeliveryTransport::new(Arc::clone(&gate), method);
         let client = Client::builder()
             .transport(transport)
             .connect(self.server.origin(), Credentials::none())
@@ -1893,4 +1897,67 @@ fn a_copy_back_out_of_junk_keeps_the_message_in_both_folders() {
             "inbox first: {inbox_first}"
         );
     }
+}
+
+/// Refreshes `refreshed`, and synchronises `sender` between the answer of the
+/// server and its delivery.
+fn synchronize_during_refresh(gate: &Gate, refreshed: &Folder, sender: &Folder) {
+    // An address, because a raw pointer does not go to another thread.
+    let folder = refreshed.0 as usize;
+    let refresh = std::thread::spawn(move || {
+        let folder = std::mem::ManuallyDrop::new(Folder(folder as *mut CamelFolder));
+        folder.refresh();
+    });
+    gate.wait_for_start();
+    let sent = sender.synchronize();
+    gate.release();
+    refresh.join().expect("the refresh");
+    sent.expect("the filing");
+}
+
+#[test]
+fn a_message_marked_during_a_refresh_of_the_junk_folder_stays_there() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let junk = fixture.open(JUNK);
+    junk.forget_state();
+    let gate = fixture.go_online_with_a_gate_on("Email/query");
+    fixture.inbox.mark_junk(&uid);
+
+    synchronize_during_refresh(&gate, &junk, &fixture.inbox);
+
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    assert!(junk.shows(&uid));
+}
+
+/// The refresh of the inbox could not send the mark, so the Junk folder sends
+/// it. Another client changed the message, so the refresh names it.
+#[test]
+fn a_message_that_leaves_during_a_refresh_of_the_inbox_does_not_come_back() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let junk = fixture.open(JUNK);
+    fixture.go_offline();
+    fixture.inbox.mark_junk(&uid);
+    fixture.inbox.synchronize().unwrap();
+    fixture
+        .server
+        .with_account_mut(fixture.server.account_id(), |account| {
+            account.emails.transaction(|emails| {
+                let mut email = emails.get(&uid).unwrap().clone();
+                let keywords = email.keywords.get_or_insert_default();
+                keywords.insert("$flagged".to_owned(), true);
+                emails.update(&uid, email);
+            });
+        });
+    let gate = fixture.go_online_with_a_gate_on("Email/get");
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+
+    synchronize_during_refresh(&gate, &fixture.inbox, &junk);
+
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    assert_eq!(fixture.inbox.uids(), [""; 0]);
+    assert!(junk.shows(&uid));
 }

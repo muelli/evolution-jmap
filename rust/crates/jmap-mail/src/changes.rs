@@ -62,7 +62,7 @@ use crate::folder_info::c_string;
 /// The uids one listing moved, owned until Camel has been shown them.
 pub struct Changes {
     info: *mut CamelFolderChangeInfo,
-    /// The uids whose row stays because Camel could not delete it on disk.
+    /// The uids for which the rows do not agree with the server yet.
     kept: Vec<String>,
 }
 
@@ -102,7 +102,8 @@ impl Changes {
         unsafe { camel_folder_change_info_remove_uid(self.info, c_string(uid).as_ptr()) };
     }
 
-    /// Records a uid whose row must go but stays, because its delete on disk failed.
+    /// Records a uid that the next listing must settle: the delete of its row on
+    /// disk failed, or the answer of the server is older than the row.
     pub fn keep(&mut self, uid: &str) {
         self.kept.push(uid.to_owned());
     }

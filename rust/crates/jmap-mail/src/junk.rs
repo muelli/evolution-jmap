@@ -37,7 +37,7 @@ use crate::message_info::{
 };
 use crate::settings::JunkFolders;
 use crate::store::JmapStore;
-use crate::summary::remove_settled_row;
+use crate::summary::{remove_settled_row, settled_elsewhere};
 use crate::synchronize::permitted_by_rights;
 use crate::transfer::{
     Filed, Mark, arrive, arrived_here, left_here, mailbox_of, open_folder, queue_filing,
@@ -275,11 +275,13 @@ impl JunkWalk {
             let Some((other, changes)) = self.other(folder, mailbox, owner.as_ref()) else {
                 return;
             };
-            if let Some((summary, _)) = row_with(other, uid, filing)
-                && remove_settled_row(summary, uid)
-                && let Ok(text) = uid.to_str()
-            {
-                changes.remove(text);
+            if let Some((summary, _)) = row_with(other, uid, filing) {
+                settled_elsewhere(summary, uid);
+                if remove_settled_row(summary, uid)
+                    && let Ok(text) = uid.to_str()
+                {
+                    changes.remove(text);
+                }
             }
         }
     }

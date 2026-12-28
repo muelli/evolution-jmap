@@ -511,6 +511,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   one event, with your change.
 - A contact that you added offline could be on the server two times when the
   disk was full or busy at the end of its upload. Now it is there one time.
+- When a move, a copy or a junk mark reached the server during a refresh, the
+  message could be missing in its new folder until the next refresh, or show
+  again in the old one. Now each folder shows it correctly at once.
 
 ## 0.8.2 (2026-12-28)
 

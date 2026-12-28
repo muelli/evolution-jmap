@@ -102,8 +102,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::summary::{
-    Adopted, Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
-    load_missed_rows, set_summary_state, summary_rows, summary_state,
+    Adopted, Loaded, Refreshing, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state,
+    listed_row, load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
 
 /// The key of the [`MailCheck`] on a `GCancellable`.
@@ -193,6 +193,8 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                 crate::expunge::send_requested_removals(folder, summary);
             }
 
+            let _refreshing = Refreshing::start(summary);
+
             // The question this folder is in a position to ask. A summary that
             // remembers a state can ask what changed since it; one that does
             // not — a mailbox never refreshed, or one whose header was written
@@ -262,6 +264,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             //
             // A row whose delete failed on disk is still in the folder. With no
             // state, the next refresh lists the mailbox in full and removes it.
+            // The same is true for a row that is newer than the answer.
             // The same is true for rows that did not load.
             if matches!(loaded, Loaded::No) {
                 tracing::warn!("the next refresh loads the rows again and lists the mailbox");
@@ -270,7 +273,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             } else {
                 tracing::warn!(
                     rows = changes.kept().len(),
-                    "could not remove rows from the cache, the next refresh lists the mailbox"
+                    "some rows are not settled, the next refresh lists the mailbox"
                 );
             }
             if rewrites_rows {

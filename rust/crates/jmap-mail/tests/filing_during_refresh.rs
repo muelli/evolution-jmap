@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A queued filing lands through one folder while the other folder refreshes.
+//!
+//! The answer of the refresh is older than the filing. It must not undo the
+//! change of the filing in the other folder.
+
+mod common;
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+use std::sync::Arc;
+
+use common::Account;
+use common::array::StringArray;
+use common::race::{DelayedDeliveryTransport, Gate};
+use eds_sys::compat::{folder_dup_uids, folder_free_uids};
+use eds_sys::{
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, camel_folder_get_folder_summary,
+    camel_folder_refresh_info_sync, camel_folder_synchronize_sync, camel_store_get_folder_sync,
+};
+use glib_sys::{GFALSE, gboolean};
+use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use jmap_client::{Client, Credentials};
+use jmap_mail::folder::folder_type;
+use jmap_mail::summary::clear_summary_state;
+use jmap_mail_sync::MailSync;
+use jmap_mock::{EmailSeed, MockServer};
+use jmap_proto::Id;
+use jmap_proto::mail::role;
+
+/// A folder for the thread that refreshes it.
+#[derive(Clone, Copy)]
+struct FolderPtr(*mut CamelFolder);
+
+// SAFETY: Camel folders are for use from more than one thread, and `Fixture`
+// keeps the folder until the test joins the thread.
+unsafe impl Send for FolderPtr {}
+
+impl FolderPtr {
+    fn refresh(self) {
+        // SAFETY: a live folder, and no error out-parameter.
+        let ok =
+            unsafe { camel_folder_refresh_info_sync(self.0, ptr::null_mut(), ptr::null_mut()) };
+        assert_ne!(ok, GFALSE, "the folder would not refresh");
+    }
+}
+
+/// An Inbox with one message and an empty Archive, both open and listed.
+struct Fixture {
+    inbox: *mut CamelFolder,
+    archive: *mut CamelFolder,
+    account: Account,
+    server: MockServer,
+    uid: Id,
+}
+
+impl Fixture {
+    fn start() -> Self {
+        let server = MockServer::builder().start();
+        let uid = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let own = state.account_mut(&server.account_id()).unwrap();
+            let inbox = own.seed_mailbox("Inbox", Some(role::INBOX));
+            own.seed_mailbox("Archive", None);
+            own.seed_email(EmailSeed::new(
+                inbox,
+                ("Alice", "alice@example.com"),
+                "own",
+                "text",
+                "2026-01-15T09:00:00Z",
+            ))
+        };
+        let account = Account::open();
+        account.connect(common::sync_against(&server));
+        let [inbox, archive] = ["Inbox", "Archive"].map(|path| {
+            let path = CString::new(path).unwrap();
+            // SAFETY: a live store and a NUL-terminated path.
+            let folder = unsafe {
+                camel_store_get_folder_sync(
+                    account.store,
+                    path.as_ptr(),
+                    CAMEL_STORE_FOLDER_NONE,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            assert!(!folder.is_null(), "the folder would not open");
+            FolderPtr(folder).refresh();
+            folder
+        });
+        Self {
+            inbox,
+            archive,
+            account,
+            server,
+            uid,
+        }
+    }
+
+    /// Files the message from the Inbox into the Archive with no connection.
+    fn file_offline(&self, moves: bool) {
+        assert!(self.account.jmap().drop_connection());
+        let uids = StringArray::of(&[&self.uid]);
+        // SAFETY: the class reference installs the vfunc, and both folders are
+        // instances of that class. The wrapper of Camel connects first.
+        unsafe {
+            let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
+            let transfer = (*class).transfer_messages_to_sync.unwrap();
+            let ok = transfer(
+                self.inbox,
+                uids.as_ptr(),
+                self.archive,
+                gboolean::from(moves),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            g_type_class_unref(class.cast());
+            assert_ne!(ok, GFALSE, "the filing was not queued");
+        }
+    }
+
+    /// Lets the next refresh of `folder` tell where the message is, with a full
+    /// listing or with the changes. Gives the method with that answer.
+    fn name_message_in_refresh(&self, folder: *mut CamelFolder, lists: bool) -> &'static str {
+        if lists {
+            // SAFETY: the summary of a live folder.
+            unsafe { clear_summary_state(camel_folder_get_folder_summary(folder)) };
+            return "Email/query";
+        }
+        // Another client stars the message.
+        self.server
+            .with_account_mut(self.server.account_id(), |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(&self.uid).unwrap().clone();
+                    let keywords = email.keywords.get_or_insert_default();
+                    keywords.insert("$flagged".to_owned(), true);
+                    emails.update(&self.uid, email);
+                });
+            });
+        "Email/get"
+    }
+
+    /// Connects again and refreshes `refreshed`. The filing goes out through
+    /// `sender` after the server answered `method` of that refresh, and before
+    /// the client gets the answer.
+    fn land_during_refresh(
+        &self,
+        refreshed: *mut CamelFolder,
+        sender: *mut CamelFolder,
+        method: &'static str,
+    ) {
+        // A push would refresh the folders too.
+        let _push = self.server.hold_event_source();
+        let gate = Arc::new(Gate::default());
+        let client = Client::builder()
+            .transport(DelayedDeliveryTransport::new(gate.clone(), method))
+            .connect(self.server.origin(), Credentials::none())
+            .expect("connected");
+        self.account
+            .connect(MailSync::new(client, self.server.account_id()));
+        let refreshed = FolderPtr(refreshed);
+        let refresh = std::thread::spawn(move || refreshed.refresh());
+        gate.wait_for_start();
+        // SAFETY: a live folder, and no error out-parameter.
+        let sent = unsafe {
+            camel_folder_synchronize_sync(sender, GFALSE, ptr::null_mut(), ptr::null_mut())
+        };
+        gate.release();
+        refresh.join().expect("the refresh");
+        assert_ne!(sent, GFALSE, "the filing did not land");
+    }
+
+    /// The uids in the Inbox and in the Archive.
+    fn rows(&self) -> [Vec<String>; 2] {
+        [self.inbox, self.archive].map(|folder| {
+            // SAFETY: a live folder. The array is owned and holds
+            // NUL-terminated strings.
+            unsafe {
+                let array = folder_dup_uids(folder);
+                let uids = (0..(*array).len)
+                    .map(|index| CStr::from_ptr((*(*array).pdata.add(index as usize)).cast()))
+                    .map(|uid| uid.to_string_lossy().into_owned())
+                    .collect();
+                folder_free_uids(folder, array);
+                uids
+            }
+        })
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // SAFETY: the two references of `start`.
+        unsafe {
+            g_object_unref(self.inbox.cast());
+            g_object_unref(self.archive.cast());
+        }
+    }
+}
+
+/// The answer of the refresh does not have the message yet.
+#[test]
+fn a_filing_that_lands_during_a_refresh_keeps_its_row_in_the_destination() {
+    for (moves, lists) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fixture = Fixture::start();
+        fixture.file_offline(moves);
+        let method = fixture.name_message_in_refresh(fixture.archive, lists);
+
+        fixture.land_during_refresh(fixture.archive, fixture.inbox, method);
+
+        let uid = fixture.uid.as_str().to_owned();
+        let inbox = if moves { vec![] } else { vec![uid.clone()] };
+        let expected = [inbox, vec![uid]];
+        let case = format!("moves: {moves}, lists: {lists}");
+        assert_eq!(fixture.rows(), expected, "{case}");
+        FolderPtr(fixture.archive).refresh();
+        assert_eq!(fixture.rows(), expected, "{case}, later");
+    }
+}
+
+/// The answer of the refresh has the message with its old mailbox.
+#[test]
+fn a_move_that_lands_during_a_refresh_does_not_come_back_to_the_source() {
+    for lists in [false, true] {
+        let fixture = Fixture::start();
+        fixture.file_offline(true);
+        let method = fixture.name_message_in_refresh(fixture.inbox, lists);
+
+        fixture.land_during_refresh(fixture.inbox, fixture.archive, method);
+
+        let uid = fixture.uid.as_str().to_owned();
+        let expected = [vec![], vec![uid]];
+        assert_eq!(fixture.rows(), expected, "lists: {lists}");
+        FolderPtr(fixture.inbox).refresh();
+        assert_eq!(fixture.rows(), expected, "lists: {lists}, later");
+    }
+}

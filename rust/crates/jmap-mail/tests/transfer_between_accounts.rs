@@ -17,9 +17,11 @@ mod common;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::Arc;
 
 use common::Account;
 use common::array::StringArray;
+use common::race::{DelayedDeliveryTransport, Gate};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
@@ -33,6 +35,7 @@ use glib_sys::{GError, GFALSE, GPtrArray, g_error_free, g_ptr_array_unref, gbool
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
+use jmap_mail::summary::clear_summary_state;
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
@@ -766,6 +769,39 @@ fn an_offline_move_of_a_message_with_a_queued_copy_is_refused_without_the_right(
     file(fixture.shared_archive, false).expect_ok();
 
     assert!(!file(fixture.own_archive, true).ok, "the move waits");
+}
+
+/// The Archive refreshes while a move of the original into a shared mailbox
+/// sends the queued copy. The answer of the refresh does not have the copy.
+#[test]
+fn a_queued_copy_that_a_move_sends_during_a_refresh_keeps_its_row() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    let file =
+        |to, moves| fixture.transfer_straight(fixture.own_inbox, to, &fixture.own_uid, moves);
+    file(fixture.own_archive, false).expect_ok();
+    // SAFETY: the summary of a live folder. The refresh then lists.
+    unsafe { clear_summary_state(camel_folder_get_folder_summary(fixture.own_archive)) };
+
+    let _push = fixture.server.hold_event_source();
+    let gate = Arc::new(Gate::default());
+    let client = Client::builder()
+        .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/query"))
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.own_account.clone()));
+    // An address, because a raw pointer does not go to another thread.
+    let archive = fixture.own_archive as usize;
+    let refreshing = std::thread::spawn(move || refresh(archive as *mut CamelFolder));
+    gate.wait_for_start();
+    let moved = file(fixture.shared_archive, true);
+    gate.release();
+    refreshing.join().expect("the refresh");
+
+    moved.expect_ok();
+    assert_eq!(listed(fixture.own_archive), [fixture.own_uid.as_str()]);
 }
 
 /// A copy into a shared mailbox waits on the row while the store has no
