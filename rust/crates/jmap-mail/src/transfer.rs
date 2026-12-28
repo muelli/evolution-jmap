@@ -1691,6 +1691,20 @@ pub(crate) unsafe fn replay_filing(
         Some(out_of) if arrived && (marked.is_some() || mark == Mark::Hold) => Some(out_of),
         _ => None,
     };
+    if crosses && moving {
+        // SAFETY: the contract above.
+        if let Err(failure) = unsafe { land_other_arrivals(walk, folder, uid) } {
+            // The original must stay, because the server can have no other copy.
+            // SAFETY: `info` is still the live row.
+            unsafe { camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE) };
+            let failure =
+                Some(failure).filter(|failure| !matches!(failure, StoreError::Disconnected));
+            return Replay {
+                failure,
+                ..Replay::nothing()
+            };
+        }
+    }
     let result = match (store, crosses) {
         (Some(store), false) => match &marked {
             Some((change, _)) => store.refile(&Id::new(text), owner.as_ref(), &filing, change),
@@ -1959,10 +1973,7 @@ unsafe fn land_arrival_first(
 ) -> Result<(), StoreError> {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
-        let arrives = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
-            .and_then(|info| pending_filing(info.as_ptr()))
-            .is_some_and(|waiting| arrived_here(folder, &waiting));
-        if !arrives {
+        if !arrives_here(folder, summary, uid) {
             return Ok(());
         }
         let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
@@ -1975,6 +1986,69 @@ unsafe fn land_arrival_first(
             forget_saved_state(summary);
         }
         replay.failure.map_or(Ok(()), Err)
+    }
+}
+
+/// Sends the queued copies of the message into other folders of this account,
+/// before a move into a different account removes the original.
+///
+/// Each copy waits only on the row of its own folder. The server does not know
+/// it, and destroys an original that is in no other mailbox. A copy that does
+/// not land stops the move.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn land_other_arrivals(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    uid: &CStr,
+) -> Result<(), StoreError> {
+    // SAFETY: the contract above.
+    let here = unsafe { JmapFolder::borrow(folder) };
+    let owner = here.and_then(JmapFolder::owner);
+    let mailbox = here.and_then(JmapFolder::mailbox);
+    // SAFETY: the contract above.
+    let store = unsafe { parent_store(folder) }.ok_or(StoreError::Disconnected)?;
+    let tree = store.folders(0)?;
+    let others = tree
+        .iter()
+        .filter(|other| other.account_id == owner && Some(&other.id) != mailbox.as_ref());
+    for other in others {
+        // SAFETY: the contract above. `Owned` keeps the folder, thus also its
+        // summary, alive for the calls.
+        unsafe {
+            let Some(opened) = open_folder(folder, &other.id, owner.as_ref()) else {
+                continue;
+            };
+            let summary = camel_folder_get_folder_summary(opened.as_ptr());
+            if summary.is_null() || waits_for_upload(summary, uid) {
+                continue;
+            }
+            land_arrival_first(walk, opened.as_ptr(), summary, uid)?;
+            if arrives_here(opened.as_ptr(), summary, uid) {
+                return Err(StoreError::Disconnected);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the row waits for the filing that brings its message here.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn arrives_here(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .and_then(|info| pending_filing(info.as_ptr()))
+            .is_some_and(|waiting| arrived_here(folder, &waiting))
     }
 }
 

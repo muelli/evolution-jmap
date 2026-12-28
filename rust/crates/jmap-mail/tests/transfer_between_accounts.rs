@@ -832,6 +832,94 @@ fn a_held_filing_into_a_shared_mailbox_stays_when_an_earlier_copy_moves_on() {
     }
 }
 
+/// A copy in a second folder waits on the row there. The move into the shared
+/// mailbox must not remove the original from the server before that copy lands.
+#[test]
+fn a_held_move_into_a_shared_mailbox_keeps_a_queued_copy_of_the_message() {
+    for moves_on in [false, true] {
+        for first in 0..3 {
+            let fixture = Fixture::start();
+            let later = open(&fixture.account, "Later");
+            assert!(fixture.account.jmap().drop_connection());
+            let mut steps = vec![
+                (fixture.own_inbox, fixture.own_archive, false),
+                (fixture.own_inbox, fixture.shared_archive, true),
+            ];
+            if moves_on {
+                steps.push((fixture.own_archive, later, true));
+            }
+            for (from, to, moves) in steps {
+                fixture
+                    .transfer_straight(from, to, &fixture.own_uid, moves)
+                    .expect_ok();
+            }
+
+            fixture.reconnect();
+            let folders = [fixture.own_inbox, fixture.own_archive, later];
+            for index in 0..3 {
+                assert!(synchronize(folders[(first + index) % 3]));
+            }
+            let kept: Vec<_> = {
+                let state = fixture.server.state();
+                let state = state.lock().unwrap();
+                let own = state.account(&fixture.own_account).unwrap();
+                own.emails
+                    .iter()
+                    .map(|(_, email)| email.mailbox_ids.clone().unwrap_or_default())
+                    .collect()
+            };
+            let rows = folders.map(|folder| listed(folder).len());
+            // SAFETY: the reference that `open` took.
+            unsafe { g_object_unref(later.cast()) };
+
+            let case = format!("moves on: {moves_on}, first: {first}");
+            assert_eq!(kept.len(), 1, "{case}");
+            assert_eq!(kept[0].len(), 1, "{case}");
+            assert_eq!(
+                kept[0].contains_key(&fixture.own_archive_id),
+                !moves_on,
+                "{case}"
+            );
+            assert_eq!(rows, [0, usize::from(!moves_on), usize::from(moves_on)]);
+            assert_eq!(
+                fixture
+                    .in_mailbox(&fixture.shared_account, &fixture.shared_archive_id)
+                    .len(),
+                1,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The server fails while the queued copy goes out. The move into the shared
+/// mailbox then waits too, and both land on the next try.
+#[test]
+fn a_held_move_into_a_shared_mailbox_waits_when_a_queued_copy_does_not_land() {
+    let fixture = Fixture::start();
+    assert!(fixture.account.jmap().drop_connection());
+    for (to, moves) in [(fixture.own_archive, false), (fixture.shared_archive, true)] {
+        fixture
+            .transfer_straight(fixture.own_inbox, to, &fixture.own_uid, moves)
+            .expect_ok();
+    }
+
+    fixture.reconnect();
+    let landed = || {
+        let own = fixture.in_mailbox(&fixture.own_account, &fixture.own_archive_id);
+        let shared = fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id);
+        (own.len(), shared.len())
+    };
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(!synchronize(fixture.own_inbox));
+    assert_eq!(landed(), (0, 0));
+
+    assert!(synchronize(fixture.own_inbox));
+    assert_eq!(landed(), (1, 1));
+}
+
 /// The copy that waits on the row is refused after the reconnect. A new
 /// filing of the row then fails with that reason, and does not go to the
 /// server: the user sees why, and the message stays where it is.
