@@ -314,3 +314,70 @@ fn a_file_that_fails_for_good_in_load_component_is_not_marked_for_retry() {
         assert!(!loaded.retry_files, "{status}");
     }
 }
+
+#[test]
+fn a_save_with_no_change_during_a_failed_download_keeps_the_cached_file() {
+    for status in [None, Some(429), Some(500), Some(503)] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        let base = sync.load_component(id.as_str()).unwrap();
+        assert!(has_file(&base));
+
+        fault.set(status);
+        let saved = save(&sync, &id, &base, "Budget", true).unwrap();
+
+        assert!(
+            has_file(&saved),
+            "no-change save during {status:?} must not drop the cached file"
+        );
+        assert_eq!(saved.icalendar, base.icalendar, "{status:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_title_during_a_failed_download_keeps_the_cached_file() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.set(Some(503));
+
+    let saved = save(&sync, &id, &base, "Costs", true).unwrap();
+
+    assert!(saved.icalendar.contains("SUMMARY:Costs"));
+    assert!(
+        has_file(&saved),
+        "title edit during failed download must keep the cached file"
+    );
+    let files = jmap_ical::read_inline_attachments(&saved.icalendar).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].data, b"the numbers");
+}
+
+#[test]
+fn a_save_with_no_change_does_not_keep_a_file_removed_on_the_server() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let base = sync.load_component(id.as_str()).unwrap();
+    let other_blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"other".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({"links": {"a2": {
+            "@type": "Link",
+            "blobId": other_blob.as_str(),
+            "contentType": "text/plain",
+            "title": "other.txt",
+            "rel": "enclosure"
+        }}}),
+    );
+    fault.set(Some(503));
+
+    let saved = save(&sync, &id, &base, "Budget", true).unwrap();
+    assert!(
+        !has_file(&saved),
+        "file removed on the server must not be resurrected from base"
+    );
+}

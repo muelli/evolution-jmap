@@ -937,12 +937,14 @@ unsafe extern "C" fn save_component_sync(
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
         let mut sent = None;
+        let mut retry_uid = None;
         let saved = with_connection(
             "save_component_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                retry_uid = None;
                 // The id can name a different object on the new server.
                 if overwrite_existing != GFALSE
                     && origin::is_other(
@@ -1007,7 +1009,7 @@ unsafe extern "C" fn save_component_sync(
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
                 let before = refresh_generation(meta_backend);
-                let saved = ops::save_component(
+                let saved = ops::save_component_with_retry(
                     sync,
                     overwrite_existing,
                     conflict_resolution,
@@ -1019,6 +1021,7 @@ unsafe extern "C" fn save_component_sync(
                     out_new_extra,
                     &mut refused,
                     &mut sent,
+                    &mut retry_uid,
                     error,
                 );
                 if !cloned.is_null() {
@@ -1035,6 +1038,11 @@ unsafe extern "C" fn save_component_sync(
                 saved
             },
         );
+        if saved != GFALSE
+            && let Some(uid) = retry_uid
+        {
+            note_retry_uid(meta_backend, &uid, false);
+        }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, row, Some(pending))) = row else {
             return saved;

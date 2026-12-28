@@ -54,6 +54,10 @@ impl BlobFault {
         *self.failure.lock().unwrap() = Some(status.map_or(Failure::Lost, Failure::Status));
     }
 
+    fn only(&self, blob: &str) {
+        *self.only.lock().unwrap() = Some(blob.to_owned());
+    }
+
     fn clear(&self) {
         *self.failure.lock().unwrap() = None;
     }
@@ -416,4 +420,100 @@ fn load_component_sync_without_a_sync_tag_keeps_the_tag_empty() {
     h.backend.refresh();
     let cached = h.backend.cached_component_ical(id.as_str());
     assert_eq!(local_files(&cached), ["the numbers"]);
+}
+
+#[test]
+fn a_no_change_save_during_a_failed_download_keeps_the_local_file_and_retries() {
+    for status in [None, Some(503)] {
+        let h = Harness::start();
+        let id = h.seed_event_with_file("Budget", None, b"the numbers");
+        h.backend.refresh();
+        let initial_tag = h.sync_tag().expect("refresh stores a sync tag");
+        let cached = h.backend.cached_component_ical(id.as_str());
+        assert_eq!(local_files(&cached), ["the numbers"]);
+
+        h.fault.set(status);
+        let modified = h.modify_object(&cached).expect("no-change save succeeds");
+        assert_eq!(
+            local_files(&modified),
+            ["the numbers"],
+            "returned component must keep the file during {status:?}"
+        );
+        assert_eq!(
+            local_files(&h.backend.cached_component_ical(id.as_str())),
+            ["the numbers"],
+            "cached component must keep the file during {status:?}"
+        );
+        let tag_after_save = h.sync_tag().expect("sync tag present");
+        assert!(
+            tag_after_save.contains(id.as_str()),
+            "sync tag must schedule retry after {status:?}: {tag_after_save:?}"
+        );
+
+        h.fault.clear();
+        h.backend.refresh();
+        assert_eq!(
+            h.sync_tag().as_deref(),
+            Some(initial_tag.as_str()),
+            "retry entry clears once the refresh downloads the file"
+        );
+        assert_eq!(
+            local_files(&h.backend.cached_component_ical(id.as_str())),
+            ["the numbers"]
+        );
+    }
+}
+
+#[test]
+fn a_no_change_save_with_a_missing_server_file_schedules_a_retry() {
+    let h = Harness::start();
+    let id = h.seed_event_with_file("Budget", None, b"first");
+    let second_blob = h.server.with_account_mut(h.server.account_id(), |account| {
+        account.add_blob("text/plain", b"second".to_vec())
+    });
+    Client::connect(h.server.origin(), Credentials::none())
+        .unwrap()
+        .event_update(
+            &h.server.account_id(),
+            &id,
+            json!({
+                "links/a2": {
+                    "@type": "Link",
+                    "rel": "enclosure",
+                    "blobId": second_blob.as_str(),
+                    "title": "second.txt",
+                    "contentType": "text/plain",
+                    "size": 6,
+                }
+            }),
+        )
+        .unwrap();
+
+    // First refresh gets a permanent 404 for `a2`, so `a2` is missing with no retry in sync_tag.
+    h.fault.only(second_blob.as_str());
+    h.fault.set(Some(404));
+    h.backend.refresh();
+    let initial_tag = h.sync_tag().expect("sync tag present");
+    assert!(!initial_tag.contains(id.as_str()));
+    let cached = h.backend.cached_component_ical(id.as_str());
+    assert_eq!(local_files(&cached), ["first"]);
+
+    // During a no-change save, `a2` now fails transiently with 503.
+    h.fault.set(Some(503));
+    let modified = h.modify_object(&cached).expect("no-change save succeeds");
+    assert_eq!(local_files(&modified), ["first"]);
+    let tag_after_save = h.sync_tag().expect("sync tag present");
+    assert!(
+        tag_after_save.contains(id.as_str()),
+        "sync tag must schedule retry for missing file: {tag_after_save:?}"
+    );
+
+    // Server recovers; the next refresh fetches `a2` even though server state did not change.
+    h.fault.clear();
+    h.backend.refresh();
+    assert_eq!(
+        local_files(&h.backend.cached_component_ical(id.as_str())),
+        ["first", "second"]
+    );
+    assert_eq!(h.sync_tag().as_deref(), Some(initial_tag.as_str()));
 }

@@ -481,6 +481,48 @@ pub unsafe fn save_component(
     sent: &mut Option<String>,
     error: *mut *mut GError,
 ) -> gboolean {
+    // SAFETY: Caller satisfies `save_component_with_retry`'s contract by this function's own.
+    unsafe {
+        save_component_with_retry(
+            sync,
+            overwrite_existing,
+            conflict_resolution,
+            instances,
+            extra,
+            zones,
+            itip,
+            out_new_uid,
+            out_new_extra,
+            refused,
+            sent,
+            &mut None,
+            error,
+        )
+    }
+}
+
+/// As [`save_component`], setting `retry_uid` to the saved JMAP id when an
+/// attachment failed to download transiently.
+///
+/// # Safety
+///
+/// As [`save_component`].
+#[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
+pub(crate) unsafe fn save_component_with_retry(
+    sync: &CalSync,
+    overwrite_existing: gboolean,
+    conflict_resolution: EConflictResolution,
+    instances: *const GSList,
+    extra: *const gchar,
+    zones: *mut ETimezoneCache,
+    itip: Itip,
+    out_new_uid: *mut *mut gchar,
+    out_new_extra: *mut *mut gchar,
+    refused: &mut Option<RefusedSave>,
+    sent: &mut Option<String>,
+    retry_uid: &mut Option<String>,
+    error: *mut *mut GError,
+) -> gboolean {
     let account_id = sync.account_id().as_str();
     let calendar_id = sync.calendar_id().as_str();
     tracing::trace!(account_id, calendar_id, "save_component vfunc entered");
@@ -562,20 +604,20 @@ pub unsafe fn save_component(
     );
 
     let saved = match &existing_uid {
-        Some(uid) => sync.save_component_since(base, &icalendar, Some(uid), itip),
+        Some(uid) => sync.save_component_since_status(base, &icalendar, Some(uid), itip),
         None => {
             // The row of a new event has no server version, only the text of an upload with no answer.
             let earlier = match itip {
                 Itip::Received { .. } => None,
                 Itip::Send | Itip::Suppress => extra.take(),
             };
-            sync.save_new_component(earlier.as_deref(), &icalendar, itip, &mut || {
+            sync.save_new_component_status(earlier.as_deref(), &icalendar, itip, &mut || {
                 *sent = Some(icalendar.clone());
             })
         }
     };
-    let info = match saved {
-        Ok(info) => info,
+    let loaded = match saved {
+        Ok(loaded) => loaded,
         Err(failure) => {
             tracing::debug!(
                 account_id,
@@ -590,6 +632,10 @@ pub unsafe fn save_component(
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
+    let info = loaded.info;
+    if loaded.retry_files {
+        *retry_uid = Some(info.uid.clone());
+    }
 
     tracing::debug!(
         account_id,

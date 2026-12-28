@@ -44,6 +44,25 @@ pub fn has_blob_id(link: &Value) -> bool {
         .is_some_and(|id| !id.is_empty())
 }
 
+/// Result of downloading an event's attachment blobs.
+pub(crate) struct DownloadedAttachments {
+    /// Blobs that downloaded successfully, in link-key order.
+    pub files: Vec<ResolvedAttachment>,
+    /// Links whose blob download failed, with their computed local filename and metadata.
+    pub failed: Vec<FailedAttachment>,
+    /// First failure that can succeed on a later try (`can_download_later`).
+    pub later: Option<jmap_client::Error>,
+}
+
+/// Metadata of a link whose blob download failed, used to keep an existing
+/// cached copy when a save writes no change to that link.
+pub(crate) struct FailedAttachment {
+    pub key: String,
+    pub filename: String,
+    pub title: Option<String>,
+    pub content_type: Option<String>,
+}
+
 /// Downloads every `blobId` link of `event` for rendering as inline binary `ATTACH`.
 ///
 /// A cancelled download returns [`SyncError::Client`] with
@@ -58,6 +77,16 @@ pub fn download_attachments(
     account_id: &Id,
     event: &CalendarEvent,
 ) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
+    let out = download_attachments_detailed(client, account_id, event)?;
+    Ok((out.files, out.later))
+}
+
+/// As [`download_attachments`], also reporting which link keys failed to download.
+pub(crate) fn download_attachments_detailed(
+    client: &Client,
+    account_id: &Id,
+    event: &CalendarEvent,
+) -> Result<DownloadedAttachments, SyncError> {
     let max_bytes = client
         .session()
         .max_size_upload()
@@ -80,7 +109,8 @@ pub fn download_attachments(
         .collect();
 
     let uid = event.id.as_ref().map_or("", |id| id.as_str());
-    let mut resolved = Vec::new();
+    let mut files = Vec::new();
+    let mut failed = Vec::new();
     let mut later = None;
     for (((key, link), (_, title)), filename) in links
         .into_iter()
@@ -97,7 +127,7 @@ pub fn download_attachments(
                 let mut attachment = ResolvedAttachment::new(key, filename, data);
                 attachment.content_type = content_type;
                 attachment.title = (*title != attachment.filename).then(|| title.clone());
-                resolved.push(attachment);
+                files.push(attachment);
             }
             Err(jmap_client::Error::Cancelled) => {
                 return Err(SyncError::Client(jmap_client::Error::Cancelled));
@@ -110,13 +140,55 @@ pub fn download_attachments(
                     %error,
                     "failed to download calendar attachment blob"
                 );
+                let title = (*title != filename).then(|| title.clone());
+                failed.push(FailedAttachment {
+                    key: key.to_owned(),
+                    filename,
+                    title,
+                    content_type,
+                });
                 if jmap_object_sync::can_download_later(&error) {
                     later.get_or_insert(error);
                 }
             }
         }
     }
-    Ok((resolved, later))
+    Ok(DownloadedAttachments {
+        files,
+        failed,
+        later,
+    })
+}
+
+/// Keeps the base copy of any attachment whose server link is still present but
+/// failed to download, returning the merged files in link-key order and whether
+/// a transient failure still needs a later refresh retry.
+pub(crate) fn keep_failed_from_base(
+    downloaded: DownloadedAttachments,
+    base: &[InlineAttachment],
+) -> (Vec<ResolvedAttachment>, bool) {
+    let retry_files = downloaded.later.is_some();
+    if downloaded.failed.is_empty() || base.is_empty() {
+        return (downloaded.files, retry_files);
+    }
+    let mut by_key: BTreeMap<String, ResolvedAttachment> = downloaded
+        .files
+        .into_iter()
+        .map(|file| (file.key.clone(), file))
+        .collect();
+    for miss in downloaded.failed {
+        if let Some(found) = base
+            .iter()
+            .find(|file| file.key.as_deref() == Some(miss.key.as_str()))
+        {
+            let mut attachment =
+                ResolvedAttachment::new(miss.key.clone(), miss.filename, found.data.clone());
+            attachment.content_type = miss.content_type.or_else(|| found.content_type.clone());
+            attachment.title = miss.title;
+            by_key.insert(miss.key, attachment);
+        }
+    }
+    (by_key.into_values().collect(), retry_files)
 }
 
 /// The longest part of a link key that a file name shows.
@@ -435,6 +507,33 @@ pub fn patch_attachments(
     received: bool,
     patch: &mut Map<String, Value>,
 ) -> Result<(), SyncError> {
+    patch_attachments_with_downloaded(
+        client,
+        account_id,
+        uid,
+        current,
+        base,
+        edited_icalendar,
+        received,
+        patch,
+    )
+    .map(|_| ())
+}
+
+/// As [`patch_attachments`], returning the downloaded attachments and base files
+/// when no attachment changes were needed so a no-change save can render without
+/// re-downloading or losing cached files whose download failed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn patch_attachments_with_downloaded(
+    client: &Client,
+    account_id: &Id,
+    uid: &str,
+    current: &CalendarEvent,
+    base: Option<Base<'_>>,
+    edited_icalendar: &str,
+    received: bool,
+    patch: &mut Map<String, Value>,
+) -> Result<(Option<DownloadedAttachments>, Vec<InlineAttachment>), SyncError> {
     let mut edited_inline = read_inline_attachments(edited_icalendar)?;
     let has_server_blobs = current
         .links
@@ -442,16 +541,16 @@ pub fn patch_attachments(
         .flatten()
         .any(|(_, link)| has_blob_id(link));
     if edited_inline.is_empty() && !has_server_blobs {
-        return Ok(());
+        return Ok((None, Vec::new()));
     }
 
-    let (server_blobs, missing) = download_attachments(client, account_id, current)?;
+    let mut downloaded = download_attachments_detailed(client, account_id, current)?;
     let base_inline = base
         .map(|base| read_inline_attachments(base.icalendar))
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
     restore_overwritten(&mut edited_inline, shown);
-    restore_links(&mut edited_inline, shown, &server_blobs);
+    restore_links(&mut edited_inline, shown, &downloaded.files);
 
     let has_link = |key: &str| current.links.iter().flatten().any(|(own, _)| own == key);
     let Plan {
@@ -462,13 +561,11 @@ pub fn patch_attachments(
     } = plan(
         base_inline.as_deref(),
         &edited_inline,
-        &server_blobs,
+        &downloaded.files,
         has_link,
         received,
     );
-    if let Some(error) = missing
-        && not_found
-    {
+    if not_found && let Some(error) = downloaded.later.take() {
         return Err(SyncError::Client(error));
     }
     let to_add: Vec<&InlineAttachment> = add.iter().map(|&at| &edited_inline[at]).collect();
@@ -483,7 +580,7 @@ pub fn patch_attachments(
     }
 
     if to_remove.is_empty() && to_add.is_empty() {
-        return Ok(());
+        return Ok((Some(downloaded), base_inline.unwrap_or_default()));
     }
 
     // Upload all new attachments before emitting any patch entries so an upload
@@ -529,7 +626,7 @@ pub fn patch_attachments(
             true => Value::Null,
             false => Value::Object(links),
         };
-        return Ok(());
+        return Ok((None, base_inline.unwrap_or_default()));
     }
     // RFC 8620 section 5.3: the parent of a patch path must exist.
     if current.links.is_some() {
@@ -546,7 +643,7 @@ pub fn patch_attachments(
         let links_obj: Map<String, Value> = uploaded.into_iter().collect();
         patch.insert("links".to_owned(), Value::Object(links_obj));
     }
-    Ok(())
+    Ok((None, base_inline.unwrap_or_default()))
 }
 
 /// Uploads one inline attachment and builds its JSCalendar `Link` JSON object.

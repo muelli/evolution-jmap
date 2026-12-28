@@ -656,17 +656,24 @@ impl CalSync {
     /// Renders the event that a save just wrote, with the `iCalendar` member from `kept`.
     ///
     /// `read` is the event that the request of the save read. Without one, this loads the event.
+    /// Any attachment link still present on the server whose download fails keeps its copy from
+    /// `base_files` while still flagging a transient failure for retry on the next refresh.
     fn load_saved(
         &self,
         uid: &str,
         read: Option<CalendarEvent>,
         kept: Kept<'_>,
-    ) -> Result<ComponentInfo, SyncError> {
+        base_files: &[jmap_ical::InlineAttachment],
+    ) -> Result<LoadedComponent, SyncError> {
         let event = match read {
             Some(event) => event,
             None => self.fetch(uid)?,
         };
-        ComponentInfo::render_keeping(&self.client, &self.account_id, &event, kept)
+        let downloaded =
+            attachments::download_attachments_detailed(&self.client, &self.account_id, &event)?;
+        let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
+        let info = ComponentInfo::render_with_files(&event, &files, kept)?;
+        Ok(LoadedComponent { info, retry_files })
     }
 
     /// Renders `event`, with the lines of the component that `earlier` gives for its id.
@@ -743,6 +750,19 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<ComponentInfo, SyncError> {
+        self.save_component_since_status(base, icalendar, existing_uid, itip)
+            .map(|loaded| loaded.info)
+    }
+
+    /// As [`CalSync::save_component_since`], also reporting whether an attachment
+    /// failed to download transiently and should be retried on a later refresh.
+    pub fn save_component_since_status(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        existing_uid: Option<&str>,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
         self.save(base, icalendar, existing_uid, itip, &mut || ())
     }
 
@@ -761,6 +781,19 @@ impl CalSync {
         itip: Itip,
         on_create: &mut dyn FnMut(),
     ) -> Result<ComponentInfo, SyncError> {
+        self.save_new_component_status(sent, icalendar, itip, on_create)
+            .map(|loaded| loaded.info)
+    }
+
+    /// As [`CalSync::save_new_component`], also reporting whether an attachment
+    /// failed to download transiently and should be retried on a later refresh.
+    pub fn save_new_component_status(
+        &self,
+        sent: Option<&str>,
+        icalendar: &str,
+        itip: Itip,
+        on_create: &mut dyn FnMut(),
+    ) -> Result<LoadedComponent, SyncError> {
         let base = sent.map(|icalendar| Base {
             icalendar,
             on_conflict: OnConflict::KeepLocal,
@@ -775,13 +808,13 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
         on_create: &mut dyn FnMut(),
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         tracing::trace!(existing_uid, icalendar, "iCalendar text from EDS");
         // An answer about occurrences of a series that this calendar holds, as
         // EDS creates it for an accepted occurrence: only the user's status changes.
         if let (true, None, Itip::Received { reply }) = (base.is_none(), existing_uid, itip) {
             match self.answer_occurrences_with(icalendar, reply) {
-                Ok(Some(info)) => return Ok(info),
+                Ok(Some(loaded)) => return Ok(loaded),
                 Ok(None) | Err(SyncError::NotFound(_)) => {}
                 Err(failure) => return Err(failure),
             }
@@ -930,8 +963,8 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return match self.load_saved(&id, read, Kept::Held(&event)) {
-                Ok(info) => Ok(info),
+            return match self.load_saved(&id, read, Kept::Held(&event), &[]) {
+                Ok(loaded) => Ok(loaded),
                 Err(error) => {
                     tracing::warn!(
                         account_id,
@@ -940,7 +973,12 @@ impl CalSync {
                         %error,
                         "reading back created calendar event failed; rendering sent event"
                     );
-                    render_created_event(event, stored, &uploaded)
+                    // The files come from the text of the user.
+                    let info = render_created_event(event, stored, &uploaded)?;
+                    Ok(LoadedComponent {
+                        info,
+                        retry_files: false,
+                    })
                 }
             };
         };
@@ -970,7 +1008,7 @@ impl CalSync {
         itip: Itip,
         default_schedule: bool,
         tries: u32,
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
@@ -1019,7 +1057,7 @@ impl CalSync {
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }
-        attachments::patch_attachments(
+        let (downloaded, base_files) = attachments::patch_attachments_with_downloaded(
             &self.client,
             &self.account_id,
             uid,
@@ -1064,7 +1102,21 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return ComponentInfo::render_keeping(&self.client, &self.account_id, &current, kept);
+            return match downloaded {
+                Some(downloaded) => {
+                    let (files, retry_files) =
+                        attachments::keep_failed_from_base(downloaded, &base_files);
+                    let info = ComponentInfo::render_with_files(&current, &files, kept)?;
+                    Ok(LoadedComponent { info, retry_files })
+                }
+                None => {
+                    let info = ComponentInfo::render_with_files(&current, &[], kept)?;
+                    Ok(LoadedComponent {
+                        info,
+                        retry_files: false,
+                    })
+                }
+            };
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -1087,7 +1139,7 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(uid)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(uid, read, kept),
+            Ok(read) => self.load_saved(uid, read, kept, &base_files),
             Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
                 uid,
                 base,
@@ -1169,6 +1221,7 @@ impl CalSync {
     /// with [`SyncError::OwnMeeting`] when this account organises the series.
     pub fn answer_occurrences(&self, icalendar: &str) -> Result<Option<ComponentInfo>, SyncError> {
         self.answer_occurrences_with(icalendar, true)
+            .map(|loaded| loaded.map(|loaded| loaded.info))
     }
 
     /// [`CalSync::answer_occurrences`]; the server sends the answer only if `reply`.
@@ -1176,7 +1229,7 @@ impl CalSync {
         &self,
         icalendar: &str,
         reply: bool,
-    ) -> Result<Option<ComponentInfo>, SyncError> {
+    ) -> Result<Option<LoadedComponent>, SyncError> {
         let occurrences = read_occurrences(icalendar)?;
         let Some((_, first)) = occurrences.first() else {
             return Ok(None);
@@ -1200,7 +1253,7 @@ impl CalSync {
         occurrences: &[(String, CalendarEvent)],
         reply: bool,
         tries: u32,
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(id)?;
         let own = self.own_addresses()?;
         if organised_here(&current, &own) {
@@ -1229,7 +1282,12 @@ impl CalSync {
             answers.insert(key.clone(), Value::Object(entry));
         }
         if answers.is_empty() {
-            return ComponentInfo::render(&self.client, &self.account_id, &current);
+            return ComponentInfo::render_keeping_status(
+                &self.client,
+                &self.account_id,
+                &current,
+                Kept::Earlier(None),
+            );
         }
         // RFC 8620 section 5.3: the parent of a patch path must exist.
         let patch: Map<String, Value> = if current.recurrence_overrides.is_some() {
@@ -1257,7 +1315,7 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(id)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(id, read, Kept::Earlier(None)),
+            Ok(read) => self.load_saved(id, read, Kept::Earlier(None), &[]),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_answers(id, occurrences, reply, tries - 1)
             }
@@ -1672,27 +1730,8 @@ enum Kept<'a> {
 }
 
 impl ComponentInfo {
-    /// Renders an event and calculates its revision from the result.
-    ///
-    /// Downloads any `blobId` links through `client` and embeds them as inline
-    /// binary `ATTACH` properties so EDS can store them locally.
-    fn render(client: &Client, account_id: &Id, event: &CalendarEvent) -> Result<Self, SyncError> {
-        Self::render_keeping(client, account_id, event, Kept::Earlier(None))
-    }
-
-    /// [`ComponentInfo::render`], with the `iCalendar` member from `kept` when
-    /// `event` has none.
-    fn render_keeping(
-        client: &Client,
-        account_id: &Id,
-        event: &CalendarEvent,
-        kept: Kept<'_>,
-    ) -> Result<Self, SyncError> {
-        Self::render_keeping_status(client, account_id, event, kept).map(|loaded| loaded.info)
-    }
-
-    /// As [`ComponentInfo::render_keeping`], also reporting whether an attachment
-    /// failed to download transiently.
+    /// Renders an event with the `iCalendar` member from `kept` when `event` has
+    /// none, also reporting whether an attachment failed to download transiently.
     fn render_keeping_status(
         client: &Client,
         account_id: &Id,
@@ -1707,7 +1746,7 @@ impl ComponentInfo {
         })
     }
 
-    /// [`ComponentInfo::render_keeping`], with the downloaded `files` of the event.
+    /// Renders `event` with the downloaded `files` and calculates its revision.
     fn render_with_files(
         event: &CalendarEvent,
         files: &[jmap_ical::ResolvedAttachment],
