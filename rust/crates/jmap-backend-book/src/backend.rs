@@ -5,6 +5,7 @@
 //!
 //! Bridges instance and class structs to [`ops`], managing connection and push lifecycles.
 
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::path::Path;
@@ -99,7 +100,9 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
-use jmap_book_sync::{BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base};
+use jmap_book_sync::{
+    BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_other_than_member,
+};
 use jmap_client::Credentials;
 
 use crate::capabilities;
@@ -772,8 +775,13 @@ unsafe extern "C" fn save_contact_sync(
 ) -> gboolean {
     // SAFETY: as `connect_sync`. `cache` is a reference that this function owns.
     unsafe {
+        let mut known_members = BTreeSet::new();
         let named = guard_bool("name_members_by_server_id", error, || {
-            name_members_by_server_id(meta_backend, contact, cancellable, error)
+            match name_members_by_server_id(meta_backend, contact, cancellable, error) {
+                Ok(ids) => known_members = ids,
+                Err(()) => return GFALSE,
+            }
+            GTRUE
         });
         if named == GFALSE {
             return GFALSE;
@@ -877,6 +885,7 @@ unsafe extern "C" fn save_contact_sync(
                     out_new_uid,
                     out_new_extra,
                     &attempt,
+                    &known_members,
                     &mut refused,
                     error,
                 );
@@ -1042,6 +1051,8 @@ unsafe fn lock_creates<'a>(meta_backend: *mut EBookMetaBackend) -> Option<MutexG
 /// that the server does not have yet. The upload of that member then finds the card.
 /// A member that the server refuses keeps its uid.
 ///
+/// Gives the server ids that it put in. An `Err` has its reason in `error`.
+///
 /// # Safety
 ///
 /// As [`save_contact_sync`], and nothing else may use `contact`.
@@ -1050,30 +1061,41 @@ unsafe fn name_members_by_server_id(
     contact: *mut EContact,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> gboolean {
+) -> Result<BTreeSet<String>, ()> {
     // SAFETY: the contract of this function. `cache` is a reference that this function owns.
     unsafe {
         let uids = marshal::member_uids(contact);
         if uids.is_empty() {
-            return GTRUE;
+            return Ok(BTreeSet::new());
         }
         let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
-            return GTRUE;
+            return Ok(BTreeSet::new());
         };
+        let members = marshal::list_members(contact);
+        let mut known_members = BTreeSet::new();
         for uid in uids {
             let pending = refused_uploads::pending(cache.as_ptr().cast(), &uid);
             let id = if pending == Some(Pending::Created) {
                 let Ok(created) =
                     create_member(meta_backend, cache.as_ptr(), &uid, cancellable, error)
                 else {
-                    return GFALSE;
+                    return Err(());
                 };
                 created
             } else if create_attempts::row(cache.as_ptr(), &uid) == Row::Gone {
                 let imported = instance(meta_backend).and_then(|it| it.imported.get());
+                let is_right = |id: &String| {
+                    // A file from another account can have used a short uid for a different contact.
+                    !marshal::can_be_server_id(&uid)
+                        || !members.iter().any(|one| {
+                            one.uid == uid && names_other_person(cache.as_ptr(), id, one)
+                        })
+                };
                 let ids = [
                     create_attempts::server_id(cache.as_ptr().cast(), &uid),
-                    imported.and_then(|imported| imported.server_id(&uid)),
+                    imported
+                        .and_then(|imported| imported.server_id(&uid))
+                        .filter(is_right),
                 ];
                 // An id with no row is of a contact that was deleted.
                 let id = ids
@@ -1092,10 +1114,22 @@ unsafe fn name_members_by_server_id(
             };
             if let Some(id) = id {
                 marshal::replace_member_uid(contact, &uid, &id);
+                known_members.insert(id);
             }
         }
-        GTRUE
+        Ok(known_members)
     }
+}
+
+/// Whether the contact `id` in the cache is a different person than the list member `member`.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+unsafe fn names_other_person(cache: *mut EBookCache, id: &str, member: &ListMember) -> bool {
+    // SAFETY: the contract of this function.
+    let known = unsafe { create_attempts::content(cache, id) };
+    known.is_some_and(|known| is_other_than_member(&known, &member.named()))
 }
 
 /// The members of the list `contact` that the server does not have.
@@ -1226,6 +1260,7 @@ unsafe fn create_member(
                     &mut new_uid,
                     ptr::null_mut(),
                     &attempt,
+                    &BTreeSet::new(),
                     &mut refused,
                     error,
                 );

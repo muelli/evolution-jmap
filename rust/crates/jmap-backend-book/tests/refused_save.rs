@@ -1271,6 +1271,76 @@ fn a_list_from_another_account_names_no_different_person() {
     }
 }
 
+/// The user adds a contact and a list, and then gives the contact a new name and address.
+#[test]
+fn a_new_list_keeps_an_offline_contact_that_changed_after_it() {
+    for list in LIST_FIRST_OR_LAST {
+        for vera in LOCAL_UIDS {
+            let fixture = Fixture::start();
+            fixture.save_offline(&exported(vera, "Vera Newman", "new@example.com"), None);
+            let member = "X-EVOLUTION-DEST-NAME=Vera Oldenburg:Vera Oldenburg <old@example.com>";
+            let list = list_vcard(list, &[(vera, "old@example.com")])
+                .replace(":old@example.com", &format!(";{member}"));
+            fixture.save_offline(&list, None);
+
+            fixture.upload_and_refresh();
+
+            assert_eq!(fixture.list_sizes(), (1, 0), "{list}");
+        }
+    }
+}
+
+/// The user changes the imported contact before the import of its list ends.
+#[test]
+fn an_imported_list_keeps_a_contact_that_changed_after_its_import() {
+    for list_first in [false, true] {
+        let fixture = Fixture::start();
+        let uid = IMPORTED_UIDS[0];
+        let list = list_vcard("list-1", &[(uid, "old@example.com")]);
+        if list_first {
+            fixture.backend.create_contact(&list).unwrap();
+        }
+        let vera = exported(uid, "Vera Newman", "new@example.com");
+        fixture.backend.create_contact(&vera).unwrap();
+        if !list_first {
+            fixture.backend.create_contact(&list).unwrap();
+        }
+
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.list_sizes(), (1, 0), "list first: {list_first}");
+    }
+}
+
+/// Two files of different accounts can use one short id for different persons.
+#[test]
+fn an_imported_list_does_not_name_a_person_of_another_file() {
+    for list_first in [false, true] {
+        let fixture = Fixture::start();
+        let mut files = [
+            exported("C7", "Eve Evans", "eve@example.com"),
+            list_vcard("list-1", &[("C7", "dora@example.com")]),
+        ];
+        if list_first {
+            files.reverse();
+        }
+        for entry in &files {
+            fixture.backend.create_contact(entry).unwrap();
+        }
+
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.list_sizes(), (0, 1), "list first: {list_first}");
+    }
+}
+
+/// A contact of an export of another account, where `uid` is its id.
+fn exported(uid: &str, name: &str, address: &str) -> String {
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{address}\r\nEND:VCARD\r\n"
+    )
+}
+
 impl Fixture {
     /// Imports a list with `members`, and gives its server id.
     fn import_list(&self, members: &[(&str, &str)]) -> Id {
@@ -2189,6 +2259,7 @@ fn a_member_that_names_a_contact_stays_as_it_is() {
         name: None,
         address: "dora@example.com".to_owned(),
         address_is_kept: id != "C1",
+        is_unique: false,
     };
     let list = list_vcard("list-1", &[("C1", "dora@example.com")]);
     assert_eq!(

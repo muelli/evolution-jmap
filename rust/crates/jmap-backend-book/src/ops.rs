@@ -4,6 +4,8 @@
 //! Implementation bodies for `EBookMetaBackend` vfuncs operating over [`BookSync`].
 //! Out-parameters are written and transferred to EDS on success; errors are set on failure.
 
+use std::collections::BTreeSet;
+
 use eds_sys::{
     E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND, EConflictResolution, EContact,
     e_book_client_error_create,
@@ -411,6 +413,7 @@ pub unsafe fn save_contact(
             out_new_uid,
             out_new_extra,
             &CreateAttempt::first(),
+            &BTreeSet::new(),
             refused,
             error,
         )
@@ -423,7 +426,8 @@ pub unsafe fn save_contact(
 /// properties that the user changed since the version that the stamp of the edit
 /// names. It resolves a conflict as `conflict_resolution` asks.
 ///
-/// `attempt` tells if an earlier call can have created the contact.
+/// `attempt` tells if an earlier call can have created the contact. `known_members` has the
+/// ids of list members that are the right contacts, also with a new name and address.
 /// `refused` gets the reason if a later try of the same save gets the same answer.
 ///
 /// # Safety
@@ -440,6 +444,7 @@ pub unsafe fn save_contact_as(
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
     attempt: &CreateAttempt,
+    known_members: &BTreeSet<String>,
     refused: &mut Option<RefusedSave>,
     error: *mut *mut GError,
 ) -> gboolean {
@@ -520,8 +525,8 @@ pub unsafe fn save_contact_as(
     );
 
     let saved = match existing_uid.as_deref() {
-        Some(uid) => sync.save_contact_since(base, &vcard, Some(uid)),
-        None => sync.create_contact(&vcard, attempt),
+        Some(uid) => sync.save_contact_naming(base, &vcard, Some(uid), attempt, known_members),
+        None => sync.save_contact_naming(None, &vcard, None, attempt, known_members),
     };
     let info = match saved {
         Ok(info) => info,
@@ -572,7 +577,10 @@ pub fn name_members(sync: &BookSync, list: &str, members: &[ListMember]) -> Resu
         vcard: &stored.vcard,
         on_conflict: OnConflict::KeepServer,
     };
-    sync.save_contact_since(Some(base), &vcard, Some(list))?;
+    let unique = members.iter().filter(|member| member.is_unique);
+    let known = unique.map(|member| member.uid.clone()).collect();
+    let attempt = CreateAttempt::first();
+    sync.save_contact_naming(Some(base), &vcard, Some(list), &attempt, &known)?;
     Ok(())
 }
 

@@ -20,6 +20,8 @@ pub mod error;
 pub mod patch;
 mod person;
 
+pub use person::is_other_than_member;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
@@ -202,13 +204,29 @@ impl BookSync {
         vcard: &str,
         existing_uid: Option<&str>,
     ) -> Result<ContactInfo, SyncError> {
+        let attempt = CreateAttempt::first();
+        self.save_contact_naming(base, vcard, existing_uid, &attempt, &BTreeSet::new())
+    }
+
+    /// [`BookSync::save_contact_since`] or [`BookSync::create_contact`] for a contact list.
+    ///
+    /// `known_members` has the ids of members that are known to be the right contacts. Such
+    /// a contact stays in the list, also when its name and its address changed.
+    pub fn save_contact_naming(
+        &self,
+        base: Option<Base<'_>>,
+        vcard: &str,
+        existing_uid: Option<&str>,
+        attempt: &CreateAttempt,
+        known_members: &BTreeSet<String>,
+    ) -> Result<ContactInfo, SyncError> {
         let Some(uid) = existing_uid else {
-            return self.create_contact(vcard, &CreateAttempt::first());
+            return self.create(vcard, attempt, known_members);
         };
         tracing::trace!(existing_uid, vcard, "vCard text from EDS");
         let card = vcard_to_card(vcard)?;
         tracing::trace!(card = ?card, "vCard text parsed as a ContactCard");
-        self.write_update(uid, base, &card, WRITE_TRIES)
+        self.write_update(uid, base, &card, known_members, WRITE_TRIES)
     }
 
     /// Creates a card from `vcard`, one time also when the answer of the server gets lost.
@@ -219,6 +237,15 @@ impl BookSync {
         &self,
         vcard: &str,
         attempt: &CreateAttempt,
+    ) -> Result<ContactInfo, SyncError> {
+        self.create(vcard, attempt, &BTreeSet::new())
+    }
+
+    fn create(
+        &self,
+        vcard: &str,
+        attempt: &CreateAttempt,
+        known_members: &BTreeSet<String>,
     ) -> Result<ContactInfo, SyncError> {
         tracing::trace!(vcard, "vCard text from EDS");
         let mut card = vcard_to_card(vcard)?;
@@ -235,8 +262,13 @@ impl BookSync {
             if uid == attempt.uid && attempt.same {
                 return self.load_contact(&id);
             }
-            if uid == attempt.uid || self.patch_for(&id, None, &card)?.0.is_empty() {
-                return self.write_update(&id, None, &card, WRITE_TRIES);
+            if uid == attempt.uid
+                || self
+                    .patch_for(&id, None, &card, known_members)?
+                    .0
+                    .is_empty()
+            {
+                return self.write_update(&id, None, &card, known_members, WRITE_TRIES);
             }
         }
         card.uid = Some(uid);
@@ -244,7 +276,7 @@ impl BookSync {
         let mut uids = MemberUids::look_up(&self.client, &self.account_id, &members)?;
         refuse_any_of(&uids.unparsed, &members)?;
         let details = member_details(&card);
-        uids.forget_other_persons(&members, &details);
+        uids.forget_other_persons(&(&members - known_members), &details);
         uids.rekey(&mut card);
         let unresolved = uids.unresolved(&members);
         keep_as_bare_members(None, &mut card, &details, &unresolved, true)?;
@@ -360,6 +392,7 @@ impl BookSync {
         uid: &str,
         base: Option<Base<'_>>,
         card: &ContactCard,
+        known_members: &BTreeSet<String>,
     ) -> Result<(Map<String, Value>, State, ContactCard), SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
         // Diff against the resolved form (its `blobId` photos inlined into a
@@ -385,6 +418,7 @@ impl BookSync {
             &current,
             parsed_base,
             &mut card,
+            known_members,
         )?;
         if let Some(Ok(base_card)) = &mut base_card {
             // Give the base the server keys first, so that an edit uses the keys of another client.
@@ -423,9 +457,10 @@ impl BookSync {
         uid: &str,
         base: Option<Base<'_>>,
         card: &ContactCard,
+        known_members: &BTreeSet<String>,
         tries: u32,
     ) -> Result<ContactInfo, SyncError> {
-        let (mut patch, state, current) = self.patch_for(uid, base, card)?;
+        let (mut patch, state, current) = self.patch_for(uid, base, card, known_members)?;
         if patch.is_empty() {
             return ContactInfo::render(&self.client, &self.account_id, &current);
         }
@@ -462,7 +497,7 @@ impl BookSync {
         match outcome {
             Ok(read) => self.rendered(uid, read),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
-                self.write_update(uid, base, card, tries - 1)
+                self.write_update(uid, base, card, known_members, tries - 1)
             }
             Err(error) => {
                 tracing::warn!(
@@ -1206,13 +1241,15 @@ fn refuse_any_of(unknown: &BTreeSet<Id>, keys: &BTreeSet<String>) -> Result<(), 
 ///
 /// An added member that names no card with a `uid` becomes a bare member with
 /// its name and address (see [`keep_as_bare_members`]). The same applies to an added
-/// member that is a different person than its card (see [`person::is_other_person`]).
+/// member that is a different person than its card (see [`person::is_other_person`]),
+/// unless it is in `known_members`.
 fn merge_members(
     client: &Client,
     account_id: &Id,
     current: &ContactCard,
     base: Option<&mut ContactCard>,
     card: &mut ContactCard,
+    known_members: &BTreeSet<String>,
 ) -> Result<(), SyncError> {
     let after = member_keys(card);
     let before = base.as_deref().map(member_keys);
@@ -1227,8 +1264,8 @@ fn merge_members(
             .get(*key)
             .is_some_and(|uid| !stored.contains(uid)),
     };
-    let new = after.iter().filter(is_new).cloned().collect();
-    uids.forget_other_persons(&new, &details);
+    let new: BTreeSet<String> = after.iter().filter(is_new).cloned().collect();
+    uids.forget_other_persons(&(&new - known_members), &details);
     uids.rekey(card);
     let is_group = states_group_kind(card.kind.as_deref());
     let (Some(base), Some(before)) = (base, before) else {

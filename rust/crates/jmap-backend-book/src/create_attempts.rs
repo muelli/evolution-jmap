@@ -321,7 +321,7 @@ pub unsafe fn row(cache: *mut EBookCache, uid: &str) -> Row {
 /// # Safety
 ///
 /// As [`row`].
-unsafe fn content(cache: *mut EBookCache, uid: &str) -> Option<String> {
+pub unsafe fn content(cache: *mut EBookCache, uid: &str) -> Option<String> {
     let uid = cstring_lossy(uid);
     let mut contact = ptr::null_mut();
     // SAFETY: a live cache and NUL-terminated strings. This function owns `contact`.

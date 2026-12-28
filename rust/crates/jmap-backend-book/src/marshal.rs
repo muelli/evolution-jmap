@@ -342,6 +342,25 @@ pub struct ListMember {
     pub address: String,
     /// Whether the server keeps the address in the list while it has no contact for it.
     pub address_is_kept: bool,
+    /// Whether no different contact can have this uid.
+    pub is_unique: bool,
+}
+
+impl ListMember {
+    /// The uid, the name and the address.
+    pub fn named(&self) -> NamedMember {
+        NamedMember {
+            uid: self.uid.clone(),
+            name: self.name.clone(),
+            address: self.address.clone(),
+        }
+    }
+}
+
+/// Whether a server can give `uid` as the id of a contact: a short one, such as a counter.
+pub fn can_be_server_id(uid: &str) -> bool {
+    let is_id_byte = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+    uid.len() <= 20 && uid.bytes().all(is_id_byte)
 }
 
 /// Each contact that the list `contact` names with an address.
@@ -356,6 +375,7 @@ pub unsafe fn list_members(contact: *mut EContact) -> Vec<ListMember> {
     members
         .into_iter()
         .map(|NamedMember { uid, name, address }| ListMember {
+            is_unique: !can_be_server_id(&uid),
             uid,
             name,
             address,

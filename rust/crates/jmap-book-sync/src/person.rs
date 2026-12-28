@@ -8,9 +8,9 @@
 
 use jmap_proto::contacts::ContactCard;
 use jmap_vcard::{card_to_vcard, vcard_to_card};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::default_file_as;
+use crate::{NamedMember, default_file_as};
 
 /// Whether `card` is a different person than the member `detail`, its name and address.
 ///
@@ -36,6 +36,12 @@ pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
         Some(name) => !names.iter().any(|known| known.trim() == name.trim()),
         None => shown.emails.is_some(),
     }
+}
+
+/// Whether the contact `vcard` is a different person than the list member `member`.
+pub fn is_other_than_member(vcard: &str, member: &NamedMember) -> bool {
+    let detail = json!({ "name": member.name, "email": member.address });
+    vcard_to_card(vcard).is_ok_and(|card| is_other_person(&card, &detail))
 }
 
 /// Compares two addresses, each also in the form `Name <address>`.
