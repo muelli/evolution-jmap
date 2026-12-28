@@ -55,20 +55,30 @@ create_meeting (ECalClient *client,
 		GError **error)
 {
 	ICalComponent *component;
+	GDateTime *start, *day;
+	gchar *date;
 	gchar *icalendar;
 	gchar *uid = NULL;
+
+	/* A server is free to send no invitation for a meeting in the past. */
+	start = g_date_time_new_now_utc ();
+	day = g_date_time_add_days (start, 30);
+	date = g_date_time_format (day, "%Y%m%d");
+	g_date_time_unref (day);
+	g_date_time_unref (start);
 
 	icalendar = g_strdup_printf (
 		"BEGIN:VEVENT\r\n"
 		"UID:%s@functional\r\n"
 		"SUMMARY:%s\r\n"
-		"DTSTART:20261022T110000Z\r\n"
-		"DTEND:20261022T120000Z\r\n"
+		"DTSTART:%sT110000Z\r\n"
+		"DTEND:%sT120000Z\r\n"
 		"ORGANIZER;CN=Organizer:mailto:%s\r\n"
 		"ATTENDEE;CN=Organizer;PARTSTAT=ACCEPTED:mailto:%s\r\n"
 		"ATTENDEE;CN=Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:%s\r\n"
 		"END:VEVENT\r\n",
-		summary, summary, organizer, organizer, guest);
+		summary, summary, date, date, organizer, organizer, guest);
+	g_free (date);
 	component = i_cal_component_new_from_string (icalendar);
 	g_free (icalendar);
 
