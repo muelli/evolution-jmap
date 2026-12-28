@@ -18,16 +18,25 @@ enum Failure {
 
 /// How each download fails now. The default lets each one through.
 #[derive(Clone, Default)]
-pub struct BlobFault(Arc<Mutex<Option<Failure>>>);
+pub struct BlobFault {
+    failure: Arc<Mutex<Option<Failure>>>,
+    /// The only blob whose download fails. `None` is each blob.
+    only: Arc<Mutex<Option<String>>>,
+}
 
 impl BlobFault {
     /// Each download gets the HTTP `status`, or a lost connection for `None`.
     pub fn set(&self, status: Option<u16>) {
-        *self.0.lock().unwrap() = Some(status.map_or(Failure::Lost, Failure::Status));
+        *self.failure.lock().unwrap() = Some(status.map_or(Failure::Lost, Failure::Status));
+    }
+
+    /// Only the download of `blob` fails.
+    pub fn only(&self, blob: &str) {
+        *self.only.lock().unwrap() = Some(blob.to_owned());
     }
 
     pub fn clear(&self) {
-        *self.0.lock().unwrap() = None;
+        *self.failure.lock().unwrap() = None;
     }
 }
 
@@ -38,8 +47,11 @@ struct BlobTransport {
 
 impl Transport for BlobTransport {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
-        let failure = *self.fault.0.lock().unwrap();
-        match failure.filter(|_| request.url.contains("/download/")) {
+        let failure = *self.fault.failure.lock().unwrap();
+        let only = self.fault.only.lock().unwrap().clone();
+        let fails = request.url.contains("/download/")
+            && only.is_none_or(|blob| request.url.contains(&blob));
+        match failure.filter(|_| fails) {
             None => self.inner.execute(request),
             Some(Failure::Lost) => Err(TransportError::Failed("connection lost".into())),
             Some(Failure::Status(status)) => Ok(HttpResponse {

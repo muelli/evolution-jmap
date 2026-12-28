@@ -163,3 +163,117 @@ fn an_edit_of_the_title_does_not_wait_for_a_file_that_does_not_download() {
     assert_eq!(event.title.as_deref(), Some("Costs"));
     assert_eq!(event.links.map(|links| links.len()), Some(1));
 }
+
+/// An event with the files `one.txt` and `two.txt`. The download of `two.txt` fails.
+fn event_with_a_broken_second_file(
+    fixture: &Fixture,
+    one: &str,
+    two: &str,
+) -> (Id, CalSync, ComponentInfo) {
+    let (id, sync, fault) = event_with_file(fixture);
+    let blob = |text: &str| {
+        fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", text.as_bytes().to_vec())
+            })
+    };
+    let (first, second) = (blob("first"), blob("second"));
+    let link = |blob: &Id, title: &str| {
+        json!({"@type": "Link", "blobId": blob.as_str(), "contentType": "text/plain",
+            "title": title, "rel": "enclosure"})
+    };
+    fixture.patch(
+        &id,
+        json!({"links": {"a1": link(&first, one), "a2": link(&second, two)}}),
+    );
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.only(second.as_str());
+    fault.set(Some(500));
+    (id, sync, base)
+}
+
+/// Saves the event without the file whose line has `name`.
+fn save_without(
+    sync: &CalSync,
+    id: &Id,
+    base: &ComponentInfo,
+    name: &str,
+) -> Result<ComponentInfo, SyncError> {
+    let edited: Vec<String> = base
+        .icalendar
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .filter(|line| !(line.starts_with("ATTACH") && line.contains(name)))
+        .map(str::to_owned)
+        .collect();
+    let base = Base {
+        icalendar: &base.icalendar,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync.save_component_since(
+        Some(base),
+        &edited.join("\r\n"),
+        Some(id.as_str()),
+        Itip::Suppress,
+    )
+}
+
+#[test]
+fn a_file_can_be_removed_while_a_different_file_does_not_download() {
+    let fixture = Fixture::start();
+    let (id, sync, base) = event_with_a_broken_second_file(&fixture, "one.txt", "two.txt");
+
+    save_without(&sync, &id, &base, "one.txt").unwrap();
+
+    let links = fixture.event(&id).links.unwrap_or_default();
+    assert_eq!(links.keys().collect::<Vec<_>>(), ["a2"]);
+    let refused = save_without(&sync, &id, &base, "two.txt");
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// The files have the same name and content, so the server copy of one is no proof for the other.
+#[test]
+fn the_removal_of_one_of_two_equal_files_is_not_reported_as_done() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let links = fixture.event(&id).links.unwrap();
+    fixture.patch(
+        &id,
+        json!({"links": {"a1": links["a1"], "a2": links["a1"]}}),
+    );
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.set(Some(503));
+
+    let refused = save_without(&sync, &id, &base, "X-JMAP-KEY=a1");
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(fixture.event(&id).links.map(|links| links.len()), Some(2));
+}
+
+/// The link of `a2` can be the last copy of the kept file while `a1` does not download.
+#[test]
+fn a_file_with_an_equal_one_that_does_not_download_is_not_reported_as_removed() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let copy = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"the numbers".to_vec())
+        });
+    let kept = fixture.event(&id).links.unwrap()["a1"].clone();
+    let mut second = kept.clone();
+    second["blobId"] = json!(copy.as_str());
+    fixture.patch(&id, json!({"links": {"a1": kept, "a2": second}}));
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.only(kept["blobId"].as_str().unwrap());
+    fault.set(Some(503));
+
+    let refused = save_without(&sync, &id, &base, "X-JMAP-KEY=a2");
+
+    assert!(refused.is_err(), "{refused:?}");
+    fault.clear();
+    save_without(&sync, &id, &base, "X-JMAP-KEY=a2").unwrap();
+    let links = fixture.event(&id).links.unwrap_or_default();
+    assert_eq!(links.keys().collect::<Vec<_>>(), ["a1"]);
+}

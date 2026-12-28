@@ -351,7 +351,8 @@ fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment
 /// base decides it.
 ///
 /// If a file of the server does not download now, it looks like a file that is
-/// gone, and a removal by the user would have no effect. That is an error.
+/// gone, and its removal by the user would have no effect. That is an error.
+/// The removal of a different file does not wait for it.
 #[allow(clippy::too_many_arguments)]
 pub fn patch_attachments(
     client: &Client,
@@ -379,15 +380,6 @@ pub fn patch_attachments(
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
     restore_overwritten(&mut edited_inline, shown);
-    if let Some(error) = missing
-        && shown.iter().any(|file| {
-            !edited_inline
-                .iter()
-                .any(|kept| kept.data == file.data && kept.filename == file.filename)
-        })
-    {
-        return Err(SyncError::Client(error));
-    }
     restore_links(&mut edited_inline, shown, &server_blobs);
 
     let has_link = |key: &str| current.links.iter().flatten().any(|(own, _)| own == key);
@@ -395,6 +387,7 @@ pub fn patch_attachments(
         remove: mut to_remove,
         conflicts: changed_elsewhere,
         add,
+        not_found,
     } = plan(
         base_inline.as_deref(),
         &edited_inline,
@@ -402,6 +395,11 @@ pub fn patch_attachments(
         has_link,
         received,
     );
+    if let Some(error) = missing
+        && not_found
+    {
+        return Err(SyncError::Client(error));
+    }
     let to_add: Vec<&InlineAttachment> = add.iter().map(|&at| &edited_inline[at]).collect();
     if !changed_elsewhere.is_empty() {
         let on_conflict = base.map(|base| base.on_conflict).unwrap_or_default();

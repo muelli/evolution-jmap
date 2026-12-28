@@ -29,6 +29,9 @@ pub(crate) struct Plan {
     pub conflicts: Vec<String>,
     /// The positions of the edited files that the server does not have.
     pub add: Vec<usize>,
+    /// True if the user removed a file and no link goes for it, because `server`
+    /// does not have that file. A failed download can be the cause.
+    pub not_found: bool,
 }
 
 /// What the server now has for a base file. The number is a position in the server files.
@@ -108,11 +111,13 @@ pub(crate) fn plan(
             Now::Same(at) => match lost.iter().position(|&l| same_file(&shown[l], &shown[b])) {
                 Some(found) => {
                     lost.swap_remove(found);
+                    plan.not_found = true;
                 }
                 None => plan.remove.push(server[at].key.clone()),
             },
             Now::Changed(at) if free[at] => plan.conflicts.push(server[at].key.clone()),
-            Now::Changed(_) | Now::Gone => {}
+            Now::Changed(_) => {}
+            Now::Gone => plan.not_found = true,
         }
     }
     plan
@@ -328,7 +333,11 @@ mod tests {
             |key| key == "a1",
             false,
         );
-        assert_eq!(plan, Plan::default());
+        let not_found = Plan {
+            not_found: true,
+            ..Plan::default()
+        };
+        assert_eq!(plan, not_found);
     }
 
     #[test]
