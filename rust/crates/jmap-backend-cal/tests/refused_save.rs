@@ -62,6 +62,10 @@ struct Refused {
     unusable_reads: bool,
     /// Whether the server gives HTTP 503 to each request.
     down: bool,
+    /// The method error for each search by uid.
+    search_error: Option<&'static str>,
+    /// The HTTP status of each search by uid.
+    search_status: Option<u16>,
     /// How long each create takes to reach the server.
     create_delay: Duration,
     /// How long each update takes to reach the server.
@@ -115,6 +119,18 @@ impl Refuse for Refusal {
         let mut refused = self.0.lock().unwrap();
         if refused.down {
             return Some((503, Vec::new()));
+        }
+        if call[0] == "CalendarEvent/query" && call[1]["filter"].to_string().contains("\"uid\"") {
+            if let Some(status) = refused.search_status {
+                return Some((status, Vec::new()));
+            }
+            if let Some(error) = refused.search_error {
+                let answer = json!({
+                    "methodResponses": [["error", { "type": error }, call[2]]],
+                    "sessionState": "1",
+                });
+                return Some((200, serde_json::to_vec(&answer).ok()?));
+            }
         }
         if call[1]["destroy"].is_array() {
             let tells_guests = call[1]["sendSchedulingMessages"].clone();
@@ -1653,6 +1669,8 @@ fn a_new_event_with_a_lost_answer_that_the_user_deletes_stays_deleted() {
 
         let deleted = fixture.delete(&dinner);
 
+        // EDS drops a refresh while the one that the deletion started still runs.
+        fixture.upload_and_refresh();
         fixture.refusal.be_down(false);
         fixture.upload_and_refresh();
         assert_eq!(deleted, Ok(()), "down: {is_down}");
@@ -1858,4 +1876,69 @@ fn the_deletion_of_a_new_event_keeps_the_server_copy_that_the_user_sees() {
 
     assert_eq!(fixture.events_on_the_server().len(), 1);
     assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn a_late_deletion_that_always_fails_does_not_stop_each_refresh() {
+    type Fault = fn(&mut Refused);
+    let faults: [(&str, usize, Fault); 4] = [
+        ("unsupportedFilter", 1, |server| {
+            server.search_error = Some("unsupportedFilter")
+        }),
+        ("invalidArguments", 1, |server| {
+            server.search_error = Some("invalidArguments")
+        }),
+        ("500", 3, |server| server.search_status = Some(500)),
+        ("serverFail", 3, |server| {
+            server.error = Some(("serverFail", "internal error"));
+            server.deletes = true;
+        }),
+    ];
+    for (case, refreshes, fault) in faults {
+        let (fixture, dinner) = new_event_with_a_lost_answer();
+        fixture.refusal.be_down(true);
+        assert_eq!(fixture.delete(&dinner), Ok(()));
+        fixture.upload_and_refresh();
+        fixture.refusal.be_down(false);
+        fault(&mut fixture.refusal.0.lock().unwrap());
+        fixture.add_event("Lunch");
+
+        for refresh in 1..=refreshes + 1 {
+            fixture.upload_and_refresh();
+            let shown = fixture.backend.cached_components().len();
+            let expected = if refresh < refreshes { 0 } else { 2 };
+            assert_eq!(shown, expected, "{case}, refresh {refresh}");
+        }
+
+        let mut notices = fixture.notices();
+        notices.retain(|notice| notice.starts_with("The server did not delete"));
+        assert_eq!(notices.len(), 1, "{case}: {notices:?}");
+    }
+}
+
+/// The server can come back, so these failures do not end the removal.
+#[test]
+fn a_late_deletion_waits_as_long_as_the_server_is_unavailable() {
+    type Fault = fn(&mut Refused);
+    let faults: [(&str, Fault); 3] = [
+        ("503", |server| server.search_status = Some(503)),
+        ("429", |server| server.search_status = Some(429)),
+        ("serverUnavailable", |server| {
+            server.search_error = Some("serverUnavailable")
+        }),
+    ];
+    for (case, fault) in faults {
+        let (fixture, dinner) = new_event_with_a_lost_answer();
+        fault(&mut fixture.refusal.0.lock().unwrap());
+        assert_eq!(fixture.delete(&dinner), Ok(()));
+
+        for _ in 0..5 {
+            fixture.upload_and_refresh();
+        }
+
+        assert_eq!(fixture.backend.cached_components().len(), 0, "{case}");
+        *fixture.refusal.0.lock().unwrap() = Refused::default();
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.events_on_the_server(), [""; 0], "{case}");
+    }
 }

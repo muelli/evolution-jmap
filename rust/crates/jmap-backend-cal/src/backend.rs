@@ -1438,14 +1438,20 @@ unsafe fn remove_deleted_creates(
         let is_shown = |id: &str| has_row(cache.as_ptr(), id);
         for deleted in deleted_creates::all(cache.as_ptr().cast()) {
             let removal = scheduling::removal(deleted.flags);
-            match ops::remove_created(sync, &deleted.uid, removal, is_shown) {
-                LateRemoval::Done => {}
-                LateRemoval::Refused(reason) => {
-                    let title = visible_text(&deleted.title).unwrap_or(deleted.uid.clone());
-                    let message = message_cstring(&ops::removal_refused(&title, &reason));
-                    e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+            let refused = match ops::remove_created(sync, &deleted.uid, removal, is_shown) {
+                LateRemoval::Done => None,
+                LateRemoval::Refused(reason) => Some(reason),
+                LateRemoval::Failed(SyncError::Client(failure))
+                    if deleted_creates::try_again(cache.as_ptr().cast(), &deleted, &failure) =>
+                {
+                    return Err(failure.into());
                 }
-                LateRemoval::Failed(failure) => return Err(failure),
+                LateRemoval::Failed(failure) => Some(failure.to_string()),
+            };
+            if let Some(reason) = refused {
+                let title = visible_text(&deleted.title).unwrap_or(deleted.uid.clone());
+                let message = message_cstring(&ops::removal_refused(&title, &reason));
+                e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
             }
             deleted_creates::forget(cache.as_ptr().cast(), &deleted.uid);
         }
@@ -2952,6 +2958,7 @@ unsafe fn remove_uploaded_events(
                     uid,
                     title,
                     flags: opflags,
+                    tries: 0,
                 };
                 if deleted_creates::note(cache.as_ptr().cast(), deleted) {
                     e_cal_meta_backend_schedule_refresh(meta_backend);

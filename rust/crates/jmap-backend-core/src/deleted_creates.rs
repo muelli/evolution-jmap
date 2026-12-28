@@ -15,12 +15,19 @@ use eds_sys::{
     e_cache_set_key, e_cache_unlock,
 };
 use glib_sys::GFALSE;
+use jmap_client::Error;
+use jmap_proto::error::method::{
+    SERVER_FAIL, SERVER_PARTIAL_FAIL, SERVER_UNAVAILABLE, STATE_MISMATCH,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::cstring_lossy;
 use crate::marshal::take_string;
 
 const KEY: &std::ffi::CStr = c"jmap-deleted-creates";
+
+/// How often the server can fail at the same removal before the client gives up.
+const MAX_TRIES: u32 = 3;
 
 /// An object that must go from the server if the server has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +38,8 @@ pub struct DeletedCreate {
     pub title: String,
     /// The operation flags of the deletion.
     pub flags: u32,
+    /// How often the server failed at the removal.
+    pub tries: u32,
 }
 
 /// Adds `deleted`. Returns false if the cache did not store it.
@@ -59,6 +68,53 @@ pub unsafe fn forget(cache: *mut ECache, uid: &str) {
     if !unsafe { update(cache, |notes| notes.retain(|note| note.uid != uid)) } {
         tracing::warn!("could not remove the note of a deleted object");
     }
+}
+
+/// Whether a later refresh must try the removal of `deleted` again after `failure`.
+///
+/// This refresh must then stop, because it would show the object. `false` ends the
+/// removal, because one note must not stop each refresh for good.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn try_again(cache: *mut ECache, deleted: &DeletedCreate, failure: &Error) -> bool {
+    if is_unavailable(failure) {
+        return true;
+    }
+    if is_lasting(failure) || deleted.tries + 1 >= MAX_TRIES {
+        return false;
+    }
+    let mut next = deleted.clone();
+    next.tries += 1;
+    // SAFETY: the contract of this function.
+    unsafe { note(cache, next) }
+}
+
+/// Whether the server did not work on the request, so that each other request also fails.
+fn is_unavailable(failure: &Error) -> bool {
+    failure.is_rate_limited()
+        || failure.is_unauthorized()
+        || match failure {
+            Error::Transport(_)
+            | Error::Unreachable(_)
+            | Error::Cancelled
+            | Error::OAuthTokenRefused { .. } => true,
+            Error::Http { status, .. } => (502..=504).contains(status),
+            Error::Method(error) => error.error_type == SERVER_UNAVAILABLE,
+            Error::Set(error) => error.error_type == SERVER_UNAVAILABLE,
+            _ => false,
+        }
+}
+
+/// Whether the server gives the same answer to the same request again.
+fn is_lasting(failure: &Error) -> bool {
+    let error_type = match failure {
+        Error::Method(error) => &error.error_type,
+        Error::Set(error) => &error.error_type,
+        _ => return false,
+    };
+    ![SERVER_FAIL, SERVER_PARTIAL_FAIL, STATE_MISMATCH].contains(&error_type.as_str())
 }
 
 /// Removes each note, because the notes are for a different server.
