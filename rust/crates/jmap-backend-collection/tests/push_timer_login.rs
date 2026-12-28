@@ -216,10 +216,12 @@ fn a_push_timer_during_a_login_does_not_cancel_it_and_logs_in_after_it() {
 
         // The new burst logs in with the kept credentials after the login.
         run_until(DEBOUNCE * 3, || logins().len() >= 2);
+        // One burst gives one login, so no third one follows.
+        run_until(DEBOUNCE + Duration::from_millis(800), || logins().len() > 2);
         assert_eq!(
             logins(),
             vec![Some(TYPED_USER.to_owned()), Some(KEPT_USER.to_owned())],
-            "no login after the login that ran"
+            "not exactly one login after the login that ran"
         );
 
         // SAFETY: the references of this test.
