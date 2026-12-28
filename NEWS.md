@@ -187,6 +187,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   to its server for news about calendars and address books. Now it stops, and
   it connects again when the account is online. It also stops when you turn
   off both the contacts and the calendars of the account.
+- When the sign-in of an OAuth 2.0 account ran out in the middle of a large
+  change on a settings page, for example the rights of a delegate for many
+  folders, the page gave an error. Now it signs in again and finishes.
 
 ## 0.8.2 (unreleased)
 

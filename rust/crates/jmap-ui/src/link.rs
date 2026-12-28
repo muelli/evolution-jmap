@@ -364,7 +364,7 @@ impl AccountLink {
     ) -> Result<T, jmap_client::Error> {
         retry::retry_once_after(
             || op(&self.client),
-            |error| matches!(error, jmap_client::Error::Http { status: 401, .. }),
+            jmap_client::Error::is_unauthorized,
             || self.refresh_token(),
         )
     }
@@ -1040,6 +1040,33 @@ mod refresh_token_tests {
             "the second attempt should have run and won"
         );
         assert_eq!(attempts, 2);
+    }
+
+    /// A large save goes out in parts, and the token can expire between them.
+    #[test]
+    fn a_401_in_a_later_part_of_a_save_is_retried_after_a_refresh() {
+        let server = MockServer::builder().start();
+        let link = linked_with_refreshable(&server, "token:a");
+
+        let mut attempts = 0;
+        let answer = link.call(|_| {
+            attempts += 1;
+            if attempts > 1 {
+                return Ok(attempts);
+            }
+            Err(jmap_client::Error::SetPartiallyApplied {
+                committed: Box::new(jmap_proto::methods::SetResponse::new(
+                    server.account_id(),
+                    jmap_proto::State::new("s1"),
+                )),
+                cause: Box::new(jmap_client::Error::Http {
+                    status: 401,
+                    problem: None,
+                }),
+            })
+        });
+
+        assert_eq!(answer.ok(), Some(2));
     }
 
     #[test]
