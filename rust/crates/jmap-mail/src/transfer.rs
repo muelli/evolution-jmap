@@ -1789,6 +1789,11 @@ pub(crate) unsafe fn replay_filing(
             // land. There is nothing left to file. The row itself is not
             // removed here, the same restraint `push_row` already applies to
             // a vanished message: the next refresh finds it gone and removes it.
+            if arrived {
+                // The answer of a refresh can leave out this row.
+                // SAFETY: the contract above.
+                unsafe { settled_elsewhere(summary, uid) };
+            }
             // SAFETY: `info` is still the live row.
             if unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_err() {
                 // A filing queued during the request, for a message the
@@ -1797,9 +1802,12 @@ pub(crate) unsafe fn replay_filing(
                 tracing::trace!(uid = text, "kept a filing queued during the replay");
                 return Replay::nothing();
             }
-            // SAFETY: `info` is still the live row.
+            // SAFETY: `info` is still the live row, in a live summary.
             unsafe {
                 camel_message_info_set_folder_flagged(info.as_ptr(), GFALSE);
+                // A refresh can have skipped this row when it waited, and no
+                // later delta names the message. A full listing removes it.
+                forget_saved_state(summary);
             }
             tracing::trace!(uid = text, "dropped filing");
             Replay::nothing()

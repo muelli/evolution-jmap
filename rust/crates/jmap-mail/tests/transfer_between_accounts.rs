@@ -882,6 +882,45 @@ fn a_queued_copy_refused_during_a_refresh_does_not_leave_its_row() {
     assert_eq!(listed(fixture.own_archive), [""; 0]);
 }
 
+/// Another client destroys the message, and a refresh comes before the queued
+/// filing goes out. No later change names the message again.
+#[test]
+fn a_queued_filing_of_a_destroyed_message_leaves_no_row() {
+    for moves in [false, true] {
+        let fixture = Fixture::start();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(
+                fixture.own_inbox,
+                fixture.own_archive,
+                &fixture.own_uid,
+                moves,
+            )
+            .expect_ok();
+        let account = fixture.own_account.clone();
+        fixture.server.with_account_mut(account, |account| {
+            account.emails.transaction(|emails| {
+                emails.destroy(&fixture.own_uid);
+            });
+        });
+        fixture.reconnect();
+        let folders = [fixture.own_inbox, fixture.own_archive];
+        for folder in folders {
+            refresh(folder);
+        }
+        for folder in folders {
+            synchronize(folder);
+        }
+
+        for folder in folders {
+            refresh(folder);
+        }
+
+        let expected: [Vec<String>; 2] = [vec![], vec![]];
+        assert_eq!(folders.map(listed), expected, "moves: {moves}");
+    }
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.

@@ -515,6 +515,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a move, a copy or a junk mark reached the server during a refresh, the
   message could be missing in its new folder until the next refresh, or show
   again in the old one. Now each folder shows it correctly at once.
+- A message that you had moved or copied offline could stay in a folder for
+  good, when it was deleted on the server before the change went out. Now it
+  goes away with the next refresh.
 
 ## 0.8.2 (2026-12-28)
 
