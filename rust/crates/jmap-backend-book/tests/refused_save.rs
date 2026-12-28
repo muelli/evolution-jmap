@@ -990,9 +990,10 @@ impl Fixture {
 
 #[test]
 fn a_new_list_keeps_a_contact_of_the_same_offline_time() {
-    for list in LIST_FIRST_OR_LAST {
+    let orders = LIST_FIRST_OR_LAST.map(|list| LOCAL_UIDS.map(|dora| (list, dora)));
+    for (list, dora) in orders.into_iter().flatten() {
         let fixture = Fixture::start();
-        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        fixture.create_offline_as(dora);
         fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
 
         fixture.upload_and_refresh();
@@ -1024,6 +1025,107 @@ fn an_offline_edit_of_a_list_keeps_a_contact_of_the_same_offline_time() {
         fixture.assert_dora_is_in_the_list(dora);
         let members = &fixture.card_with("Friends")["members"];
         assert_eq!(members.as_object().unwrap().len(), 2, "{members}");
+    }
+}
+
+/// The user imports a contact, deletes it, and imports it again with a list, all offline
+/// but the first import.
+#[test]
+fn a_list_names_the_second_import_of_a_contact() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.upload_and_refresh();
+    let first = fixture.card_with("Dora Dean")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture.delete_offline(&Id::from(first.as_str()));
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+
+    fixture.create_offline_as(dora);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    fixture.upload_and_refresh();
+
+    fixture.assert_dora_is_in_the_list("second import");
+}
+
+/// A list that is saved with a connection creates the contact, which still waits here.
+#[test]
+fn an_edit_after_a_list_created_the_contact_goes_to_the_same_card() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[(dora, "dora@example.com")]))
+            .expect("the server made the list");
+        let card = fixture.card_with("Dora Dean");
+        change_on_the_server(&fixture, &Id::from(card["id"].as_str().unwrap()));
+        let edited = fixture.with_line(dora, "NICKNAME:Dee");
+        fixture.save_offline(&edited, fixture.backend.cached_extra(dora).as_deref());
+
+        fixture.upload_and_refresh();
+
+        let card = fixture.only_dora();
+        assert!(card.contains("Dee"), "{uid}: {card}");
+        assert!(card.contains("new@example.com"), "{uid}: {card}");
+        fixture.assert_dora_is_in_the_list(uid);
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
+/// The user imports a file with a contact and with a list that names it, with a connection.
+#[test]
+fn a_list_that_is_imported_with_its_contact_keeps_the_contact() {
+    let fixture = Fixture::start();
+    let dora = LOCAL_UIDS[1];
+    fixture
+        .backend
+        .create_contact(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{dora}\r\nFN:Dora Dean\r\nEND:VCARD\r\n"
+        ))
+        .expect("the server made the contact");
+
+    fixture
+        .backend
+        .create_contact(&list_vcard("list-1", &[(dora, "dora@example.com")]))
+        .expect("the server made the list");
+
+    fixture.assert_dora_is_in_the_list("import");
+}
+
+/// A file from another account can have a `UID` that is an id on this server.
+#[test]
+fn a_list_names_the_contact_in_the_cache_and_not_an_import_with_that_uid() {
+    for offline in [false, true] {
+        let fixture = Fixture::start();
+        if offline {
+            fixture.create_offline_as("C2");
+            fixture.upload_and_refresh();
+        } else {
+            fixture
+                .backend
+                .create_contact(
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:C2\r\nFN:Dora Dean\r\nEND:VCARD\r\n",
+                )
+                .expect("the server made the contact");
+        }
+        assert_eq!(fixture.add_contact("Alice Adams").as_str(), "C2");
+        fixture.upload_and_refresh();
+
+        fixture
+            .backend
+            .create_contact(&list_vcard("new", &[("C2", "a@example.com")]))
+            .expect("the server made the list");
+
+        let (alice, list) = (
+            fixture.card_with("Alice Adams"),
+            fixture.card_with("Friends"),
+        );
+        let alice = alice["uid"].as_str().unwrap();
+        assert_eq!(list["members"][alice], true, "{offline}: {list:#}");
     }
 }
 
@@ -1277,6 +1379,48 @@ fn cards_of(server: &MockServer) -> Vec<String> {
         .iter()
         .map(|card| serde_json::to_string(card).unwrap())
         .collect()
+}
+
+/// The import gave Dora an id that names William on the new server.
+#[test]
+fn a_list_does_not_name_a_contact_by_its_id_on_the_old_server() {
+    let new = MockServer::builder().start();
+    let dora = LOCAL_UIDS[1];
+    let mut old_id = String::new();
+    let (fixture, _) = with_changed_server_after(&new, |fixture, _| {
+        fixture
+            .backend
+            .create_contact(&format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{dora}\r\nFN:Dora Dean\r\nEND:VCARD\r\n"
+            ))
+            .expect("the old server made the contact");
+        old_id = fixture.card_with("Dora Dean")["id"]
+            .as_str()
+            .unwrap()
+            .into();
+    });
+    let client = Client::connect(new.origin(), Credentials::none()).expect("client connect");
+    let account = new.account_id();
+    let book = client.contact_cards(&account).unwrap()[0]
+        .address_book_ids
+        .clone()
+        .unwrap();
+    let book = book.into_keys().next().unwrap();
+    let william = ContactCard::simple(book, "William West", "w@example.com");
+    let william = client.contact_create(&account, &william).unwrap();
+    assert_eq!(william.id.unwrap().as_str(), old_id);
+    fixture.upload_and_refresh();
+
+    fixture
+        .backend
+        .create_contact(&list_vcard("list-1", &[(dora, "dora@example.com")]))
+        .expect("the new server made the list");
+
+    let list = cards_of(&new)
+        .into_iter()
+        .find(|card| card.contains("Friends"));
+    let list: Value = serde_json::from_str(&list.unwrap()).unwrap();
+    assert_eq!(list["members"], Value::Null, "{list:#}");
 }
 
 #[test]

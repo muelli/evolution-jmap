@@ -10,7 +10,7 @@
 //!
 //! A contact that the user adds online has no row, so [`OnlineCreates`] keeps its tries.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::ptr;
 use std::sync::Mutex;
@@ -30,6 +30,36 @@ use crate::marshal;
 
 /// The most online creates that [`OnlineCreates`] keeps.
 const MAX_ONLINE_CREATES: usize = 64;
+
+/// The most contacts that [`ImportedContacts`] keeps.
+const MAX_IMPORTED: usize = 20_000;
+
+/// The server id of each contact that was added online with a `UID` of its own.
+///
+/// A file can hold a contact and a list that names it by this `UID`.
+#[derive(Default)]
+pub struct ImportedContacts(Mutex<HashMap<String, String>>);
+
+impl ImportedContacts {
+    /// Notes that the server gave the contact `uid` the id `id`.
+    pub fn note(&self, uid: String, id: String) {
+        let mut ids = lock(&self.0);
+        if ids.len() >= MAX_IMPORTED {
+            ids.clear();
+        }
+        ids.insert(uid, id);
+    }
+
+    /// The server id of the contact that was added as `uid`.
+    pub fn server_id(&self, uid: &str) -> Option<String> {
+        lock(&self.0).get(uid).cloned()
+    }
+
+    /// Forgets each contact. A different server has other ids.
+    pub fn forget(&self) {
+        lock(&self.0).clear();
+    }
+}
 
 /// The tries to create a contact online, each with its content and JSContact `uid`.
 ///
@@ -151,15 +181,12 @@ pub unsafe fn row(cache: *mut EBookCache, uid: &str) -> Row {
     }
 }
 
-/// Notes the content of the row `uid` in the row, which has no server version of its own.
-///
-/// EDS removes the row a moment later. Until then, another save of the row must
-/// send only what differs from this content.
+/// The content of the row `uid`.
 ///
 /// # Safety
 ///
 /// As [`row`].
-unsafe fn note_uploaded(cache: *mut EBookCache, uid: &str) {
+unsafe fn content(cache: *mut EBookCache, uid: &str) -> Option<String> {
     let uid = cstring_lossy(uid);
     let mut contact = ptr::null_mut();
     // SAFETY: a live cache and NUL-terminated strings. This function owns `contact`.
@@ -172,16 +199,9 @@ unsafe fn note_uploaded(cache: *mut EBookCache, uid: &str) {
             ptr::null_mut(),
             ptr::null_mut(),
         );
-        if let Some(vcard) = marshal::vcard_from_contact(contact) {
-            e_book_cache_set_contact_extra(
-                cache,
-                uid.as_ptr(),
-                cstring_lossy(&vcard).as_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-        }
+        let vcard = marshal::vcard_from_contact(contact);
         marshal::contact_unref(contact);
+        vcard
     }
 }
 
@@ -193,9 +213,38 @@ unsafe fn note_uploaded(cache: *mut EBookCache, uid: &str) {
 ///
 /// As [`row`].
 pub unsafe fn finish(cache: *mut EBookCache, uid: &str, id: Option<&str>) {
-    if id.is_some() {
-        // SAFETY: the contract of this function.
-        unsafe { note_uploaded(cache, uid) };
+    // SAFETY: the contract of this function.
+    unsafe {
+        let uploaded = id.and_then(|_| content(cache, uid));
+        finish_with(cache, uid, id, uploaded.as_deref());
+    }
+}
+
+/// [`finish`] for a row that had the content `uploaded` at its upload.
+///
+/// The row keeps `uploaded`, because it has no server version of its own. Until EDS
+/// removes the row, another save of it must send only what differs from `uploaded`.
+///
+/// # Safety
+///
+/// As [`row`].
+pub unsafe fn finish_with(
+    cache: *mut EBookCache,
+    uid: &str,
+    id: Option<&str>,
+    uploaded: Option<&str>,
+) {
+    if let Some(uploaded) = uploaded {
+        // SAFETY: a live cache and NUL-terminated strings.
+        unsafe {
+            e_book_cache_set_contact_extra(
+                cache,
+                cstring_lossy(uid).as_ptr(),
+                cstring_lossy(uploaded).as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+        }
     }
     let cache = cache.cast::<ECache>();
     if let Some(id) = id {

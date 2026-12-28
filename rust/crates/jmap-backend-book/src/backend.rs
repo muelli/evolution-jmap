@@ -103,7 +103,7 @@ use jmap_client::Credentials;
 
 use crate::capabilities;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
-use crate::create_attempts::{self, OnlineCreates, Row};
+use crate::create_attempts::{self, ImportedContacts, OnlineCreates, Row};
 use crate::held_updates;
 use crate::marshal;
 use crate::ops::{self, Outcome};
@@ -125,6 +125,8 @@ pub struct JmapBookBackend {
     saved_answer: Slot<SavedAnswer>,
     /// The online creates that ended with no usable answer.
     online_creates: Slot<OnlineCreates>,
+    /// The contacts that an import made, for a list of the same file.
+    imported: Slot<ImportedContacts>,
     /// Held during the create of an offline contact, so that two threads do not create it.
     creates: Slot<Mutex<()>>,
 }
@@ -161,6 +163,7 @@ impl JmapBookBackend {
         backend.refresh_cancel.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
         backend.online_creates.init(OnlineCreates::default());
+        backend.imported.init(ImportedContacts::default());
         backend.creates.init(Mutex::new(()));
         backend
     }
@@ -191,6 +194,7 @@ impl JmapBookBackend {
             refresh_cancel,
             saved_answer,
             online_creates,
+            imported,
             creates,
         } = self;
         state.session.get().is_some()
@@ -198,6 +202,7 @@ impl JmapBookBackend {
             || refresh_cancel.get().is_some()
             || saved_answer.get().is_some()
             || online_creates.get().is_some()
+            || imported.get().is_some()
             || creates.get().is_some()
     }
 
@@ -280,6 +285,7 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         unsafe {
             (*instance).saved_answer.init(SavedAnswer::default());
             (*instance).online_creates.init(OnlineCreates::default());
+            (*instance).imported.init(ImportedContacts::default());
         }
         // SAFETY: as above.
         unsafe { (*instance).creates.init(Mutex::new(())) };
@@ -327,6 +333,7 @@ unsafe impl ObjectSubclass for JmapBookBackend {
         // SAFETY: as above.
         unsafe {
             (*instance).online_creates.clear();
+            (*instance).imported.clear();
             (*instance).creates.clear();
         };
     }
@@ -495,6 +502,9 @@ unsafe fn settle_origin(meta_backend: *mut EBookMetaBackend, sync: &BookSync) ->
                 );
                 e_book_meta_backend_set_sync_tag(meta_backend, ptr::null());
                 origin::expect(cache, &now);
+                if let Some(imported) = instance(meta_backend).and_then(|it| it.imported.get()) {
+                    imported.forget();
+                }
             } else {
                 origin::record(cache, &now);
             }
@@ -865,6 +875,19 @@ unsafe extern "C" fn save_contact_sync(
         {
             creates.finish(content);
         }
+        if overwrite_existing == GFALSE
+            && saved != GFALSE
+            && let Some((_, uid, None)) = &row
+            && !is_eds_local_uid(uid)
+        {
+            guard("note_imported_contact", (), || {
+                let id = out_new_uid.as_ref().and_then(|id| read_string(*id));
+                let imported = instance(meta_backend).and_then(|backend| backend.imported.get());
+                if let (Some(id), Some(imported)) = (id, imported) {
+                    imported.note(uid.clone(), id);
+                }
+            });
+        }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, uid, Some(pending))) = row else {
             return saved;
@@ -979,7 +1002,7 @@ unsafe fn lock_creates<'a>(meta_backend: *mut EBookMetaBackend) -> Option<MutexG
     backend.creates.get().map(lock)
 }
 
-/// Gives each member of the list `contact` that names an offline uid the server id.
+/// Gives each member of the list `contact` the server id, if it names an earlier uid.
 ///
 /// EDS uploads the offline changes in no useful order. Thus this creates a member
 /// that the server does not have yet. The upload of that member then finds the card.
@@ -1004,15 +1027,21 @@ unsafe fn name_members_by_server_id(
             return GTRUE;
         };
         for uid in uids {
-            let mut id = create_attempts::server_id(cache.as_ptr().cast(), &uid);
-            if id.is_none() && is_eds_local_uid(&uid) {
+            let pending = refused_uploads::pending(cache.as_ptr().cast(), &uid);
+            let id = if pending == Some(Pending::Created) {
                 let Ok(created) =
                     create_member(meta_backend, cache.as_ptr(), &uid, cancellable, error)
                 else {
                     return GFALSE;
                 };
-                id = created;
-            }
+                created
+            } else if create_attempts::row(cache.as_ptr(), &uid) == Row::Gone {
+                create_attempts::server_id(cache.as_ptr().cast(), &uid)
+                    .or_else(|| instance(meta_backend)?.imported.get()?.server_id(&uid))
+            } else {
+                // The uid is the server id of a contact in the cache.
+                None
+            };
             if let Some(id) = id {
                 marshal::replace_member_uid(contact, &uid, &id);
             }
@@ -1023,8 +1052,8 @@ unsafe fn name_members_by_server_id(
 
 /// Creates the offline contact `uid` on the server, and gives its server id.
 ///
-/// Gives `None` if no such contact waits, or if the server refuses it. The upload
-/// of the contact then tells the user. An `Err` has its reason in `error`.
+/// Gives `None` if the server refuses the contact. The upload of the contact then
+/// tells the user. An `Err` has its reason in `error`.
 ///
 /// # Safety
 ///
@@ -1039,11 +1068,11 @@ unsafe fn create_member(
     // SAFETY: the contract of this function. This function owns `contact` and `new_uid`.
     unsafe {
         let _creates = lock_creates(meta_backend);
-        if let Some(id) = create_attempts::server_id(cache.cast(), uid) {
-            return Ok(Some(id));
-        }
-        if refused_uploads::pending(cache.cast(), uid) != Some(Pending::Created) {
-            return Ok(None);
+        // A row with no uploaded content waits, also if an earlier contact had its uid.
+        if refused_uploads::pending(cache.cast(), uid) != Some(Pending::Created)
+            || create_attempts::row(cache, uid) != (Row::Waits { uploaded: None })
+        {
+            return Ok(create_attempts::server_id(cache.cast(), uid));
         }
         let mut contact = ptr::null_mut();
         e_book_cache_get_contact(
@@ -1055,7 +1084,8 @@ unsafe fn create_member(
             ptr::null_mut(),
         );
         let Some(contact) = Owned::from_raw(contact) else {
-            return Ok(None);
+            // EDS removed the row after the checks above, because its upload ended.
+            return Ok(create_attempts::server_id(cache.cast(), uid));
         };
         // EDS does the same before each save.
         let inlined = e_book_meta_backend_inline_local_photos_sync(
@@ -1067,6 +1097,7 @@ unsafe fn create_member(
         if inlined == GFALSE || !marshal::member_uids(contact.as_ptr()).is_empty() {
             return Ok(None);
         }
+        let sent = marshal::vcard_from_contact(contact.as_ptr());
         let mut attempt = create_attempts::start(cache.cast(), uid);
         let mut refused = None;
         let mut new_uid = ptr::null_mut();
@@ -1093,7 +1124,12 @@ unsafe fn create_member(
             },
         );
         if saved != GFALSE {
-            return Ok(take_string(new_uid));
+            let id = take_string(new_uid);
+            // The upload of the contact then edits this card and makes no second one.
+            if id.is_some() {
+                create_attempts::finish_with(cache, uid, id.as_deref(), sent.as_deref());
+            }
+            return Ok(id);
         }
         if refused.is_none() {
             return Err(());

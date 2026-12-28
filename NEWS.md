@@ -499,6 +499,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Offline, a copy into a shared account was lost with no message, when you had
   also copied the message inside your account and then moved that copy. Now
   both reach the server.
+- When you imported a file with contacts and a contact list that names them,
+  the list could lose its link to these contacts and keep only their names and
+  addresses. The same happened offline. Now the contacts stay in the list.
 
 ## 0.8.2 (2026-12-28)
 
