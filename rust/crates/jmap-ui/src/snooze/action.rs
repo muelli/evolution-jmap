@@ -17,6 +17,10 @@
 //! submenu is insensitive and shows a "checking" tooltip. If the server does
 //! not have the extension, the submenu stays insensitive and the tooltip
 //! gives the reason.
+//!
+//! While the shell is offline, the submenu is insensitive and the server is
+//! not asked. Evolution sends `update-actions` before each context menu, so
+//! the submenu needs no signal of the shell.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -57,6 +61,8 @@ const STATE: ObjectData<RefCell<SnoozeState>> = ObjectData::new(c"jmap-snooze-st
 pub(super) const NOT_JMAP: &CStr = N_(c"The folder does not belong to a JMAP account.");
 pub(super) const CHECKING: &CStr = N_(c"Checking whether the account’s server offers snooze…");
 pub(super) const NOT_OFFERED: &CStr = N_(c"The account’s server does not offer snooze.");
+pub(super) const OFFLINE: &CStr =
+    N_(c"You are offline. A message cannot be snoozed until you reconnect.");
 // TRANSLATORS: %1$s is the reason the mail server gave.
 const NOT_REACHED: &CStr = N_(c"The account’s server could not be asked: %1$s");
 pub(super) const OFFERED: &CStr =
@@ -296,6 +302,8 @@ pub(crate) unsafe fn update_sensitivity(owner: *mut GObject) {
 
     let verdict = match (&service_uid, selected) {
         (None, _) | (_, 0) => Some((false, translate(NOT_JMAP))),
+        // SAFETY: this runs on the main loop, per the contract.
+        _ if unsafe { link::shell_is_offline() } => Some((false, translate(OFFLINE))),
         (Some(uid), _) => match session_cache::shared().lookup(uid, std::time::Instant::now()) {
             Some(features) if features.snooze => Some((true, translate(OFFERED))),
             Some(_) => Some((false, translate(NOT_OFFERED))),
@@ -624,6 +632,12 @@ unsafe fn activate(owner: *mut GObject, preset: Preset) {
     if uids.is_empty() {
         return;
     }
+    // The shell can go offline while the menu is open.
+    // SAFETY: this runs on the main loop, per the contract.
+    if unsafe { link::shell_is_offline() } {
+        warn_dialog(translate(OFFLINE));
+        return;
+    }
 
     let Some(until) = schedule::resolve(preset)
         .map(|occurrence| occurrence.hold)
@@ -815,6 +829,7 @@ mod tests {
             super::NOT_JMAP,
             super::NOT_OFFERED,
             super::OFFERED,
+            super::OFFLINE,
             super::NO_CLOCK,
         ] {
             let text = message.to_str().unwrap();

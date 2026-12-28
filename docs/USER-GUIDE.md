@@ -162,7 +162,7 @@ The menu is enabled only if both conditions are true:
 
 ### Snooze
 
-In the context menu of a message list, use the `Snooze` presets.
+In the context menu of a message list, use the `Snooze` presets. While you are offline, the menu has no `Snooze` item.
 
 Snooze needs the Cyrus snooze capability. Stalwart and Fastmail do not offer it. The menu therefore stays disabled for their accounts. This is the expected behavior.
 

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 10:34+0000\n"
+"POT-Creation-Date: 2026-12-28 01:16+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 #. TRANSLATORS: shown when the user changed a contact offline, and the contact is no longer on the server. %1$s is the name of the contact.
-#: rust/crates/jmap-backend-book/src/ops.rs:512
+#: rust/crates/jmap-backend-book/src/ops.rs:621
 #, c-format
 msgid ""
 "The contact “%1$s” was deleted on the server, so your change to it was not "
@@ -26,13 +26,13 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-book/src/ops.rs:521
+#: rust/crates/jmap-backend-book/src/ops.rs:630
 #, c-format
 msgid "The server did not delete the contact “%1$s”: %2$s"
 msgstr ""
 
 #. TRANSLATORS: shown when the server refuses a contact that the user added or changed offline. %1$s is the name of the contact and %2$s is the reason.
-#: rust/crates/jmap-backend-book/src/ops.rs:530
+#: rust/crates/jmap-backend-book/src/ops.rs:639
 #, c-format
 msgid ""
 "The server did not accept the contact “%1$s”, so your change is only on this "
@@ -40,7 +40,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:538
+#: rust/crates/jmap-backend-book/src/ops.rs:647
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "
@@ -48,13 +48,13 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-cal/src/ops.rs:556
+#: rust/crates/jmap-backend-cal/src/ops.rs:626
 #, c-format
 msgid "The server did not delete the event “%1$s”: %2$s"
 msgstr ""
 
 #. TRANSLATORS: shown when the server refuses an event that the user added or changed offline. %1$s is the title of the event and %2$s is the reason.
-#: rust/crates/jmap-backend-cal/src/ops.rs:565
+#: rust/crates/jmap-backend-cal/src/ops.rs:635
 #, c-format
 msgid ""
 "The server did not accept the event “%1$s”, so your change is only on this "
@@ -62,7 +62,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when the user changed an event offline, and the event is no longer on the server. %1$s is the title of the event.
-#: rust/crates/jmap-backend-cal/src/ops.rs:574
+#: rust/crates/jmap-backend-cal/src/ops.rs:644
 #, c-format
 msgid ""
 "The event “%1$s” was deleted on the server, so your change to it was not "
@@ -70,14 +70,14 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:643
+#: rust/crates/jmap-backend-cal/src/ops.rs:713
 msgid ""
 "You organize this meeting. A received invitation or an import cannot change "
 "its guests or its organizer, or delete it."
 msgstr ""
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count, %2$s is the server's limit.
-#: rust/crates/jmap-backend-cal/src/ops.rs:656
+#: rust/crates/jmap-backend-cal/src/ops.rs:726
 #, c-format
 msgid ""
 "This event has %1$s participants. The server allows at most %2$s, so the "
@@ -85,7 +85,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count.
-#: rust/crates/jmap-backend-cal/src/ops.rs:662
+#: rust/crates/jmap-backend-cal/src/ops.rs:732
 #, c-format
 msgid ""
 "This event has %1$s participants, more than the server allows, so the event "
@@ -93,7 +93,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename, %2$s is the file size in bytes, and %3$s is the server limit in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:676
+#: rust/crates/jmap-backend-cal/src/ops.rs:746
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit (%3$s "
@@ -101,7 +101,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename and %2$s is the file size in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:682
+#: rust/crates/jmap-backend-cal/src/ops.rs:752
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit, so the "
@@ -109,14 +109,14 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:693
+#: rust/crates/jmap-backend-cal/src/ops.rs:763
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
 "not saved. Check that each guest has a valid email address."
 msgstr ""
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations. %1$s is a comma-separated list of guest addresses.
-#: rust/crates/jmap-backend-cal/src/ops.rs:697
+#: rust/crates/jmap-backend-cal/src/ops.rs:767
 #, c-format
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
@@ -124,14 +124,14 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when the server does not send meeting invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:702
+#: rust/crates/jmap-backend-cal/src/ops.rs:772
 msgid ""
 "This server cannot send meeting invitations, so the change was not saved. To "
 "save it, choose not to send the invitations."
 msgstr ""
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:712
+#: rust/crates/jmap-backend-cal/src/ops.rs:782
 #, c-format
 msgid ""
 "This event repeats until %1$s, and the time zone it is in, %2$s, is not "
@@ -141,7 +141,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:717
+#: rust/crates/jmap-backend-cal/src/ops.rs:787
 msgid ""
 "This event repeats in a way that cannot be stored on the server, so it was "
 "not created. Stating the recurrence as a repeat count is the spelling that "
@@ -303,14 +303,14 @@ msgstr ""
 #. TRANSLATORS: shown when Evolution asks a JMAP account to
 #. delete something that is not one of the address books or
 #. calendars that account created.
-#: rust/crates/jmap-backend-collection/src/delete_resource.rs:151
+#: rust/crates/jmap-backend-collection/src/delete_resource.rs:157
 msgid "this is not an address book or a calendar of this JMAP account"
 msgstr ""
 
 #. TRANSLATORS: %1$s is "address book" or "calendar". Shown when
 #. the JMAP server behind an account offers no account of that
 #. kind at all, so the collection cannot be there to delete.
-#: rust/crates/jmap-backend-collection/src/delete_resource.rs:162
+#: rust/crates/jmap-backend-collection/src/delete_resource.rs:168
 #, c-format
 msgid "this account's JMAP server has no %1$s to delete"
 msgstr ""
@@ -318,7 +318,7 @@ msgstr ""
 #. TRANSLATORS: %1$s is "address book" or "calendar". Shown when
 #. the user deletes a JMAP address book or calendar that someone
 #. shared with them, and that person no longer shares it.
-#: rust/crates/jmap-backend-collection/src/delete_resource.rs:169
+#: rust/crates/jmap-backend-collection/src/delete_resource.rs:175
 #, c-format
 msgid ""
 "this %1$s is no longer shared with this JMAP account, so it cannot be deleted"
@@ -327,7 +327,7 @@ msgstr ""
 #. TRANSLATORS: %1$s is a developer-facing reason from Evolution
 #. Data Server. Shown when the collection was deleted on the
 #. server and the local source describing it stayed behind.
-#: rust/crates/jmap-backend-collection/src/delete_resource.rs:181
+#: rust/crates/jmap-backend-collection/src/delete_resource.rs:190
 #, c-format
 msgid ""
 "the collection was deleted on the server, but the source for it could not be "
@@ -438,7 +438,7 @@ msgid "Evolution"
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
-#: rust/crates/jmap-mail/src/append.rs:374
+#: rust/crates/jmap-mail/src/append.rs:375
 #, c-format
 msgid ""
 "The message “%1$s” in the folder “%2$s” is too large for the server, which "
@@ -1435,7 +1435,7 @@ msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
 #: rust/crates/jmap-ui/src/send_later/extension.rs:98
-#: rust/crates/jmap-ui/src/snooze/action.rs:61
+#: rust/crates/jmap-ui/src/snooze/action.rs:67
 #, c-format
 msgid "The account’s server could not be asked: %1$s"
 msgstr ""
@@ -1464,7 +1464,7 @@ msgid "The chosen time is further ahead than the server accepts."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:107
-#: rust/crates/jmap-ui/src/snooze/action.rs:66
+#: rust/crates/jmap-ui/src/snooze/action.rs:72
 msgid "The local calendar could not name the chosen time."
 msgstr ""
 
@@ -1732,45 +1732,49 @@ msgstr ""
 msgid "Subscriptions"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:57
+#: rust/crates/jmap-ui/src/snooze/action.rs:61
 msgid "The folder does not belong to a JMAP account."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:58
+#: rust/crates/jmap-ui/src/snooze/action.rs:62
 msgid "Checking whether the account’s server offers snooze…"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:59
+#: rust/crates/jmap-ui/src/snooze/action.rs:63
 msgid "The account’s server does not offer snooze."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:63
+#: rust/crates/jmap-ui/src/snooze/action.rs:65
+msgid "You are offline. A message cannot be snoozed until you reconnect."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/snooze/action.rs:69
 msgid "The server hides the message until then and wakes it in the inbox."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/snooze/action.rs:65
+#: rust/crates/jmap-ui/src/snooze/action.rs:71
 #, c-format
 msgid "The message could not be snoozed: %1$s"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:127
+#: rust/crates/jmap-ui/src/snooze/action.rs:133
 msgid "For One _Hour"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:130
+#: rust/crates/jmap-ui/src/snooze/action.rs:136
 msgid "Until _Tomorrow Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:135
+#: rust/crates/jmap-ui/src/snooze/action.rs:141
 msgid "Until Next _Monday Morning"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:206
+#: rust/crates/jmap-ui/src/snooze/action.rs:212
 msgid "S_nooze"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/snooze/action.rs:703
+#: rust/crates/jmap-ui/src/snooze/action.rs:717
 msgid "the server named no id for the snoozed mailbox"
 msgstr ""
 

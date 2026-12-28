@@ -11,9 +11,9 @@
 //! Thus a change to the internals of the snooze code does not change these
 //! tests.
 //!
-//! The snooze reader has no offline state and no cancel: a click starts one
-//! call, and a failed call is an error. Thus the offline and cancel cases of
-//! the account editor pages have no counterpart here.
+//! The snooze reader has no cancel: a click starts one call, and a failed call
+//! is an error. Thus the cancel cases of the account editor pages have no
+//! counterpart here.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::path::PathBuf;
@@ -46,10 +46,10 @@ use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::mail::{EmailImport, role};
 
-use super::action::{CHECKING, NOT_JMAP, NOT_OFFERED, OFFERED, TEST_REGISTRY};
+use super::action::{CHECKING, NOT_JMAP, NOT_OFFERED, OFFERED, OFFLINE, TEST_REGISTRY};
 use super::reader_ext::JmapSnoozeReaderExtension;
-use crate::link::SendSource;
 use crate::link::connect_account_tests::{account_source, mock_port};
+use crate::link::{SendSource, ShellOffline};
 
 unsafe extern "C" {
     fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> gboolean;
@@ -729,6 +729,85 @@ fn a_failed_fetch_of_the_last_account_leaves_the_shown_account_alone() {
             window.tooltip()
         );
         assert_eq!(window.tooltip(), text(OFFERED));
+    });
+}
+
+/// Offline: the submenu stays off and gives the reason, and the server is not
+/// asked. Online again, the next update asks it.
+#[test]
+fn an_offline_shell_leaves_the_submenu_off_and_asks_nothing() {
+    on_gtk(|| {
+        let server = MockServer::builder().snooze_extension().start();
+        let selected = seed(&server, 1);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let window = unsafe {
+            Window::open(
+                "snooze-surface-offline",
+                mock_port(&server),
+                &selected,
+                true,
+            )
+        };
+        {
+            let _offline = ShellOffline::set(true);
+            window.update();
+            pump_for(Duration::from_millis(300));
+            assert!(!window.sensitive(), "the submenu opened offline");
+            assert_eq!(window.tooltip(), text(OFFLINE));
+            let known =
+                crate::session_cache::shared().lookup("snooze-surface-offline", Instant::now());
+            assert!(known.is_none(), "the server was asked");
+        }
+        window.update();
+        assert!(
+            pump_until(|| window.sensitive()),
+            "the submenu stays off; tooltip: {:?}",
+            window.tooltip()
+        );
+
+        // The answer of the server is in the cache now.
+        let _offline = ShellOffline::set(true);
+        window.update();
+        assert!(!window.sensitive(), "the submenu stays open offline");
+        assert_eq!(window.tooltip(), text(OFFLINE));
+    });
+}
+
+/// Offline: the shell goes offline while the menu is open. The click says so
+/// and sends nothing, and the next click online works.
+#[test]
+fn a_preset_after_the_shell_went_offline_sends_nothing() {
+    on_gtk(|| {
+        let server = MockServer::builder().snooze_extension().start();
+        let selected = seed(&server, 1);
+        // SAFETY: on the GTK test thread, after `gtk_init_check`.
+        let window = unsafe {
+            Window::open(
+                "snooze-surface-went-offline",
+                mock_port(&server),
+                &selected,
+                true,
+            )
+        };
+        window.update();
+        assert!(pump_until(|| window.sensitive()), "the submenu stays off");
+        let closer = DialogCloser::start();
+        let before = server.api_requests();
+        {
+            let _offline = ShellOffline::set(true);
+            window.click(c"jmap-snooze-hour");
+            assert!(
+                pump_until(|| !closer.texts().is_empty()),
+                "the click offline shows nothing"
+            );
+            assert_eq!(closer.texts(), [text(OFFLINE)]);
+            assert_eq!(server.api_requests(), before, "the click sent a request");
+        }
+        window.click(c"jmap-snooze-hour");
+        assert!(
+            pump_until(|| mailbox_names(&server, &selected[0]) != ["Inbox"]),
+            "the click after the reconnect did nothing"
+        );
     });
 }
 

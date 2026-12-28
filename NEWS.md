@@ -196,6 +196,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - `Send Later` did not see that Evolution went offline or online while the
   message window was open. After you wrote a message offline and connected
   again, it stayed disabled. Now it follows the connection at once.
+- `Snooze` was in the context menu while Evolution was offline, and a click
+  could still go to the server. Now it is not there until you reconnect.
 
 ## 0.8.2 (unreleased)
 

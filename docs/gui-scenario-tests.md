@@ -480,6 +480,19 @@ A right-click does not open the context menu of a message: the AT-SPI
 extents of an ETable cell point at the column header. The scenario uses the
 Menu key instead (`popup_menu()`).
 
+### `snooze-offline`
+
+One standalone mail account. The mock offers the snooze extension of Cyrus.
+The scenario does these steps and checks:
+
+1. Open the context menu of a message. It must have a **Snooze** submenu.
+2. Do **File > Work Offline**. The context menu must have no **Snooze**
+   submenu.
+3. Do **File > Work Online**. The submenu must come back, and
+   **Snooze > For One Hour** must move the message to the snoozed mailbox.
+
+The log must show no error of evolution-jmap.
+
 ### `contact-photos` and `contact-photo-file`
 
 One collection account with an address book. The server has contacts with a
