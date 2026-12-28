@@ -31,6 +31,7 @@ use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_error_free, g_free, g_slist_free_full, gchar, gpointer};
 use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_book::marshal;
+use jmap_backend_core::deleted_creates;
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_book_sync::BookSync;
@@ -78,6 +79,12 @@ struct Refused {
     lose_create_answers: bool,
     /// Whether each `ContactCard/get` gets an answer about no contact.
     unusable_reads: bool,
+    /// Whether the server gives HTTP 503 to each request.
+    down: bool,
+    /// The method error for each search by uid.
+    search_error: Option<&'static str>,
+    /// The HTTP status of each search by uid.
+    search_status: Option<u16>,
     /// How long each create takes to reach the server.
     create_delay: Duration,
     /// Whether the server refuses each deletion.
@@ -100,6 +107,14 @@ impl Refusal {
         self.0.lock().unwrap().unavailable = true;
     }
 
+    fn lose_create_answers(&self, on: bool) {
+        self.0.lock().unwrap().lose_create_answers = on;
+    }
+
+    fn be_down(&self, on: bool) {
+        self.0.lock().unwrap().down = on;
+    }
+
     fn answers(&self) -> usize {
         self.0.lock().unwrap().answers
     }
@@ -108,6 +123,21 @@ impl Refusal {
         let request: Value = serde_json::from_slice(body).ok()?;
         let call = &request["methodCalls"][0];
         let mut refused = self.0.lock().unwrap();
+        if refused.down {
+            return Some((503, Vec::new()));
+        }
+        if call[0] == "ContactCard/query" && call[1]["filter"].to_string().contains("\"uid\"") {
+            if let Some(status) = refused.search_status {
+                return Some((status, Vec::new()));
+            }
+            if let Some(error) = refused.search_error {
+                let answer = json!({
+                    "methodResponses": [["error", { "type": error }, call[2]]],
+                    "sessionState": "1",
+                });
+                return Some((200, serde_json::to_vec(&answer).ok()?));
+            }
+        }
         if call[0] == "ContactCard/query" && call[1]["filter"]["uid"].is_string() {
             refused.uid_queries += 1;
         }
@@ -2418,5 +2448,262 @@ fn a_list_names_a_contact_that_an_earlier_process_uploaded() {
         fixture.import_list(&[("old", "a@example.com")]);
 
         assert_eq!(fixture.list_sizes(), if deleted { (0, 1) } else { (1, 0) });
+    }
+}
+
+/// A new contact that reached the server, but the answer of the server got lost.
+fn new_contact_with_a_lost_answer() -> (Fixture, &'static str) {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    fixture.refusal.lose_create_answers(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.lose_create_answers(false);
+    fixture.only_dora();
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+    (fixture, dora)
+}
+
+#[test]
+fn a_new_contact_with_a_lost_answer_that_the_user_deletes_stays_deleted() {
+    for is_down in [false, true] {
+        let (fixture, dora) = new_contact_with_a_lost_answer();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.refusal.be_down(is_down);
+
+        let deleted = fixture.delete(&[dora]);
+
+        // EDS drops a refresh while the one that the deletion started still runs.
+        fixture.upload_and_refresh();
+        fixture.refusal.be_down(false);
+        fixture.upload_and_refresh();
+        assert_eq!(deleted, Ok(()), "down: {is_down}");
+        let cards = fixture.cards_on_the_server();
+        assert_eq!(cards.len(), 1, "down: {is_down}: {cards:#?}");
+        assert!(fixture.server_has(&["Alice Adams"]));
+        let cached = fixture.backend.cached_contacts();
+        assert_eq!(cached.len(), 1, "down: {is_down}");
+        assert!(!fixture.cached(alice.as_str()).is_empty());
+        // The work is done, so a later refresh does not look for the contact.
+        let queries = || fixture.refusal.0.lock().unwrap().uid_queries;
+        let before = queries();
+        fixture.upload_and_refresh();
+        assert_eq!(queries(), before, "down: {is_down}");
+    }
+}
+
+#[test]
+fn a_new_contact_that_the_user_deletes_while_its_answer_gets_lost_stays_deleted() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    fixture.refusal.lose_create_answers(true);
+    fixture.refusal.0.lock().unwrap().create_delay = Duration::from_millis(400);
+
+    let deleted = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.delete(&[dora])
+    });
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    fixture.assert_dora_is_gone();
+}
+
+#[test]
+fn a_deletion_after_a_lost_answer_starts_a_refresh_that_removes_the_contact() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+
+    let is_gone = (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(50));
+        fixture.cards_on_the_server().is_empty()
+    });
+    assert!(is_gone);
+}
+
+/// A push refresh uploads nothing, so it shows the server copy beside the new contact.
+#[test]
+fn the_deletion_of_a_new_contact_keeps_the_server_copy_that_the_user_sees() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    fixture.backend.refresh();
+    assert_eq!(fixture.backend.cached_contacts().len(), 2);
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+#[test]
+fn a_deleted_contact_with_a_lost_answer_that_the_user_adds_again_stays() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    let uid_of = |card: String| serde_json::from_str::<Value>(&card).unwrap()["uid"].clone();
+    let deleted = uid_of(fixture.only_dora());
+    fixture.refusal.be_down(true);
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    // The refresh that the deletion started fails.
+    fixture.upload_and_refresh();
+
+    fixture.create_offline_as(dora);
+    fixture.refusal.be_down(false);
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    // A refresh can remove the deleted card at each moment, so the new one must be another.
+    assert_ne!(uid_of(fixture.only_dora()), deleted);
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+/// No create reached the server, which has a different card with the `UID` of the import.
+#[test]
+fn the_deletion_of_a_refused_import_keeps_an_older_contact_with_its_uid() {
+    let fixture = Fixture::start();
+    let older = ContactCard::simple(fixture.book_id.clone(), "Dora Older", "old@example.com")
+        .with_uid(LOCAL_UIDS[1]);
+    fixture
+        .client
+        .contact_create(&fixture.server.account_id(), &older)
+        .expect("the server made the card");
+    let dora = fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.refusal.be_unavailable();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Dora Older"]));
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+#[test]
+fn a_refused_late_deletion_shows_the_contact_again_and_tells_the_user_one_time() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    // The first notice is about the lost answer.
+    let earlier = fixture.notices().len();
+    fixture.refusal.refuse("forbidden", "locked");
+    fixture.refusal.0.lock().unwrap().deletes = true;
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(
+        fixture.notices()[earlier..],
+        ["The server did not delete the contact “Dora Dean”: locked"]
+    );
+    fixture.only_dora();
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+#[test]
+fn a_deleted_contact_does_not_show_again_while_the_server_cannot_remove_it() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    fixture.refusal.be_unavailable();
+    fixture.refusal.0.lock().unwrap().deletes = true;
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert!(fixture.backend.cached_contacts().is_empty());
+    fixture.only_dora();
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+    fixture.upload_and_refresh();
+    fixture.assert_dora_is_gone();
+}
+
+/// The new server is a copy of the old one, so its card has the same `uid`.
+#[test]
+fn a_late_deletion_for_the_old_server_removes_no_contact_from_the_new_server() {
+    let new = MockServer::builder().start();
+    let mut uid = String::new();
+    let (fixture, _) = with_changed_server_after(&new, |fixture, _| {
+        let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+        fixture.refusal.lose_create_answers(true);
+        fixture.upload_and_refresh();
+        let card: Value = serde_json::from_str(&fixture.only_dora()).unwrap();
+        uid = card["uid"].as_str().unwrap().to_owned();
+        fixture.refusal.be_down(true);
+        assert_eq!(fixture.delete(&[dora]), Ok(()));
+        fixture.upload_and_refresh();
+    });
+    let client = Client::connect(new.origin(), Credentials::none()).expect("client connect");
+    let mut card = client.contact_cards(&new.account_id()).unwrap().remove(0);
+    (card.id, card.uid) = (None, Some(uid));
+    client.contact_create(&new.account_id(), &card).unwrap();
+    let before = cards_of(&new);
+
+    fixture.upload_and_refresh();
+    // SAFETY: a live cache.
+    let notes = unsafe { deleted_creates::all(fixture.backend.cache.cast()) };
+    assert_eq!(notes, []);
+    fixture.upload_and_refresh();
+
+    assert_eq!(cards_of(&new), before);
+}
+
+#[test]
+fn a_late_deletion_that_always_fails_does_not_stop_each_refresh() {
+    type Fault = fn(&mut Refused);
+    let faults: [(&str, usize, Fault); 4] = [
+        ("unsupportedFilter", 1, |server| {
+            server.search_error = Some("unsupportedFilter")
+        }),
+        ("invalidArguments", 1, |server| {
+            server.search_error = Some("invalidArguments")
+        }),
+        ("500", 3, |server| server.search_status = Some(500)),
+        ("serverFail", 3, |server| {
+            server.error = Some(("serverFail", "internal error"));
+            server.deletes = true;
+        }),
+    ];
+    for (case, refreshes, fault) in faults {
+        let (fixture, dora) = new_contact_with_a_lost_answer();
+        fixture.refusal.be_down(true);
+        assert_eq!(fixture.delete(&[dora]), Ok(()));
+        fixture.upload_and_refresh();
+        fixture.refusal.be_down(false);
+        fault(&mut fixture.refusal.0.lock().unwrap());
+        fixture.add_contact("Alice Adams");
+
+        for refresh in 1..=refreshes + 1 {
+            fixture.upload_and_refresh();
+            let shown = fixture.backend.cached_contacts().len();
+            let expected = if refresh < refreshes { 0 } else { 2 };
+            assert_eq!(shown, expected, "{case}, refresh {refresh}");
+        }
+
+        let mut notices = fixture.notices();
+        notices.retain(|notice| notice.starts_with("The server did not delete"));
+        assert_eq!(notices.len(), 1, "{case}: {notices:?}");
+    }
+}
+
+/// The server can come back, so these failures do not end the removal.
+#[test]
+fn a_late_deletion_waits_as_long_as_the_server_is_unavailable() {
+    type Fault = fn(&mut Refused);
+    let faults: [(&str, Fault); 3] = [
+        ("503", |server| server.search_status = Some(503)),
+        ("429", |server| server.search_status = Some(429)),
+        ("serverUnavailable", |server| {
+            server.search_error = Some("serverUnavailable")
+        }),
+    ];
+    for (case, fault) in faults {
+        let (fixture, dora) = new_contact_with_a_lost_answer();
+        fault(&mut fixture.refusal.0.lock().unwrap());
+        assert_eq!(fixture.delete(&[dora]), Ok(()));
+
+        for _ in 0..5 {
+            fixture.upload_and_refresh();
+        }
+
+        assert_eq!(fixture.backend.cached_contacts().len(), 0, "{case}");
+        *fixture.refusal.0.lock().unwrap() = Refused::default();
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.cards_on_the_server(), [""; 0], "{case}");
     }
 }

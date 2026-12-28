@@ -314,12 +314,25 @@ impl BookSync {
     }
 
     /// The id of the card in this address book with the JSContact `uid`.
+    pub fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
+        self.card_among(uid, self.ids_with_uid(uid)?)
+    }
+
+    /// As [`BookSync::holding`], but gives no card if the server cannot search by `uid`.
     fn card_with_uid(&self, uid: &str) -> Result<Option<String>, SyncError> {
+        match self.ids_with_uid(uid) {
+            Err(error) if is_lasting_refusal(&error) => Ok(None),
+            ids => self.card_among(uid, ids?),
+        }
+    }
+
+    fn ids_with_uid(&self, uid: &str) -> Result<Vec<Id>, jmap_client::Error> {
         let filter = ContactCardQueryFilter::default().uid(uid);
-        let ids = match self.client.contact_query_every_id(&self.account_id, filter) {
-            Err(error) if is_lasting_refusal(&error) => return Ok(None),
-            ids => ids?,
-        };
+        self.client.contact_query_every_id(&self.account_id, filter)
+    }
+
+    /// The card of `ids` that is in this address book and has the JSContact `uid`.
+    fn card_among(&self, uid: &str, ids: Vec<Id>) -> Result<Option<String>, SyncError> {
         if ids.is_empty() {
             return Ok(None);
         }

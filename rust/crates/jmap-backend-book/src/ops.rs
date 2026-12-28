@@ -671,6 +671,29 @@ pub(crate) fn changed_after_deletion(name: &str) -> String {
     )
 }
 
+/// Removes the card with the uid `uid` whose create had no answer, if the server has it.
+///
+/// Keeps a card whose id is in the address book of the user, by `is_shown`.
+/// Gives the reason if the server refused the removal for good. An `Err` can go away later.
+pub(crate) fn remove_created(
+    sync: &BookSync,
+    uid: &str,
+    is_shown: impl Fn(&str) -> bool,
+) -> Result<Option<String>, SyncError> {
+    let removed = sync.holding(uid).and_then(|id| match id {
+        Some(id) if !is_shown(&id) => sync.remove_contact(&id),
+        _ => Ok(()),
+    });
+    let Err(failure) = removed else {
+        return Ok(None);
+    };
+    match refused_save(&failure) {
+        Some(RefusedSave::Deleted) => Ok(None),
+        Some(RefusedSave::Because(reason)) => Ok(Some(reason)),
+        None => Err(failure),
+    }
+}
+
 /// The message for a deletion made offline that the server refused with `reason`.
 pub(crate) fn removal_refused(name: &str, reason: &str) -> String {
     translate_with(

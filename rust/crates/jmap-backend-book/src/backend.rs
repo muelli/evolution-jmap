@@ -65,8 +65,9 @@ use eds_sys::{
     e_book_cache_remove_contact, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_get_type,
     e_book_meta_backend_inline_local_photos_sync, e_book_meta_backend_ref_cache,
     e_book_meta_backend_refresh_sync, e_book_meta_backend_remove_contact_sync,
-    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_get_offline_state,
-    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
+    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
+    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
+    e_contact_field_name, e_contact_get_const,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -76,6 +77,7 @@ use glib_sys::{
 use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
+use jmap_backend_core::deleted_creates::{self, DeletedCreate};
 use jmap_backend_core::error::{
     cstring_lossy, fail_invalid, message_cstring, set_raw_gerror, visible_text,
 };
@@ -571,10 +573,19 @@ unsafe extern "C" fn get_changes_sync(
                 match settle_origin(meta_backend, sync) {
                     Rows::OfThisServer => {}
                     Rows::Forgotten => {
+                        if let Some(cache) =
+                            Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))
+                        {
+                            deleted_creates::forget_all(cache.as_ptr().cast());
+                        }
                         list_instead = true;
                         return GTRUE;
                     }
                     Rows::Wait => return GTRUE,
+                }
+                if let Err(failure) = remove_deleted_creates(meta_backend, sync) {
+                    set_raw_gerror(error, ops::to_gerror(&failure));
+                    return GFALSE;
                 }
                 // The changes below then include these lists.
                 if let Some(imported) = instance(meta_backend).and_then(|it| it.imported.get()) {
@@ -1452,6 +1463,8 @@ struct NewContact {
     uid: String,
     /// The server id of an earlier contact with the same uid.
     earlier_id: Option<String>,
+    /// The name for a message to the user.
+    name: String,
 }
 
 /// The contacts in the NULL-terminated array `uids` that the cache has as "locally
@@ -1482,7 +1495,24 @@ unsafe fn new_contacts_in(
                 create_attempts::row(cache.as_ptr(), &uid) == (Row::Waits { uploaded: None });
             let earlier_id =
                 create_attempts::server_id(cache.as_ptr().cast(), &uid).filter(|_| has_no_save);
-            contacts.push(NewContact { uid, earlier_id });
+            let mut contact = ptr::null_mut();
+            e_book_cache_get_contact(
+                cache.as_ptr(),
+                cstring_lossy(&uid).as_ptr(),
+                GFALSE,
+                &mut contact,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let name = Owned::from_raw(contact).map_or_else(
+                || uid.clone(),
+                |contact| display_name(contact.as_ptr(), uid.clone()),
+            );
+            contacts.push(NewContact {
+                uid,
+                earlier_id,
+                name,
+            });
         }
         contacts
     }
@@ -1511,6 +1541,7 @@ unsafe fn remove_uploaded_contacts(
             let Some(id) = create_attempts::server_id(cache.as_ptr().cast(), &contact.uid)
                 .filter(|id| contact.earlier_id.as_ref() != Some(id))
             else {
+                note_deleted_create(meta_backend, cache.as_ptr().cast(), contact, opflags);
                 continue;
             };
             tracing::debug!(
@@ -1541,6 +1572,78 @@ unsafe fn remove_uploaded_contacts(
         }
     }
     first
+}
+
+/// Notes the deletion of `contact` if a create of it went out and got no usable answer.
+///
+/// The server can have the card, but only the next refresh can find it.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend with the cache `cache`.
+unsafe fn note_deleted_create(
+    meta_backend: *mut EBookMetaBackend,
+    cache: *mut ECache,
+    contact: &NewContact,
+    flags: guint32,
+) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let Some(uid) = create_attempts::unanswered(cache, &contact.uid) else {
+            return;
+        };
+        let deleted = DeletedCreate {
+            uid,
+            title: contact.name.clone(),
+            flags,
+            tries: 0,
+        };
+        if !deleted_creates::note(cache, deleted) {
+            tracing::warn!("could not note the deletion of a new contact");
+            return;
+        }
+        // A later contact with this row uid must not use the card that goes away.
+        create_attempts::forget(cache, &contact.uid);
+        e_book_meta_backend_schedule_refresh(meta_backend);
+    }
+}
+
+/// Removes each card from the server that the user deleted after a create with no answer.
+///
+/// Fails if a later try can succeed. Then the refresh must stop, because it would show the card.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend.
+unsafe fn remove_deleted_creates(
+    meta_backend: *mut EBookMetaBackend,
+    sync: &BookSync,
+) -> Result<(), SyncError> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return Ok(());
+        };
+        for deleted in deleted_creates::all(cache.as_ptr().cast()) {
+            // A card with a row is one that the user saw beside the new contact, and kept.
+            let is_shown = |id: &str| create_attempts::row(cache.as_ptr(), id) != Row::Gone;
+            let refused = match ops::remove_created(sync, &deleted.uid, is_shown) {
+                Ok(refused) => refused,
+                Err(SyncError::Client(failure))
+                    if deleted_creates::try_again(cache.as_ptr().cast(), &deleted, &failure) =>
+                {
+                    return Err(failure.into());
+                }
+                Err(failure) => Some(failure.to_string()),
+            };
+            if let Some(reason) = refused {
+                let message = message_cstring(&ops::removal_refused(&deleted.title, &reason));
+                e_book_backend_notify_error(meta_backend.cast(), message.as_ptr());
+            }
+            deleted_creates::forget(cache.as_ptr().cast(), &deleted.uid);
+        }
+        Ok(())
+    }
 }
 
 /// Counts the strings in a NULL-terminated array.

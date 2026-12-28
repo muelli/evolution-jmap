@@ -190,6 +190,30 @@ fn key(uid: &str) -> CString {
     cstring_lossy(&format!("jmap-create-attempt:{uid}"))
 }
 
+/// The JSContact `uid` of a create of the row `uid` that has no usable answer.
+///
+/// # Safety
+///
+/// As [`start`].
+pub unsafe fn unanswered(cache: *mut ECache, uid: &str) -> Option<String> {
+    // SAFETY: a live cache; the call gives an owned string or NULL.
+    unsafe { take_string(e_cache_dup_key(cache, key(uid).as_ptr(), ptr::null_mut())) }
+}
+
+/// Removes the note of the create of the row `uid`.
+///
+/// # Safety
+///
+/// As [`start`].
+pub unsafe fn forget(cache: *mut ECache, uid: &str) {
+    // SAFETY: a live cache and a NUL-terminated string. NULL removes the key.
+    let removed =
+        unsafe { e_cache_set_key(cache, key(uid).as_ptr(), ptr::null(), ptr::null_mut()) };
+    if removed == GFALSE {
+        tracing::warn!(uid, "could not remove the note of a create");
+    }
+}
+
 /// The next try for the row `uid`. The cache then knows that a try started.
 ///
 /// # Safety
@@ -197,9 +221,8 @@ fn key(uid: &str) -> CString {
 /// `cache` must be a live `ECache`.
 pub unsafe fn start(cache: *mut ECache, uid: &str) -> CreateAttempt {
     let key = key(uid);
-    // SAFETY: a live cache; the call gives an owned string or NULL.
-    let earlier = unsafe { take_string(e_cache_dup_key(cache, key.as_ptr(), ptr::null_mut())) };
-    if let Some(uid) = earlier {
+    // SAFETY: the contract of this function.
+    if let Some(uid) = unsafe { unanswered(cache, uid) } {
         return CreateAttempt {
             uid,
             again: true,
@@ -371,11 +394,6 @@ pub unsafe fn finish_with(
         tracing::warn!(uid, "could not mark a contact as uploaded");
         return;
     }
-    let cache = cache.cast::<ECache>();
-    // SAFETY: a live cache and a NUL-terminated string. NULL removes the key.
-    let removed =
-        unsafe { e_cache_set_key(cache, key(uid).as_ptr(), ptr::null(), ptr::null_mut()) };
-    if removed == GFALSE {
-        tracing::warn!(uid, "could not remove the note of a create");
-    }
+    // SAFETY: the contract of this function.
+    unsafe { forget(cache.cast(), uid) };
 }
