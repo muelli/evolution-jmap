@@ -198,6 +198,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   again, it stayed disabled. Now it follows the connection at once.
 - `Snooze` was in the context menu while Evolution was offline, and a click
   could still go to the server. Now it is not there until you reconnect.
+- `Load image` for the photo of a contact gave no message when the photo did
+  not load. Now the preview tells you, and while you are offline it asks you
+  to reconnect and does not try.
 
 ## 0.8.2 (unreleased)
 

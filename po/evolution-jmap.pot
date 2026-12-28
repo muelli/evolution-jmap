@@ -772,12 +772,20 @@ msgstr ""
 msgid "An internal error stopped the request. The log has the details."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:67
+#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:68
 msgid "Externally hosted image"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:70
+#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:71
 msgid "Load image"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:73
+msgid "You are offline. The image cannot be loaded until you reconnect."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/external_photo/display_ext.rs:74
+msgid "The image could not be loaded."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/form.rs:40

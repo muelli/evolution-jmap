@@ -557,6 +557,21 @@ contact. The scenario does these steps and checks:
 
 The log must show no error of evolution-jmap.
 
+### `contact-photo-offline`
+
+One collection account with an address book. A contact has a photo at an
+`http:` URI on port 8091 of the local host. The scenario does these steps
+and checks:
+
+1. Do **File > Work Offline** and click **Load image**. The preview must
+   tell the user to reconnect. The photo server must log no request.
+2. Do **File > Work Online**, let the photo server answer 404, and click
+   again. The preview must tell that the image did not load.
+3. Let the photo server give the photo, and click again. The placeholder
+   must go.
+
+The log must show no error of evolution-jmap.
+
 ### `vacation`
 
 One mail account in a collection, as the account assistant makes it. The

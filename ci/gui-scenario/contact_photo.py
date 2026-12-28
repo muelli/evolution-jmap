@@ -94,13 +94,15 @@ class PhotoServer:
     """An http server for PHOTO_URL that counts the requests.
 
     A request for a path in `held` waits until `release` is set. The path
-    goes into `answered` when its response is written.
+    goes into `answered` when its response is written. A path in `missing`
+    gets the answer 404.
     """
 
     def __init__(self, held=()):
         image = png()
         requests = self.requests = []
         answered = self.answered = []
+        missing = self.missing = set()
         release = self.release = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -108,6 +110,9 @@ class PhotoServer:
                 requests.append(self.path)
                 if self.path in held:
                     release.wait(60)
+                if self.path in missing:
+                    self.send_error(404)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(image)))
