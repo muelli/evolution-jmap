@@ -210,16 +210,20 @@ impl Child {
     /// `/` in it could make a primary child parse back as shared, or a
     /// shared child parse back as primary, routing a later sync or delete
     /// to the wrong account. Refusing the child is safer than guessing.
+    ///
+    /// The same applies to a control character. EDS cuts a string at a NUL, so
+    /// two ids could name one child. RFC 8620 §1.2 allows neither in an id.
     pub fn for_resource(
         kind: ChildKind,
         account: &ServiceAccount,
         resource: &Resource,
     ) -> Option<Self> {
-        if account.id.as_str().contains('/') || resource.id.as_str().contains('/') {
+        let unusable = |id: &Id| id.as_str().contains(|c: char| c == '/' || c.is_control());
+        if unusable(&account.id) || unusable(&resource.id) {
             tracing::warn!(
                 account_id = %account.id,
                 collection_id = %resource.id,
-                "ignoring a collection whose account or collection id contains '/'"
+                "ignoring a collection whose account or collection id contains '/' or a control character"
             );
             return None;
         }
@@ -442,6 +446,16 @@ mod tests {
                 "{foreign:?} was read as a child of ours"
             );
         }
+    }
+
+    #[test]
+    fn a_collection_whose_id_has_a_control_character_is_no_child() {
+        // EDS would cut both ids to `C1`, the id of a different collection.
+        let fanout = fanout(vec![resource("C1\0x", "Hidden")], {
+            vec![resource("C1", "Work"), resource("C1\n", "Hidden")]
+        });
+
+        assert_eq!(resource_ids(&fanout), ["calendar:C1"]);
     }
 
     #[test]
