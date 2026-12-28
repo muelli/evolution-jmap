@@ -36,7 +36,7 @@ msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-28 16:20+0000\n"
-"PO-Revision-Date: 2026-12-28 19:00+0000\n"
+"PO-Revision-Date: 2026-12-28 19:20+0000\n"
 "Last-Translator: Antigravity <agy@example.com>\n"
 "Language-Team: German <gnome-de@gnome.org>\n"
 "Language: de\n"
@@ -188,8 +188,8 @@ msgid ""
 "save it, choose not to send the invitations."
 msgstr ""
 "Dieser Server kann keine Besprechungseinladungen senden, daher wurde die "
-"Änderung nicht gespeichert. Um sie zu speichern, wählen Sie, die Einladungen "
-"nicht zu senden."
+"Änderung nicht gespeichert. Um sie zu speichern, wählen Sie »Nicht "
+"benachrichtigen«."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
 #: rust/crates/jmap-backend-cal/src/ops.rs:935
@@ -200,10 +200,10 @@ msgid ""
 "— so the event was not created. Stating the recurrence as a repeat count "
 "works instead."
 msgstr ""
-"Dieser Termin wiederholt sich bis %1$s, und die zugehörige Zeitzone %2$s ist "
-"in diesem Kalendereintrag nicht so definiert, dass dieser Zeitpunkt "
-"umgewandelt werden kann, sodass der Termin nicht erstellt wurde. Die Angabe "
-"der Wiederholung als Anzahl von Wiederholungen funktioniert stattdessen."
+"Dieser Termin wiederholt sich bis %1$s, aber seine Zeitzone %2$s ist in "
+"diesem Kalendereintrag nicht so definiert, dass sich dieser Zeitpunkt "
+"umrechnen lässt. Der Termin wurde daher nicht erstellt. Geben Sie "
+"stattdessen eine Anzahl von Wiederholungen an."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
 #: rust/crates/jmap-backend-cal/src/ops.rs:940
@@ -213,8 +213,8 @@ msgid ""
 "always works."
 msgstr ""
 "Dieser Termin wiederholt sich auf eine Weise, die auf dem Server nicht "
-"gespeichert werden kann, sodass er nicht erstellt wurde. Die Angabe der "
-"Wiederholung als Anzahl von Wiederholungen funktioniert immer."
+"gespeichert werden kann, daher wurde er nicht erstellt. Eine feste Anzahl "
+"von Wiederholungen funktioniert immer."
 
 #. TRANSLATORS: names one of an account's two kinds of
 #. server-side collection, inside a sentence describing an
@@ -242,13 +242,14 @@ msgstr "das Konto hat noch kein Passwort"
 #: rust/crates/jmap-backend-core/src/connect.rs:155
 #, c-format
 msgid "the account names %1$s \"%2$s\", which the server does not have"
-msgstr "das Konto nennt %1$s »%2$s«, was auf dem Server nicht vorhanden ist"
+msgstr ""
+"im Konto ist %1$s »%2$s« angegeben, aber auf dem Server nicht vorhanden"
 
 #. TRANSLATORS: %1$s is "address book" or "calendar".
 #: rust/crates/jmap-backend-core/src/connect.rs:160
 #, c-format
 msgid "the server offers no default %1$s for this account"
-msgstr "der Server bietet für dieses Konto keine Vorgabe (%1$s) an"
+msgstr "auf dem Server ist für dieses Konto kein %1$s als Vorgabe festgelegt"
 
 #. TRANSLATORS: %1$s is "address book" or "calendar".
 #: rust/crates/jmap-backend-core/src/connect.rs:724
@@ -408,7 +409,7 @@ msgstr "auf dem JMAP-Server dieses Kontos ist kein %1$s zum Löschen vorhanden"
 msgid ""
 "this %1$s is no longer shared with this JMAP account, so it cannot be deleted"
 msgstr ""
-"%1$s wird nicht mehr für dieses JMAP-Konto freigegeben und kann daher nicht "
+"%1$s ist für dieses JMAP-Konto nicht mehr freigegeben und kann daher nicht "
 "gelöscht werden"
 
 #. TRANSLATORS: the reason why a calendar or an address book was
@@ -479,7 +480,8 @@ msgid ""
 "Details\" instead."
 msgstr ""
 "OAuth 2.0 kann nicht manuell eingerichtet werden. Gehen Sie zurück und "
-"verwenden Sie stattdessen »Kontodetails abrufen«."
+"schalten Sie »Eigenschaften des E-Mail-Servers anhand der eingegebenen E-"
+"Mail-Adresse abrufen« ein."
 
 #: rust/crates/jmap-config/src/config_lookup.rs:530
 msgid "Look up JMAP account details"
@@ -608,13 +610,13 @@ msgstr "Nachricht existiert nicht: %1$s"
 #: rust/crates/jmap-mail/src/connect.rs:288
 #, c-format
 msgid "you do not have permission to add messages to %1$s"
-msgstr "Sie haben keine Berechtigung, Nachrichten zu %1$s hinzuzufügen"
+msgstr "Sie haben keine Berechtigung, Nachrichten zu »%1$s« hinzuzufügen"
 
 #. TRANSLATORS: %1$s is the folder's display name.
 #: rust/crates/jmap-mail/src/connect.rs:293
 #, c-format
 msgid "you do not have permission to move messages out of %1$s"
-msgstr "Sie haben keine Berechtigung, Nachrichten aus %1$s zu verschieben"
+msgstr "Sie haben keine Berechtigung, Nachrichten aus »%1$s« zu verschieben"
 
 #. TRANSLATORS: an identity is an address that the mail server
 #. lets the account send from.
@@ -660,7 +662,7 @@ msgstr "Empfänger"
 #: rust/crates/jmap-mail/src/envelope.rs:75
 #, c-format
 msgid "the %1$s are not internet addresses"
-msgstr "bei %1$s handelt es sich nicht um Internetadressen"
+msgstr "die Angabe »%1$s« enthält keine Internetadressen"
 
 #: rust/crates/jmap-mail/src/envelope.rs:79
 msgid "the message has no sender address"
@@ -827,7 +829,7 @@ msgstr "E-Mail"
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:117
 msgid "Re_voke"
-msgstr "_Entziehen"
+msgstr "_Entfernen"
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:118
 #: rust/crates/jmap-ui/src/filters/page.rs:168
@@ -1410,7 +1412,7 @@ msgstr "ist"
 
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:154
 msgid "matches"
-msgstr "entspricht"
+msgstr "entspricht dem Muster"
 
 #. TRANSLATORS: the value beside this operator is a whole number of
 #. kilobytes.
@@ -1436,7 +1438,7 @@ msgstr "Als gelesen markieren"
 
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:189
 msgid "Flag the message"
-msgstr "Nachricht kennzeichnen"
+msgstr "Als wichtig markieren"
 
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:190
 msgid "Redirect to address"
@@ -1457,7 +1459,7 @@ msgstr "mindestens eine"
 
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:342
 msgid "_Match:"
-msgstr "_Gilt für:"
+msgstr "Bedin_gungen:"
 
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:343
 msgid "If the message matches:"
@@ -1765,8 +1767,8 @@ msgid ""
 "The message could not be scheduled: %1$s (a copy may remain in the server’s "
 "Drafts folder)"
 msgstr ""
-"Die Nachricht konnte nicht zur zeitgesteuerten Zustellung eingeplant werden: "
-"%1$s (eine Kopie verbleibt eventuell im Entwurfsordner des Servers)"
+"Die Nachricht konnte nicht eingeplant werden: %1$s (eine Kopie verbleibt "
+"eventuell im Entwurfsordner des Servers)"
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:106
 #, c-format
@@ -1857,7 +1859,8 @@ msgstr "%1$s, %2$s"
 #: rust/crates/jmap-ui/src/send_later/submit.rs:78
 msgid "the server has no Drafts mailbox to stage the message in"
 msgstr ""
-"der Server hat kein Entwurfs-Postfach zur Zwischenspeicherung der Nachricht"
+"der Server hat keinen Entwurfsordner, in dem die Nachricht "
+"zwischengespeichert werden kann"
 
 #: rust/crates/jmap-ui/src/send_later/submit.rs:107
 msgid "the server imported the message without naming its id"
@@ -2209,8 +2212,8 @@ msgstr "Das Löschen konnte nicht rückgängig gemacht werden: %1$s"
 #: rust/crates/jmap-ui/src/vacation/form.rs:28
 msgid "Dates take the form YYYY-MM-DD; leave one empty for no limit."
 msgstr ""
-"Daten haben die Form JJJJ-MM-TT; lassen Sie ein Feld leer, um kein Limit "
-"festzulegen."
+"Datumsangaben haben die Form JJJJ-MM-TT; lassen Sie ein Feld leer, wenn es "
+"keine Begrenzung geben soll."
 
 #: rust/crates/jmap-ui/src/vacation/form.rs:32
 msgid ""
