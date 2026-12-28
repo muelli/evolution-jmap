@@ -16,7 +16,7 @@
 use jmap_mail_sync::{EarlierSend, Filing, MessageSummary, Outgoing, SyncError};
 use jmap_mock::{EmailSeed, MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
-use jmap_proto::mail::{Envelope, EnvelopeAddress};
+use jmap_proto::mail::{DeliveryStatus, Envelope, EnvelopeAddress};
 
 mod common;
 use common::Fixture;
@@ -507,6 +507,41 @@ fn many_older_emails_of_the_same_size_do_not_hide_an_earlier_send() {
     let sync = fixture.sync();
     let outgoing = outgoing(identity, &drafts, &sent);
     let uid = sync.send_message(outgoing.clone()).expect("sent");
+
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+
+    assert_eq!(found, Some(EarlierSend::Submitted(uid)));
+}
+
+/// The server leaves out the envelope, and its status does not name each recipient. Somebody
+/// can have the message, so it must not go out again.
+#[test]
+fn an_earlier_send_with_a_status_for_only_some_recipients_counts_as_sent() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let recipients = ["bob@example.com", "carol@example.com"];
+    let outgoing = Outgoing {
+        envelope: Some(envelope("alice@example.com", &recipients)),
+        ..outgoing(identity, &drafts, &sent)
+    };
+    let uid = sync.send_message(outgoing.clone()).expect("sent");
+    fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |account| {
+            let mut submissions = account.submissions.iter();
+            let (id, submission) = submissions.next().expect("one submission");
+            let (id, mut submission) = (id.clone(), submission.clone());
+            drop(submissions);
+            submission.envelope = None;
+            let refused = DeliveryStatus::new("550 5.1.1 No mailbox").with_delivered("no");
+            submission.delivery_status = Some([("bob@example.com".to_owned(), refused)].into());
+            account
+                .submissions
+                .transaction(|txn| txn.update(&id, submission));
+        });
 
     let found = sync.find_earlier_send(&outgoing).expect("found");
 

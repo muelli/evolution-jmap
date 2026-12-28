@@ -1997,7 +1997,7 @@ impl MailSync {
         if copies.is_empty() {
             return Ok(None);
         }
-        if let Some(submitted) = self.submitted_copy(source, &copies)? {
+        if let Some(submitted) = self.submitted_copy(outgoing, &copies)? {
             return Ok(Some(EarlierSend::Submitted(submitted)));
         }
         Ok(self
@@ -2005,14 +2005,16 @@ impl MailSync {
             .map(EarlierSend::Staged))
     }
 
-    /// The first of `copies` that is the message `source` ([`is_same_message`])
+    /// The first of `copies` that is the message `outgoing` ([`is_same_message`])
     /// and has a submission that is not canceled (RFC 8621 Section 7.3) and that
     /// the server did not refuse for each recipient.
     ///
     /// The size and the `Message-ID` are not sufficient here: Evolution keeps
     /// the `Message-ID` in a redirect, and a second redirect would not go out.
     /// An error of the download is an error of the send, so no message is lost.
-    fn submitted_copy(&self, source: &[u8], copies: &[Id]) -> Result<Option<Id>, SyncError> {
+    fn submitted_copy(&self, outgoing: &Outgoing, copies: &[Id]) -> Result<Option<Id>, SyncError> {
+        let source = &outgoing.source;
+        let envelope = outgoing.envelope.as_ref();
         let submissions = self.client.email_submission_query(
             &self.account_id,
             EmailSubmissionQueryFilter::new().with_email_ids(copies.iter().cloned()),
@@ -2026,7 +2028,7 @@ impl MailSync {
         let submitted: BTreeSet<Id> = submissions
             .into_iter()
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
-            .filter(|submission| !Refusals::of(submission, None).is_everyone())
+            .filter(|submission| !Refusals::of(submission, envelope).is_everyone())
             .map(|submission| submission.email_id)
             .filter(|email| copies.contains(email))
             .collect();
