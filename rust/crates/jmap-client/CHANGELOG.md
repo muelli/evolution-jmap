@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and all objects that match a filter. A short list needs one request.
 - `UnifiedPushSubscription::canceller` gives a closure that cancels the
   subscription and wakes its receiver, which gets `UnifiedPushItem::Cancelled`.
+- `EventSourceSubscription::canceller`, `EventSourceSubscription::cancel_flag`,
+  and `WebSocketPushSubscription::canceller` give a closure that cancels the
+  subscription, closes any active socket, and wakes its receiver with
+  `EventSourceItem::Cancelled` or `WebSocketPushItem::Cancelled`.
 - `EventSourceItem::Unauthorized` and `UnifiedPushItem::Unauthorized` report that
   the server refused the credentials of a push connection. Before, push tried the
   same credentials again and again, and the caller did not know it.
@@ -41,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - An idle WebSocket connection and its push subscription sleep until something
   happens. Before, their threads woke 67 times each second.
+- The EventSource fallback supervisor and push reconnect backoffs sleep until
+  data arrives, the retry timer expires, or the subscription stops. Before,
+  each woke 20 times each second.
 - `UnifiedPushItem::ModeChanged` also reports a new WebSocket that replaces an
   open one, for example after a new token.
 - `Client::contact_get` and `Client::event_get` put an object that does not

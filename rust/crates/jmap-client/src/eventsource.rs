@@ -122,6 +122,8 @@ pub enum EventSourceItem {
     /// The server refused the connection with HTTP 401. The next item of this
     /// kind comes only after new headers or a connection that worked.
     Unauthorized,
+    /// The closure of [`EventSourceSubscription::canceller`] cancelled the subscription.
+    Cancelled,
 }
 
 /// The server answered a subscription request with HTTP 401.
@@ -140,6 +142,7 @@ impl std::error::Error for Unauthorized {}
 /// own thread; see the module doc.
 pub struct EventSourceSubscription {
     receiver: Receiver<EventSourceItem>,
+    sender: Sender<EventSourceItem>,
     cancel: CancelFlag,
     socket: Arc<Mutex<Option<TcpStream>>>,
     drop_pending: Arc<AtomicBool>,
@@ -178,7 +181,31 @@ impl EventSourceSubscription {
         timeouts: EventSourceTimeouts,
         roots: RootCertificates,
     ) -> Self {
+        Self::start_inner(url, headers, cancel, timeouts, roots, None)
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn start_with_roots_and_wake(
+        url: String,
+        headers: SharedHeaders,
+        cancel: CancelFlag,
+        timeouts: EventSourceTimeouts,
+        roots: RootCertificates,
+        on_item: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self::start_inner(url, headers, cancel, timeouts, roots, Some(on_item))
+    }
+
+    fn start_inner(
+        url: String,
+        headers: SharedHeaders,
+        cancel: CancelFlag,
+        timeouts: EventSourceTimeouts,
+        roots: RootCertificates,
+        on_item: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
+        let thread_sender = sender.clone();
         let socket = Arc::new(Mutex::new(None));
         let drop_pending = Arc::new(AtomicBool::new(false));
         let last_event_id = Arc::new(Mutex::new(None));
@@ -192,11 +219,13 @@ impl EventSourceSubscription {
                 last_id_slot: Arc::clone(&last_event_id),
                 reconnect_count: Arc::clone(&reconnect_count),
                 roots,
+                on_item,
             };
-            thread::spawn(move || run(url, headers, cancel, sender, ctx, timeouts))
+            thread::spawn(move || run(url, headers, cancel, thread_sender, ctx, timeouts))
         };
         Self {
             receiver,
+            sender,
             cancel,
             socket,
             drop_pending,
@@ -232,6 +261,7 @@ impl EventSourceSubscription {
             let remaining = deadline - now;
             match self.receiver.recv_timeout(remaining).ok()? {
                 EventSourceItem::State(change) => return Some(change),
+                EventSourceItem::Cancelled => return None,
                 EventSourceItem::Reconnected { .. }
                 | EventSourceItem::Connected
                 | EventSourceItem::Unauthorized => continue,
@@ -242,6 +272,39 @@ impl EventSourceSubscription {
     /// Block until an [`EventSourceItem`] arrives or `timeout` elapses.
     pub fn recv_item_timeout(&self, timeout: Duration) -> Option<EventSourceItem> {
         self.receiver.recv_timeout(timeout).ok()
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn try_recv_item(&self) -> Option<EventSourceItem> {
+        self.receiver.try_recv().ok()
+    }
+
+    /// Return a clone of the subscription cancellation flag.
+    ///
+    /// A cancel of the flag wakes the reader thread, but not a receiver
+    /// blocked in [`recv_timeout`](Self::recv_timeout) or
+    /// [`recv_item_timeout`](Self::recv_item_timeout). Use
+    /// [`canceller`](Self::canceller) for that.
+    pub fn cancel_flag(&self) -> CancelFlag {
+        self.cancel.clone()
+    }
+
+    /// Return a closure that cancels the subscription, shuts down any active
+    /// socket, and wakes its receiver, which then gets [`EventSourceItem::Cancelled`].
+    /// [`stop`](Self::stop) or a drop ends the reader thread.
+    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
+        let cancel = self.cancel.clone();
+        let socket = Arc::clone(&self.socket);
+        let drop_pending = Arc::clone(&self.drop_pending);
+        let sender = self.sender.clone();
+        move || {
+            cancel.cancel();
+            drop_pending.store(false, Ordering::SeqCst);
+            if let Some(stream) = socket.lock().expect("socket lock poisoned").as_ref() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            let _ = sender.send(EventSourceItem::Cancelled);
+        }
     }
 
     /// Return the last event ID received from the server, if any.
@@ -321,6 +384,19 @@ struct ConnectionContext {
     reconnect_count: Arc<AtomicU64>,
     #[cfg_attr(not(feature = "rustls"), allow(dead_code))]
     roots: RootCertificates,
+    on_item: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+fn send_item(
+    sender: &Sender<EventSourceItem>,
+    on_item: Option<&(dyn Fn() + Send + Sync)>,
+    item: EventSourceItem,
+) -> bool {
+    let ok = sender.send(item).is_ok();
+    if ok && let Some(wake) = on_item {
+        wake();
+    }
+    ok
 }
 
 /// Reconnect loop: keep opening `url` until `cancel` fires. Reads `headers`
@@ -354,7 +430,11 @@ fn run(
                     let refusal = Some((sent, ctx.reconnect_count.load(Ordering::SeqCst)));
                     if refused != refusal {
                         refused = refusal;
-                        let _ = sender.send(EventSourceItem::Unauthorized);
+                        send_item(
+                            &sender,
+                            ctx.on_item.as_deref(),
+                            EventSourceItem::Unauthorized,
+                        );
                     }
                 }
             }
@@ -534,16 +614,26 @@ fn connect_and_stream(
             .lock()
             .expect("last id lock poisoned")
             .clone();
-        let _ = sender.send(EventSourceItem::Reconnected {
-            last_event_id: last_id,
-            reconnect_count: count,
-        });
+        send_item(
+            sender,
+            ctx.on_item.as_deref(),
+            EventSourceItem::Reconnected {
+                last_event_id: last_id,
+                reconnect_count: count,
+            },
+        );
     } else {
-        let _ = sender.send(EventSourceItem::Connected);
+        send_item(sender, ctx.on_item.as_deref(), EventSourceItem::Connected);
     }
 
     let mut body = BufReader::new(ChunkedBody::new(reader));
-    stream_events(&mut body, cancel, sender, &ctx.last_id_slot)
+    stream_events_with_wake(
+        &mut body,
+        cancel,
+        sender,
+        &ctx.last_id_slot,
+        ctx.on_item.as_deref(),
+    )
 }
 
 /// Connection abstraction for plain TCP and TLS streams.
@@ -858,6 +948,16 @@ fn stream_events(
     sender: &Sender<EventSourceItem>,
     last_id_slot: &Arc<Mutex<Option<String>>>,
 ) -> io::Result<()> {
+    stream_events_with_wake(reader, cancel, sender, last_id_slot, None)
+}
+
+fn stream_events_with_wake(
+    reader: &mut impl BufRead,
+    cancel: &CancelFlag,
+    sender: &Sender<EventSourceItem>,
+    last_id_slot: &Arc<Mutex<Option<String>>>,
+    on_item: Option<&(dyn Fn() + Send + Sync)>,
+) -> io::Result<()> {
     let mut event = String::new();
     let mut data = String::new();
     let mut frame_id: Option<Option<String>> = None;
@@ -880,7 +980,7 @@ fn stream_events(
             }
             if event == "state"
                 && let Ok(change) = serde_json::from_str::<StateChange>(&data)
-                && sender.send(EventSourceItem::State(change)).is_err()
+                && !send_item(sender, on_item, EventSourceItem::State(change))
             {
                 return Ok(());
             }
@@ -1184,6 +1284,7 @@ mod tests {
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
             roots: RootCertificates::default(),
+            on_item: None,
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let error = connect_and_stream(
@@ -1209,6 +1310,7 @@ mod tests {
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
             roots: RootCertificates::default(),
+            on_item: None,
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
         let url = format!("http://{}/es", crate::host_lookup::tests::STALLED_HOST);

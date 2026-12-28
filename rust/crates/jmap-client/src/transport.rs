@@ -49,9 +49,17 @@ impl CancelInner {
 }
 
 /// Cooperative cancellation flag shared between an operation and its caller.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CancelFlag {
     inner: Arc<CancelInner>,
+}
+
+impl std::fmt::Debug for CancelFlag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelFlag")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CancelFlag {
@@ -1014,5 +1022,58 @@ mod ureq_transport {
                 assert!(!is_unreachable(error), "{error} is not unreachable");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cancel_flag_tests {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::CancelFlag;
+
+    #[test]
+    fn wait_timeout_sleeps_until_cancelled_or_elapsed() {
+        let flag = CancelFlag::new();
+        let start = Instant::now();
+        assert!(!flag.wait_timeout(Duration::from_millis(60)));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+
+        let canceller = flag.clone();
+        let wake_start = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                canceller.cancel();
+            });
+            assert!(flag.wait_timeout(Duration::from_secs(10)));
+        });
+        assert!(
+            wake_start.elapsed() < Duration::from_secs(1),
+            "cancel did not wake wait_timeout: {:?}",
+            wake_start.elapsed()
+        );
+    }
+
+    #[cfg(feature = "websocket")]
+    #[test]
+    fn cancelling_a_parent_wakes_a_child_wait_timeout() {
+        let parent = CancelFlag::new();
+        let child = CancelFlag::child_of(Some(&parent));
+        let start = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(40));
+                parent.cancel();
+            });
+            assert!(child.wait_timeout(Duration::from_secs(10)));
+        });
+        assert!(child.is_cancelled());
+        assert!(!child.is_cancelled_here());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "parent cancel did not wake child wait_timeout: {:?}",
+            start.elapsed()
+        );
     }
 }

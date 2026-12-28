@@ -1665,6 +1665,8 @@ pub enum WebSocketPushItem {
     /// `WebSocketPushEnable` on it. The server sends no `StateChange` for a
     /// change from before this item.
     Connected,
+    /// The closure of [`WebSocketPushSubscription::canceller`] cancelled the subscription.
+    Cancelled,
 }
 
 /// Internal handles bundled together across reconnect attempts.
@@ -1677,6 +1679,7 @@ struct PushConnectionContext {
 /// A long-lived RFC 8887 WebSocket push subscription on a dedicated reader thread.
 pub struct WebSocketPushSubscription {
     receiver: Receiver<WebSocketPushItem>,
+    sender: Sender<WebSocketPushItem>,
     cancel: CancelFlag,
     socket: Arc<Mutex<Option<TcpStream>>>,
     handle: Option<JoinHandle<()>>,
@@ -1770,6 +1773,7 @@ impl WebSocketPushSubscription {
         };
 
         let (sender, receiver) = std::sync::mpsc::channel();
+        let thread_sender = sender.clone();
         let socket = Arc::new(Mutex::new(None));
         let push_state = Arc::new(Mutex::new(None));
         let reconnect_count = Arc::new(AtomicU64::new(0));
@@ -1789,7 +1793,7 @@ impl WebSocketPushSubscription {
             data_types,
             headers: thread_headers,
             cancel: thread_cancel,
-            sender,
+            sender: thread_sender,
             ctx,
             timeouts,
             limits,
@@ -1801,6 +1805,7 @@ impl WebSocketPushSubscription {
 
         Ok(Self {
             receiver,
+            sender,
             cancel,
             socket,
             handle: Some(handle),
@@ -1824,6 +1829,7 @@ impl WebSocketPushSubscription {
             let remaining = deadline - now;
             match self.recv_item_timeout(remaining)? {
                 WebSocketPushItem::State { change, .. } => return Some(change),
+                WebSocketPushItem::Cancelled => return None,
                 WebSocketPushItem::Reconnected { .. } | WebSocketPushItem::Connected => continue,
             }
         }
@@ -1863,8 +1869,29 @@ impl WebSocketPushSubscription {
     }
 
     /// Return a clone of the subscription cancellation flag.
+    ///
+    /// A cancel of the flag wakes the reader thread, but not a receiver
+    /// blocked in [`recv_timeout`](Self::recv_timeout) or
+    /// [`recv_item_timeout`](Self::recv_item_timeout). Use
+    /// [`canceller`](Self::canceller) for that.
     pub fn cancel_flag(&self) -> CancelFlag {
         self.cancel.clone()
+    }
+
+    /// Return a closure that cancels the subscription, shuts down any active
+    /// socket, and wakes its receiver, which then gets [`WebSocketPushItem::Cancelled`].
+    /// [`stop`](Self::stop) or a drop ends the reader thread.
+    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
+        let cancel = self.cancel.clone();
+        let socket = Arc::clone(&self.socket);
+        let sender = self.sender.clone();
+        move || {
+            cancel.cancel();
+            if let Some(stream) = socket.lock().expect("socket lock poisoned").as_ref() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            let _ = sender.send(WebSocketPushItem::Cancelled);
+        }
     }
 
     /// Return the shared header map applied to future reconnect attempts.

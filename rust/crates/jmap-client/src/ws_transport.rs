@@ -1185,9 +1185,11 @@ impl UnifiedPushSubscription {
     pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
         let cancel = self.cancel.clone();
         let sender = self.sender.clone();
+        let inner = Arc::clone(&self.inner);
         move || {
             cancel.cancel();
             let _ = sender.send(UnifiedPushItem::Cancelled);
+            inner.wake();
         }
     }
 
@@ -1258,9 +1260,6 @@ impl Drop for UnifiedPushSubscription {
 /// The longest sleep of the push supervisor. [`WsTransportInner::wake`] ends it before.
 const SUPERVISOR_MAX_WAIT: Duration = Duration::from_secs(60);
 
-/// How often the supervisor looks at the transport while it reads from the fallback stream.
-const FALLBACK_POLL: Duration = Duration::from_millis(50);
-
 fn run_push_supervisor(
     inner: Arc<WsTransportInner>,
     data_types: Option<Vec<String>>,
@@ -1323,7 +1322,7 @@ fn run_push_supervisor(
                 &inner,
                 &sender,
             );
-            poll_fallback_or_wait(
+            drain_fallback_and_wait(
                 &inner,
                 fallback_es.as_ref().map(|es| (es, es_auth_version)),
                 &mut refused,
@@ -1382,7 +1381,7 @@ fn run_push_supervisor(
                 &inner,
                 &sender,
             );
-            poll_fallback_or_wait(
+            drain_fallback_and_wait(
                 &inner,
                 fallback_es.as_ref().map(|es| (es, es_auth_version)),
                 &mut refused,
@@ -1457,7 +1456,7 @@ fn auth_headers_for(inner: &WsTransportInner, url: &str) -> Vec<(String, String)
 }
 
 fn start_fallback_eventsource(
-    inner: &WsTransportInner,
+    inner: &Arc<WsTransportInner>,
     info: &WsSessionInfo,
     data_types: Option<&[String]>,
 ) -> Option<EventSourceSubscription> {
@@ -1475,16 +1474,19 @@ fn start_fallback_eventsource(
         .unwrap_or_default();
     let url = expand_url(template, &type_refs, false, ping_seconds);
     let headers = SharedHeaders::new(auth_headers_for(inner, &url));
-    Some(EventSourceSubscription::start_with_roots(
+    let wake_inner = Arc::clone(inner);
+    let on_item = Arc::new(move || wake_inner.wake());
+    Some(EventSourceSubscription::start_with_roots_and_wake(
         url,
         headers,
         CancelFlag::new(),
         EventSourceTimeouts::default(),
         inner.roots.clone(),
+        on_item,
     ))
 }
 
-fn poll_fallback_or_wait(
+fn drain_fallback_and_wait(
     inner: &WsTransportInner,
     fallback_es: Option<(&EventSourceSubscription, u64)>,
     refused: &mut Option<u64>,
@@ -1494,22 +1496,28 @@ fn poll_fallback_or_wait(
     wait: Duration,
 ) {
     if let Some((es, auth_version)) = fallback_es {
-        match es.recv_item_timeout(wait.min(FALLBACK_POLL)) {
-            Some(EventSourceItem::State(change)) => {
-                let _ = sender.send(UnifiedPushItem::State(change));
+        let mut forwarded = false;
+        while let Some(item) = es.try_recv_item() {
+            forwarded = true;
+            match item {
+                EventSourceItem::State(change) => {
+                    let _ = sender.send(UnifiedPushItem::State(change));
+                }
+                EventSourceItem::Connected | EventSourceItem::Reconnected { .. } => {
+                    *refused = None;
+                    let _ = sender.send(UnifiedPushItem::FallbackConnected);
+                }
+                EventSourceItem::Unauthorized => {
+                    report_refusal(inner, sender, auth_version, refused);
+                }
+                EventSourceItem::Cancelled => {}
             }
-            Some(EventSourceItem::Connected | EventSourceItem::Reconnected { .. }) => {
-                *refused = None;
-                let _ = sender.send(UnifiedPushItem::FallbackConnected);
-            }
-            Some(EventSourceItem::Unauthorized) => {
-                report_refusal(inner, sender, auth_version, refused);
-            }
-            None => {}
         }
-    } else {
-        inner.wait_for_wake(cancel, seen, wait);
+        if forwarded {
+            return;
+        }
     }
+    inner.wait_for_wake(cancel, seen, wait);
 }
 
 #[cfg(test)]
