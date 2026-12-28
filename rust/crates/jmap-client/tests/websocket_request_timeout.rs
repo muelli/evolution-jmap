@@ -5,11 +5,14 @@
 
 #![cfg(feature = "websocket")]
 
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jmap_blocking::{Client, Credentials, WebSocketTimeouts, WebSocketTransportConfig};
+use jmap_blocking::{
+    Client, Credentials, WebSocketKeepalive, WebSocketTimeouts, WebSocketTransportConfig,
+};
 use jmap_proto::request::Request;
 use serde_json::{Value, json};
 
@@ -146,4 +149,63 @@ fn a_timed_out_request_leaves_the_other_requests_on_the_socket() {
         .api_call(&set_call("next"))
         .expect("the socket must stay usable after a timeout");
     assert_eq!(next.method_responses[0].call_id, "next");
+}
+
+/// Answers each call with one large frame that takes about one second.
+fn slow_line_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut line = stream.try_clone().unwrap();
+        let mut ws = accept_jmap(stream);
+        while let Ok(message) = ws.read() {
+            let tungstenite::Message::Text(text) = message else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            let call = frame["methodCalls"][0].clone();
+            let answer = json!({
+                "@type": "Response",
+                "requestId": frame["id"],
+                "methodResponses": [[call[0], {"text": "x".repeat(60_000)}, call[2]]],
+                "sessionState": "s1"
+            })
+            .to_string();
+            // A final text frame with a length of 16 bits, RFC 6455 Section 5.2.
+            let mut bytes = vec![0x81, 126];
+            bytes.extend_from_slice(&u16::try_from(answer.len()).unwrap().to_be_bytes());
+            bytes.extend_from_slice(answer.as_bytes());
+            for part in bytes.chunks(3_000) {
+                if line.write_all(part).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    format!("ws://127.0.0.1:{port}/ws")
+}
+
+#[test]
+fn an_answer_that_arrives_slowly_keeps_the_socket_open() {
+    let client = Client::builder()
+        .use_websocket(true)
+        .websocket_keepalive(WebSocketKeepalive {
+            ping_interval: Duration::from_millis(300),
+            ping_timeout: Duration::from_millis(300),
+        })
+        .connect(&session_origin(slow_line_server()), Credentials::none())
+        .unwrap();
+    let start = Instant::now();
+    let answer = client
+        .api_call(&set_call("large"))
+        .expect("the keepalive closed a socket that still received an answer");
+    assert_eq!(answer.method_responses[0].call_id, "large");
+    assert!(
+        start.elapsed() > Duration::from_millis(700),
+        "the answer came before the ping timeout; the test proves nothing"
+    );
 }

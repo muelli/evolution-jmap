@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- The WebSocket keepalive counts each part of an answer. Before, it closed a
+  connection on which one large answer took longer than the ping timeout.
 - A request that the server refuses because of `maxConcurrentRequests` or
   `maxConcurrentUpload` goes out again after a short random time, for up to 5 s.
   The limit counts the requests of all clients of the user, so one client can get

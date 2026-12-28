@@ -812,6 +812,7 @@ impl WebSocketConnection {
                     let _ = peek_socket.set_read_timeout(Some(wait));
                     peek_socket.peek(&mut peek_byte)
                 };
+                let received = matches!(peeked, Ok(1..));
                 match peeked {
                     Ok(_) => {}
                     // Linux gives EINTR to a peek with a timeout after SIGSTOP and SIGCONT.
@@ -873,6 +874,11 @@ impl WebSocketConnection {
                     let _ = guard.get_ref().set_nonblocking(false);
                 }
                 maybe_buffered = drained.len() >= MAX_DRAIN_MESSAGES;
+                if received && drained.is_empty() {
+                    // A part of a large message also shows that the server is there.
+                    last_inbound = Instant::now();
+                    ping_sent_at = None;
+                }
 
                 for msg in drained {
                     match parse_inbound_message(&msg) {
