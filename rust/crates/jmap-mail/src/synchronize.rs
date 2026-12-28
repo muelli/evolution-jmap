@@ -157,7 +157,7 @@ use crate::message_info::{
 };
 use crate::refresh::{Origin, settle_origin};
 use crate::summary::remove_settled_row;
-use crate::transfer::replay_filing;
+use crate::transfer::{replay_filing, settle_other_rows};
 
 /// Installs the write vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -223,6 +223,7 @@ unsafe extern "C" fn synchronize_sync(
                     }
                 }
             }
+            let mut landed_filings = Vec::new();
             for uid in queued {
                 // The upload goes first: until it lands, the uid of the row names
                 // no message, so nothing can file it. The new row takes the
@@ -275,6 +276,9 @@ unsafe extern "C" fn synchronize_sync(
                 // server refuses for good takes its own destination row away
                 // and still reports the reason.
                 let replay = replay_filing(folder, summary, &uid);
+                if let Some(sent) = replay.landed {
+                    landed_filings.push((uid.clone(), sent));
+                }
                 // SAFETY: a live summary and a NUL-terminated uid.
                 if replay.remove
                     && remove_settled_row(summary, &uid)
@@ -286,6 +290,8 @@ unsafe extern "C" fn synchronize_sync(
                     failure.get_or_insert(problem);
                 }
             }
+
+            settle_other_rows(folder, landed_filings);
 
             // Write a kept change to disk now. Otherwise a crash before the
             // next save loses a change that the user already sees.

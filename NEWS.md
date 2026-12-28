@@ -23,6 +23,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   read state goes to the server.
 - A star, a label or a read mark that you set at the moment when a folder
   refreshed could go away again. Now it stays.
+- A message that you moved or copied while offline could later appear again
+  in a folder that it had left, for example when you moved it one more time
+  after the reconnect. Now it stays only where you moved it last.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline

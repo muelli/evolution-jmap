@@ -245,6 +245,15 @@ impl Fixture {
         }
     }
 
+    /// Moves the message into `into` alone, as a different client does.
+    fn move_on_server(&self, uid: &Id, into: &Id) {
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&self.server.account_id()).unwrap();
+        let email = account.emails.get_mut(uid).expect("the message");
+        email.mailbox_ids = Some([(into.clone(), true)].into());
+    }
+
     /// The first seeded message. Tests transfer this one unless stated
     /// otherwise.
     fn uid(&self) -> &Id {
@@ -2151,6 +2160,184 @@ fn a_second_queued_move_empties_the_folder_it_passed_through() {
         landed,
         vec![fixture.uid().to_string()],
         "the second move must show the message where it went last"
+    );
+}
+
+/// Moves the message to Projects while offline, or copies it, and goes online.
+/// The two rows then hold the same filing.
+fn queued_into_projects(fixture: &Fixture, moves: bool) -> *mut CamelFolder {
+    let projects = open(&fixture.account, "Projects");
+    fixture.list_folders();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(fixture.inbox, projects, &[fixture.uid()], moves)
+        .expect_ok();
+    fixture.reconnect();
+    projects
+}
+
+/// The mailboxes of the message on the server, after a walk of the inbox and
+/// of `projects`. This releases `projects`.
+fn mailboxes_after_all_walks(fixture: &Fixture, projects: *mut CamelFolder) -> Vec<Id> {
+    fixture.synchronize(fixture.inbox).expect_ok();
+    fixture.synchronize(projects).expect_ok();
+    // SAFETY: the reference that `queued_into_projects` took.
+    unsafe { g_object_unref(projects.cast()) };
+    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+    mailboxes.keys().cloned().collect()
+}
+
+/// The walk of the destination lands a queued move while the source folder is
+/// closed. A later move must not be undone by the row in the source folder.
+#[test]
+fn a_landed_move_is_not_sent_again_from_the_source_folder() {
+    let fixture = Fixture::start();
+    let projects = queued_into_projects(&fixture, true);
+    fixture.synchronize(projects).expect_ok();
+    fixture
+        .transfer_between(projects, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+    assert_eq!(
+        mailboxes_after_all_walks(&fixture, projects),
+        vec![fixture.archive_id.clone()],
+        "the row in the source folder brought the message back"
+    );
+    assert!(listed(fixture.inbox).is_empty(), "the hidden row must go");
+}
+
+/// Evolution marks the source row as read after an offline move. That mark is
+/// on no other row, so it must reach the server before the row goes away.
+#[test]
+fn a_read_mark_on_the_source_row_is_sent_when_the_destination_lands_the_move() {
+    let fixture = Fixture::start();
+    // The refresh of a reconnect would send the mark itself.
+    let _no_push = fixture.server.hold_event_source();
+    let projects = queued_into_projects(&fixture, true);
+    fixture.mark_read();
+    fixture.synchronize(projects).expect_ok();
+    // SAFETY: the reference that `queued_into_projects` took.
+    unsafe { g_object_unref(projects.cast()) };
+    assert!(listed(fixture.inbox).is_empty(), "the hidden row must go");
+    let keywords = fixture.keywords_on_server(fixture.uid());
+    assert_eq!(keywords.get("$seen"), Some(&true), "the read mark is lost");
+}
+
+/// Two walks at the same time each settle a row in the other folder. They must
+/// not wait for each other, and the message must land once.
+#[test]
+fn the_walks_of_both_folders_at_the_same_time_land_the_move_once() {
+    struct Walk(*mut CamelFolder);
+    // SAFETY: the folder lives until the scope below ends, and Camel locks it.
+    unsafe impl Send for Walk {}
+
+    for _ in 0..20 {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        let projects = queued_into_projects(&fixture, true);
+        std::thread::scope(|scope| {
+            for walk in [Walk(fixture.inbox), Walk(projects)] {
+                scope.spawn(move || {
+                    let walk = walk;
+                    let mut error: *mut GError = ptr::null_mut();
+                    // SAFETY: a live folder, and an out-parameter that is NULL.
+                    unsafe {
+                        camel_folder_synchronize_sync(walk.0, GFALSE, ptr::null_mut(), &mut error);
+                    }
+                    assert!(error.is_null(), "the walk failed");
+                });
+            }
+        });
+        assert_eq!(listed(projects), vec![fixture.uid().to_string()]);
+        assert!(listed(fixture.inbox).is_empty());
+        assert_eq!(
+            mailboxes_after_all_walks(&fixture, projects),
+            vec![fixture.projects_id.clone()]
+        );
+    }
+}
+
+/// The message list of the source folder, if it is open, drops the hidden row.
+#[test]
+fn a_landed_move_is_announced_in_the_source_folder() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    let projects = queued_into_projects(&fixture, true);
+    let fixture = fixture.watched(&context, |fixture| fixture.inbox);
+    fixture.synchronize(projects).expect_ok();
+    let removed: Vec<String> = emissions(&context)
+        .into_iter()
+        .flat_map(|emission| emission.removed)
+        .collect();
+    // SAFETY: the reference that `queued_into_projects` took.
+    unsafe { g_object_unref(projects.cast()) };
+    assert_eq!(removed, vec![fixture.uid().to_string()]);
+}
+
+/// A crash after the walk must not leave the landed copy on the source row.
+#[test]
+fn a_landed_copy_leaves_the_summary_database_of_the_source_folder() {
+    let fixture = Fixture::restartable();
+    let _no_push = fixture.server.hold_event_source();
+    let projects = queued_into_projects(&fixture, false);
+    save_summary(fixture.inbox);
+    fixture.synchronize(projects).expect_ok();
+    // SAFETY: the reference that `queued_into_projects` took.
+    unsafe { g_object_unref(projects.cast()) };
+
+    // The first store is still open, so nothing else has saved the row.
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let inbox = open(&restarted, "Inbox");
+    let filing = filing_of(inbox, fixture.uid());
+    // SAFETY: the reference this test took from `get_folder_sync`.
+    unsafe { g_object_unref(inbox.cast()) };
+    assert_eq!(filing, None, "the next start would send the copy again");
+}
+
+/// The same for the row in the destination, when the source folder lands the
+/// move and a different client then moves the message.
+#[test]
+fn a_landed_move_is_not_sent_again_from_the_destination_folder() {
+    let fixture = Fixture::start();
+    let projects = queued_into_projects(&fixture, true);
+    fixture.synchronize(fixture.inbox).expect_ok();
+    fixture.move_on_server(fixture.uid(), &fixture.archive_id);
+    assert_eq!(
+        mailboxes_after_all_walks(&fixture, projects),
+        vec![fixture.archive_id.clone()],
+        "the row in the destination folder brought the message back"
+    );
+}
+
+/// The same for a copy: the row in the source folder stays, with no filing.
+#[test]
+fn a_landed_copy_is_not_sent_again_from_the_source_folder() {
+    let fixture = Fixture::start();
+    let projects = queued_into_projects(&fixture, false);
+    fixture.synchronize(projects).expect_ok();
+    fixture
+        .transfer_between(projects, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+    assert_eq!(filing_of(fixture.inbox, fixture.uid()), None);
+    let mut expected = [fixture.inbox_id.clone(), fixture.archive_id.clone()];
+    expected.sort();
+    assert_eq!(mailboxes_after_all_walks(&fixture, projects), expected);
+}
+
+/// After the reconnect, the user moves the message on before the walk sent the
+/// first move.
+#[test]
+fn a_move_after_the_reconnect_sends_the_queued_move_first() {
+    let fixture = Fixture::start();
+    let projects = queued_into_projects(&fixture, true);
+    fixture
+        .transfer_between(projects, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+    assert_eq!(
+        mailboxes_after_all_walks(&fixture, projects),
+        vec![fixture.archive_id.clone()],
+        "a message moved twice must land only where it went last"
     );
 }
 

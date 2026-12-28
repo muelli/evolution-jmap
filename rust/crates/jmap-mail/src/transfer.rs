@@ -92,11 +92,13 @@
 //! equal, thus the order of the two walks does not change the result. A walk
 //! removes its row only in the folder the message leaves (`left_here`).
 //!
-//! This shape also keeps the walk of one folder inside that folder. A walk
-//! that opened a second folder to find its queued work would hold the lock of
-//! the first folder while it takes the lock of the second one. A concurrent
-//! walk of the second folder would do the opposite, and the two walks would
-//! then wait for each other.
+//! When a walk lands a filing, it also settles the row in the other folder
+//! (`settle_other_rows`). That folder can stay closed for days, and its row
+//! would then move the message back into a mailbox that it has left since.
+//!
+//! A walk never takes the folder lock of a second folder. Two walks in
+//! opposite order would then wait for each other. Thus `settle_other_rows` and
+//! `rechain` use only the locks of the rows and of the summary.
 //!
 //! ## A message the user moves twice before the first move is sent
 //!
@@ -132,8 +134,9 @@
 //! ## A filing the server says has no message
 //!
 //! A `notFound` refusal of the `Email/set` means the message is not in this
-//! mailbox either, so the row goes at once, the same as a message another
-//! client destroyed. But a hostile or merely buggy server can answer
+//! mailbox either, so an online transfer removes the row at once, the same as
+//! for a message another client destroyed. A replay leaves the row to the next
+//! refresh. But a hostile or merely buggy server can answer
 //! `notFound` for an id it still lists everywhere else, and this code cannot
 //! tell that apart from a genuine deletion. Removing the row is still
 //! right for the genuine case, so it first forgets the folder's recorded
@@ -191,6 +194,7 @@
 //! comes back. `FolderLock` closes that window, as the wrappers of the other
 //! three vfuncs do.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_int;
 use std::ptr;
@@ -713,6 +717,9 @@ unsafe fn file_message(
             Err(StoreError::Disconnected) => true,
             Err(other) => return Err(other),
         };
+        if moving {
+            land_arrival_first(folder, summary, uid)?;
+        }
         let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
         // The server does not have such a message yet, so no request can name
@@ -806,6 +813,10 @@ unsafe fn send_waiting_first(
             _ => replay_filing(folder, summary, uid),
         }
     };
+    if let Some(sent) = replay.landed {
+        // SAFETY: the contract above.
+        unsafe { settle_other_rows(folder, vec![(uid.to_owned(), sent)]) };
+    }
     if let Some(failure) = replay.failure {
         return Err(failure);
     }
@@ -1251,6 +1262,8 @@ pub(crate) struct Replay {
     pub(crate) remove: bool,
     /// The failure to report, if the call had one.
     pub(crate) failure: Option<StoreError>,
+    /// The filing that landed, for [`settle_other_rows`].
+    pub(crate) landed: Option<Filing>,
 }
 
 impl Replay {
@@ -1259,6 +1272,7 @@ impl Replay {
         Self {
             remove: false,
             failure: None,
+            landed: None,
         }
     }
 }
@@ -1271,7 +1285,8 @@ impl Replay {
 ///
 /// Still offline is not a failure, the same "write it later" rule
 /// [`crate::expunge`] uses for a deleted mark: the row and its filing stay,
-/// untouched, for the next walk. A transport failure gets the same treatment.
+/// untouched, for the next walk. After a transport failure they stay too, and
+/// the failure goes back to the caller.
 ///
 /// A refusal that no retry changes ends the filing instead (the module
 /// header, "A filing that the server refuses for good"). Both the removal of
@@ -1332,7 +1347,10 @@ pub(crate) unsafe fn replay_filing(
                 // SAFETY: `info` is still the live row.
                 true => unsafe { swap_pending_filing(info.as_ptr(), Some(&filing), None) }.is_ok(),
                 // SAFETY: as above.
-                false => unsafe { settle_sent_filing(info.as_ptr(), &filing, owner.as_ref()) },
+                false => unsafe {
+                    let arrival = arrived_here(folder, &filing);
+                    settle_sent_filing(info.as_ptr(), &filing, owner.as_ref(), arrival)
+                },
             };
             if !settled {
                 // The row still has a filing to send. Keep it on the work
@@ -1349,6 +1367,7 @@ pub(crate) unsafe fn replay_filing(
             Replay {
                 remove: leaves_here,
                 failure: None,
+                landed: (!crosses).then_some(filing),
             }
         }
         Err(StoreError::Disconnected) => {
@@ -1392,6 +1411,7 @@ pub(crate) unsafe fn replay_filing(
                 return Replay {
                     remove: false,
                     failure: Some(refusal),
+                    landed: None,
                 };
             }
             // SAFETY: `info` is still the live row.
@@ -1412,6 +1432,7 @@ pub(crate) unsafe fn replay_filing(
                 // SAFETY: the contract above: a live folder of this provider.
                 remove: unsafe { arrived_here(folder, &filing) },
                 failure: Some(refusal),
+                landed: None,
             }
         }
         Err(other) => {
@@ -1424,8 +1445,142 @@ pub(crate) unsafe fn replay_filing(
             Replay {
                 remove: false,
                 failure: Some(other),
+                landed: None,
             }
         }
+    }
+}
+
+/// Settles the rows that carry the filings of `landed` in the other folder.
+///
+/// The source row and the destination row of a queued filing carry the same
+/// request, and each walk reads one folder. The other folder can stay closed
+/// for days. Its row would then send the request again, and put the message
+/// back into a mailbox that it has left since.
+///
+/// The row of a mailbox that the message left goes away. A different row only
+/// loses the filing. A row with a different filing, or with a keyword change
+/// that the server did not take, stays as it is.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`: the one whose walk sent `landed`.
+pub(crate) unsafe fn settle_other_rows(folder: *mut CamelFolder, landed: Vec<(CString, Filing)>) {
+    // SAFETY: the contract above.
+    let here = unsafe { JmapFolder::borrow(folder) }.and_then(JmapFolder::owner);
+    let mut places = BTreeMap::<_, Vec<_>>::new();
+    for (uid, sent) in landed {
+        // SAFETY: the contract above.
+        let place = match unsafe { arrived_here(folder, &sent) } {
+            // A copy beside a waiting filing has no other row.
+            true => match sent.out_of_mailbox().or(sent.copy_source()) {
+                Some(origin) => (origin.clone(), sent.origin_owner().cloned()),
+                None => continue,
+            },
+            false => (sent.into_mailbox().clone(), here.clone()),
+        };
+        places.entry(place).or_default().push((uid, sent));
+    }
+    for ((mailbox, owner), rows) in places {
+        // SAFETY: the contract above. `Owned` keeps the folder, thus also its
+        // summary, alive for the calls.
+        unsafe {
+            let Some(other) = open_folder_of(folder, &mailbox, owner.as_ref()) else {
+                continue;
+            };
+            let summary = camel_folder_get_folder_summary(other.as_ptr());
+            if !summary.is_null() {
+                settle_rows_of(other.as_ptr(), summary, &rows);
+            }
+        }
+    }
+}
+
+/// The part of [`settle_other_rows`] for one folder.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn settle_rows_of(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    rows: &[(CString, Filing)],
+) {
+    let mut changes = Changes::new();
+    let mut cleared = false;
+    for (uid, sent) in rows {
+        // SAFETY: the contract above. `Owned` releases the reference of the row.
+        unsafe {
+            let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            else {
+                continue;
+            };
+            if pending_filing(info.as_ptr()).as_ref() != Some(sent) {
+                continue;
+            }
+            if left_here(folder, sent) {
+                // The row is the only record of its keyword change. It keeps the
+                // filing until it goes: a hidden row with no filing is a removal.
+                if push_row(folder, summary, uid).is_ok()
+                    && remove_settled_row(summary, uid)
+                    && let Ok(text) = uid.to_str()
+                {
+                    changes.remove(text);
+                }
+            } else if swap_pending_filing(info.as_ptr(), Some(sent), None).is_ok() {
+                clear_mark_unless_clicked(summary, info.as_ptr());
+                camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                cleared = true;
+            }
+        }
+    }
+    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
+    unsafe {
+        if cleared {
+            camel_folder_summary_touch(summary);
+            let mut save_error: *mut GError = ptr::null_mut();
+            camel_folder_summary_save(summary, &mut save_error);
+            g_clear_error(&mut save_error);
+        }
+        if !changes.is_empty() {
+            camel_folder_changed(folder, changes.as_ptr());
+        }
+    }
+}
+
+/// Sends the queued filing that brings the message of this row here, before a
+/// move takes the message out again.
+///
+/// The server does not have the message in this mailbox before that. A move out
+/// of it would leave the message in the first mailbox too. With no connection,
+/// the filing stays, and [`queue_filing`] joins the two.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn land_arrival_first(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> Result<(), StoreError> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let arrives = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .and_then(|info| pending_filing(info.as_ptr()))
+            .is_some_and(|waiting| arrived_here(folder, &waiting));
+        if !arrives {
+            return Ok(());
+        }
+        let replay = replay_filing(folder, summary, uid);
+        if let Some(sent) = replay.landed {
+            settle_other_rows(folder, vec![(uid.to_owned(), sent)]);
+        }
+        if replay.remove {
+            // The server refused the filing, so the message never came here.
+            // With no state, the next refresh lists in full and removes the row.
+            forget_saved_state(summary);
+        }
+        replay.failure.map_or(Ok(()), Err)
     }
 }
 
@@ -1473,7 +1628,10 @@ unsafe fn clear_mark_unless_clicked(summary: *mut CamelFolderSummary, info: *mut
 ///
 /// `owner` names the account of the mailbox this row lives in, the one
 /// [`Filing::into_mailbox`] of `sent` names, so an amendment this call builds
-/// can open the right folder on a later rechain (item 192 row R4).
+/// can open the right folder on a later rechain.
+///
+/// `arrival` tells that the row is in the destination of `sent`. A rechain
+/// never clears the filing of such a row, it removes the row.
 ///
 /// # Safety
 ///
@@ -1482,6 +1640,7 @@ unsafe fn settle_sent_filing(
     info: *mut CamelMessageInfo,
     sent: &Filing,
     owner: Option<&Id>,
+    arrival: bool,
 ) -> bool {
     let mut held = Some(sent.clone());
     loop {
@@ -1494,6 +1653,8 @@ unsafe fn settle_sent_filing(
                 filing.into_mailbox().clone(),
             )),
             Some(filing) => Some(filing.clone()),
+            // The walk of the source folder has settled this row.
+            None if arrival => None,
             // An empty join: the chain goes back to the mailbox it started
             // in, which a move out of this call's destination reaches now.
             None => sent.out_of_mailbox().map(|origin| {
