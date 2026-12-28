@@ -26,6 +26,8 @@ const ALWAYS: usize = usize::MAX;
 struct BusyTransport {
     inner: Arc<UreqTransport>,
     limit: &'static str,
+    /// Refuse only the requests whose URL has this text.
+    only: &'static str,
     refusals: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
 }
@@ -35,6 +37,7 @@ impl BusyTransport {
         Self {
             inner: Arc::new(UreqTransport::default()),
             limit,
+            only: "",
             refusals: Arc::new(AtomicUsize::new(refusals)),
             refused: Arc::new(AtomicUsize::new(0)),
         }
@@ -53,7 +56,7 @@ impl BusyTransport {
 impl Transport for BusyTransport {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
         let left = self.refusals.load(Ordering::SeqCst);
-        if left == 0 {
+        if left == 0 || !request.url.contains(self.only) {
             return self.inner.execute(request);
         }
         if left != ALWAYS {
@@ -259,4 +262,32 @@ fn a_server_that_stays_busy_delays_a_loop_of_downloads_only_once() {
     transport.refuse(1);
     let bytes = client.download_blob(&account, &blob, "a.txt", 100);
     assert_eq!(bytes.expect("a short wait is enough"), b"hello");
+}
+
+/// The server counts uploads and requests on their own, so its answer to a
+/// request says nothing about the uploads.
+#[test]
+fn an_answered_request_between_two_uploads_does_not_end_the_pause() {
+    let server = MockServer::builder().start();
+    let mut transport = BusyTransport::new("maxConcurrentUpload", 0);
+    transport.only = "/upload/";
+    let client = connect(&server, &transport);
+    let account = server.account_id();
+
+    transport.refuse(ALWAYS);
+    for _ in 0..3 {
+        client.address_books(&account).expect("not an upload");
+        let error = client
+            .upload_blob(&account, "text/plain", b"hello")
+            .unwrap_err();
+        assert_limit(&error, "maxConcurrentUpload");
+    }
+    assert_eq!(transport.refused(), 8 + 2);
+
+    // The answer to an upload does end it.
+    transport.refuse(0);
+    let upload = || client.upload_blob(&account, "text/plain", b"hello");
+    upload().expect("the server is free again");
+    transport.refuse(1);
+    upload().expect("a short wait is enough");
 }

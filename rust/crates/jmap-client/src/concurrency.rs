@@ -20,9 +20,26 @@ use crate::transport::CancelFlag;
 const BUSY_ATTEMPTS: u32 = 8;
 
 /// After one request used all its waits, a new request does not wait for this
-/// time. Else each request of a loop waits 5 s while the server stays busy. The
-/// next answer of the server ends the pause.
+/// time. Else each request of a loop waits 5 s while the server stays busy.
 const BUSY_PAUSE: Duration = Duration::from_secs(10);
+
+/// When a request last used all its waits, for each of the two limits.
+#[derive(Debug, Default)]
+pub(crate) struct BusyPauses {
+    requests: Option<Instant>,
+    uploads: Option<Instant>,
+}
+
+impl BusyPauses {
+    /// Ends the pause when the server answers. The answer to a request that is
+    /// not an upload says nothing about the limit for uploads.
+    pub(crate) fn answered(&mut self, is_upload: bool) {
+        self.requests = None;
+        if is_upload {
+            self.uploads = None;
+        }
+    }
+}
 
 /// The waits of one request for a server that is busy with other requests of
 /// the user. Other clients of the user count for the limit too, so
@@ -40,12 +57,8 @@ impl BusyWaits {
     /// (RFC 8620 §3.6.1), so also a `/set` can go out again. A 429 has its own
     /// rule, which repeats only reads.
     ///
-    /// `gave_up_at` is when a request of this client last used all its waits.
-    pub(crate) fn next(
-        &mut self,
-        error: &Error,
-        gave_up_at: &Mutex<Option<Instant>>,
-    ) -> Option<Duration> {
+    /// `pauses` are those of this client.
+    pub(crate) fn next(&mut self, error: &Error, pauses: &Mutex<BusyPauses>) -> Option<Duration> {
         let Error::Http {
             status,
             problem: Some(problem),
@@ -54,14 +67,16 @@ impl BusyWaits {
             return None;
         };
         let limit = problem.extra.get("limit").and_then(|limit| limit.as_str());
-        if *status == 429
-            || problem.error_type != jmap_proto::error::request::LIMIT
-            || !matches!(limit, Some("maxConcurrentRequests" | "maxConcurrentUpload"))
-        {
+        if *status == 429 || problem.error_type != jmap_proto::error::request::LIMIT {
             return None;
         }
+        let mut pauses = pauses.lock().unwrap_or_else(PoisonError::into_inner);
+        let gave_up_at = match limit {
+            Some("maxConcurrentRequests") => &mut pauses.requests,
+            Some("maxConcurrentUpload") => &mut pauses.uploads,
+            _ => return None,
+        };
         self.refusals += 1;
-        let mut gave_up_at = gave_up_at.lock().unwrap_or_else(PoisonError::into_inner);
         if self.refusals == 1 && gave_up_at.is_some_and(|at| at.elapsed() < BUSY_PAUSE) {
             return None;
         }
@@ -208,7 +223,12 @@ mod tests {
             status: 400,
             problem: serde_json::from_value(problem).unwrap(),
         };
-        let gave_up = |ago: Duration| Mutex::new(Instant::now().checked_sub(ago));
+        let gave_up = |ago: Duration| {
+            Mutex::new(BusyPauses {
+                requests: Instant::now().checked_sub(ago),
+                uploads: None,
+            })
+        };
 
         let old = gave_up(BUSY_PAUSE + Duration::from_secs(1));
         assert!(BusyWaits::default().next(&error, &old).is_some());

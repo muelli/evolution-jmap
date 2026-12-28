@@ -60,7 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The limit counts the requests of all clients of the user, so one client can get
   this refusal although it keeps the limit itself. Before, the call failed at
   once. When the server stays busy for the 5 s, a new request that it refuses in
-  the next 10 s fails at once, until the server answers a request.
+  the next 10 s fails at once, until the server answers a request
+  (for `maxConcurrentUpload`, an upload).
   `ClientBuilder::max_rate_limit_retries(1)` turns all of this off too.
 - The state of a `/get` that needs more than one request (`Client::get_chunked`,
   `Client::contact_get` and others) is that of the first request. Before, it was

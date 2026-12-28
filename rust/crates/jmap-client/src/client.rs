@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::concurrency::{BusyWaits, ConcurrencyLimiter};
+use crate::concurrency::{BusyPauses, BusyWaits, ConcurrencyLimiter};
 use crate::each::Each;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
@@ -390,7 +390,7 @@ impl ClientBuilder {
             request_limiter,
             max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
-            busy_gave_up_at: std::sync::Mutex::new(None),
+            busy_pauses: std::sync::Mutex::default(),
             mailbox_share_with_refused: AtomicBool::new(false),
             send_scheduling_messages_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
@@ -446,7 +446,7 @@ pub struct Client {
     pub(crate) max_size_request: std::sync::Arc<AtomicU64>,
     pub(crate) upload_limiter: ConcurrencyLimiter,
     /// When a request last used all its waits for a busy server.
-    busy_gave_up_at: std::sync::Mutex<Option<std::time::Instant>>,
+    busy_pauses: std::sync::Mutex<BusyPauses>,
     /// True after the server refused `shareWith` in `Mailbox/get` `properties`.
     pub(crate) mailbox_share_with_refused: AtomicBool,
     /// True after the server refused `sendSchedulingMessages: false` in `CalendarEvent/set`.
@@ -839,7 +839,7 @@ impl Client {
                             %methods,
                             "JMAP API request completed"
                         );
-                        self.server_answered();
+                        self.server_answered(false);
                         Ok(parsed)
                     }
                     #[cfg(feature = "websocket")]
@@ -1573,7 +1573,8 @@ impl Client {
             ) {
                 Err(error) => self.wait_while_busy(&mut busy, error)?,
                 Ok(response) => {
-                    self.server_answered();
+                    let is_upload = method == HttpMethod::Post && blob_bytes.is_some();
+                    self.server_answered(is_upload);
                     return Ok(response);
                 }
             }
@@ -1586,7 +1587,7 @@ impl Client {
         if self.max_rate_limit_retries <= 1 {
             return Err(error);
         }
-        let Some(wait) = busy.next(&error, &self.busy_gave_up_at) else {
+        let Some(wait) = busy.next(&error, &self.busy_pauses) else {
             return Err(error);
         };
         tracing::debug!(?wait, "the server is busy with other requests of the user");
@@ -1594,11 +1595,11 @@ impl Client {
     }
 
     /// Ends the pause after a request that used all its waits.
-    fn server_answered(&self) {
-        *self
-            .busy_gave_up_at
+    fn server_answered(&self, is_upload: bool) {
+        self.busy_pauses
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .answered(is_upload);
     }
 
     #[allow(clippy::too_many_arguments)]
