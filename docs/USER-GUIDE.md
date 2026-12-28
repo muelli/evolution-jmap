@@ -250,7 +250,7 @@ To show or hide one:
 1. Open the account settings. Look for the `Subscriptions` page of the JMAP account.
 2. Select the check box of an address book or a calendar to show it. Clear the check box to hide it.
 
-Each change takes effect at once. Evolution then refreshes the account, and the address book or calendar appears in Contacts or Calendar, or goes away. Hiding deletes nothing on the server.
+Each change takes effect at once. Evolution then refreshes the account, and the address book or calendar appears in Contacts or Calendar, or goes away. A hidden address book or calendar with offline changes that are not on the server yet stays until they are sent. Hiding deletes nothing on the server.
 
 ## Stars, labels and categories
 
