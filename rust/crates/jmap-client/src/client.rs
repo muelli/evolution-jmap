@@ -1740,6 +1740,9 @@ impl Client {
     /// Subscribe to push notifications sharing this client's managed RFC 8887
     /// WebSocket connection, with automatic EventSource fallback and backoff
     /// reconnection.
+    ///
+    /// A client has one such subscription. A new one takes the changes over from
+    /// the old one, which then gets no more.
     #[cfg(feature = "websocket")]
     pub fn unified_push(
         &self,

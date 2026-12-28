@@ -210,6 +210,8 @@ impl WsConnState {
 struct PushTarget {
     sender: Sender<UnifiedPushItem>,
     data_types: Option<Vec<String>>,
+    /// The flag of the subscription that owns this target.
+    cancel: CancelFlag,
 }
 
 struct WsTransportInner {
@@ -1029,6 +1031,7 @@ impl WsTransportManager {
         };
 
         let (tx, rx) = mpsc::channel();
+        let cancel = CancelFlag::new();
         *self
             .inner
             .push_target
@@ -1036,18 +1039,21 @@ impl WsTransportManager {
             .unwrap_or_else(PoisonError::into_inner) = Some(PushTarget {
             sender: tx.clone(),
             data_types: data_types.clone(),
+            cancel: cancel.clone(),
         });
 
         // If a live WebSocket is already open (for example from an earlier API
         // call), enable push on that exact same socket immediately.
         let existing = {
-            let guard = self
+            let mut guard = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let current_ver = self.inner.auth_version.load(Ordering::Acquire);
-            guard.active.as_ref().and_then(|active| {
+            guard.active.as_mut().and_then(|active| {
+                // The types of an earlier subscription can be different.
+                active.push_enabled = false;
                 (!active.conn.is_closed() && active.auth_version == current_ver)
                     .then(|| (active.id, Arc::clone(&active.conn)))
             })
@@ -1056,7 +1062,6 @@ impl WsTransportManager {
             self.inner.enable_push_if_needed(conn_id, &conn);
         }
 
-        let cancel = CancelFlag::new();
         let inner = Arc::clone(&self.inner);
         let thread_cancel = cancel.clone();
         let sender = tx.clone();
@@ -1188,16 +1193,27 @@ impl UnifiedPushSubscription {
     }
 
     /// Stop push delivery and join the supervisor thread.
+    ///
+    /// Push stays on if a newer subscription of the same client took over.
     pub fn stop(&mut self) {
         self.cancel.cancel();
-        *self
-            .inner
-            .push_target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        let owns_push = {
+            let mut target = self
+                .inner
+                .push_target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Each subscription cancels only its own flag.
+            target
+                .take_if(|target| target.cancel.is_cancelled())
+                .is_some()
+        };
         self.inner.wake();
         if let Some(handle) = self.supervisor.take() {
             let _ = handle.join();
+        }
+        if !owns_push {
+            return;
         }
         let active = {
             let mut guard = self

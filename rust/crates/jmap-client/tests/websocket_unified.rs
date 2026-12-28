@@ -730,3 +730,29 @@ fn refused_credentials_are_reported_one_time_for_each_credential() {
         sub.stop();
     }
 }
+
+/// A caller can start a new subscription before it drops the old one.
+#[test]
+fn a_new_subscription_stays_after_the_old_one_stops() {
+    let server = MockServer::builder().with_websocket().start();
+    let client = Client::builder()
+        .websocket_config(fast_ws_config())
+        .connect(server.origin(), Credentials::none())
+        .expect("connect");
+    let mut old = client.unified_push(&["Mailbox"]).expect("the first push");
+    server.wait_for_websocket_push_subscriber(Duration::from_secs(2));
+    let new = client.unified_push(&["Email"]).expect("the second push");
+    old.stop();
+
+    // The server can handle the new `WebSocketPushEnable` after the first change.
+    let mut received = None;
+    for state in 1..=20 {
+        server.push_state_change(&state_change("A1", "Email", &state.to_string()));
+        received = new.recv_timeout(Duration::from_millis(100));
+        if received.is_some() {
+            break;
+        }
+    }
+
+    assert!(received.is_some(), "the new subscription gets no change");
+}
