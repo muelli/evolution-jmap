@@ -258,7 +258,7 @@ fn a_new_attachment_is_not_downloaded() {
 
 /// The refresh gets the save as a change of the server.
 #[test]
-fn the_refresh_after_a_save_does_not_download_its_attachment() {
+fn a_refresh_and_a_save_do_not_download_an_attachment_that_eds_shows() {
     let fixture = Fixture::start();
     fixture.save(&lunch(ATTACHMENT), true);
     let (uid, _) = fixture.cached();
@@ -271,6 +271,14 @@ fn the_refresh_after_a_save_does_not_download_its_attachment() {
     let (_, ical) = fixture.cached();
     let ical = ical.replace("\r\n ", "").replace("\n ", "");
     assert!(ical.contains("SUMMARY:Dinner"), "{ical}");
+    assert!(ical.contains("file://"), "{ical}");
+    assert_eq!(fixture.downloads.load(Ordering::SeqCst), 0);
+
+    fixture.save(&ical.replace("SUMMARY:Dinner", "SUMMARY:Supper"), false);
+
+    let (_, ical) = fixture.cached();
+    let ical = ical.replace("\r\n ", "").replace("\n ", "");
+    assert!(ical.contains("SUMMARY:Supper"), "{ical}");
     assert!(ical.contains("file://"), "{ical}");
     assert_eq!(fixture.downloads.load(Ordering::SeqCst), 0);
 }

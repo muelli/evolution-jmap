@@ -121,22 +121,28 @@ impl Harness {
             e_cal_backend_set_cache_dir(backend.raw.cast::<ECalBackend>(), c_cache_dir.as_ptr());
         }
         let fault = BlobFault::default();
-        let sync = CalSync::new(
-            blob_client(server.origin(), &fault),
-            server.account_id(),
-            calendar.clone(),
-        )
-        .with_server_scheduling(true);
-        // SAFETY: `backend.raw` is a live `JmapCalBackend`.
-        unsafe {
-            (*backend.raw.cast::<JmapCalBackend>()).store_connection(sync);
-        }
-        Self {
+        let harness = Self {
             server,
             calendar,
             backend,
             fault,
             _cache_dir: cache_dir,
+        };
+        harness.connect();
+        harness
+    }
+
+    /// Gives the backend a new connection, as after a start.
+    fn connect(&self) {
+        let sync = CalSync::new(
+            blob_client(self.server.origin(), &self.fault),
+            self.server.account_id(),
+            self.calendar.clone(),
+        )
+        .with_server_scheduling(true);
+        // SAFETY: `self.backend.raw` is a live `JmapCalBackend`.
+        unsafe {
+            (*self.backend.raw.cast::<JmapCalBackend>()).store_connection(sync);
         }
     }
 
@@ -432,6 +438,8 @@ fn a_no_change_save_during_a_failed_download_keeps_the_local_file_and_retries() 
         let cached = h.backend.cached_component_ical(id.as_str());
         assert_eq!(local_files(&cached), ["the numbers"]);
 
+        // The new connection does not know which content the blob has.
+        h.connect();
         h.fault.set(status);
         let modified = h.modify_object(&cached).expect("no-change save succeeds");
         assert_eq!(

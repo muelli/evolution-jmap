@@ -1130,6 +1130,7 @@ impl CalSync {
             base,
             icalendar,
             matches!(itip, Itip::Received { .. }),
+            &self.shown_files,
             &mut patch,
         )?;
         let identities = OwnIdentities::of(self);

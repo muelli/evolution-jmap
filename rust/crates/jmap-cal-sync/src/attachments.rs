@@ -715,6 +715,7 @@ pub fn patch_attachments(
         base,
         edited_icalendar,
         received,
+        &ShownFiles::default(),
         patch,
     )
     .map(|_| ())
@@ -723,6 +724,8 @@ pub fn patch_attachments(
 /// As [`patch_attachments`], returning the files that it read and uploaded, so that the
 /// save can render the event without a second download and without the loss of a cached
 /// file whose download failed.
+///
+/// A file that the base already has, as `shown_files` tells, is not downloaded.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn patch_attachments_with_downloaded(
     client: &Client,
@@ -732,6 +735,7 @@ pub(crate) fn patch_attachments_with_downloaded(
     base: Option<Base<'_>>,
     edited_icalendar: &str,
     received: bool,
+    shown_files: &ShownFiles,
     patch: &mut Map<String, Value>,
 ) -> Result<SavedFiles, SyncError> {
     let mut edited_inline = read_inline_attachments(edited_icalendar)?;
@@ -749,13 +753,9 @@ pub(crate) fn patch_attachments_with_downloaded(
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
     let known: Vec<&InlineAttachment> = shown.iter().chain(&edited_inline).collect();
-    let mut downloaded = download_attachments_detailed(
-        client,
-        account_id,
-        current,
-        &known,
-        &FileContents::default(),
-    )?;
+    let contents = shown_files.contents(current, base.map(|base| base.icalendar));
+    let mut downloaded =
+        download_attachments_detailed(client, account_id, current, &known, &contents)?;
     restore_overwritten(&mut edited_inline, shown);
     restore_links(&mut edited_inline, shown, &downloaded.files);
 
@@ -1215,6 +1215,35 @@ mod tests {
         assert_eq!(contents.get("a1", &stored), None);
         let uploaded = event(json!({"a2": link("up", "b.txt")}));
         assert_eq!(contents.get("a2", &uploaded), Some(&hello));
+    }
+
+    #[test]
+    fn a_held_file_over_the_download_limit_is_not_shown() {
+        let server = jmap_mock::MockServer::builder()
+            .size_upload(MIN_DOWNLOAD_BYTES)
+            .start();
+        let client = Client::connect(server.origin(), jmap_client::Credentials::none()).unwrap();
+        let link = |blob: &str| json!({"@type": "Link", "blobId": blob, "title": blob});
+        let event: CalendarEvent =
+            serde_json::from_value(json!({"links": {"a1": link("fits"), "a2": link("large")}}))
+                .unwrap();
+        let mut contents = FileContents::default();
+        for (blob, size) in [
+            ("fits", MIN_DOWNLOAD_BYTES),
+            ("large", MIN_DOWNLOAD_BYTES + 1),
+        ] {
+            let data = vec![b'x'; size as usize];
+            contents.by_blob.insert(blob.to_owned(), data);
+        }
+
+        let account = server.account_id();
+        let loaded =
+            download_attachments_detailed(&client, &account, &event, &[], &contents).unwrap();
+
+        let names = |key: &str| loaded.files.iter().any(|file| file.key == key);
+        assert!(names("a1"));
+        assert!(!names("a2"));
+        assert_eq!(loaded.failed.len(), 1, "the client asks the server for it");
     }
 
     #[test]

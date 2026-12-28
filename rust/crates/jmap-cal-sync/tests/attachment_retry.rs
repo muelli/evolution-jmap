@@ -37,6 +37,12 @@ fn event_with_file(fixture: &Fixture) -> (Id, CalSync, BlobFault) {
     (id, sync, fault)
 }
 
+/// A sync that did not load the event yet, as after a start. A save then has to download the
+/// files that EDS shows.
+fn restarted(fixture: &Fixture, fault: &BlobFault) -> CalSync {
+    fixture.sync_with(blob_client(fixture.server.origin(), fault))
+}
+
 fn has_file(info: &ComponentInfo) -> bool {
     info.icalendar.contains("ATTACH")
 }
@@ -130,6 +136,7 @@ fn the_removal_of_a_file_that_does_not_download_is_not_reported_as_done() {
     let fixture = Fixture::start();
     let (id, sync, fault) = event_with_file(&fixture);
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     fault.set(Some(503));
 
     let refused = save(&sync, &id, &base, "Budget", false);
@@ -150,11 +157,27 @@ fn the_removal_of_a_file_that_does_not_download_is_not_reported_as_done() {
     assert!(links.is_empty(), "{links:?}");
 }
 
+/// The sync that loaded the event knows which content the blob has.
+#[test]
+fn a_file_that_eds_shows_can_be_removed_while_it_does_not_download() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.set(Some(503));
+
+    let saved = save(&sync, &id, &base, "Budget", false).unwrap();
+
+    assert!(!has_file(&saved));
+    let links = fixture.event(&id).links.unwrap_or_default();
+    assert!(links.is_empty(), "{links:?}");
+}
+
 #[test]
 fn an_edit_of_the_title_does_not_wait_for_a_file_that_does_not_download() {
     let fixture = Fixture::start();
     let (id, sync, fault) = event_with_file(&fixture);
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     fault.set(Some(503));
 
     save(&sync, &id, &base, "Costs", true).unwrap();
@@ -188,6 +211,7 @@ fn event_with_a_broken_second_file(
         json!({"links": {"a1": link(&first, one), "a2": link(&second, two)}}),
     );
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(fixture, &fault);
     fault.only(second.as_str());
     fault.set(Some(500));
     (id, sync, base)
@@ -243,6 +267,7 @@ fn the_removal_of_one_of_two_equal_files_is_not_reported_as_done() {
         json!({"links": {"a1": links["a1"], "a2": links["a1"]}}),
     );
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     fault.set(Some(503));
 
     let refused = save_without(&sync, &id, &base, "X-JMAP-KEY=a1");
@@ -266,6 +291,7 @@ fn a_file_with_an_equal_one_that_does_not_download_is_not_reported_as_removed() 
     second["blobId"] = json!(copy.as_str());
     fixture.patch(&id, json!({"links": {"a1": kept, "a2": second}}));
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     fault.only(kept["blobId"].as_str().unwrap());
     fault.set(Some(503));
 
@@ -321,6 +347,7 @@ fn a_save_with_no_change_during_a_failed_download_keeps_the_cached_file() {
         let fixture = Fixture::start();
         let (id, sync, fault) = event_with_file(&fixture);
         let base = sync.load_component(id.as_str()).unwrap();
+        let sync = restarted(&fixture, &fault);
         assert!(has_file(&base));
 
         fault.set(status);
@@ -339,6 +366,7 @@ fn an_edit_of_the_title_during_a_failed_download_keeps_the_cached_file() {
     let fixture = Fixture::start();
     let (id, sync, fault) = event_with_file(&fixture);
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     fault.set(Some(503));
 
     let saved = save(&sync, &id, &base, "Costs", true).unwrap();
@@ -358,6 +386,7 @@ fn a_save_with_no_change_does_not_keep_a_file_removed_on_the_server() {
     let fixture = Fixture::start();
     let (id, sync, fault) = event_with_file(&fixture);
     let base = sync.load_component(id.as_str()).unwrap();
+    let sync = restarted(&fixture, &fault);
     let other_blob = fixture
         .server
         .with_account_mut(fixture.account_id.clone(), |a| {

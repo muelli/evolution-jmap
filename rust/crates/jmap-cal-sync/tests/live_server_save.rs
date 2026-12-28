@@ -38,7 +38,7 @@
 mod common;
 
 use common::blob_faults::{BlobFault, blob_builder};
-use jmap_cal_sync::{CalSync, Itip};
+use jmap_cal_sync::{Base, CalSync, Itip, OnConflict};
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::session::CAPABILITY_CALENDARS;
@@ -909,8 +909,8 @@ fn an_unrelated_edit_leaves_an_events_attach_unchanged() {
         .expect("CalendarEvent/set destroy failed against the real server");
 }
 
-/// The server gives back the `blobId` of an uploaded file, so a save of a new event
-/// downloads nothing, and an edit of the title downloads the file one time.
+/// The client has the content of the file from its upload, so neither a save nor a refresh
+/// downloads it.
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn a_save_does_not_download_its_own_file_again() {
@@ -939,7 +939,13 @@ fn a_save_does_not_download_its_own_file_again() {
     fault.reset_downloads();
     let title = format!("SUMMARY:{summary}");
     let edited = saved.icalendar.replace(&title, &format!("{title}-2"));
-    let changed = sync.save_component(&edited, Some(&saved.uid)).unwrap();
+    let base = Base {
+        icalendar: &saved.icalendar,
+        on_conflict: OnConflict::Fail,
+    };
+    let changed = sync
+        .save_component_since(Some(base), &edited, Some(&saved.uid), Itip::Suppress)
+        .unwrap();
     let after_edit = fault.downloads();
     fault.reset_downloads();
     let earlier = |uid: &str| (uid == saved.uid).then(|| changed.icalendar.clone());
@@ -955,7 +961,7 @@ fn a_save_does_not_download_its_own_file_again() {
     assert!(changed.icalendar.contains(&format!("{title}-2")));
     assert_eq!(changed.icalendar, loaded.icalendar);
     assert_eq!(refreshed.unwrap().icalendar, loaded.icalendar);
-    assert_eq!((after_create, after_edit, after_refresh), (0, 1, 0));
+    assert_eq!((after_create, after_edit, after_refresh), (0, 0, 0));
 }
 
 /// Saves a `VEVENT` with one `ATTACH`, then saves an edit that changes only the

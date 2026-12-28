@@ -98,7 +98,7 @@ fn a_new_event_does_not_download_the_files_that_it_uploaded() {
 }
 
 #[test]
-fn an_edit_of_the_title_downloads_each_file_only_once() {
+fn an_edit_of_the_title_downloads_no_file() {
     let fixture = Fixture::start();
     let (sync, fault) = sync(&fixture);
     let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
@@ -114,7 +114,7 @@ fn an_edit_of_the_title_downloads_each_file_only_once() {
         files(&saved),
         named(&[("a.txt", "hello"), ("b.txt", "world")])
     );
-    assert_eq!(fault.downloads(), 2);
+    assert_eq!(fault.downloads(), 0);
     let loaded = sync.load_component(&saved.uid).unwrap();
     assert_eq!(saved.icalendar, loaded.icalendar);
 }
@@ -136,7 +136,7 @@ fn a_file_that_the_user_adds_is_not_downloaded() {
         files(&saved),
         named(&[("a.txt", "hello"), ("b.txt", "world")])
     );
-    assert_eq!(fault.downloads(), 1, "only the file that was there before");
+    assert_eq!(fault.downloads(), 0);
     let loaded = sync.load_component(&saved.uid).unwrap();
     assert_eq!(saved.icalendar, loaded.icalendar);
 }
@@ -154,14 +154,14 @@ fn a_removed_file_does_not_come_back_from_the_files_that_the_save_read() {
     });
 
     assert_eq!(files(&saved), named(&[("b.txt", "world")]));
-    assert_eq!(fault.downloads(), 2);
+    assert_eq!(fault.downloads(), 0);
 }
 
 /// Another client gives a link new content. It has another blob, so its content counts.
 #[test]
 fn a_link_with_a_new_blob_shows_the_content_of_the_server() {
     let fixture = Fixture::start();
-    let (sync, _) = sync(&fixture);
+    let (sync, fault) = sync(&fixture);
     let text = new_event(&[attach("a.txt", HELLO)]);
     let shown = sync.save_component(&text, None).unwrap();
     let id = Id::from(shown.uid.as_str());
@@ -179,6 +179,7 @@ fn a_link_with_a_new_blob_shows_the_content_of_the_server() {
     });
 
     assert_eq!(files(&saved), named(&[("a.txt", "changed")]));
+    assert_eq!(fault.downloads(), 1);
 }
 
 /// Stalwart gives an uploaded blob a new id when it stores the event.
@@ -200,7 +201,7 @@ fn a_file_with_a_new_blob_id_in_the_stored_event_is_not_downloaded() {
 
     let both = [("a.txt", "hello"), ("b.txt", "world")];
     assert_eq!(files(&saved), named(&both));
-    assert_eq!(fault.downloads(), 1, "only the file that was there before");
+    assert_eq!(fault.downloads(), 0);
     let loaded = sync.load_component(&saved.uid).unwrap();
     assert_eq!(saved.icalendar, loaded.icalendar);
 }
@@ -262,6 +263,44 @@ fn a_file_that_another_client_replaced_after_the_write_is_downloaded() {
 
     assert_eq!(files(&saved), named(&[("a.txt", "world")]));
     assert_eq!(fault.downloads(), 1);
+}
+
+/// After a start, nothing tells which blob the content in EDS belongs to.
+#[test]
+fn the_first_save_after_a_start_downloads_each_file_once() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO), attach("b.txt", WORLD)]);
+    let shown = sync.save_component(&text, None).unwrap();
+    let sync = fixture.sync_with(blob_client(fixture.server.origin(), &fault));
+    let costs = |line: String| Some(line.replace("SUMMARY:Budget", "SUMMARY:Costs"));
+
+    let first = save(&sync, &shown, costs);
+    assert_eq!(fault.downloads(), 2);
+    let second = save(&sync, &first, |line| {
+        Some(line.replace("SUMMARY:Costs", "SUMMARY:Budget"))
+    });
+
+    assert_eq!(fault.downloads(), 2);
+    assert_eq!(files(&second), files(&shown));
+}
+
+/// The text of EDS has `world` for a blob that has `hello`, for example after a program changed
+/// the cached file. The save must not show this as the content of the server.
+#[test]
+fn a_save_does_not_take_a_changed_text_for_the_content_of_the_blob() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let mut shown = sync.save_component(&text, None).unwrap();
+    shown.icalendar = shown.icalendar.replace(HELLO, WORLD);
+    assert_eq!(files(&shown), named(&[("a.txt", "world")]));
+
+    save(&sync, &shown, Some);
+
+    assert_eq!(fault.downloads(), 1);
+    let loaded = sync.load_component(&shown.uid).unwrap();
+    assert_eq!(files(&loaded), named(&[("a.txt", "hello")]));
 }
 
 /// The only event that changed since `since`, when EDS shows `shown`.
