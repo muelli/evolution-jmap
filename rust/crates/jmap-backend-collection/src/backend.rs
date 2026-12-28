@@ -1593,6 +1593,10 @@ mod live_child_tests {
         e_server_side_source_new, e_source_registry_server_new, e_source_set_enabled,
         g_file_new_for_path,
     };
+    use glib_sys::{
+        GMainContext, g_main_context_new, g_main_context_pop_thread_default,
+        g_main_context_push_thread_default, g_main_context_unref,
+    };
     use jmap_backend_core::source::OwnedSource;
     use jmap_collection_sync::pending::Due;
 
@@ -1610,10 +1614,39 @@ mod live_child_tests {
         stub: OwnedSource,
         child: OwnedSource,
         live: LiveChild,
+        /// Dropped last.
+        #[allow(dead_code)]
+        context: OwnContext,
+    }
+
+    /// A main context of this test thread alone. In the default context, a call
+    /// waits while a test in a different thread holds it.
+    struct OwnContext(*mut GMainContext);
+
+    impl OwnContext {
+        fn new() -> Self {
+            // SAFETY: a new context, which this thread pushes and `drop` pops.
+            unsafe {
+                let context = g_main_context_new();
+                g_main_context_push_thread_default(context);
+                Self(context)
+            }
+        }
+    }
+
+    impl Drop for OwnContext {
+        fn drop(&mut self) {
+            // SAFETY: `new` pushed this context on this thread and owns one reference.
+            unsafe {
+                g_main_context_pop_thread_default(self.0);
+                g_main_context_unref(self.0);
+            }
+        }
     }
 
     impl TestChild {
         fn new() -> Self {
+            let context = OwnContext::new();
             let stub = OwnedSource::new("jmap-live-child-test-stub");
             let child = OwnedSource::new("jmap-live-child-test-child");
             // SAFETY: `stub` and `child` are live sources, kept alive by this
@@ -1621,7 +1654,12 @@ mod live_child_tests {
             // `ECollectionBackend` by the methods these tests call.
             let live =
                 unsafe { LiveChild::new(stub.as_ptr().cast(), stub.as_ptr(), child.as_ptr()) };
-            Self { stub, child, live }
+            Self {
+                stub,
+                child,
+                live,
+                context,
+            }
         }
     }
 
