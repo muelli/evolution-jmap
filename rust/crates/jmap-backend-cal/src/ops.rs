@@ -897,10 +897,16 @@ pub enum ColorOutcome {
     Failed,
 }
 
-/// Whether the server has a colour that is neither `current` nor `baseline`.
+/// Whether the server has a colour that is not `current`, `baseline` or `shown`,
+/// the server colour of the last fan-out.
 ///
 /// Makes no request if `current` is the baseline. A failed read gives false.
-pub fn color_was_replaced(sync: &CalSync, current: Option<&str>, baseline: Option<&str>) -> bool {
+pub fn color_was_replaced(
+    sync: &CalSync,
+    current: Option<&str>,
+    baseline: Option<&str>,
+    shown: Option<&str>,
+) -> bool {
     let current = current.map(hex_color);
     let baseline = baseline.map(hex_color);
     if current == baseline {
@@ -910,7 +916,9 @@ pub fn color_was_replaced(sync: &CalSync, current: Option<&str>, baseline: Optio
         return false;
     };
     let server = Some(hex_color(&server));
-    let replaced = server != current && server != baseline;
+    let shown = shown.map(hex_color);
+    let replaced =
+        ![current.as_ref(), baseline.as_ref(), shown.as_ref()].contains(&server.as_ref());
     if replaced {
         tracing::debug!(
             account_id = sync.account_id().as_str(),

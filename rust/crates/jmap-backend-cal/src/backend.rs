@@ -386,7 +386,8 @@ unsafe extern "C" fn connect_sync(
             );
             // The user can change the colour while there is no connection.
             let color = marshal::selectable_color(source);
-            drop_replaced_color(backend, color.as_deref());
+            let shown = jmap_config::server_color::read(source);
+            drop_replaced_color(backend, color.as_deref(), shown.as_deref());
             reconcile_color(backend, color);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
@@ -1189,7 +1190,10 @@ const COLOR_ROUNDS: usize = 4;
 
 /// Gives up `current`, a colour from before this connection, if another client
 /// changed the server colour in the meantime. The next fan-out writes that one.
-fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>) {
+///
+/// `shown` is the server colour of the last fan-out. If the server still has it,
+/// the user chose `current` after it, and `current` stays.
+fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>, shown: Option<&str>) {
     let (Some(session), Some(slot)) = (backend.session(), backend.last_known_color()) else {
         return;
     };
@@ -1199,7 +1203,7 @@ fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>) {
     };
     let mut baseline = write(slot);
     if let Some(known) = baseline.as_ref()
-        && ops::color_was_replaced(sync, current, known.as_deref())
+        && ops::color_was_replaced(sync, current, known.as_deref(), shown)
     {
         *baseline = Some(current.map(str::to_owned));
     }

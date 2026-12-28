@@ -457,6 +457,51 @@ fn a_restart_does_not_replace_a_newer_colour_of_another_client() {
     );
 }
 
+/// The collection connects first and shows the colour of the other client. The
+/// user then chooses a colour, before the calendar backend connects.
+#[test]
+fn a_colour_that_the_user_sets_after_the_colour_of_another_client_is_sent() {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    // SAFETY: a live source.
+    unsafe { jmap_config::server_color::write(backend.source.as_ptr(), "#e01b24") };
+    backend.recolor("#e01b24");
+
+    backend.recolor("#33d17a");
+    backend.connect();
+
+    assert_eq!(server_colors(&server), vec!["#33d17a".to_owned()]);
+}
+
+/// The backend sent a colour after the last fan-out. The server still has it.
+#[test]
+fn a_second_colour_change_without_a_connection_is_sent() {
+    let server = server_with_color("#ff8800");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    backend.connect();
+    backend.recolor("#33d17a");
+    backend.disconnect();
+
+    backend.recolor("#3584e4");
+    backend.connect();
+
+    assert_eq!(server_colors(&server), vec!["#3584e4".to_owned()]);
+}
+
+/// The colour of the last fan-out is not a choice of the user.
+#[test]
+fn a_colour_of_the_last_fan_out_does_not_replace_a_newer_one() {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#ff8800");
+    // SAFETY: a live source.
+    unsafe { jmap_config::server_color::write(backend.source.as_ptr(), "#3584e4") };
+    backend.recolor("#3584e4");
+
+    backend.connect();
+
+    assert_eq!(calendar_sets(&server), 0);
+}
+
 #[test]
 fn a_restart_with_no_colour_change_sends_nothing() {
     let server = server_with_color("#ff8800");
