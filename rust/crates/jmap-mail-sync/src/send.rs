@@ -440,6 +440,15 @@ mod tests {
         assert!(!refusals.is_everyone());
     }
 
+    /// A server can leave the envelope out of its answer.
+    #[test]
+    fn a_queued_recipient_counts_without_an_envelope() {
+        let some = submission(&[("bob@example.com", "no"), ("carol@example.com", "queued")]);
+        assert!(!Refusals::of(&some, None).is_everyone());
+        let all = submission(&[("bob@example.com", "no")]);
+        assert!(Refusals::of(&all, None).is_everyone());
+    }
+
     #[test]
     fn a_long_list_of_refusals_is_cut() {
         let addresses: Vec<_> = (0..12).map(|n| format!("u{n:02}@example.com")).collect();

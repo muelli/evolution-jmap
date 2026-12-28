@@ -50,7 +50,7 @@
 use std::env;
 use std::time::Duration;
 
-use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing};
+use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing, SyncError};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
@@ -451,4 +451,62 @@ fn a_sent_message_that_the_real_server_cannot_file_is_not_a_draft() {
     assert!(!row.flags.draft, "a sent message is marked as a draft");
     sync.expunge_message(&uid, &mailboxes.staging)
         .expect("the message to go away");
+}
+
+/// Stalwart creates a submission to an unknown mailbox and refuses it only in
+/// the `deliveryStatus`. The message must stay a draft, and the next try must
+/// not take the refused submission for a sent message.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_message_that_the_real_server_sends_to_nobody_stays_a_draft() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the send test");
+        return;
+    };
+    let email = env::var("JMAP_LIVE_SERVER_WRITE_USER").unwrap();
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account_id);
+    let mailboxes = sync.outgoing_mailboxes().expect("mailboxes for a send");
+    let address = match email.contains('@') {
+        true => email.clone(),
+        false => format!("{email}@example.com"),
+    };
+    let domain = address.rsplit('@').next().expect("a domain");
+    let subject = format!("agent-send-refused-{}", unique_suffix());
+    let nobody = format!("{subject}@{domain}");
+    let outgoing = Outgoing {
+        source: format!(
+            "From: {address}\r\nTo: {nobody}\r\nSubject: {subject}\r\n\
+             Message-ID: <{subject}@agent-livewrite.net>\r\n\r\nHello.\r\n"
+        )
+        .into_bytes(),
+        identity: resolve_sender_identity(&sync, &email),
+        envelope: Some(Envelope::new(
+            EnvelopeAddress::new(address),
+            [EnvelopeAddress::new(nobody.clone())],
+        )),
+        staging: mailboxes.staging.clone(),
+        destination: mailboxes.destination,
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+
+    let result = sync.submit_staged_message(&uid, &outgoing);
+    let next_try = sync.find_earlier_send(&outgoing);
+    let (_, rows) = sync
+        .messages(&mailboxes.staging)
+        .expect("the mailbox lists");
+    sync.expunge_message(&uid, &mailboxes.staging)
+        .expect("the message to go away");
+
+    match result {
+        Err(SyncError::NobodyReached(refused)) => {
+            assert!(refused.to_string().contains(&nobody), "{refused}");
+        }
+        other => panic!("nobody gets the message, but the send gave {other:?}"),
+    }
+    let row = rows.iter().find(|row| row.uid == uid).expect("the message");
+    assert!(row.flags.draft, "an unsent message is not a draft");
+    assert_eq!(next_try.expect("found"), Some(EarlierSend::Staged(uid)));
 }
