@@ -178,11 +178,7 @@ pub(crate) fn keep_unedited_occurrences(
             continue;
         }
         let value = |fields: &Map<String, Value>, series: &Value, name: &str| {
-            let inherited = || match name {
-                START => Value::String(id.clone()),
-                _ => series.get(name).cloned().unwrap_or(Value::Null),
-            };
-            fields.get(name).cloned().unwrap_or_else(inherited)
+            occurrence_value(id, fields, series, name)
         };
         let own = newer
             .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
@@ -227,6 +223,15 @@ pub(crate) fn keep_unedited_occurrences(
         *after = Value::Object(kept);
     }
     edited_guests
+}
+
+/// The value of `name` in the occurrence `id`: its own, or the one of the series.
+fn occurrence_value(id: &str, own: &Map<String, Value>, series: &Value, name: &str) -> Value {
+    let inherited = || match name {
+        START => Value::String(id.to_owned()),
+        _ => series.get(name).cloned().unwrap_or(Value::Null),
+    };
+    own.get(name).cloned().unwrap_or_else(inherited)
 }
 
 const DURATION: &str = "duration";
@@ -1342,16 +1347,120 @@ fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> 
     (!sends_recurrence_override(current, id, held)).then_some(held)
 }
 
-/// Removes the entries for the overrides that the component shows only in part.
-/// A removed occurrence stays: the organizer cancelled it.
-pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &CalendarEvent) {
-    for id in current.recurrence_overrides.iter().flat_map(BTreeMap::keys) {
+/// Applies the rules for a received message to the entries of `patch` for the occurrences.
+///
+/// `shown` is the event before the message, and `stated` is the event that the message states.
+///
+/// - An override that the component shows only in part keeps its guests, for example an answer.
+///   It gets only the [`ORGANIZERS_VALUES`] that the message changes for that occurrence.
+/// - A different occurrence gets the guest list that the message states for it. A guest that the
+///   message adds to the series does not join, and a guest that leaves the series can stay.
+/// - A removed occurrence stays removed: the organizer cancelled it.
+pub(crate) fn apply_received_occurrences(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    shown: Option<&CalendarEvent>,
+    stated: &CalendarEvent,
+) {
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
-        if shown_in_part(current, id).is_some() && !patch.get(&entry).is_some_and(excluded) {
-            patch.remove(&entry);
+        if shown_in_part(current, id).is_none() || patch.get(&entry).is_some_and(excluded) {
+            continue;
+        }
+        let Some(merged) = patch.remove(&entry) else {
+            continue;
+        };
+        let changed = shown.map(|shown| changed_values(id, shown, stated));
+        if let Some(kept) = changed.and_then(|names| with_values_of(held, &merged, &names))
+            && kept != *held
+        {
+            patch.insert(entry, kept);
         }
     }
+    state_guests_of_occurrences(patch, current, stated);
     drop_answers_of_removed_guests(patch, current);
+}
+
+/// The values of an occurrence that the organizer decides. A reminder or a tag is the user's own.
+const ORGANIZERS_VALUES: [&str; 8] = [
+    START,
+    DURATION,
+    "title",
+    "description",
+    "descriptionContentType",
+    "status",
+    LOCATIONS,
+    "virtualLocations",
+];
+
+/// The [`ORGANIZERS_VALUES`] that the occurrence `id` has different in `stated` than in
+/// `shown`. A new start also names the zone.
+fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BTreeSet<String> {
+    let parts = |event: &CalendarEvent| {
+        let overrides = event.recurrence_overrides.as_ref();
+        let own = overrides.and_then(|overrides| overrides.get(id)?.as_object().cloned());
+        // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+        let series = serde_json::to_value(event).unwrap_or(Value::Null);
+        (own.unwrap_or_default(), series)
+    };
+    let ((was, series_was), (now, series_now)) = (parts(shown), parts(stated));
+    let mut names: BTreeSet<String> = ORGANIZERS_VALUES
+        .into_iter()
+        .filter(|name| {
+            occurrence_value(id, &was, &series_was, name)
+                != occurrence_value(id, &now, &series_now, name)
+        })
+        .map(str::to_owned)
+        .collect();
+    if names.contains(START) {
+        names.insert(TIME_ZONE.to_owned());
+    }
+    names
+}
+
+/// The override `held` with the values `names` of `merged`, each whole or as paths.
+fn with_values_of(held: &Value, merged: &Value, names: &BTreeSet<String>) -> Option<Value> {
+    let named = |key: &String| names.contains(key.split('/').next().unwrap_or(key));
+    let mut kept = held.as_object()?.clone();
+    kept.retain(|key, _| !named(key));
+    let new = merged.as_object()?.iter().filter(|(key, _)| named(key));
+    kept.extend(new.map(|(key, value)| (key.clone(), value.clone())));
+    Some(Value::Object(kept))
+}
+
+/// Writes the guest list of an occurrence whole, if `stated` names one and `patch` changes the
+/// guests of the series. Without a list of its own, the occurrence would follow that change.
+fn state_guests_of_occurrences(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    stated: &CalendarEvent,
+) {
+    let below = format!("{PARTICIPANTS}/");
+    if !patch
+        .keys()
+        .any(|path| path == PARTICIPANTS || path.starts_with(&below))
+    {
+        return;
+    }
+    for (id, instance) in stated.recurrence_overrides.iter().flatten() {
+        let held = current
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.get(id));
+        let Some(guests) = instance.get(PARTICIPANTS) else {
+            continue;
+        };
+        if shown_in_part(current, id).is_some() || !sends_recurrence_override(stated, id, instance)
+        {
+            continue;
+        }
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let base = patch.get(&entry).or(held).and_then(Value::as_object);
+        let mut fields = base.cloned().unwrap_or_default();
+        fields.retain(|key, _| !key.starts_with(&below));
+        fields.insert(PARTICIPANTS.to_owned(), guests.clone());
+        patch.insert(entry, Value::Object(fields));
+    }
 }
 
 /// An edit of an occurrence, merged into its server override so hidden fields

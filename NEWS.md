@@ -29,6 +29,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When one occurrence of a recurring meeting had a changed reply or guest edit
   of its own, a new guest added to the series could be missing on that
   occurrence. Now the occurrence gets the new guest and keeps the reply.
+- When one occurrence of a recurring meeting had a reply of its own and the
+  organizer changed the time, the title or the place of that occurrence, the
+  change was lost. Now it takes effect, and the reply stays.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

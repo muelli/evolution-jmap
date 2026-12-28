@@ -1301,3 +1301,181 @@ fn a_whole_guest_list_keeps_an_occurrence_only_guest_when_its_key_matches_the_se
         "{unfolded}"
     );
 }
+
+/// The guests that the last component of `icalendar` names.
+fn guests_of_the_occurrence(icalendar: &str) -> Vec<String> {
+    let unfolded = icalendar.replace("\r\n ", "");
+    let occurrence = unfolded.rfind("BEGIN:VEVENT").expect("two components");
+    assert!(
+        unfolded[occurrence..].contains("RECURRENCE-ID"),
+        "{unfolded}"
+    );
+    let mut guests: Vec<String> = unfolded[occurrence..]
+        .lines()
+        .filter(|line| line.starts_with("ATTENDEE"))
+        .filter_map(|line| Some(line.rsplit_once("mailto:")?.1.to_owned()))
+        .collect();
+    guests.sort();
+    guests
+}
+
+/// Saves a received message, and returns the guests of the occurrence before and after.
+fn received_guests(instance: Value, edit: impl Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, instance);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = edit(&shown);
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
+    let stored = occurrence(&fixture, &id);
+    let mut names = stored.as_object().unwrap().keys();
+    assert!(
+        !names.any(|name| name.starts_with("participants/")),
+        "{stored}"
+    );
+    let stored = sync.load_component(id.as_str()).unwrap().icalendar;
+    (
+        guests_of_the_occurrence(&edited),
+        guests_of_the_occurrence(&stored),
+    )
+}
+
+#[test]
+fn a_received_occurrence_without_the_new_guest_of_the_series_does_not_get_the_guest() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), |shown| {
+        in_the_series(shown, "END:VEVENT", &guest_line("carol"))
+    });
+    assert_eq!(stated.len(), 2);
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_received_occurrence_keeps_a_guest_who_leaves_the_series() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), without_bob);
+    assert_eq!(stated.len(), 2);
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_received_occurrence_with_a_new_answer_does_not_get_the_new_guest_of_the_series() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), |shown| {
+        let edited = in_the_series(shown, "END:VEVENT", &guest_line("carol"));
+        let edited = in_the_occurrence(&edited, "SUMMARY:Own", "SUMMARY:Other");
+        in_the_occurrence(&edited, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+    });
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_new_time_from_the_organizer_reaches_an_occurrence_that_the_user_declined() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own"}));
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let unfolded = shown.replace("\r\n ", "");
+    let line = unfolded
+        .lines()
+        .rfind(|line| line.ends_with(":mailto:bob@example.com"))
+        .expect("bob on the occurrence");
+    let declined = line.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED");
+    assert_ne!(declined, line);
+    let edited = in_the_occurrence(&unfolded, line, &declined);
+    let shown = sync
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+
+    let moved = in_the_occurrence(&shown, "SUMMARY:Own", "SUMMARY:New");
+    let moved = in_the_occurrence(&moved, "DTSTART:20260120T09", "DTSTART:20260120T08");
+    sync.save_component_with(&moved, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({DECLINED: "declined", "title": "New", "start": "2026-01-20T08:00:00"})
+    );
+}
+
+#[test]
+fn a_received_message_leaves_the_reminder_of_a_declined_occurrence() {
+    let fixture = Fixture::start();
+    let alerts = json!({"a": {
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "display",
+    }});
+    let own = json!({DECLINED: "declined", "alerts": alerts});
+    let id = seed_shown_in_part(&fixture, own);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let (before, alarm) = shown.split_once("BEGIN:VALARM").expect("the reminder");
+    let (_, after) = alarm.split_once("END:VALARM\r\n").expect("its end");
+    let edited = in_the_occurrence(
+        &format!("{before}{after}"),
+        "SUMMARY:Standup",
+        "SUMMARY:New",
+    );
+
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({DECLINED: "declined", "alerts": alerts, "title": "New"})
+    );
+}
+
+/// The occurrence with an answer of its own and `own`, after the organizer changed it by `edit`.
+fn declined_after_a_message(own: Value, edit: impl Fn(&str) -> String) -> Value {
+    let fixture = Fixture::start();
+    let mut instance = own;
+    instance[DECLINED] = json!("declined");
+    let id = seed_shown_in_part(&fixture, instance);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let received = Itip::Received { reply: false };
+    sync.save_component_with(&edit(&shown), Some(id.as_str()), received)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+#[test]
+fn a_declined_occurrence_gets_the_title_of_the_series_back_from_the_organizer() {
+    let after = declined_after_a_message(json!({"title": "Own"}), |shown| {
+        in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Standup")
+    });
+    assert_eq!(after, json!({DECLINED: "declined"}));
+}
+
+#[test]
+fn a_declined_occurrence_gets_a_new_time_in_the_zone_of_the_organizer() {
+    let after = declined_after_a_message(json!({}), |shown| {
+        let edited = in_the_occurrence(
+            shown,
+            "DTSTART:20260120T090000Z",
+            "DTSTART;TZID=Europe/Berlin:20260120T110000",
+        );
+        let occurrence = edited.rfind("BEGIN:VEVENT").expect("two components");
+        let (series, rest) = edited.split_at(occurrence);
+        let rest: String = rest
+            .split_inclusive("\r\n")
+            .filter(|line| !line.starts_with("DTEND") && !line.starts_with("DURATION"))
+            .collect();
+        format!(
+            "{series}{}",
+            rest.replacen("SUMMARY", "DURATION:PT1H\r\nSUMMARY", 1)
+        )
+    });
+    assert_eq!(after["start"], "2026-01-20T11:00:00");
+    assert_eq!(after["timeZone"], "Europe/Berlin");
+    assert_eq!(after[DECLINED], "declined");
+}

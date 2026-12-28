@@ -1081,7 +1081,10 @@ impl CalSync {
         };
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
-            patch::leave_shown_in_part(&mut patch, &current);
+            let shown = kept_from
+                .clone()
+                .or_else(|| ical_to_event(&event_to_ical(&current)).ok());
+            patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);
         } else {
             patch::propagate_new_series_guests(&mut patch, &current, &edited_guest_overrides);
             if base.is_none() {
