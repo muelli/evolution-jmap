@@ -125,15 +125,22 @@ pub(crate) unsafe fn submit(
     ),
     page: *mut gobject_sys::GObject,
 ) -> Option<String> {
+    unsafe extern "C" {
+        fn e_mail_config_page_submit_finish(
+            page: *mut evo_sys::EMailConfigPage,
+            result: *mut gio_sys::GAsyncResult,
+            error: *mut *mut glib_sys::GError,
+        ) -> glib_sys::gboolean;
+    }
     unsafe extern "C" fn record(
-        _page: *mut gobject_sys::GObject,
+        page: *mut gobject_sys::GObject,
         result: *mut gio_sys::GAsyncResult,
         answer: gpointer,
     ) {
         let mut error = ptr::null_mut();
         // SAFETY: `result` is the task of the submit, and `answer` outlives the pump.
         unsafe {
-            gio_sys::g_task_propagate_boolean(result.cast(), &mut error);
+            e_mail_config_page_submit_finish(page.cast(), result, &mut error);
             let text = (!error.is_null()).then(|| {
                 let text = std::ffi::CStr::from_ptr((*error).message);
                 text.to_string_lossy().into_owned()

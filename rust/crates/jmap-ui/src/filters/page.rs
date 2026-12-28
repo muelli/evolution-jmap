@@ -6695,6 +6695,12 @@ mod tests {
                 let before = sets_on(&server);
                 let answer = submit_with_slow_set(&server, page, || type_text(cell, "discard;\n"));
                 assert_eq!(answer, None, "the save of the editor failed");
+                assert!(!cell.borrow().submitting, "the page stays locked");
+                assert_eq!(
+                    cell.borrow().validate_timeout,
+                    0,
+                    "the debounce writes the saved text one more time"
+                );
                 assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
                 gtk_widget_destroy(window);
             }
