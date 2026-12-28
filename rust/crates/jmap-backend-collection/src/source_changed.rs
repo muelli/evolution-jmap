@@ -193,7 +193,7 @@ impl AccountWatch {
         // One atomic step clears the proven bit and counts the populate.
         let _ = self
             .proof
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |proof| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |proof| {
                 Some((proof & !PROVEN).wrapping_add(STEP))
             });
         before != 0 && before == login
