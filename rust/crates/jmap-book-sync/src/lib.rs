@@ -1284,7 +1284,9 @@ fn merge_members(
     };
     let mut linked = BTreeMap::new();
     if is_group {
-        linked = linked_members(current, base, card, &details, &uids.of(&before));
+        let mut kept = details.clone();
+        kept.retain(|key, _| before.contains(key));
+        linked = linked_members(current, base, card, &kept, &uids.of(&before));
         rebase_bare_members(current, base, card);
         let removed: BTreeSet<String> = before.difference(&after).cloned().collect();
         let deleted = uids.deleted(&removed);
@@ -1437,12 +1439,12 @@ fn keep_as_bare_members(
 /// A link of a bare member to its card, for example after an import, makes it such
 /// a member. A `uid` in `seen` is no such member: `base` shows it. An address that
 /// two other members of `current` have gives no entry. The same applies to an
-/// address in `details`, those of the members in the edited vCard: the user kept it.
+/// address in `kept`, the details of the members of `base` that the user kept.
 fn linked_members(
     current: &ContactCard,
     base: &ContactCard,
     card: &ContactCard,
-    details: &Map<String, Value>,
+    kept: &Map<String, Value>,
     seen: &BTreeSet<&String>,
 ) -> BTreeMap<String, bool> {
     let email = |item: &Value| item.get("email").and_then(Value::as_str).map(str::to_owned);
@@ -1457,7 +1459,7 @@ fn linked_members(
     let (theirs, ours) = (bare(&current), bare(card));
     let mut linked = BTreeMap::new();
     for address in bare(base).difference(&theirs) {
-        if details.values().any(|detail| has(detail, address)) {
+        if kept.values().any(|detail| has(detail, address)) {
             continue;
         }
         let members = current.members.iter().flatten().map(|(uid, _)| uid);

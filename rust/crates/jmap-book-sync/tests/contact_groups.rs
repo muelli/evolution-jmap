@@ -1082,6 +1082,22 @@ fn an_address_that_the_user_replaced_by_its_contact_keeps_the_contact() {
     assert_eq!(list.save(&lines, OnConflict::Fail), [vera, alex]);
 }
 
+/// The address got a contact, and the user selected a different one with that address.
+#[test]
+fn an_address_that_the_user_replaced_by_another_contact_keeps_only_that_one() {
+    for on_conflict in [OnConflict::KeepLocal, OnConflict::Fail] {
+        let mut list = linked_list([VERA, ALEX]);
+        let private = list.fixture.seed(&list.fixture.ours, "Vera Private", VERA);
+        let lines = format!(
+            "EMAIL;X-EVOLUTION-DEST-CONTACT-UID={private};X-EVOLUTION-DEST-EMAIL={VERA}:{VERA}\r\n\
+             EMAIL;X-EVOLUTION-DEST-EMAIL={ALEX}:{ALEX}\r\n"
+        );
+        list.contacts = [list.contacts[0].clone(), private.clone()];
+        assert_eq!(list.save(&lines, on_conflict), [&private]);
+        assert_eq!(member_keys(&list.fixture.card(&list.id)).len(), 2);
+    }
+}
+
 /// Nothing tells which one of the two contacts had the address.
 #[test]
 fn an_address_of_two_contacts_removes_none_of_them() {
