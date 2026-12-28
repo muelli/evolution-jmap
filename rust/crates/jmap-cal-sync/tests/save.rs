@@ -3657,6 +3657,24 @@ fn removing_the_only_tag_with_more_spaces_removes_the_property() {
 }
 
 #[test]
+fn removing_a_tag_keeps_a_similar_one_that_was_not_shown() {
+    let fixture = Fixture::start();
+    let (id, icalendar) = tagged(&fixture, json!({"offsite": true, " offsite": "yes"}));
+
+    let edited = icalendar.replace("CATEGORIES:offsite\r\n", "");
+    assert!(!edited.contains("CATEGORIES"), "{edited}");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(
+        fixture.event(&id).keywords,
+        Some([(" offsite".to_owned(), json!("yes"))].into())
+    );
+}
+
+#[test]
 fn a_kept_tag_stays_as_the_server_spells_it() {
     let fixture = Fixture::start();
     let (id, icalendar) = tagged(&fixture, json!({" big  trip": true, "offsite": true}));
