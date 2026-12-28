@@ -1393,7 +1393,7 @@
             "name": "two"
           }
         },
-        "newState": "3",
+        "newState": "2",
         "notCreated": {
           "dup": {
             "type": "alreadyExists"
@@ -1409,6 +1409,19 @@
           }
         },
         "oldState": "1"
+      },
+      "c"
+    ],
+    "status": 200
+  },
+  {
+    "caller": null,
+    "response": [
+      "SieveScript/set",
+      {
+        "accountId": "A1",
+        "newState": "3",
+        "oldState": "2"
       },
       "c"
     ],

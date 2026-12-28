@@ -289,7 +289,10 @@ pub fn sieve_script_set(state: &mut ServerState, arguments: Value) -> Result<Val
         }
     });
 
-    if let Some(target) = on_success_activate_script {
+    // RFC 9661 section 2.4: the active script changes only when every part of the set succeeds.
+    let all_succeeded =
+        not_created.is_empty() && not_updated.is_empty() && not_destroyed.is_empty();
+    if let Some(target) = on_success_activate_script.filter(|_| all_succeeded) {
         let resolved = match target {
             Value::Null => None,
             Value::String(reference) => {
@@ -311,7 +314,7 @@ pub fn sieve_script_set(state: &mut ServerState, arguments: Value) -> Result<Val
             }
         };
         activate(account, resolved.as_ref());
-    } else if on_success_deactivate_script == Some(true) {
+    } else if all_succeeded && on_success_deactivate_script == Some(true) {
         activate(account, None);
     }
 

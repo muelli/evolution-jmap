@@ -22,6 +22,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `MockServerBuilder::query_page_size` also caps each `Principal/query` page,
   and the capped page reports its `limit`, as RFC 8620 section 5.5 states.
   `query_hides_limit` applies to it too.
+- `SieveScript/set` changes the active script only when each create, update and
+  destroy of the request succeeds, as RFC 9661 section 2.4 states.
 
 ## [0.9.0] - 2026-12-22
 
