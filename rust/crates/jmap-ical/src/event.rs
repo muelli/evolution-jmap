@@ -1478,7 +1478,7 @@ fn read_description(vevent: &ICalendarComponent) -> (Option<String>, Option<Stri
         };
         let is_derived =
             entry_param(entry, "DERIVED").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"));
-        let text = entry_text(entry);
+        let text = entry_whole_text(entry);
         (!text.is_empty()).then_some((text, non_plain_ct, is_derived))
     };
 
@@ -1490,7 +1490,7 @@ fn read_description(vevent: &ICalendarComponent) -> (Option<String>, Option<Stri
         }
         let ct = parse_text_media_type(&entry_param(entry, "FMTTYPE")?, false)?;
         let non_plain_ct = (ct != "text/plain").then_some(ct);
-        let text = entry_text(entry);
+        let text = entry_whole_text(entry);
         (!text.is_empty()).then_some((text, non_plain_ct))
     };
 
@@ -3676,6 +3676,12 @@ pub fn entry_text(entry: &ICalendarEntry) -> String {
         .join(",")
 }
 
+/// The text of a line with one value. libical writes an `X-` line without the
+/// escape of `;`, and the parser then splits the value there.
+fn entry_whole_text(entry: &ICalendarEntry) -> String {
+    entry_texts(entry).join(";")
+}
+
 pub fn entry_texts(entry: &ICalendarEntry) -> Vec<String> {
     entry.values.iter().filter_map(value_text_str).collect()
 }
@@ -4580,8 +4586,7 @@ fn read_vevent(
     event.event_type = Some("Event".to_owned());
     // Top-level version is set in [`ical_to_event`] (jscalendarbis §3.1.2).
     event.version = None;
-    // libical writes this line without the escape of `;`, which then splits the value.
-    event.uid = component_entry(vevent, X_JMAP_UID).map(|entry| entry_texts(entry).join(";"));
+    event.uid = component_entry(vevent, X_JMAP_UID).map(entry_whole_text);
     // Server metadata fields are not read from the document.
     event.created = None;
     event.updated = None;
