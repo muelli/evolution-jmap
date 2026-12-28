@@ -239,6 +239,7 @@ unsafe fn write(source: *mut ESource, setting: &Setting) -> Result<(), Unwritabl
                 if jmap_config::server_color::read(source).as_deref() != Some(&*server_color) {
                     e_source_selectable_set_color(selectable, value.as_ptr());
                 }
+                // Last, because the calendar backend reads this first.
                 jmap_config::server_color::write(source, &server_color);
             }
         }

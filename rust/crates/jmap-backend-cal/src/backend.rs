@@ -385,8 +385,9 @@ unsafe extern "C" fn connect_sync(
                 |sync| push::authorization_headers(sync.client()),
             );
             // The user can change the colour while there is no connection.
-            let color = marshal::selectable_color(source);
+            // A fan-out can run now. It writes the colour first, so read that last.
             let shown = jmap_config::server_color::read(source);
+            let color = marshal::selectable_color(source);
             drop_replaced_color(backend, color.as_deref(), shown.as_deref());
             reconcile_color(backend, color);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
