@@ -25,6 +25,8 @@ pub enum SaveOutcome {
     RestoredScript { id: String, name: String },
     /// Vacation was disabled, but the previously active script was deleted on the server.
     ScriptGoneNotice(String),
+    /// Vacation was disabled, but the previously active script stays off.
+    ScriptOffNotice(String),
 }
 
 /// The autoresponder as the server holds it, with the `state` of the
@@ -52,6 +54,11 @@ pub const SETTINGS_CHANGED: &CStr = N_(
 /// The notice when a remembered active Sieve script is no longer on the server.
 pub const SCRIPT_GONE: &CStr =
     N_(c"The previously active filter script “%1$s” was deleted on the server.");
+
+/// The notice when the server did not activate the remembered script again.
+pub const SCRIPT_OFF: &CStr = N_(
+    c"The autoresponder is off, but the filter script “%1$s” could not be activated again: %2$s",
+);
 
 /// Writes the page state to the server (`VacationResponse/set` update),
 /// guarded by `if_in_state` (RFC 8620 Section 5.3) when the page loaded one.
@@ -94,6 +101,20 @@ pub fn save_with_settings(
             });
     }
 
+    let remembered = if link.features.sieve && is_disabling {
+        settings.load_remembered_script()
+    } else {
+        None
+    };
+    // The page sends `isEnabled` with each change. If the autoresponder is off
+    // already, another client turned it off and selected the active script.
+    let turns_off = remembered.is_some()
+        && link
+            .call(|client| client.vacation_response_get_with_state(&account))
+            .map_err(|error| refused(&error))?
+            .0
+            .is_enabled;
+
     let id: Id = "singleton".into();
     let mut request =
         SetRequest::<VacationResponse>::new(account.clone()).update(id.clone(), patch);
@@ -107,49 +128,42 @@ pub fn save_with_settings(
         settings.store_remembered_script(Some(script));
     }
 
-    let remembered = if link.features.sieve && is_disabling {
-        settings.load_remembered_script()
-    } else {
-        None
+    let Some(remembered) = remembered else {
+        return Ok(SaveOutcome::Saved);
     };
-    if let Some(remembered) = remembered {
-        let (scripts, sieve_state) = link
-            .call(|client| client.sieve_scripts_with_state(&account))
-            .map_err(|error| refused(&error))?;
-        let no_script_active = !scripts.iter().any(|s| s.is_active);
-        if no_script_active {
-            let existing = scripts
-                .into_iter()
-                .find(|s| s.id.as_ref().map(|i| i.as_str()) == Some(remembered.id.as_str()));
-            match existing {
-                Some(script) => {
-                    let script_id = script.id.as_ref().unwrap();
-                    link.call(|client| {
-                        client.sieve_script_activate_if_in_state(
-                            &account,
-                            script_id,
-                            Some(sieve_state.clone()),
-                        )
-                    })
-                    .map_err(|error| refused(&error))?;
-                    settings.store_remembered_script(None);
-                    return Ok(SaveOutcome::RestoredScript {
-                        id: remembered.id,
-                        name: remembered.name,
-                    });
-                }
-                None => {
-                    settings.store_remembered_script(None);
-                    let notice = translate_with(SCRIPT_GONE, &[&remembered.name]);
-                    return Ok(SaveOutcome::ScriptGoneNotice(notice));
-                }
-            }
-        } else {
-            settings.store_remembered_script(None);
-        }
+    settings.store_remembered_script(None);
+    if !turns_off {
+        return Ok(SaveOutcome::Saved);
     }
+    // The autoresponder is saved. A failure from here on is only a notice.
+    Ok(restore_script(link, &remembered).unwrap_or_else(|error| {
+        let reason = link::describe(&error);
+        SaveOutcome::ScriptOffNotice(translate_with(SCRIPT_OFF, &[&remembered.name, &reason]))
+    }))
+}
 
-    Ok(SaveOutcome::Saved)
+/// Activates `remembered` again, if the server has it and no script is active.
+fn restore_script(
+    link: &AccountLink,
+    remembered: &RememberedScript,
+) -> Result<SaveOutcome, jmap_client::Error> {
+    let account = &link.features.account_id;
+    let (scripts, state) = link.call(|client| client.sieve_scripts_with_state(account))?;
+    if scripts.iter().any(|script| script.is_active) {
+        return Ok(SaveOutcome::Saved);
+    }
+    let id = Id::from(remembered.id.as_str());
+    if !scripts.iter().any(|script| script.id.as_ref() == Some(&id)) {
+        let notice = translate_with(SCRIPT_GONE, &[&remembered.name]);
+        return Ok(SaveOutcome::ScriptGoneNotice(notice));
+    }
+    link.call(|client| {
+        client.sieve_script_activate_if_in_state(account, &id, Some(state.clone()))
+    })?;
+    Ok(SaveOutcome::RestoredScript {
+        id: remembered.id.clone(),
+        name: remembered.name.clone(),
+    })
 }
 
 /// The message for a refused `VacationResponse/set`.
@@ -433,5 +447,65 @@ mod tests {
         }
 
         assert_eq!(settings.load_remembered_script(), None);
+    }
+
+    /// An account whose remembered script is `my-rules`, after another client
+    /// turned the autoresponder off.
+    fn turned_off_elsewhere(
+        server: &MockServer,
+        link: &AccountLink,
+    ) -> super::settings::InMemorySettings {
+        let script = create_script(server, link, "my-rules");
+        let account = &link.features.account_id;
+        link.call(|client| client.sieve_script_activate(account, &script))
+            .unwrap();
+        let settings = super::settings::InMemorySettings::default();
+        super::save_with_settings(link, json!({"isEnabled": true}), None, &settings).unwrap();
+        link.call(|client| client.vacation_response_update(account, json!({"isEnabled": false})))
+            .unwrap();
+        settings
+    }
+
+    #[test]
+    fn a_text_change_with_the_responder_off_activates_no_script() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+        let settings = turned_off_elsewhere(&server, &link);
+
+        // The user left no script active elsewhere. This save is only a new
+        // subject, but the page always sends `isEnabled`.
+        let patch = json!({"isEnabled": false, "subject": "Away"});
+        let outcome = super::save_with_settings(&link, patch, None, &settings);
+
+        assert_eq!(outcome, Ok(super::SaveOutcome::Saved));
+        let (scripts, _) = link
+            .call(|client| client.sieve_scripts_with_state(&link.features.account_id))
+            .unwrap();
+        assert!(scripts.iter().all(|script| !script.is_active));
+        assert_eq!(settings.load_remembered_script(), None);
+    }
+
+    #[test]
+    fn a_script_that_does_not_come_back_is_a_notice_and_not_a_failed_save() {
+        let server = MockServer::builder().sieve_vacation_script().start();
+        let link = link_to(&server);
+        let script = create_script(&server, &link, "my-rules");
+        link.call(|client| client.sieve_script_activate(&link.features.account_id, &script))
+            .unwrap();
+        let settings = super::settings::InMemorySettings::default();
+        super::save_with_settings(&link, json!({"isEnabled": true}), None, &settings).unwrap();
+
+        server.fail_next_method_with_status("SieveScript/set", 503);
+        let outcome =
+            super::save_with_settings(&link, json!({"isEnabled": false}), None, &settings);
+
+        // The autoresponder is off, so an error would be wrong.
+        assert!(!singleton(&server).is_enabled);
+        match outcome {
+            Ok(super::SaveOutcome::ScriptOffNotice(notice)) => {
+                assert!(notice.contains("my-rules"), "{notice}");
+            }
+            other => panic!("expected ScriptOffNotice, got {other:?}"),
+        }
     }
 }

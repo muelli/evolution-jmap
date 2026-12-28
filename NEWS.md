@@ -247,6 +247,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the save, or the connection broke, the account could be left with no active
   script. The server then did not filter your mail. Now the old script is
   active again. If that also fails, the message tells you.
+- A change to the text of the vacation responder, while it was off, could
+  activate an old filter script again. Now this occurs only when you turn the
+  responder off. If the script cannot be activated again, a message tells you.
 
 ## 0.8.2 (unreleased)
 

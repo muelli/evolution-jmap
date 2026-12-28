@@ -588,7 +588,10 @@ unsafe extern "C" fn submit_thread(
         }
         Some(match saved {
             Ok(io::SaveOutcome::Saved | io::SaveOutcome::RestoredScript { .. }) => Ok(()),
-            Ok(io::SaveOutcome::ScriptGoneNotice(notice)) => {
+            Ok(
+                io::SaveOutcome::ScriptGoneNotice(notice)
+                | io::SaveOutcome::ScriptOffNotice(notice),
+            ) => {
                 if let Ok(mut lock) = job.notice.lock() {
                     *lock = Some(notice);
                 }
