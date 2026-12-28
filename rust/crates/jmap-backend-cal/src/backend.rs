@@ -5,8 +5,10 @@
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::ops::Deref;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -23,10 +25,10 @@ use eds_sys::{
     I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
     I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
     I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
-    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark, e_cache_lock,
-    e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
-    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
-    e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_error_quark,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
+    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
+    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
     e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
@@ -78,7 +80,7 @@ use jmap_backend_core::refused_uploads::{self, ClientSave, Pending, RefusedSave}
 use jmap_backend_core::retry::retry_on_authentication_failure;
 use jmap_backend_core::saved_answer::{SavedAnswer, SavedMatch};
 use jmap_backend_core::session_news;
-use jmap_backend_core::source::{backend_source, destination_address};
+use jmap_backend_core::source::{SourceConfig, backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
 use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
@@ -87,7 +89,9 @@ use jmap_client::Credentials;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
 use crate::ops::{self, Outcome};
-use crate::scheduling::{self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY};
+use crate::scheduling::{
+    self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope,
+};
 
 /// The JMAP calendar backend.
 #[repr(C)]
@@ -103,6 +107,9 @@ pub struct JmapCalBackend {
     /// Populated on `connect_sync` from `ParticipantIdentity` with session/source fallback,
     /// and retained across `disconnect_sync` so offline meeting display keeps it.
     cal_email_address: Slot<RwLock<Option<String>>>,
+    /// Account and server scope that `cal_email_address` was resolved for.
+    /// Always locked after `cal_email_address` to preserve lock ordering.
+    cal_email_scope: Slot<RwLock<Option<EmailAddressScope>>>,
     /// Monotonic counter incremented whenever a refresh fetches server state.
     refresh_generation: AtomicU64,
     /// Whether a push arrived that no `get_changes_sync` call has started after.
@@ -138,6 +145,7 @@ impl JmapCalBackend {
         backend.state.session.init(RwLock::new(None));
         backend.last_known_color.init(RwLock::new(None));
         backend.cal_email_address.init(RwLock::new(None));
+        backend.cal_email_scope.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
         backend
@@ -315,6 +323,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).state.session.init(RwLock::new(None));
             (*instance).last_known_color.init(RwLock::new(None));
             (*instance).cal_email_address.init(RwLock::new(None));
+            (*instance).cal_email_scope.init(RwLock::new(None));
             (*instance).state.push.init(Mutex::new(None));
             (*instance).saved_answer.init(SavedAnswer::default());
             (*instance)
@@ -344,6 +353,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).state.session.clear();
             (*instance).last_known_color.clear();
             (*instance).cal_email_address.clear();
+            (*instance).cal_email_scope.clear();
             (*instance).saved_answer.clear();
             (*instance).pending_decline_removals.clear();
         }
@@ -425,17 +435,18 @@ unsafe extern "C" fn connect_sync(
 
             // The server sends invitations; each change can still suppress its own message.
             let sync = open.sync.with_server_scheduling(true);
-            let identities = match sync.client().participant_identities(sync.account_id()) {
-                Ok(list) => list,
-                Err(failure) => {
-                    tracing::debug!(
-                        account_id = sync.account_id().as_str(),
-                        ?failure,
-                        "could not load participant identities for cal-email-address"
-                    );
-                    Vec::new()
-                }
-            };
+            let (identities, identities_loaded) =
+                match sync.client().participant_identities(sync.account_id()) {
+                    Ok(list) => (list, true),
+                    Err(failure) => {
+                        tracing::debug!(
+                            account_id = sync.account_id().as_str(),
+                            ?failure,
+                            "could not load participant identities for cal-email-address"
+                        );
+                        (Vec::new(), false)
+                    }
+                };
             let source_user = if source.is_null() {
                 None
             } else {
@@ -451,8 +462,56 @@ unsafe extern "C" fn connect_sync(
                 Some(&sync.client().session().username),
                 source_user.as_deref(),
             );
-            if let Some(slot) = backend.cal_email_address() {
-                *write(slot) = resolved_email;
+            let scope = if source.is_null() {
+                None
+            } else {
+                SourceConfig::from_source(source)
+                    .ok()
+                    .map(|config| EmailAddressScope::from_config(&config))
+            };
+            let cache_email_path = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+                .and_then(|cache| {
+                    let filename = e_cache_get_filename(cache.as_ptr().cast());
+                    if filename.is_null() {
+                        return None;
+                    }
+                    let path = Path::new(OsStr::from_bytes(CStr::from_ptr(filename).to_bytes()));
+                    scheduling::cached_email_path(path)
+                });
+            let effective_email = if identities_loaded {
+                if let (Some(scope), Some(path)) = (scope.as_ref(), cache_email_path.as_deref())
+                    && let Err(err) =
+                        scheduling::write_cached_email_file(path, scope, resolved_email.as_deref())
+                {
+                    tracing::warn!(?err, "could not update persisted cal-email-address");
+                }
+                resolved_email
+            } else {
+                let persisted = match (scope.as_ref(), cache_email_path.as_deref()) {
+                    (Some(scope), Some(path)) => scheduling::read_cached_email_file(path, scope),
+                    _ => None,
+                };
+                if persisted.is_some() {
+                    persisted
+                } else {
+                    if let (Some(scope), Some(path), Some(email)) = (
+                        scope.as_ref(),
+                        cache_email_path.as_deref(),
+                        resolved_email.as_deref(),
+                    ) && let Err(err) =
+                        scheduling::write_cached_email_file(path, scope, Some(email))
+                    {
+                        tracing::warn!(?err, "could not persist fallback cal-email-address");
+                    }
+                    resolved_email
+                }
+            };
+            if let Some(addr_slot) = backend.cal_email_address() {
+                let mut addr = write(addr_slot);
+                if let Some(scope_slot) = backend.cal_email_scope.get() {
+                    *write(scope_slot) = scope;
+                }
+                *addr = effective_email;
             }
             tracing::debug!(
                 account_id = sync.account_id().as_str(),
@@ -2797,13 +2856,45 @@ unsafe extern "C" fn get_backend_property(
     unsafe {
         guard("get_backend_property", ptr::null_mut(), || {
             if !prop_name.is_null() && CStr::from_ptr(prop_name) == CAL_EMAIL_ADDRESS_PROPERTY {
-                if let Some(slot) =
-                    instance(backend.cast()).and_then(JmapCalBackend::cal_email_address)
-                    && let Some(address) = read(slot).as_deref()
-                {
-                    return dup_string(address);
-                }
                 let source = e_backend_get_source(backend.cast());
+                let current_scope = if source.is_null() {
+                    None
+                } else {
+                    SourceConfig::from_source(source)
+                        .ok()
+                        .map(|config| EmailAddressScope::from_config(&config))
+                };
+                if let Some(inst) = instance(backend.cast()) {
+                    if let Some(addr_slot) = inst.cal_email_address()
+                        && let Some(scope_slot) = inst.cal_email_scope.get()
+                    {
+                        let addr = read(addr_slot);
+                        let stored_scope = read(scope_slot);
+                        if current_scope.is_some()
+                            && *stored_scope == current_scope
+                            && let Some(address) = addr.as_deref()
+                        {
+                            return dup_string(address);
+                        }
+                    }
+                    if let Some(ref scope) = current_scope
+                        && let Some(cache) =
+                            Owned::from_raw(e_cal_meta_backend_ref_cache(backend.cast()))
+                        && let Some(path) = {
+                            let filename = e_cache_get_filename(cache.as_ptr().cast());
+                            if filename.is_null() {
+                                None
+                            } else {
+                                scheduling::cached_email_path(Path::new(OsStr::from_bytes(
+                                    CStr::from_ptr(filename).to_bytes(),
+                                )))
+                            }
+                        }
+                        && let Some(address) = scheduling::read_cached_email_file(&path, scope)
+                    {
+                        return dup_string(&address);
+                    }
+                }
                 if !source.is_null() {
                     e_source_authentication_get_type();
                     if let Some(auth) = extension_if_present::<ESourceAuthentication>(

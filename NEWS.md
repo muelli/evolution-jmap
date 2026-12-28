@@ -58,6 +58,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could stay in the old zone, although you changed that date too. When another
   device moved such a date in the meantime, it could get a wrong time. Now
   each date gets the zone that belongs to its time.
+- On an account whose login name is not an email address, local free/busy
+  lookups for your own calendar were empty after restarting Evolution
+  offline. Evolution now remembers your calendar email address on disk for
+  that account and server, so local free/busy works after an offline
+  restart.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
