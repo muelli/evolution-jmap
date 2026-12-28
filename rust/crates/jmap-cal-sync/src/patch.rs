@@ -1310,6 +1310,7 @@ pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &Cale
             patch.remove(&entry);
         }
     }
+    drop_answers_of_removed_guests(patch, current);
 }
 
 /// An edit of an occurrence whose override the component shows only in part.
@@ -1332,7 +1333,7 @@ impl OccurrenceEdit<'_> {
         }
         let (before, after) = (self.before?.as_object()?, after.as_object()?);
         let mut merged = held.as_object()?.clone();
-        merged.retain(|path, _| !is_below_a_missing_guest(path, self.current));
+        drop_paths_to_missing_guests(&mut merged, self.current.participants.as_ref());
         // Each property that the override names, as a whole value.
         let shown = override_fields(self.current, &Value::Object(merged.clone()))?;
         let names: BTreeSet<&str> = before
@@ -1458,14 +1459,24 @@ fn set_member(guest: &mut Map<String, Value>, member: &str, value: Value) {
     }
 }
 
-/// Whether the override path changes a guest that the series does not have.
-/// RFC 8984 section 1.4.9 makes such an override invalid.
-fn is_below_a_missing_guest(path: &str, series: &CalendarEvent) -> bool {
-    guest_segment(path).is_some_and(|segment| {
-        let guests = series.participants.as_ref();
-        path.len() > PARTICIPANTS.len() + 1 + segment.len()
-            && !guests.is_some_and(|guests| guests.contains_key(&unescaped(segment)))
-    })
+/// Removes the paths of an override below a guest that is not in `series`, the
+/// guests of the series. RFC 8984 section 1.4.9 makes such an override invalid.
+///
+/// With no guest in the series, a path cannot name a guest at all. The guests of
+/// the occurrence then become one whole value.
+fn drop_paths_to_missing_guests(
+    fields: &mut Map<String, Value>,
+    series: Option<&BTreeMap<String, Value>>,
+) {
+    fields.retain(|path, _| {
+        guest_segment(path).is_none_or(|segment| {
+            path.len() == PARTICIPANTS.len() + 1 + segment.len()
+                || series.is_some_and(|guests| guests.contains_key(&unescaped(segment)))
+        })
+    });
+    if series.is_none_or(BTreeMap::is_empty) {
+        whole_map(fields, PARTICIPANTS);
+    }
 }
 
 /// The escaped key of the guest that the path names, or is below.
@@ -1506,15 +1517,26 @@ pub(crate) fn complete(
     diff_time_zones(patch, current, edited);
 }
 
-/// Removes the override paths below each guest that `patch` removes from the
-/// series. RFC 8984 section 1.4.9 makes an override with such a path invalid.
+/// Keeps each override valid when `patch` removes a guest from the series (see
+/// [`drop_paths_to_missing_guests`]).
 fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &CalendarEvent) {
-    let mut series = current.clone();
-    let guests = series.participants.get_or_insert_default();
-    guests.retain(|key, _| {
-        patch.get(&format!("{PARTICIPANTS}/{}", escaped(key))) != Some(&Value::Null)
-    });
-    if guests.len() == current.participants.as_ref().map_or(0, BTreeMap::len) {
+    let held = current.participants.clone().unwrap_or_default();
+    let mut guests = held.clone();
+    match patch.get(PARTICIPANTS) {
+        Some(whole) => {
+            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
+        }
+        None => {
+            let below = format!("{PARTICIPANTS}/");
+            let changes = patch
+                .iter()
+                .filter(|(path, _)| path.starts_with(&below))
+                .map(|(path, value)| (path.clone(), value.clone()))
+                .collect();
+            apply_to_guests(&mut guests, changes);
+        }
+    }
+    if held.keys().all(|key| guests.contains_key(key)) {
         return;
     }
     for (id, held) in current.recurrence_overrides.iter().flatten() {
@@ -1523,8 +1545,8 @@ fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &Cale
             continue;
         };
         let mut kept = fields.clone();
-        kept.retain(|path, _| !is_below_a_missing_guest(path, &series));
-        if kept.len() < fields.len() {
+        drop_paths_to_missing_guests(&mut kept, Some(&guests));
+        if kept != *fields {
             patch.insert(entry, Value::Object(kept));
         }
     }
