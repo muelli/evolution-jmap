@@ -6,19 +6,26 @@
 //! The server can run the import and lose the answer. The user can then change
 //! a keyword before the next walk finds the message. The change must reach the
 //! server, and a change of a different client must stay.
+//!
+//! The process can also stop between two steps of the upload. [`Queued::crash`]
+//! copies the files of the account and opens the copy as a new process does.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::Arc;
 
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH,
     CAMEL_STORE_FOLDER_NONE, CamelDataWrapper, CamelFolder, CamelFolderClass, CamelMessageInfo,
     CamelStoreClass, camel_data_wrapper_construct_from_data_sync, camel_folder_get_folder_summary,
-    camel_folder_info_free, camel_folder_refresh_info_sync, camel_folder_summary_get,
-    camel_folder_synchronize_sync, camel_message_info_get_flags, camel_message_info_set_flags,
-    camel_mime_message_new, camel_store_get_folder_sync,
+    camel_folder_info_free, camel_folder_refresh_info_sync, camel_folder_summary_check_uid,
+    camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
+    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, g_clear_error, g_free, gchar, gssize};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, g_free, gchar, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
@@ -27,10 +34,12 @@ use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::mail::role;
-use jmap_test_support::{Fault, FaultHandle, FaultTransport};
+use jmap_test_support::{Fault, FaultHandle, FaultTransport, Gate, LateOutcome};
 
 mod common;
 use common::Account;
+use common::array::StringArray;
+use common::summary_db::sql;
 
 const DRAFT: &[u8] = b"From: Alice <alice@example.com>\r\n\
 To: Bob <bob@example.com>\r\n\
@@ -140,11 +149,30 @@ fn refresh(folder: *mut CamelFolder) -> bool {
     }
 }
 
+/// Copies the files of an account. A background job of Camel can still write,
+/// so SQLite copies its own databases, and a file that goes away is no error.
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory for the copy");
+    for entry in std::fs::read_dir(from).expect("a directory to copy") {
+        let entry = entry.expect("an entry");
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        match source.extension().and_then(OsStr::to_str) {
+            Some("db") => sql(&source, &format!("VACUUM INTO '{}'", target.display())),
+            Some("db-journal") => {}
+            _ if source.is_dir() => copy_directory(&source, &target),
+            _ => match std::fs::copy(&source, target) {
+                Err(gone) if gone.kind() == ErrorKind::NotFound => {}
+                copied => drop(copied.expect("a copied file")),
+            },
+        }
+    }
+}
+
 /// A connected account whose Drafts folder has one message that waits for its
 /// upload.
 struct Queued {
     server: MockServer,
-    _account: Account,
+    account: Account,
     folder: *mut CamelFolder,
     local_uid: String,
     faults: FaultHandle,
@@ -152,13 +180,17 @@ struct Queued {
 
 impl Queued {
     fn new() -> Self {
-        let server = MockServer::builder().start();
+        Self::on(MockServer::builder().start())
+    }
+
+    fn on(server: MockServer) -> Self {
         let account_id = server.account_id();
         {
             let state = server.state();
             let mut state = state.lock().unwrap();
             let account = state.account_mut(&account_id).unwrap();
             account.seed_mailbox("Drafts", Some(role::DRAFTS));
+            account.seed_mailbox("Archive", None);
         }
         let account = Account::open();
         let (sync, _) = fault_sync(&server);
@@ -174,11 +206,95 @@ impl Queued {
         account.connect(sync);
         Self {
             server,
-            _account: account,
+            account,
             folder,
             local_uid,
             faults,
         }
+    }
+
+    /// Moves the message that waits for its upload into the Archive, offline.
+    fn move_offline(&self) {
+        let archive = open(&self.account, "Archive");
+        self.account.jmap().drop_connection();
+        let uids = StringArray::of(&[&self.local_uid]);
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: two live folders, a live array and a writable out-parameter.
+        unsafe {
+            let ok = camel_folder_transfer_messages_to_sync(
+                self.folder,
+                uids.as_ptr(),
+                archive,
+                GTRUE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(ok != GFALSE && error.is_null(), "the move is not queued");
+            g_object_unref(archive.cast());
+        }
+    }
+
+    fn reconnect(&mut self) {
+        let (sync, faults) = fault_sync(&self.server);
+        self.account.connect(sync);
+        self.faults = faults;
+    }
+
+    /// Opens the files that are on disk now, as the next process does after a
+    /// crash. A normal close would save the folder first.
+    fn crash(&mut self) {
+        copy_directory(&self.account.directory(), &self.crash_directory());
+        self.restart_from_copy();
+    }
+
+    /// Synchronises the folder, and the process stops while the server handles
+    /// `method`: the next process gets the files of that moment.
+    fn crash_during(&mut self, method: &str) {
+        let gate = Arc::new(Gate::new());
+        let parked = Fault::DelayResponse {
+            gate: Arc::clone(&gate),
+            outcome: LateOutcome::Timeout,
+        };
+        self.faults.on_next(method, parked);
+        let (from, to) = (self.account.directory(), self.crash_directory());
+        let copy = std::thread::spawn(move || {
+            gate.wait_for_start();
+            copy_directory(&from, &to);
+            gate.release();
+        });
+        assert!(!synchronize(self.folder), "the answer is lost");
+        copy.join().expect("the files are copied");
+    }
+
+    fn crash_directory(&self) -> PathBuf {
+        let mut copy = self.account.directory().into_os_string();
+        copy.push("-crash");
+        copy.into()
+    }
+
+    /// Opens the files in [`Self::crash_directory`].
+    fn restart_from_copy(&mut self) {
+        let copy = self.crash_directory();
+        self.account.jmap().drop_connection();
+        // SAFETY: the reference that `open` returned.
+        unsafe { g_object_unref(self.folder.cast()) };
+        self.account = Account::open_at(copy);
+        self.reconnect();
+        list_folders(&self.account);
+        self.folder = open(&self.account, "Drafts");
+    }
+
+    /// The names of the mailboxes that hold the only message on the server.
+    fn mailboxes(&self) -> Vec<String> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        assert_eq!(account.emails.iter().count(), 1, "one copy on the server");
+        let (_, email) = account.emails.iter().next().unwrap();
+        let ids = email.mailbox_ids.iter().flatten();
+        ids.map(|(id, _)| account.mailboxes.get(id).unwrap().name.clone())
+            .collect()
     }
 
     /// Clicks the star of the row `uid`.
@@ -318,4 +434,57 @@ fn an_upload_with_no_later_change_writes_no_keywords() {
 
     assert_eq!(queued.on_the_server().1, ["$flagged"]);
     assert_eq!(queued.faults.calls_seen("Email/set"), 0);
+}
+
+#[test]
+fn a_move_that_waits_for_the_upload_survives_a_crash_after_the_upload() {
+    let server = MockServer::builder().fail_next_method_with_status("Email/set", 503);
+    let mut queued = Queued::on(server.start());
+    queued.move_offline();
+    queued.reconnect();
+    queued.crash_during("Email/set");
+    assert_eq!(queued.mailboxes(), ["Drafts"], "the move did not land");
+
+    queued.restart_from_copy();
+    assert!(refresh(queued.folder));
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(queued.mailboxes(), ["Archive"]);
+    let uid = CString::new(queued.local_uid.as_str()).unwrap();
+    // SAFETY: a live folder and a NUL-terminated uid.
+    let stays = unsafe {
+        let summary = camel_folder_get_folder_summary(queued.folder);
+        camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
+    };
+    assert!(!stays, "the local row stays next to the uploaded message");
+}
+
+#[test]
+fn a_star_set_offline_on_a_queued_message_survives_a_crash() {
+    let mut queued = Queued::new();
+    queued.account.jmap().drop_connection();
+    queued.account.set_online(false);
+    queued.star(&queued.local_uid, true);
+    assert!(synchronize(queued.folder));
+
+    queued.crash();
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(queued.on_the_server().1, ["$flagged"]);
+}
+
+/// The process stops while the import runs, and the import carries the star.
+/// Only the files on disk can tell the next process so.
+#[test]
+fn a_star_removed_after_a_crash_during_the_import_leaves_the_server() {
+    let mut queued = Queued::new();
+    queued.star(&queued.local_uid, true);
+    queued.crash_during("Email/import");
+    assert_eq!(queued.on_the_server().1, ["$flagged"]);
+
+    queued.restart_from_copy();
+    queued.star(&queued.local_uid, false);
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(queued.on_the_server().1, [""; 0]);
 }

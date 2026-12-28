@@ -32,6 +32,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you redirected a message to two people, one after the other, and their
   addresses had the same length, the second redirect did not go out. Evolution
   showed no error. Now both go out.
+- When Evolution crashed before or during the upload of a message that you
+  saved while offline, a star, a label or a move of that message could be
+  lost. Now they stay.
 - In a shared folder where you may change only the read state, a message that
   you read and starred at the same time stayed unread on the server. Now the
   read state goes to the server.

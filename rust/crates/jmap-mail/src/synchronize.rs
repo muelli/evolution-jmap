@@ -110,7 +110,8 @@
 //! writes the change. An online store with no connection reports
 //! `NOT_CONNECTED`, so that Camel connects again.
 //!
-//! The walk saves the summary when a keyword change or a removal waits. Camel's
+//! The walk saves the summary when a keyword change, a removal or a change of a
+//! message that waits for its upload is not on disk. Camel's
 //! store-changes timer calls this vfunc, but no Camel code saves the summary
 //! after it. Thus without this save, a crash loses the offline change. A queued
 //! filing is on disk already: the thaw after a transfer saves the summary.
@@ -131,10 +132,10 @@ use eds_sys::{
     camel_folder_changed, camel_folder_get_folder_summary, camel_folder_get_full_name,
     camel_folder_get_parent_store, camel_folder_summary_get, camel_folder_summary_lock,
     camel_folder_summary_save, camel_folder_summary_unlock,
-    camel_message_info_freeze_notifications, camel_message_info_get_folder_flagged_stamp,
-    camel_message_info_property_lock, camel_message_info_property_unlock,
-    camel_message_info_set_folder_flagged, camel_message_info_thaw_notifications,
-    camel_offline_store_get_online,
+    camel_message_info_freeze_notifications, camel_message_info_get_dirty,
+    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_message_info_thaw_notifications, camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
@@ -262,6 +263,8 @@ unsafe extern "C" fn synchronize_sync(
                         failure.get_or_insert(problem);
                     }
                 }
+                // The keyword walk skips such a row, but the user can change it.
+                kept |= landed.is_none() && is_unsaved_append(summary, &uid);
                 let uid = landed.unwrap_or(uid);
                 // The next walk sends the keywords, then the filing.
                 if unsent_keywords && filing_drops_keywords(summary, &uid) {
@@ -618,6 +621,22 @@ unsafe fn filing_drops_keywords(summary: *mut CamelFolderSummary, uid: &CStr) ->
         let before = server_keywords(info.as_ptr()).unwrap_or_default();
         pending_filing(info.as_ptr()).is_some_and(|filing| filing.other_account().is_some())
             && !KeywordChange::between(&before, &row_keywords(info.as_ptr())).is_empty()
+    }
+}
+
+/// Whether the row `uid` waits for its upload and has a change that is not on
+/// disk.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn is_unsaved_append(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
+            pending_append(info.as_ptr()).is_some()
+                && camel_message_info_get_dirty(info.as_ptr()) != GFALSE
+        })
     }
 }
 

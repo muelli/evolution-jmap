@@ -88,7 +88,7 @@ use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::message_info::{
     clear_pending_write, drop_pending_filing, new_pending_append_row, pending_append, row_keywords,
-    set_pending_append, set_server_keywords, synthetic_uid,
+    server_keywords, set_pending_append, set_server_keywords, synthetic_uid,
 };
 use crate::pending_append_cache::Unreadable;
 use crate::summary::clear_summary_state;
@@ -312,14 +312,7 @@ unsafe fn queue_append(
         camel_folder_summary_add(summary, row.as_ptr(), GTRUE);
         // Write the row to disk now. Evolution does not save after a draft
         // save, so a crash before the next save loses the draft.
-        let mut failure: *mut GError = ptr::null_mut();
-        if camel_folder_summary_save(summary, &mut failure) == GFALSE {
-            tracing::warn!(
-                error = %crate::cache::describe(failure),
-                "could not save the summary after an offline append"
-            );
-        }
-        g_clear_error(&mut failure);
+        save(summary);
     }
 
     let mut changes = Changes::new();
@@ -486,10 +479,14 @@ pub(crate) unsafe fn replay_append(
                 Ok(None) => {
                     // The answer of this import can get lost. A later walk then
                     // finds the message, and needs the keywords that it has.
-                    // SAFETY: `info` is still the live row.
+                    // That walk can be in the next process, so save them.
+                    // SAFETY: `info` is still the live row of the live summary.
                     unsafe {
-                        set_server_keywords(info.as_ptr(), keywords.clone());
-                        camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                        if server_keywords(info.as_ptr()).as_ref() != Some(&keywords) {
+                            set_server_keywords(info.as_ptr(), keywords.clone());
+                            camel_message_info_set_dirty(info.as_ptr(), GTRUE);
+                            save(summary);
+                        }
                     }
                     store.import_message(mailbox, owner.as_ref(), source, &keywords, recv)
                 }
@@ -544,6 +541,9 @@ pub(crate) unsafe fn replay_append(
         }
         return Ok(Replayed::Nothing);
     };
+    // The bytes go before the save. A crash between the two must not leave a row
+    // that uploads the message again.
+    cache.remove(text);
     // SAFETY: `copy` is a row this function owns until `camel_folder_
     // summary_add` below gives the summary its own reference.
     unsafe {
@@ -552,12 +552,34 @@ pub(crate) unsafe fn replay_append(
         // `add` marks the row, and `push_row` then sends each keyword change
         // that the import did not carry.
         camel_folder_summary_add(summary, copy.as_ptr(), GTRUE);
+        // Only this row knows a queued filing and a keyword change. The caller
+        // sends them next, and a crash before that must not lose them.
+        save(summary);
         // The caller removes the local row. If its delete on disk fails, the
         // row stays, and a listing removes only a row with no pending append.
         set_pending_append(info.as_ptr(), None);
     }
-    cache.remove(text);
     Ok(Replayed::Landed(new_cstring))
+}
+
+/// Writes the changed rows of `summary` to disk. A failure is only logged,
+/// because the rows in memory are still correct.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn save(summary: *mut CamelFolderSummary) {
+    let mut failure: *mut GError = ptr::null_mut();
+    // SAFETY: the contract above, and an out-parameter that is NULL.
+    unsafe {
+        if camel_folder_summary_save(summary, &mut failure) == GFALSE {
+            tracing::warn!(
+                error = %crate::cache::describe(failure),
+                "could not save the summary for a queued append"
+            );
+        }
+        g_clear_error(&mut failure);
+    }
 }
 
 /// Sets the error for a message that the Camel writer cannot write, and returns

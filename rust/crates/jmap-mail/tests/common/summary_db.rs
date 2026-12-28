@@ -18,7 +18,7 @@ pub fn sql(db: &Path, statement: &str) {
              c=sqlite3.connect(sys.argv[1],isolation_level=None)\n\
              new=any(r[1]=='folder_id' for r in c.execute('PRAGMA table_info(folders)'))\n\
              q=\"SELECT folder_id FROM folders WHERE folder_name='Inbox'\"\n\
-             t='messages_%d'%c.execute(q).fetchone() if new else 'Inbox'\n\
+             t='messages_%d'%(c.execute(q).fetchone() or 0) if new else 'Inbox'\n\
              c.execute(sys.argv[2].replace('{inbox}',t))",
         ])
         .arg(db)
