@@ -319,25 +319,19 @@ pub unsafe fn member_uids(contact: *mut EContact) -> BTreeSet<String> {
 /// Gives each member of the list `contact` the uid that `new_uids` has for its uid.
 ///
 /// The new uid of a member can be the old uid of a different one, so this is one step.
-/// With `None`, the member keeps only its address.
 ///
 /// # Safety
 ///
 /// As [`member_uids`], and nothing else may use `contact`.
-pub unsafe fn replace_member_uids(
-    contact: *mut EContact,
-    new_uids: &BTreeMap<String, Option<String>>,
-) {
+pub unsafe fn replace_member_uids(contact: *mut EContact, new_uids: &BTreeMap<String, String>) {
     // SAFETY: the attributes belong to `contact`. Each takes its new parameter and value.
     unsafe {
         for (attribute, old) in member_attributes(contact) {
             let Some(new) = new_uids.get(&old) else {
                 continue;
             };
+            let new = c_string(new);
             e_vcard_attribute_remove_param(attribute, MEMBER_UID.as_ptr());
-            let Some(new) = new.as_deref().map(c_string) else {
-                continue;
-            };
             add_member_uid(attribute, &new);
             // The value of a member with no address is its uid.
             if take_string(e_vcard_attribute_get_value(attribute)).as_deref() == Some(&*old) {

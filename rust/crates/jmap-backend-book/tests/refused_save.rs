@@ -1571,7 +1571,7 @@ fn members_that_swap_their_ids_stay_two_contacts() {
         &format!("{}{}END:VCARD", line("C1"), line("C2")),
     );
     let new_uids = [("C1", "C2"), ("C2", "C1"), ("C3", "C4")];
-    let new_uids = new_uids.map(|(old, new)| (old.to_owned(), Some(new.to_owned())));
+    let new_uids = new_uids.map(|(old, new)| (old.to_owned(), new.to_owned()));
     // SAFETY: this test owns the contact.
     let replaced = unsafe {
         let list = marshal::contact_from_vcard(&list);
@@ -1588,6 +1588,146 @@ fn members_that_swap_their_ids_stay_two_contacts() {
     let (first, second) = (line("C2"), line("C1"));
     assert!(replaced.find(&first) < replaced.find(&second), "{replaced}");
     assert!(replaced.contains(&first), "{replaced}");
+}
+
+/// The server gives Dora the id that Eve had in the account of the file.
+#[test]
+fn an_imported_list_keeps_a_member_whose_old_id_is_the_new_id_of_another_one() {
+    let people = [("D9", "Dora Dean", "dora"), ("C1", "Eve Evans", "eve")];
+    let [dora, list, eve] = [0, 1, 2];
+    // A file with the uid of each card and with the addresses, or with only one of them.
+    for (has_uids, has_addresses) in [(true, true), (true, false), (false, true)] {
+        // The number of entries that come offline.
+        for (offline, order) in [
+            (0, [dora, list, eve]),
+            (0, [dora, eve, list]),
+            // The upload of the list can create Dora.
+            (2, [dora, list, eve]),
+            (3, [list, eve, dora]),
+        ] {
+            let case = format!("{has_uids}, {has_addresses}, offline: {offline}, {order:?}");
+            let fixture = Fixture::start();
+            fixture.upload_and_refresh();
+            if offline > 0 {
+                fixture.set_online(false);
+            }
+            let mut lines = String::new();
+            let [dora, eve] = people.map(|(id, name, key)| {
+                let address = format!("{key}@example.com");
+                let mut person = exported(id, name, &address);
+                let mut params = format!("X-EVOLUTION-DEST-CONTACT-UID={id}");
+                if has_uids {
+                    person = person.replace("FN:", &format!("X-JMAP-UID:urn:uuid:{key}\r\nFN:"));
+                    params += &format!(";X-JMAP-UID=\"urn:uuid:{key}\"");
+                }
+                let mut value = id;
+                if has_addresses {
+                    params += &format!(";X-EVOLUTION-DEST-EMAIL={address}");
+                    value = &address;
+                }
+                lines += &format!("EMAIL;{params}:{value}\r\n");
+                person
+            });
+            let list = list_vcard(LIST_FIRST_OR_LAST[0], &[]);
+            let list = list.replace("END:VCARD", &format!("{lines}END:VCARD"));
+            let file = [dora, list, eve];
+
+            for (count, index) in order.into_iter().enumerate() {
+                if count > 0 && count == offline {
+                    fixture.set_online(true);
+                    fixture.upload_and_refresh();
+                }
+                fixture.backend.create_contact(&file[index]).unwrap();
+            }
+            if offline == order.len() {
+                fixture.set_online(true);
+                fixture.upload_and_refresh();
+            }
+            fixture.upload_and_refresh();
+
+            let list = fixture.card_with("Friends");
+            assert_eq!(fixture.list_sizes(), (2, 0), "{case}: {list:#}");
+            for (_, name, key) in people {
+                let person = fixture.card_with(&format!(r#""full":"{name}""#));
+                let uid = person["uid"].as_str().unwrap();
+                assert_eq!(list["members"][uid], true, "{case}, {name}: {list:#}");
+                if has_addresses {
+                    let detail = &list["muelli.github.io:memberDetails"][uid];
+                    assert_eq!(detail["email"], format!("{key}@example.com"), "{case}");
+                }
+            }
+            if offline < order.len() {
+                assert_eq!(fixture.card_with("Dora Dean")["id"], "C1", "{case}");
+            }
+        }
+    }
+}
+
+/// One line has the uid from the file, and the other one has the server id.
+#[test]
+fn a_new_list_that_names_one_person_two_times_has_one_member() {
+    let fixture = Fixture::start();
+    let dora = exported("pas-id-1", "Dora Dean", "dora@example.com");
+    let (id, _) = fixture.backend.create_contact(&dora).unwrap();
+    fixture.upload_and_refresh();
+
+    let twice = [("pas-id-1", "dora@example.com"), (&*id, "dora@example.com")];
+    let list = list_vcard("list-1", &twice);
+    fixture.backend.create_contact(&list).unwrap();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.list_sizes(), (1, 0));
+}
+
+/// The list still has the old name and the old address of Dora.
+#[test]
+fn an_edit_that_names_a_changed_member_again_keeps_one_member() {
+    let fixture = Fixture::start();
+    let dora = exported("pas-id-1", "Dora Dean", "dora@example.com");
+    let (dora, _) = fixture.backend.create_contact(&dora).unwrap();
+    fixture.upload_and_refresh();
+    let list = list_vcard("list-1", &[(&dora, "dora@example.com")]);
+    let (list, _) = fixture.backend.create_contact(&list).unwrap();
+    fixture.upload_and_refresh();
+    let patch = json!({ "name": { "full": "Dora New" }, "emails": { "e0": { "address": "new@example.com" } } });
+    let account_id = fixture.server.account_id();
+    let id = Id::from(dora.as_str());
+    fixture
+        .client
+        .contact_update(&account_id, &id, patch)
+        .unwrap();
+    fixture.upload_and_refresh();
+
+    let members = [
+        (&*dora, "dora@example.com"),
+        ("pas-id-1", "new@example.com"),
+    ];
+    let edited = list_vcard(&list, &members);
+    // The editor writes the name that the list shows.
+    let named = "X-EVOLUTION-DEST-NAME=Dora Dean;X-EVOLUTION-DEST-EMAIL=dora";
+    let edited = edited.replace("X-EVOLUTION-DEST-EMAIL=dora", named);
+    fixture.backend.modify_contact(&edited).unwrap();
+
+    assert_eq!(fixture.list_sizes(), (1, 0));
+}
+
+/// The first click made the list, but the answer of the server did not arrive.
+#[test]
+fn a_second_save_of_a_list_with_a_foreign_id_makes_no_second_list() {
+    let fixture = Fixture::start();
+    let dora = exported("D9", "Dora Dean", "dora@example.com");
+    fixture.backend.create_contact(&dora).unwrap();
+    fixture.upload_and_refresh();
+    let members = [("D9", "dora@example.com"), ("C1", "eve@example.com")];
+    let list = list_vcard("pas-id-2", &members);
+    fixture.refusal.lose_create_answers(true);
+    fixture.backend.create_contact(&list).unwrap_err();
+    fixture.refusal.lose_create_answers(false);
+
+    fixture.backend.create_contact(&list).unwrap();
+
+    assert_eq!(fixture.cards_on_the_server().len(), 2);
+    assert_eq!(fixture.list_sizes(), (1, 1));
 }
 
 /// Alice and Bob have one address, and the same id in their accounts.
