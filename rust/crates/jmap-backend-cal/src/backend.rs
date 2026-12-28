@@ -2421,9 +2421,9 @@ unsafe fn with_own_uids(
     }
 }
 
-/// What a client wants to change with `modify_objects_sync`.
+/// The event that a client creates or changes with a text.
 enum Target {
-    /// The event that the cache holds under the `UID` in the text.
+    /// The event with the `UID` in the text. EDS then checks if it is in the cache.
     Named,
     /// An event under a different `UID`, which this text has.
     Other(CString),
@@ -2456,12 +2456,8 @@ unsafe fn target_of(
         if plan.kept || (plan.taken && plan.named.is_none()) {
             return Ok(Target::Named);
         }
-        let keys = BTreeSet::from([plan.key().to_owned()]);
-        let ids = named_in_cache(backend, &keys, cancellable, error)?
-            .remove(plan.key())
-            .unwrap_or_default();
-        if let (Some(id), 1) = (ids.first(), ids.len()) {
-            return Ok(Target::Other(with_uid(&event, id)));
+        if let Some(id) = shown_row(backend, plan.key(), cancellable, error)? {
+            return Ok(Target::Other(with_uid(&event, &id)));
         }
         if !plan.taken {
             return Ok(Target::Named);
@@ -2477,40 +2473,76 @@ unsafe fn target_of(
     }
 }
 
-/// The text of the new event `calobj` with a new `UID`, if its `UID` is an id of another account
-/// or if the event has a [`deleted_row`].
+/// Finds the event for the new text `calobj` of a client.
 ///
 /// EDS replaces a row that waits for its upload when the server gives its `UID` to another
-/// event as the id. `None` means "no change".
+/// event as the id. Thus an event with an id of another account gets a new `UID`.
 ///
 /// # Safety
 ///
 /// As for [`with_own_uids`].
-unsafe fn with_free_uid(
+unsafe fn target_of_new(
     backend: *mut ECalMetaBackend,
     calobj: *const gchar,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<Option<CString>, Failed> {
+) -> Result<Target, Failed> {
     // SAFETY: as in `target_of`.
     unsafe {
         let Some(event) = parsed_event(calobj) else {
-            return Ok(None);
+            return Ok(Target::Named);
         };
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
         if plan.kept {
-            return Ok(None);
+            return Ok(Target::Named);
+        }
+        if plan.named.is_none() {
+            set_jmap_uid(event.as_ptr(), &plan.uid);
+        }
+        // Online, the save finds the event on the server by its uid.
+        let is_offline = instance(backend).is_some_and(|backend| !backend.state.is_connected());
+        if is_offline
+            && plan.master
+            && let Some(id) = shown_row(backend, plan.key(), cancellable, error)?
+        {
+            return Ok(Target::Other(with_uid(&event, &id)));
         }
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
         let uid = match deleted_row(backend, plan.key(), cancellable, error)? {
             Some(row) => row,
             None if is_id => generated_uid(),
-            None => return Ok(None),
+            None => return Ok(Target::Named),
         };
-        if plan.named.is_none() {
-            set_jmap_uid(event.as_ptr(), &plan.uid);
+        Ok(Target::New(with_uid(&event, &uid)))
+    }
+}
+
+/// The `UID` of the only row that the calendar shows for the event with the uid `key`.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn shown_row(
+    backend: *mut ECalMetaBackend,
+    key: &str,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<String>, Failed> {
+    // SAFETY: all pointers are valid by contract; `Owned` frees each event.
+    unsafe {
+        let keys = BTreeSet::from([key.to_owned()]);
+        let mut rows = named_in_cache(backend, &keys, cancellable, error)?
+            .remove(key)
+            .unwrap_or_default();
+        // A new event that waits for its upload can have the uid as its `UID` only.
+        let is_new = cached_texts(backend, key, cancellable, error)?
+            .iter()
+            .filter_map(|text| parsed_event(text.as_ptr()))
+            .any(|event| jmap_uid(event.as_ptr()).is_none());
+        if is_new {
+            rows.insert(key.to_owned());
         }
-        Ok(Some(with_uid(&event, &uid)))
+        Ok(rows.pop_first().filter(|_| rows.is_empty()))
     }
 }
 
@@ -2920,36 +2952,123 @@ unsafe extern "C" fn create_objects_sync(
             "vfunc entered"
         );
         guard_value("create_objects_sync", error, (), || {
-            let Some(parent) =
-                parent_class().and_then(|class| class.parent_class.create_objects_sync)
-            else {
-                return;
-            };
             with_reconcile(backend.cast(), new_components, cancellable, || {
-                let mut texts = Vec::new();
+                let mut old = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
-                    let Ok(changed) = with_free_uid(backend.cast(), calobj, cancellable, error)
+                    let Ok(target) = target_of_new(backend.cast(), calobj, cancellable, error)
                     else {
-                        return;
+                        break;
                     };
-                    texts.push(changed);
+                    let (text, scope) = match &target {
+                        Target::Named => (calobj, None),
+                        Target::Other(text) => (text.as_ptr(), Some(E_CAL_OBJ_MOD_ALL)),
+                        Target::New(text) => (text.as_ptr(), None),
+                    };
+                    let lists = SavedLists {
+                        uids,
+                        old: &raw mut old,
+                        new: new_components,
+                    };
+                    if !save_object(
+                        backend,
+                        cal,
+                        cancellable,
+                        text,
+                        scope,
+                        opflags,
+                        lists,
+                        error,
+                    ) {
+                        break;
+                    }
                 }
-                let calobjs = list_of(objects_in(calobjs).zip(&texts).map(|(calobj, changed)| {
-                    changed.as_ref().map_or(calobj, |text| text.as_ptr())
-                }));
-                parent(
-                    backend,
-                    cal,
-                    cancellable,
-                    calobjs,
-                    opflags,
-                    uids,
-                    new_components,
-                    error,
-                );
-                g_slist_free(calobjs);
+                e_util_free_nullable_object_slist(old);
             });
         })
+    }
+}
+
+/// The lists that [`save_object`] extends.
+struct SavedLists {
+    uids: *mut *mut GSList,
+    old: *mut *mut GSList,
+    new: *mut *mut GSList,
+}
+
+/// Lets EDS change the event `text`, or create it if `scope` is `None`.
+///
+/// On success, `lists.old` and `lists.new` get one entry each. EDS reads them in pairs, and
+/// takes NULL for "no old event". Returns false after a failure, with the reason in `error`.
+///
+/// # Safety
+///
+/// As the vfuncs `create_objects_sync` and `modify_objects_sync`. `lists` has valid lists.
+#[allow(clippy::too_many_arguments)] // The arguments of the EDS vfuncs.
+unsafe fn save_object(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    text: *const gchar,
+    scope: Option<ECalObjModType>,
+    opflags: ECalOperationFlags,
+    lists: SavedLists,
+    error: *mut *mut GError,
+) -> bool {
+    // SAFETY: the contract of this function. The lists take each new object one time.
+    unsafe {
+        let Some(class) = parent_class().map(|class| &class.parent_class) else {
+            return false;
+        };
+        let (Some(create), Some(modify)) = (class.create_objects_sync, class.modify_objects_sync)
+        else {
+            return false;
+        };
+        let one = list_of([text]);
+        let mut uids: *mut GSList = ptr::null_mut();
+        let mut old: *mut GSList = ptr::null_mut();
+        let mut new: *mut GSList = ptr::null_mut();
+        let mut failure: *mut GError = ptr::null_mut();
+        if let Some(scope) = scope {
+            modify(
+                backend,
+                cal,
+                cancellable,
+                one,
+                scope,
+                opflags,
+                &mut old,
+                &mut new,
+                &mut failure,
+            );
+            let saved = new.as_ref().map(|link| link.data.cast::<ECalComponent>());
+            if let Some(saved) = saved.filter(|saved| !saved.is_null()) {
+                let uid = read_string(e_cal_component_get_uid(saved)).unwrap_or_default();
+                uids = g_slist_prepend(uids, dup_string(&uid).cast());
+            }
+        } else {
+            create(
+                backend,
+                cal,
+                cancellable,
+                one,
+                opflags,
+                &mut uids,
+                &mut new,
+                &mut failure,
+            );
+            if !new.is_null() {
+                old = g_slist_prepend(old, ptr::null_mut());
+            }
+        }
+        g_slist_free(one);
+        *lists.uids = g_slist_concat(*lists.uids, uids);
+        *lists.old = g_slist_concat(*lists.old, old);
+        *lists.new = g_slist_concat(*lists.new, new);
+        if failure.is_null() {
+            return true;
+        }
+        g_propagate_error(error, failure);
+        false
     }
 }
 
@@ -2975,69 +3094,39 @@ unsafe extern "C" fn modify_objects_sync(
             "vfunc entered"
         );
         guard_value("modify_objects_sync", error, (), || {
-            let Some(parent) =
-                parent_class().and_then(|class| class.parent_class.modify_objects_sync)
-            else {
-                return;
-            };
-            let Some(create) =
-                parent_class().and_then(|class| class.parent_class.create_objects_sync)
-            else {
-                return;
-            };
             with_reconcile(backend.cast(), new_components, cancellable, || {
+                let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
                     let Ok(target) = target_of(backend.cast(), calobj, cancellable, error) else {
-                        return;
+                        break;
                     };
-                    let (text, is_new) = match &target {
-                        Target::Named => (calobj, false),
-                        Target::Other(text) => (text.as_ptr(), false),
-                        Target::New(text) => (text.as_ptr(), true),
+                    let (text, scope) = match &target {
+                        Target::Named => (calobj, Some(mod_type)),
+                        Target::Other(text) => (text.as_ptr(), Some(mod_type)),
+                        Target::New(text) => (text.as_ptr(), None),
                     };
-                    let one = list_of([text]);
-                    let mut old: *mut GSList = ptr::null_mut();
-                    let mut new: *mut GSList = ptr::null_mut();
-                    let mut failure: *mut GError = ptr::null_mut();
-                    if is_new {
+                    if scope.is_none() {
                         tracing::debug!("the change of a client is a new event");
-                        let mut uids: *mut GSList = ptr::null_mut();
-                        create(
-                            backend,
-                            cal,
-                            cancellable,
-                            one,
-                            opflags,
-                            &mut uids,
-                            &mut new,
-                            &mut failure,
-                        );
-                        g_slist_free_full(uids, Some(g_free));
-                        // EDS reads the two lists in pairs, and takes NULL for "no old event".
-                        if !new.is_null() {
-                            old = g_slist_prepend(old, ptr::null_mut());
-                        }
-                    } else {
-                        parent(
-                            backend,
-                            cal,
-                            cancellable,
-                            one,
-                            mod_type,
-                            opflags,
-                            &mut old,
-                            &mut new,
-                            &mut failure,
-                        );
                     }
-                    g_slist_free(one);
-                    *old_components = g_slist_concat(*old_components, old);
-                    *new_components = g_slist_concat(*new_components, new);
-                    if !failure.is_null() {
-                        g_propagate_error(error, failure);
-                        return;
+                    let lists = SavedLists {
+                        uids: &raw mut uids,
+                        old: old_components,
+                        new: new_components,
+                    };
+                    if !save_object(
+                        backend,
+                        cal,
+                        cancellable,
+                        text,
+                        scope,
+                        opflags,
+                        lists,
+                        error,
+                    ) {
+                        break;
                     }
                 }
+                g_slist_free_full(uids, Some(g_free));
             });
         })
     }

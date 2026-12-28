@@ -140,6 +140,9 @@ impl Fixture {
                 ),
             }
             let counts = (g_slist_length(old), g_slist_length(new));
+            if scope.is_none() {
+                assert_eq!(g_slist_length(uids), counts.1, "one uid for each new event");
+            }
             g_slist_free_full(uids, Some(g_free));
             e_util_free_nullable_object_slist(old);
             e_util_free_nullable_object_slist(new);
@@ -579,5 +582,89 @@ fn a_deleted_event_that_comes_back_from_another_calendar_offline_stays() {
 
         assert_eq!(fixture.titles(), [(TEAM, "Back")].map(owned));
         assert_eq!(fixture.backend.cached_components().len(), 1);
+    }
+}
+
+/// The event has a different id in each account, so Evolution does not find it here.
+#[test]
+fn an_event_that_is_here_and_is_copied_offline_stays_one_event() {
+    let from_caldav = event(TEAM, TEAM, "New").replace(&format!("X-JMAP-UID:{TEAM}\r\n"), "");
+    for text in [event("CE7", TEAM, "New"), from_caldav] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(false);
+
+        fixture.save(&text, None).unwrap();
+        assert_eq!(fixture.backend.cached_components().len(), 1);
+        fixture.set_online(true);
+        assert_eq!(fixture.titles(), [(TEAM, "New")].map(owned));
+
+        fixture.set_online(false);
+        fixture.save(&text, None).unwrap();
+        fixture.remove(JMAP_ID);
+        fixture.set_online(true);
+        assert_eq!(fixture.titles(), []);
+        assert_eq!(fixture.backend.cached_components().len(), 0);
+    }
+}
+
+#[test]
+fn the_last_copy_of_an_event_that_waits_for_its_upload_wins() {
+    let named = format!("X-JMAP-UID:{LUNCH}\r\n");
+    let from_caldav = |title| event(LUNCH, LUNCH, title).replace(&named, "");
+    for (first, second) in [
+        (event("CE7", LUNCH, "Old"), event("CE7", LUNCH, "New")),
+        (from_caldav("Old"), event("CE7", LUNCH, "New")),
+        (from_caldav("Old"), event(JMAP_ID, LUNCH, "New")),
+        (event("CE7", LUNCH, "Old"), from_caldav("New")),
+    ] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(false);
+        fixture.save(&first, None).unwrap();
+        let scope = second.contains(&format!("UID:{JMAP_ID}\r\n"));
+        fixture
+            .save(&second, scope.then_some(E_CAL_OBJ_MOD_ALL))
+            .unwrap();
+        assert_eq!(fixture.backend.cached_components().len(), 2);
+
+        fixture.set_online(true);
+
+        let expected = [(LUNCH, "New"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected);
+        assert_eq!(fixture.backend.cached_components().len(), 2);
+    }
+}
+
+/// No row is surely the one that the user means.
+#[test]
+fn an_unclear_create_offline_changes_no_event_that_is_here() {
+    let fixture = Fixture::with_team_event();
+    let (master, moved) = series("a", "gym@example.com");
+    fixture.save(&master, None).unwrap();
+    fixture
+        .server
+        .with_account_mut(fixture.server.account_id(), |account| {
+            for title in ["One", "Two"] {
+                let calendar = fixture.calendar_id.clone();
+                let mut twin =
+                    CalendarEvent::simple(calendar, title, "2026-12-29T10:00:00", "PT1H");
+                twin.uid = Some(LUNCH.to_owned());
+                account.seed_calendar_event(twin);
+            }
+        });
+    // SAFETY: as in the test of the two events with one uid.
+    unsafe { e_cal_meta_backend_set_sync_tag(fixture.backend.raw, ptr::null()) };
+    fixture.upload_and_refresh();
+    fixture.set_online(false);
+    let before = fixture.cached_without_stamps();
+    assert_eq!(before.len(), 4);
+
+    let id_of_another = event(JMAP_ID, JMAP_ID, "Other").replace("X-JMAP-UID:CE1\r\n", "");
+    fixture.save(&id_of_another, None).unwrap_err();
+    fixture.save(&event("CE9", LUNCH, "Third"), None).unwrap();
+    fixture.save(&moved, None).unwrap();
+
+    let after = fixture.cached_without_stamps();
+    for (id, text) in before {
+        assert_eq!(after.get(&id), Some(&text));
     }
 }
