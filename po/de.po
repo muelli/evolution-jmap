@@ -941,5 +941,39 @@ msgstr ""
 msgid "The JMAP services run a different version"
 msgstr "Die JMAP-Dienste verwenden eine andere Version"
 
+#: rust/crates/jmap-ui/src/filters/page.rs:251
+msgid ""
+"No external editor is configured. Set the External Editor plugin's command, "
+"or $VISUAL or $EDITOR."
+msgstr ""
+"Es ist kein externer Editor eingerichtet. Legen Sie den Befehl des Plugins "
+"»Externer Editor« oder $VISUAL oder $EDITOR fest."
+
+#: rust/crates/jmap-ui/src/filters/page.rs:254
+msgid "The configured external editor command could not be parsed."
+msgstr "Der eingerichtete Befehl für den externen Editor ist ungültig."
+
+#: rust/crates/jmap-ui/src/filters/page.rs:257
+#, c-format
+msgid "The script could not be opened in an external editor: %1$s"
+msgstr ""
+"Das Skript konnte nicht in einem externen Editor geöffnet werden: %1$s"
+
+#. TRANSLATORS: %1$s is the operating-system error.
+#: rust/crates/jmap-ui/src/filters/page.rs:259
+#, c-format
+msgid "The external editor could not be started: %1$s"
+msgstr "Der externe Editor konnte nicht gestartet werden: %1$s"
+
+#. TRANSLATORS: %1$s is the exit code of the editor, a number.
+#: rust/crates/jmap-ui/src/filters/page.rs:261
+#, c-format
+msgid "The external editor failed with exit code %1$s."
+msgstr "Der externe Editor ist mit dem Exit-Code %1$s fehlgeschlagen."
+
+#: rust/crates/jmap-ui/src/filters/page.rs:262
+msgid "The external editor stopped unexpectedly."
+msgstr "Der externe Editor wurde unerwartet beendet."
+
 #~ msgid "the account has no sending identity on the server"
 #~ msgstr "das Konto hat keine Absender-Identität auf dem Server"

@@ -57,6 +57,12 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Creates `dir` with mode 700, because the text of a script is private.
+pub(super) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
 /// Writes `scripts` as this account's cache, replacing what was there.
 ///
 /// Mirrors `jmap-mail`'s folder-tree cache: a sibling temp file is written
@@ -65,8 +71,7 @@ thread_local! {
 /// than a truncated one. The directory is mode 700 and the file mode 600:
 /// a script's text is private, another local account must not read it.
 pub fn save(cache_dir: &Path, source_uid: &str, scripts: &[CachedScript]) -> io::Result<()> {
-    std::fs::create_dir_all(cache_dir)?;
-    std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700))?;
+    create_private_dir(cache_dir)?;
     let path = cache_path(cache_dir, source_uid);
     let mut tmp = path.clone().into_os_string();
     tmp.push(".tmp");

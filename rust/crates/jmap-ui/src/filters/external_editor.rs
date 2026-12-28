@@ -24,6 +24,8 @@ use glib_sys::{GTRUE, g_variant_get_string, g_variant_unref};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::marshal::read_string;
 
+use crate::filters::cache;
+
 /// The external editor command to run, or [`EditorCommand::Default`] when
 /// no command is configured. The page refuses to edit then.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +150,23 @@ pub fn build_argv(command: &str, file_path: &Path) -> Option<Vec<String>> {
     }
     argv.push(file_path.to_string_lossy().into_owned());
     Some(argv)
+}
+
+/// The directory for the file of the editor.
+///
+/// A Flatpak has its own `/tmp`. An editor on the host sees only the cache
+/// directory at the same path.
+pub fn script_dir() -> io::Result<PathBuf> {
+    script_dir_for(jmap_backend_core::flatpak::is_sandbox())
+}
+
+fn script_dir_for(sandbox: bool) -> io::Result<PathBuf> {
+    if !sandbox {
+        return Ok(std::env::temp_dir());
+    }
+    let dir = cache::cache_dir();
+    cache::create_private_dir(&dir)?;
+    Ok(dir)
 }
 
 /// Writes `script_text` to a new, private file inside `dir` and returns
@@ -394,6 +413,29 @@ mod tests {
     #[test]
     fn a_whitespace_only_command_names_no_program() {
         assert_eq!(build_argv("   ", Path::new("/tmp/x.sieve")), None);
+    }
+
+    #[test]
+    fn the_file_is_in_the_temp_dir_outside_a_sandbox() {
+        assert_eq!(script_dir_for(false).unwrap(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn the_file_is_in_a_private_cache_dir_in_a_sandbox() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base =
+            std::env::temp_dir().join(format!("jmap-ui-editor-cache-{}", std::process::id()));
+        let cache_dir = base.join("filters");
+        cache::CACHE_DIR_IN_TEST.set(Some(cache_dir.clone()));
+
+        let dir = script_dir_for(true).unwrap();
+
+        cache::CACHE_DIR_IN_TEST.set(None);
+        assert_eq!(dir, cache_dir);
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

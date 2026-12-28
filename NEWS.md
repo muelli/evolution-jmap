@@ -475,6 +475,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - In a Flatpak, an account on a server with a certificate from a private CA
   did not connect, also when the CA was installed on the computer. Now it
   connects, as an IMAP account does.
+- In a Flatpak, `Edit in External Editor` can now open a program of the
+  computer. The user guide has the steps, and also the steps for logs and
+  backtraces in a Flatpak.
+- When the external editor for a filter script failed, the Server Filters page
+  showed nothing. Now it shows a message.
+- A log that goes to a file has no colour codes now.
 
 ## 0.8.2 (2026-12-28)
 

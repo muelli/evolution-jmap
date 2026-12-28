@@ -257,6 +257,9 @@ const EXTERNAL_EDITOR_WRITE_FAILED: &CStr =
     N_(c"The script could not be opened in an external editor: %1$s");
 // TRANSLATORS: %1$s is the operating-system error.
 const EXTERNAL_EDITOR_SPAWN_FAILED: &CStr = N_(c"The external editor could not be started: %1$s");
+// TRANSLATORS: %1$s is the exit code of the editor, a number.
+const EXTERNAL_EDITOR_FAILED: &CStr = N_(c"The external editor failed with exit code %1$s.");
+const EXTERNAL_EDITOR_KILLED: &CStr = N_(c"The external editor stopped unexpectedly.");
 const CHECK_LABEL: &CStr = N_(c"C_heck");
 
 /// All page state, in a box as qdata. It holds the widget pointers (main
@@ -3497,8 +3500,9 @@ unsafe fn start_external_edit_with_command(
         return unsafe { set_status(cell, &translate(NO_EXTERNAL_EDITOR), StatusKind::Error) };
     };
 
-    let dir = std::env::temp_dir();
-    let path = match external_editor::write_temp_file(&dir, &text) {
+    let written =
+        external_editor::script_dir().and_then(|dir| external_editor::write_temp_file(&dir, &text));
+    let path = match written {
         Ok(path) => path,
         Err(failure) => {
             // SAFETY: as above.
@@ -3599,6 +3603,14 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
                 return G_SOURCE_REMOVE;
             };
 
+            // This comes before the read, so that the read gets the last save
+            // of an editor that ends now.
+            let ended = cell
+                .borrow_mut()
+                .external_editor_session
+                .as_mut()
+                .and_then(|session| session.child.try_wait().ok().flatten());
+
             let read = {
                 let ui = cell.borrow();
                 match ui.external_editor_session.as_ref() {
@@ -3649,21 +3661,23 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
                 }
             }
 
-            let exited = cell
-                .borrow_mut()
-                .external_editor_session
-                .as_mut()
-                .map(|session| matches!(session.child.try_wait(), Ok(Some(_))))
-                .unwrap_or(true);
-            if !exited {
+            let Some(ended) = ended else {
                 return G_SOURCE_CONTINUE;
-            }
+            };
 
             if let Some(session) = cell.borrow_mut().external_editor_session.take() {
                 let _ = std::fs::remove_file(&session.path);
             }
             // SAFETY: the widgets are live, and no borrow of `cell` is held.
             unsafe { show_selected(cell) };
+            if !ended.success() {
+                let text = match ended.code() {
+                    Some(code) => translate_with(EXTERNAL_EDITOR_FAILED, &[&code.to_string()]),
+                    None => translate(EXTERNAL_EDITOR_KILLED),
+                };
+                // SAFETY: as above.
+                unsafe { set_status(cell, &text, StatusKind::Error) };
+            }
             G_SOURCE_REMOVE
         },
     )
@@ -7680,6 +7694,78 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 gtk_widget_destroy(window);
             }
             std::fs::remove_file(&fixture).ok();
+        });
+    }
+
+    /// Runs `command` as the external editor of one script, and returns the
+    /// status text of the page after the editor ended.
+    fn status_after_external_editor(command: &str) -> Option<String> {
+        // SAFETY: no arguments. GTK stays on this thread for the whole test.
+        if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+            eprintln!("skipped: no display for GTK");
+            return None;
+        }
+        let gtype = register_static::<FiltersPage>();
+        // SAFETY: the type is registered; `instance_init` runs
+        // `build_widgets`. The page has no account, so no request goes out.
+        unsafe {
+            let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
+            let cell = state(page).expect("a freshly built page has state");
+            {
+                let mut ui = cell.borrow_mut();
+                ui.form = FiltersForm::from_cached(&[cache::CachedScript {
+                    name: "custom".to_owned(),
+                    text: "keep;\n".to_owned(),
+                    active: false,
+                }]);
+                ui.form.select(Some(0));
+            }
+            show_selected(cell);
+            set_status(cell, "", StatusKind::Info);
+
+            start_external_edit_with_command(
+                cell,
+                page,
+                external_editor::EditorCommand::Command(command.to_owned()),
+            );
+            assert!(cell.borrow().external_editor_session.is_some());
+            pump_until(
+                || cell.borrow().external_editor_session.is_none(),
+                Duration::from_secs(5),
+            );
+
+            let status = cell.borrow().status;
+            let text = read_string(gtk_label_get_text(status.label().cast())).unwrap_or_default();
+            gtk_widget_destroy(page.cast());
+            Some(text)
+        }
+    }
+
+    /// `flatpak-spawn --host` without its permission ends this way.
+    #[test]
+    fn an_external_editor_that_fails_shows_its_exit_code() {
+        crate::gtk_test_main::run(|| {
+            if let Some(text) = status_after_external_editor("sh -c 'exit 7'") {
+                assert_eq!(text, translate_with(EXTERNAL_EDITOR_FAILED, &["7"]));
+            }
+        });
+    }
+
+    #[test]
+    fn an_external_editor_that_a_signal_ends_shows_a_message() {
+        crate::gtk_test_main::run(|| {
+            if let Some(text) = status_after_external_editor("sh -c 'kill -9 $$'") {
+                assert_eq!(text, translate(EXTERNAL_EDITOR_KILLED));
+            }
+        });
+    }
+
+    #[test]
+    fn an_external_editor_that_ends_well_shows_no_message() {
+        crate::gtk_test_main::run(|| {
+            if let Some(text) = status_after_external_editor("true") {
+                assert_eq!(text, "");
+            }
         });
     }
 

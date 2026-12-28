@@ -218,13 +218,9 @@ tables, so a backtrace shows function names.
 `packaging/flatpak/split-debug.sh` moves the debug info into a second
 extension, `org.gnome.Evolution.Extension.evolution_jmap.Debug`. A Flatpak
 ref allows no dash before `.Debug`, so this name has an underscore. To get
-source files and lines in a backtrace, install the debug extension and run
-gdb in the sandbox:
-
-```bash
-flatpak install --user org.gnome.Evolution.Extension.evolution_jmap.Debug
-flatpak run --devel --command=gdb org.gnome.Evolution
-```
+source files and lines in a backtrace, run gdb in the sandbox. The section
+"Report a crash" of the [user guide](USER-GUIDE.md#report-a-crash) has the
+command. Step 3 also installs the debug extension. No remote has it.
 
 gdb finds the debug files with no settings. `ci/flatpak.sh` checks that gdb
 names a source line in each module.

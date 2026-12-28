@@ -143,7 +143,20 @@ Turn on `Edit as text` to write the script by hand instead of using the rules li
 
 Use `Check` to test a script on the server. `Check` never saves the script.
 
-Use `Edit in External Editor` to edit the script text in another program. Evolution picks the program in this order: the External Editor plugin's own command, then `$VISUAL`, then `$EDITOR`. If none of these is set, Evolution shows a message and does not open the script. It does not fall back to a desktop default handler for text, because Evolution cannot then tell when you are done editing.
+Use `Edit in External Editor` to edit the script text in another program. Evolution picks the program in this order: the External Editor plugin's own command, then `$VISUAL`, then `$EDITOR`. If none of these is set, Evolution shows a message and does not open the script. It does not fall back to a desktop default handler for text, because Evolution cannot then tell when you are done editing. The program must run until you close the file. For gedit, for example, set `gedit --wait`. If the program fails, the page shows a message.
+
+A Flatpak of Evolution cannot start the programs of your computer by default. To use one of them, for example gedit, do these steps:
+
+1. Give the Flatpak the permission, and set the program:
+
+   ```bash
+   flatpak override --user --talk-name=org.freedesktop.Flatpak org.gnome.Evolution
+   flatpak override --user --env=VISUAL='flatpak-spawn --host gedit --wait' org.gnome.Evolution
+   ```
+
+2. Quit Evolution, run `flatpak kill org.gnome.Evolution`, and start Evolution again.
+
+With this permission, Evolution can run each program of your computer. The sandbox then gives no protection. To take the permission back, run `flatpak override --user --no-talk-name=org.freedesktop.Flatpak org.gnome.Evolution`.
 
 `Activate`, `Deactivate`, `Rename`, `Add` and `Remove` take effect at once. You do not need to click `OK` in the account editor for these. `Activate` first checks the script and refuses a broken one. A script's text saves on its own soon after you stop typing, once it parses. `OK` still saves anything not yet sent; `Cancel` cannot undo a change already sent.
 
@@ -379,7 +392,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 - A package upgrade replaces the module files, but a process that runs keeps the old modules until it exits. The background services of Evolution (`evolution-source-registry`, `evolution-addressbook-factory`, `evolution-calendar-factory`, `evolution-alarm-notify`) stay after you close Evolution. Each module looks at its file every 5 minutes. When the file is not the file that the process loaded, the process logs one warning, for example `evolution-jmap 0.8.0 (0c3cdc913836): the file /usr/lib/evolution-data-server/camel-providers/libcameljmap.so of jmap-mail was replaced after evolution loaded it. evolution runs the old file until it starts again`. Then log out and in again, or run `evolution --quit` and the `systemctl --user restart` command below and start Evolution again.
 - In a Flatpak, `evolution --force-shutdown` does not stop the services of Evolution. After an update of the extension, quit Evolution, run `flatpak kill org.gnome.Evolution` in a terminal, and start Evolution again. The log warning then says `updated or removed` and names this command, because an update takes the old files away.
 - Evolution also compares its own version with the version of the account service and of the address book and calendar services that it uses. When a service runs a different version, each Evolution view shows a bar with the versions. To finish the upgrade, do the steps that the bar shows: quit Evolution, run `evolution --force-shutdown` (in a Flatpak, `flatpak kill org.gnome.Evolution`) and start Evolution again. The bar then goes. An account service from a version before 0.8.1 gives no version, so the bar cannot name it.
-- To find the version of the installed files, run `strings <file> | grep evolution-jmap` on a module file. For example, `strings /usr/lib/evolution-data-server/camel-providers/libcameljmap.so | grep evolution-jmap`. Give this version in each bug report.
+- To find the version of the installed files, run `strings <file> | grep evolution-jmap` on a module file. For example, `strings /usr/lib/evolution-data-server/camel-providers/libcameljmap.so | grep evolution-jmap`. Give this version in each bug report. For a Flatpak, run `strings "$(flatpak info --show-location org.gnome.Evolution.Extension.evolution-jmap)/files/lib/evolution-data-server/camel-providers/libcameljmap.so" | grep evolution-jmap`.
 - Runtime logs go to journald when it is available. Otherwise they go to stderr.
 - Each Evolution process reads `EVOLUTION_JMAP_LOG` when it starts. If Evolution is running, close it first.
 - To get detailed module logs, restart Evolution with this command:
@@ -394,6 +407,14 @@ A few actions need the server at once. Evolution shows an "offline" message or a
   ```
 
   When you are done, run `systemctl --user unset-environment EVOLUTION_JMAP_LOG`, then do the `--quit` and `restart` steps again.
+- In a Flatpak, there is no journald, and `systemctl` does not find the services. The logs go to stderr. To get `trace` logs from all parts in the file `evolution.log`, quit Evolution and do these steps:
+
+  ```bash
+  flatpak kill org.gnome.Evolution
+  EVOLUTION_JMAP_LOG=trace flatpak run org.gnome.Evolution 2>evolution.log
+  ```
+
+  When you are done, quit Evolution, run `flatpak kill org.gnome.Evolution`, and start Evolution again. To find the version that runs, search the file for `evolution-jmap`.
 - To get `trace` logs from only one part, give a filter, for example `EVOLUTION_JMAP_LOG=warn,jmap_blocking=trace`. The value uses the `EnvFilter` syntax of the Rust `tracing-subscriber` crate.
 - To find out why a window freezes, start Evolution with `EVOLUTION_JMAP_STALL_MS=200 evolution`. Each time the main loop is blocked for more than 200 ms, the log gets a warning with the duration and the stack of the blocked thread. Use it only to find a problem.
 - To watch the live user-session logs, run `journalctl --user -f`.
@@ -417,16 +438,31 @@ same version as the main package:
 - Debian or Ubuntu: `sudo apt install ./evolution-jmap-dbgsym_<version>_amd64.ddeb`.
   The `.ddeb` file is a normal Debian package.
 - Fedora: `sudo dnf install ./evolution-jmap-debuginfo-<version>.x86_64.rpm`.
-- Flatpak: `flatpak install --user org.gnome.Evolution.Extension.evolution_jmap.Debug`.
-  Then run gdb in the sandbox with `flatpak run --devel --command=gdb org.gnome.Evolution`.
+- Flatpak: a local build of the extension also installs its debug extension.
 
 gdb finds the debug files of our modules with no settings. To get a backtrace
 of Evolution, do these steps:
 
-1. Start Evolution in gdb: `gdb -ex run --args evolution`.
+1. Start Evolution in gdb: `gdb -ex run --args evolution`. For a Flatpak, see
+   below.
 2. Do the steps that make the crash.
 3. When gdb stops, type `thread apply all bt`.
 4. Attach the output to the bug report.
+
+In a Flatpak, `evolution` is a script that starts the services and then
+`evolution.bin`, so gdb must start `evolution.bin`. For step 1, do this:
+
+1. Start Evolution as usual, then quit it. The services continue to run.
+2. Start gdb in the sandbox:
+
+   ```bash
+   flatpak run --devel --command=gdb \
+     --env=GIO_USE_NETWORK_MONITOR=base \
+     --env=WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+     org.gnome.Evolution -ex run --args evolution.bin
+   ```
+
+   The start script of the Flatpak sets the same two variables.
 
 The address book, calendar and account services are separate processes. If
 one of them crashes and `systemd-coredump` is installed, run
