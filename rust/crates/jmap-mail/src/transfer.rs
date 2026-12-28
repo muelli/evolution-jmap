@@ -473,7 +473,14 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     // the next refresh lists in full, and a server that still
                     // lists the message brings the row back. The state leaves
                     // the disk before the row, for a crash between the two.
-                    if matches!(filed, Err(StoreError::NoMessage(_))) {
+                    // After a move back, no request changes the message. A refresh
+                    // can have skipped its row while the first move waited.
+                    let unconfirmed = match &filed {
+                        Err(StoreError::NoMessage(_)) => true,
+                        Ok(Filed::Rechained(joined)) => joined.is_empty(),
+                        _ => false,
+                    };
+                    if unconfirmed {
                         forget_saved_state(summary);
                     }
                     if remove_settled_row(summary, uid)
@@ -1349,8 +1356,14 @@ unsafe fn rewrite_origin_row(
         let back = joined.is_empty();
         let next = if back { held } else { Some(joined.clone()) };
         let waits = next.is_some();
+        if back {
+            // A refresh of that folder can run now, and store its state later.
+            settled_elsewhere(summary, uid);
+        }
         set_pending_filing(info.as_ptr(), next);
         if back {
+            // A refresh can have skipped this row while the first move waited.
+            forget_saved_state(summary);
             // Undo the hide first: `camel_message_info_set_flags` sets
             // `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change it makes,
             // so the clear below must come after it.

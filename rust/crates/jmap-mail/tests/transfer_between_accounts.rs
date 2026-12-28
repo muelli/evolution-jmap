@@ -973,6 +973,48 @@ fn a_refused_filing_shows_the_message_where_another_client_filed_it() {
     }
 }
 
+/// Another client files the message, a refresh skips the waiting rows, and then
+/// the user moves the message back offline. No later change names it again.
+#[test]
+fn a_move_taken_back_after_another_client_filed_the_message_leaves_no_row() {
+    for to_archive in [false, true] {
+        let fixture = Fixture::start();
+        let file = |from, to| fixture.transfer_straight(from, to, &fixture.own_uid, true);
+        assert!(fixture.account.jmap().drop_connection());
+        file(fixture.own_inbox, fixture.own_archive).expect_ok();
+        let account = fixture.own_account.clone();
+        fixture.server.with_account_mut(account, |account| {
+            let place = match to_archive {
+                true => fixture.own_archive_id.clone(),
+                false => account.seed_mailbox("Projects", None),
+            };
+            account.emails.transaction(|emails| {
+                let mut email = emails.get(&fixture.own_uid).expect("the message").clone();
+                email.mailbox_ids = Some(BTreeMap::from([(place, true)]));
+                emails.update(&fixture.own_uid, email);
+            });
+        });
+        let folders = [fixture.own_inbox, fixture.own_archive];
+        fixture.reconnect();
+        for folder in folders {
+            refresh(folder);
+        }
+        assert!(fixture.account.jmap().drop_connection());
+        file(fixture.own_archive, fixture.own_inbox).expect_ok();
+
+        fixture.reconnect();
+        for folder in folders {
+            refresh(folder);
+        }
+
+        let there = match to_archive {
+            true => vec![fixture.own_uid.to_string()],
+            false => vec![],
+        };
+        assert_eq!(folders.map(listed), [vec![], there]);
+    }
+}
+
 /// A copy into a shared mailbox waits on the row while the store has no
 /// connection. When the user files the same row again after the reconnect,
 /// the copy that waits goes first, then the new filing.
