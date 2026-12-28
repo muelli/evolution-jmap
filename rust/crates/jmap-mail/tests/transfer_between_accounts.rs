@@ -1009,6 +1009,50 @@ fn a_move_into_a_shared_mailbox_fails_when_a_queued_copy_does_not_land() {
     assert_eq!(landed(), (1, 1));
 }
 
+/// The server refuses the queued copy for good. The move fails with that
+/// reason and the message stays. The move after that has no copy to wait for.
+#[test]
+fn a_refused_queued_copy_stops_one_move_into_a_shared_mailbox() {
+    let fixture = Fixture::start();
+    let later = open(&fixture.account, "Later");
+    assert!(fixture.account.jmap().drop_connection());
+    for to in [fixture.own_archive, later] {
+        fixture
+            .transfer_straight(fixture.own_inbox, to, &fixture.own_uid, false)
+            .expect_ok();
+    }
+    fixture.reconnect();
+    let to_shared = || {
+        fixture.transfer_straight(
+            fixture.own_inbox,
+            fixture.shared_archive,
+            &fixture.own_uid,
+            true,
+        )
+    };
+    let shared = || {
+        fixture
+            .in_mailbox(&fixture.shared_account, &fixture.shared_archive_id)
+            .len()
+    };
+
+    // One refusal for each of the two copies.
+    for _ in 0..2 {
+        fixture
+            .server
+            .fail_next_email_set_update(fixture.own_uid.clone(), "forbidden");
+        let moved = to_shared();
+        assert!(!moved.ok);
+        assert!(moved.message().contains("forbidden"), "{}", moved.message());
+        assert_eq!((shared(), fixture.own_mailboxes().len()), (0, 1));
+    }
+    to_shared().expect_ok();
+    let own = fixture.own_mailboxes();
+    // SAFETY: the reference that `open` took.
+    unsafe { g_object_unref(later.cast()) };
+    assert_eq!((shared(), own.len()), (1, 0));
+}
+
 /// The look at the other folders does not list a folder that was never open,
 /// also for a move that waited for the connection.
 #[test]
