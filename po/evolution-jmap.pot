@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 01:57+0000\n"
+"POT-Creation-Date: 2026-12-28 03:57+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -747,7 +747,7 @@ msgid "Editor"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:717
-#: rust/crates/jmap-ui/src/filters/page.rs:3262
+#: rust/crates/jmap-ui/src/filters/page.rs:3274
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:187
 #: rust/crates/jmap-ui/src/send_later/extension.rs:850
@@ -835,6 +835,13 @@ msgid "%1$s: the script is too large for this server."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/filters/io.rs:189
+#, c-format
+msgid ""
+"%1$s (the server may have no active filter script now; open this page again "
+"and activate one)"
+msgstr ""
+
+#: rust/crates/jmap-ui/src/filters/io.rs:194
 msgid ""
 "The filters on the server changed after this page loaded them. Close the "
 "account editor, open it again and make the change again."
@@ -1071,53 +1078,53 @@ msgstr ""
 msgid "C_heck"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:655
+#: rust/crates/jmap-ui/src/filters/page.rs:681
 msgid "Server Filters"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:725
-#: rust/crates/jmap-ui/src/filters/page.rs:832
+#: rust/crates/jmap-ui/src/filters/page.rs:751
+#: rust/crates/jmap-ui/src/filters/page.rs:858
 #: rust/crates/jmap-ui/src/person_picker.rs:84
 msgid "Name"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:726
+#: rust/crates/jmap-ui/src/filters/page.rs:752
 msgid "Active"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:740
+#: rust/crates/jmap-ui/src/filters/page.rs:766
 msgid "Re_move"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:766
+#: rust/crates/jmap-ui/src/filters/page.rs:792
 msgid "_Script:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:831
+#: rust/crates/jmap-ui/src/filters/page.rs:857
 msgid "Enabled"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:845
+#: rust/crates/jmap-ui/src/filters/page.rs:871
 msgid "Rem_ove"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:846
+#: rust/crates/jmap-ui/src/filters/page.rs:872
 msgid "Move _Up"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:847
+#: rust/crates/jmap-ui/src/filters/page.rs:873
 msgid "Move Do_wn"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:848
+#: rust/crates/jmap-ui/src/filters/page.rs:874
 msgid "E_nable"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:849
+#: rust/crates/jmap-ui/src/filters/page.rs:875
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3265
+#: rust/crates/jmap-ui/src/filters/page.rs:3277
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:462
 msgid "_OK"
 msgstr ""
@@ -1542,13 +1549,6 @@ msgstr ""
 msgid "the server imported the message without naming its id"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/send_later/submit.rs:125
-#, c-format
-msgid ""
-"the server accepted the submission but named no release time (undoStatus "
-"%1$s)"
-msgstr ""
-
 #: rust/crates/jmap-ui/src/share_menu/shell_ext.rs:88
 msgid "_Share…"
 msgstr ""
@@ -1852,15 +1852,22 @@ msgid ""
 "open."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/io.rs:49
+#: rust/crates/jmap-ui/src/vacation/io.rs:51
 msgid ""
 "Another program changed the autoresponder after this page loaded it. Close "
 "the account editor, open it again and make the change again."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/vacation/io.rs:54
+#: rust/crates/jmap-ui/src/vacation/io.rs:56
 #, c-format
 msgid "The previously active filter script “%1$s” was deleted on the server."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/vacation/io.rs:60
+#, c-format
+msgid ""
+"The autoresponder is off, but the filter script “%1$s” could not be "
+"activated again: %2$s"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/vacation/page.rs:100
