@@ -15,6 +15,7 @@ use eds_sys::{
     E_OFFLINE_STATE_LOCALLY_CREATED, E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackendSync,
     ECalObjModType, ECalOperationFlags, e_backend_get_source, e_backend_set_online,
     e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
+    e_cal_backend_sync_remove_objects, e_cal_component_id_free, e_cal_component_id_new,
     e_cal_meta_backend_disconnect_sync, e_cal_meta_backend_set_sync_tag,
     e_source_authentication_set_port, e_source_get_extension, e_util_free_nullable_object_slist,
 };
@@ -137,6 +138,34 @@ impl Fixture {
             e_util_free_nullable_object_slist(new);
             g_slist_free(objects);
             result(error).map(|()| counts)
+        }
+    }
+
+    fn remove(&self, id: &str) {
+        let uid = CString::new(id).unwrap();
+        // SAFETY: as in `save`, with a list of one live id.
+        unsafe {
+            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
+            let ids = g_slist_prepend(ptr::null_mut(), id.cast());
+            let mut old: *mut GSList = ptr::null_mut();
+            let mut new: *mut GSList = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            e_cal_backend_sync_remove_objects(
+                self.backend.raw.cast(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ids,
+                E_CAL_OBJ_MOD_ALL,
+                E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+                &mut old,
+                &mut new,
+                &mut error,
+            );
+            e_util_free_nullable_object_slist(old);
+            e_util_free_nullable_object_slist(new);
+            g_slist_free(ids);
+            e_cal_component_id_free(id.cast());
+            result(error).unwrap();
         }
     }
 
@@ -418,4 +447,60 @@ fn a_new_event_that_waits_survives_a_new_event_of_another_client() {
     assert_eq!(titles.len(), 3, "{titles:?}");
     assert!(titles.contains(&"Lunch".to_owned()) && titles.contains(&"Other".to_owned()));
     assert_eq!(fixture.backend.cached_components().len(), 3);
+}
+
+#[test]
+fn an_event_that_is_moved_away_and_back_offline_stays() {
+    let here = Fixture::with_team_event();
+    let there = Fixture::start();
+    here.set_online(false);
+    there.set_online(false);
+
+    let text = here.backend.cached_component_ical(JMAP_ID);
+    there.save(&text, None).unwrap();
+    here.remove(JMAP_ID);
+    let moved = there.backend.cached_components();
+    let (id, text) = moved.iter().next().unwrap();
+    here.save(&text.replace("SUMMARY:Team", "SUMMARY:New"), None)
+        .unwrap();
+    there.remove(id.trim_end());
+    here.set_online(true);
+    there.set_online(true);
+
+    assert_eq!(here.titles(), [(TEAM, "New")].map(owned));
+    assert_eq!(here.backend.cached_components().len(), 1);
+    assert_eq!(there.titles(), []);
+}
+
+#[test]
+fn an_event_that_comes_back_offline_with_the_id_of_another_stays() {
+    let fixture = Fixture::with_team_event();
+    fixture.save(&event("a", LUNCH, "Lunch"), None).unwrap();
+    fixture
+        .save(&event("b", "c@example.com", "C"), None)
+        .unwrap();
+    fixture.set_online(false);
+    fixture.remove("CE3");
+    fixture.remove("CE2");
+
+    fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+    fixture.set_online(true);
+
+    let expected = [(LUNCH, "Lunch"), (TEAM, "Team")].map(owned);
+    assert_eq!(fixture.titles(), expected);
+    assert_eq!(fixture.backend.cached_components().len(), 2);
+}
+
+#[test]
+fn an_event_that_is_copied_twice_offline_is_one_event() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+
+    fixture.save(&event("CE7", LUNCH, "Lunch"), None).unwrap();
+    fixture.save(&event("CE7", LUNCH, "Lunch"), None).unwrap();
+    fixture.set_online(true);
+
+    let expected = [(LUNCH, "Lunch"), (TEAM, "Team")].map(owned);
+    assert_eq!(fixture.titles(), expected);
+    assert_eq!(fixture.backend.cached_components().len(), 2);
 }

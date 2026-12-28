@@ -20,18 +20,19 @@ use eds_sys::{
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
     E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
     E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
-    ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
-    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, EOfflineState,
-    ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT,
-    I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE,
-    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
-    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
-    e_backend_get_source, e_cache_contains, e_cache_error_quark, e_cache_get_filename,
-    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
-    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
-    e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
+    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
+    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
+    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
+    e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
     e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
     e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
     e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
@@ -2453,12 +2454,12 @@ unsafe fn target_of(
         if !plan.taken {
             return Ok(Target::Named);
         }
-        let text = with_uid(&event, &generated_uid());
         // With no series here, EDS then finds no event for an occurrence.
         Ok(if plan.master {
-            Target::New(text)
+            let uid = free_uid(backend, &plan, cancellable, error)?;
+            Target::New(with_uid(&event, &uid))
         } else {
-            Target::Other(text)
+            Target::Other(with_uid(&event, &generated_uid()))
         })
     }
 }
@@ -2484,7 +2485,50 @@ unsafe fn with_free_uid(
         };
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
-        Ok((is_id && !plan.kept).then(|| with_uid(&event, &generated_uid())))
+        if !is_id || plan.kept {
+            return Ok(None);
+        }
+        let uid = free_uid(backend, &plan, cancellable, error)?;
+        Ok(Some(with_uid(&event, &uid)))
+    }
+}
+
+/// The `UID` for the new event of `plan`.
+///
+/// If the user deleted this event and the deletion waits for its upload, that is the `UID` of
+/// its row. EDS then changes the event. Else the upload finds the event of the new row on the
+/// server by its uid, and then destroys it for the deletion.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn free_uid(
+    backend: *mut ECalMetaBackend,
+    plan: &Plan,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<String, Failed> {
+    // SAFETY: all pointers are valid by contract; the list and its changes are freed once.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+            return Ok(generated_uid());
+        };
+        let mut failure: *mut GError = ptr::null_mut();
+        let changes = e_cal_cache_get_offline_changes(cache.as_ptr(), cancellable, &mut failure);
+        if !failure.is_null() {
+            g_propagate_error(error, failure);
+            return Err(Failed);
+        }
+        let deleted = std::iter::successors(changes.as_ref(), |link| link.next.as_ref())
+            .filter_map(|link| link.data.cast::<ECalCacheOfflineChange>().as_ref())
+            .filter(|change| change.state == E_OFFLINE_STATE_LOCALLY_DELETED)
+            .find(|change| {
+                parsed_event(change.object)
+                    .is_some_and(|event| jmap_uid(event.as_ptr()).as_deref() == Some(plan.key()))
+            })
+            .and_then(|change| read_string(change.uid));
+        g_slist_free_full(changes, Some(e_cal_cache_offline_change_free));
+        Ok(deleted.unwrap_or_else(generated_uid))
     }
 }
 
