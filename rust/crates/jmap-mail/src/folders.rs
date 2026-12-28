@@ -268,6 +268,7 @@ fn ticked(siblings: &[FolderInfo]) -> Vec<FolderInfo> {
             unread: folder.unread,
             subscribed: folder.subscribed,
             may_add_items: folder.may_add_items,
+            may_remove_items: folder.may_remove_items,
             may_set_seen: folder.may_set_seen,
             may_set_keywords: folder.may_set_keywords,
             may_share: folder.may_share,

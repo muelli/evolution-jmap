@@ -103,9 +103,10 @@ fn arb_timezone() -> impl Strategy<Value = Option<String>> {
     ]
 }
 
-/// Generates safe text strings without carriage returns, NULs, or leading/trailing whitespace.
+/// Generates text with no control character but the line break, and with no space
+/// at its ends. It has characters that TEXT escapes, and many texts need a fold.
 fn arb_clean_text() -> impl Strategy<Value = String> {
-    "[A-Za-z0-9][A-Za-z0-9 .,!?:;'-]{0,60}[A-Za-z0-9]"
+    "[A-Za-z0-9]([A-Za-z0-9 .,!?:;'\\\\\n€🦀-]|\\\\n){0,160}[A-Za-z0-9]"
 }
 
 /// Generates valid scalar properties supported by jmap-ical.

@@ -277,3 +277,360 @@ fn a_file_with_an_equal_one_that_does_not_download_is_not_reported_as_removed() 
     let links = fixture.event(&id).links.unwrap_or_default();
     assert_eq!(links.keys().collect::<Vec<_>>(), ["a1"]);
 }
+
+#[test]
+fn a_file_that_fails_in_load_component_is_marked_for_retry_and_arrives_on_refresh() {
+    for status in [None, Some(401), Some(429), Some(500), Some(503)] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        let (tag, _) = sync.list_existing().unwrap();
+
+        fault.set(status);
+        let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+        assert!(!has_file(&loaded.info), "{status:?}");
+        assert!(loaded.retry_files, "{status:?}");
+
+        let retry_tag = jmap_cal_sync::retry_in_sync_tag(tag.as_str(), &loaded.info.uid)
+            .expect("retry_in_sync_tag updates non-empty tag");
+        fault.clear();
+        let changes = sync
+            .get_changes(&jmap_proto::State::from(retry_tag))
+            .unwrap();
+        assert_eq!(changes.changed.len(), 1, "{status:?}");
+        assert!(has_file(&changes.changed[0]), "{status:?}");
+        assert_eq!(changes.new_state, tag);
+    }
+}
+
+#[test]
+fn a_file_that_fails_for_good_in_load_component_is_not_marked_for_retry() {
+    for status in [403, 404, 410] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        fault.set(Some(status));
+
+        let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+        assert!(!has_file(&loaded.info), "{status}");
+        assert!(!loaded.retry_files, "{status}");
+    }
+}
+
+#[test]
+fn a_save_with_no_change_during_a_failed_download_keeps_the_cached_file() {
+    for status in [None, Some(429), Some(500), Some(503)] {
+        let fixture = Fixture::start();
+        let (id, sync, fault) = event_with_file(&fixture);
+        let base = sync.load_component(id.as_str()).unwrap();
+        assert!(has_file(&base));
+
+        fault.set(status);
+        let saved = save(&sync, &id, &base, "Budget", true).unwrap();
+
+        assert!(
+            has_file(&saved),
+            "no-change save during {status:?} must not drop the cached file"
+        );
+        assert_eq!(saved.icalendar, base.icalendar, "{status:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_title_during_a_failed_download_keeps_the_cached_file() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let base = sync.load_component(id.as_str()).unwrap();
+    fault.set(Some(503));
+
+    let saved = save(&sync, &id, &base, "Costs", true).unwrap();
+
+    assert!(saved.icalendar.contains("SUMMARY:Costs"));
+    assert!(
+        has_file(&saved),
+        "title edit during failed download must keep the cached file"
+    );
+    let files = jmap_ical::read_inline_attachments(&saved.icalendar).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].data, b"the numbers");
+}
+
+#[test]
+fn a_save_with_no_change_does_not_keep_a_file_removed_on_the_server() {
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_file(&fixture);
+    let base = sync.load_component(id.as_str()).unwrap();
+    let other_blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"other".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({"links": {"a2": {
+            "@type": "Link",
+            "blobId": other_blob.as_str(),
+            "contentType": "text/plain",
+            "title": "other.txt",
+            "rel": "enclosure"
+        }}}),
+    );
+    fault.set(Some(503));
+
+    let saved = save(&sync, &id, &base, "Budget", true).unwrap();
+    assert!(
+        !has_file(&saved),
+        "file removed on the server must not be resurrected from base"
+    );
+}
+
+/// Seeds an event with `blob_count` enclosure blobs (`a00`, `a01`, ...) and
+/// `href_count` plain web links (`h00`, ...).
+fn event_with_many_links(
+    fixture: &Fixture,
+    blob_count: usize,
+    href_count: usize,
+) -> (Id, CalSync, BlobFault) {
+    let id = fixture.seed(&fixture.ours, "Budget", "2026-12-10T10:00:00");
+    let mut links = serde_json::Map::new();
+    for i in 0..href_count {
+        links.insert(
+            format!("h{i:02}"),
+            json!({
+                "@type": "Link",
+                "href": format!("https://example.com/doc-{i}"),
+                "title": format!("Doc {i}"),
+            }),
+        );
+    }
+    for i in 0..blob_count {
+        let blob = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", format!("file {i}").into_bytes())
+            });
+        links.insert(
+            format!("a{i:02}"),
+            json!({
+                "@type": "Link",
+                "blobId": blob.as_str(),
+                "contentType": "text/plain",
+                "title": format!("file-{i:02}.txt"),
+                "rel": "enclosure",
+            }),
+        );
+    }
+    fixture.patch(&id, json!({"links": links}));
+    let fault = BlobFault::default();
+    let sync = fixture.sync_with(blob_client(fixture.server.origin(), &fault));
+    (id, sync, fault)
+}
+
+#[test]
+fn an_event_downloads_at_most_the_attachment_limit_and_does_not_retry_the_rest() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, limit + 8, 3);
+
+    let (tag, events) = sync.list_existing().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        fault.downloads(),
+        limit,
+        "download count must be capped at {limit} per event"
+    );
+
+    let inline = jmap_ical::read_inline_attachments(&events[0].icalendar).unwrap();
+    assert_eq!(inline.len(), limit);
+    assert_eq!(inline[0].key.as_deref(), Some("a00"));
+    assert_eq!(
+        inline[limit - 1].key.as_deref(),
+        Some(format!("a{:02}", limit - 1)).as_deref()
+    );
+    // Plain href links do not count against the download limit and stay visible.
+    for i in 0..3 {
+        assert!(
+            events[0]
+                .icalendar
+                .contains(&format!("https://example.com/doc-{i}")),
+            "plain href link {i} must stay visible"
+        );
+    }
+
+    // Skipped files above the limit must not enter SyncTag.retry.
+    fault.reset_downloads();
+    let changes = sync.get_changes(&tag).unwrap();
+    assert!(changes.changed.is_empty());
+    assert_eq!(changes.new_state, tag);
+    assert_eq!(fault.downloads(), 0);
+
+    // Editing the title leaves all blob links and href links intact on the server.
+    let saved = save(&sync, &id, &events[0], "Costs", true).unwrap();
+    assert!(saved.icalendar.contains("SUMMARY:Costs"));
+    let server_links = fixture.event(&id).links.unwrap();
+    assert_eq!(server_links.len(), limit + 8 + 3);
+}
+
+#[test]
+fn failing_downloads_still_count_against_the_per_event_attachment_limit() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, limit + 8, 0);
+    fault.set(Some(500));
+
+    let loaded = sync.load_component_status(id.as_str(), None).unwrap();
+    assert_eq!(
+        fault.downloads(),
+        limit,
+        "failed download attempts must also stop at the {limit}-file cap"
+    );
+    assert!(loaded.retry_files);
+}
+
+/// The limit counts in key order, so a new link with an early key pushes a shown file over it.
+/// `edit` changes the lines of the last file that the user sees, and `title` is its new
+/// title from another client.
+fn save_after_an_early_link(
+    title: Option<&str>,
+    edit: impl Fn(&str) -> Option<String>,
+) -> (Fixture, Id, String, ComponentInfo) {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let fixture = Fixture::start();
+    let (id, sync, _fault) = event_with_many_links(&fixture, limit, 0);
+    let shown = sync.load_component(id.as_str()).unwrap();
+    let last = format!("a{:02}", limit - 1);
+    let blob = fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |a| {
+            a.add_blob("text/plain", b"early".to_vec())
+        });
+    fixture.patch(
+        &id,
+        json!({"links/a": {
+            "@type": "Link",
+            "blobId": blob.as_str(),
+            "contentType": "text/plain",
+            "title": "early.txt",
+            "rel": "enclosure"
+        }}),
+    );
+    if let Some(title) = title {
+        fixture.patch(&id, json!({format!("links/{last}/title"): title}));
+    }
+    let marker = format!("X-JMAP-KEY={last}");
+    let edited: Vec<String> = shown
+        .icalendar
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .filter_map(|line| match line.contains(&marker) {
+            true => edit(line),
+            false => Some(line.to_owned()),
+        })
+        .collect();
+    let base = Base {
+        icalendar: &shown.icalendar,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    let saved = sync
+        .save_component_since(
+            Some(base),
+            &edited.join("\r\n"),
+            Some(id.as_str()),
+            Itip::Suppress,
+        )
+        .unwrap();
+    (fixture, id, last, saved)
+}
+
+#[test]
+fn a_removed_file_that_is_now_over_the_limit_goes_on_the_server() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let (fixture, id, last, _) = save_after_an_early_link(None, |_| None);
+
+    let links = fixture.event(&id).links.unwrap();
+    assert!(!links.contains_key(&last), "the user removed {last}");
+    assert_eq!(links.len(), limit, "no other file goes");
+}
+
+#[test]
+fn a_removed_file_over_the_limit_goes_also_with_a_new_title() {
+    let (fixture, id, last, _) = save_after_an_early_link(Some("renamed.txt"), |_| None);
+
+    let links = fixture.event(&id).links.unwrap();
+    assert!(!links.contains_key(&last), "the user removed {last}");
+}
+
+#[test]
+fn a_replaced_file_that_is_now_over_the_limit_does_not_stay_twice() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let (fixture, id, _, _) = save_after_an_early_link(None, |line| {
+        let (head, _) = line.rsplit_once(':').unwrap();
+        Some(format!("{head}:bmV3"))
+    });
+
+    let links = fixture.event(&id).links.unwrap();
+    assert_eq!(links.len(), limit + 1, "{:?}", links.keys());
+}
+
+/// The text of the event with `count` files and no link keys, as its organizer sends it.
+fn invitation_with_files(fixture: &Fixture, id: &Id, count: usize) -> String {
+    let files: Vec<_> = (0..count)
+        .map(|i| {
+            let name = format!("file-{i:02}.txt");
+            let data = format!("file {i}").into_bytes();
+            jmap_ical::ResolvedAttachment::new(format!("a{i:02}"), name, data)
+        })
+        .collect();
+    jmap_ical::event_to_ical_with_attachments(&fixture.event(id), &files)
+        .replace("\r\n ", "")
+        .lines()
+        .map(|line| match line.split_once(";X-JMAP-KEY=") {
+            Some((head, rest)) => {
+                let end = rest.find([';', ':']).unwrap();
+                format!("{head}{}\r\n", &rest[end..])
+            }
+            None => format!("{line}\r\n"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_received_update_does_not_add_the_files_over_the_limit_again() {
+    let count = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT + 8;
+    let fixture = Fixture::start();
+    let (id, sync, _fault) = event_with_many_links(&fixture, count, 0);
+    let update = invitation_with_files(&fixture, &id, count);
+    assert!(update.contains("ATTACH") && !update.contains("X-JMAP-KEY"));
+
+    for _ in 0..2 {
+        sync.save_component_since(
+            None,
+            &update,
+            Some(id.as_str()),
+            Itip::Received { reply: false },
+        )
+        .unwrap();
+    }
+
+    let links = fixture.event(&id).links.unwrap();
+    assert_eq!(links.len(), count, "{:?}", links.keys());
+}
+
+/// A server with many files of one name does not make a save download all of them.
+#[test]
+fn a_file_name_matches_only_one_link_over_the_limit() {
+    let limit = jmap_cal_sync::attachments::MAX_ATTACHMENTS_PER_EVENT;
+    let count = limit + 20;
+    let fixture = Fixture::start();
+    let (id, sync, fault) = event_with_many_links(&fixture, count, 0);
+    let mut patch = serde_json::Map::new();
+    for i in 0..count {
+        patch.insert(format!("links/a{i:02}/title"), json!("file-00.txt"));
+    }
+    fixture.patch(&id, patch.into());
+    let edited = invitation_with_files(&fixture, &id, 1);
+    fault.reset_downloads();
+
+    sync.save_component_since(None, &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(fault.downloads(), limit);
+}

@@ -413,11 +413,7 @@ fn probe_emoji_and_multibyte_at_75_octet_fold_boundary() {
                 );
             }
 
-            // 2. Verify that the ICS output is valid UTF-8 (String in Rust is always valid UTF-8,
-            // but verify slicing didn't create invalid characters)
-            assert!(std::str::from_utf8(ics.as_bytes()).is_ok());
-
-            // 3. Verify that round-trip parsing reconstructs the exact original title without corruption
+            // 2. Verify that round-trip parsing reconstructs the exact original title without corruption
             let parsed = ical_to_event(&ics).unwrap_or_else(|e| {
                 panic!(
                     "Failed to parse ICS for {} with prefix {}: {}\nICS:\n{}",
@@ -513,9 +509,6 @@ fn probe_ical_to_jscalendar_to_ical_roundtrip() {
         event.participants, event2.participants,
         "Participants stable across roundtrip"
     );
-
-    // Verify re-emitted ical contains no split UTF-8
-    assert!(std::str::from_utf8(re_emitted_ical.as_bytes()).is_ok());
 
     // Verify all physical lines <= 75 octets
     for line in re_emitted_ical.split("\r\n") {
@@ -662,9 +655,6 @@ proptest! {
                 line
             );
         }
-
-        // 2. ICS must be valid UTF-8
-        prop_assert!(std::str::from_utf8(ics.as_bytes()).is_ok());
 
         // 3. Round-trip parse must succeed without panic or error
         let parsed = ical_to_event(&ics).expect("parse proptest exotic ics");

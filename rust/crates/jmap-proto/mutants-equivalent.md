@@ -83,4 +83,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - Zero missed mutants (162 of 162 viable mutants caught by test suites, 36 unviable due to types without Default: SnoozeDetails, EmailImportRequest, EmailImportResponse, EmailParseRequest, EmailParseResponse, SearchSnippetGetRequest, EmailSubmissionSetRequest, MDN, MDNDisposition, MDNSendRequest, and MDNSendResponse).
 
+## `src/text.rs`
 
+- `crates/jmap-proto/src/text.rs:42:23: replace > with >= in fold_overlong_lines_at`: `cut` is of type `usize` so `cut >= 0` is always true; when `cut == 0`, `!rest.is_char_boundary(0)` is always false, terminating the loop identically.

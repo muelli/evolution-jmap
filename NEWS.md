@@ -7,11 +7,51 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- With about five or more calendars in one account, a change on the server
+  could stay unseen until the next refresh, and a login or a save could fail:
+  all calendars asked at the same time, and a server with a limit for this
+  (Stalwart allows four requests) refused some of them. Now the refused
+  requests wait a moment and go out again.
 - When you added a contact or an event and only the read back from the server
   failed, Evolution showed an error even though the server had already saved
   it, and a second click on Save could create a duplicate. Now the save
   succeeds with the copy you sent. When the answer of the server got lost, a
   second click on Save now finds the contact that the first one made.
+- When an event attachment failed to download while loading one event or saving
+  with no change, the cached event could lose its file and never retry it. Now
+  Evolution keeps cached files during a failed save download, retries failed
+  loads on the next refresh, and downloads at most 32 files per event while
+  leaving any extra files untouched on the server.
+- When a meeting was in two of your calendars and the organizer cancelled it,
+  the cancellation deleted it from one calendar only. Now it goes from both.
+- An import or a copy of many messages into a JMAP folder is now about two
+  times as fast on a server that reports its changes at once.
+- When you disabled a mail account while new mail came in, the account could
+  connect to the server again by itself. Now it stays disconnected.
+- "Send / Receive" and new mail on the server are faster in an account with
+  many folders. Evolution asked the server what changed one time for each
+  folder. Now it asks one time for all of them.
+- When one occurrence of a recurring meeting had a changed reply or guest edit
+  of its own, a new guest added to the series could be missing on that
+  occurrence. Now the occurrence gets the new guest and keeps the reply.
+- When one occurrence of a recurring meeting had a reply of its own and the
+  organizer changed the time, the title or the place of that occurrence, the
+  change was lost. Now it takes effect, and the reply stays.
+- When you changed the time zone of one occurrence and another device moved
+  that occurrence at the same moment, it got a time that nobody chose. Now it
+  gets the time and the zone that you saved.
+- When you or an organizer changed the time of an event and another device
+  changed its time zone in the meantime, the event got a time that nobody
+  chose. Now it gets the time and the zone that were saved, also for one date
+  of a series.
+- When another device changed the time zone of a series and you then moved the
+  series, a date that the other device had moved could get a wrong time. Now
+  such a date keeps its time. When one of you made an event last all day in
+  the meantime, the event no longer gets a length of 24 hours by mistake.
+- When you gave a whole series a new time zone, a date with a time of its own
+  could stay in the old zone, although you changed that date too. When another
+  device moved such a date in the meantime, it could get a wrong time. Now
+  each date gets the zone that belongs to its time.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.
@@ -26,6 +66,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   without a limit in advance. Now the warning about its size comes here too.
 - When the content of such a message was missing on this computer, the message
   went away with no notice. Now a warning tells you.
+- When you moved a message out of a shared folder that you may only read, into
+  a folder of your own account, Evolution showed an error but left a copy
+  there. Now nothing changes, and the error tells you the reason. You can
+  still copy the message.
+- When a move between two accounts failed because the connection broke, and
+  you set a star on the message before the next try, the star was lost. Now
+  the moved message has it.
 - When the server refused several changes for different reasons, you saw only
   the first reason. Now a warning shows the others.
 - A folder whose last message another client had deleted could fail to open
@@ -340,6 +387,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - On the Delegates and Sharing pages, a change that was saved looked like a
   failure when the list could not be read after it. Now the message says that
   the change is saved.
+- When you typed in a filter script while the page saved it, and another
+  program changed the same script at that moment, your next save replaced
+  that change. Now the page keeps your text and says that the filters on the
+  server changed.
+- A filter script with a NUL character on the server lost the text after that
+  character when you opened it. Now nothing is saved before you change it.
+- A tag of an event with a space at an edge, or with two spaces in a row,
+  came back after you removed it. Now it stays removed.
 - When the Undo of a deleted calendar or address book could not be saved, the
   Undo button was gone, and the delete went on. Now the button shows again for
   the time that is left.
@@ -347,6 +402,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the server, the next upload could set the answer of a guest back to "no
   answer", and replace what another person had changed in the event since
   then. Now the next upload sends only what you changed.
+- When the server refused the delete of a calendar or an address book, it
+  came back to the list after one minute with no message. Now a warning
+  tells you the reason.
+- When you changed the colour of a calendar while offline, your colour could
+  in rare cases replace a newer one that another client had set. Now the
+  newer colour stays.
 
 ## 0.8.2 (unreleased)
 

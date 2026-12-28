@@ -24,6 +24,7 @@ pub mod error;
 pub mod folder;
 pub mod identity;
 pub mod keywords;
+mod mail_check;
 pub mod mailboxes;
 pub mod message;
 pub mod path;
@@ -33,7 +34,8 @@ pub mod shared;
 pub mod transport;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use jmap_client::{Client, expect_destroyed, expect_updated};
 use jmap_proto::error::method;
@@ -46,12 +48,15 @@ use jmap_proto::request::{Invocation, Request, ResultReference};
 use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_MAIL};
 use jmap_proto::{Id, State, UtcDate};
 
+use mail_check::{Answer, Placed, WriteEpoch};
+
 pub use error::SyncError;
 pub use folder::{
     FolderDelta, FolderInfo, FolderListChange, FolderRename, FolderRole, FolderTree,
     folder_tree_from_json, folder_tree_to_json, is_synthetic_folder_id,
 };
 pub use keywords::{KeywordChange, Keywords};
+pub use mail_check::MailCheck;
 pub use mailboxes::{Filing, OtherAccount};
 pub use message::{
     ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
@@ -161,6 +166,25 @@ pub struct MailSync {
     /// [`MailSync::folder_tree_with_shared`] or [`MailSync::folder_tree_since`].
     /// Callers that list at the same time keep their own [`SharedStates`].
     shared_mailbox_states: Mutex<BTreeMap<Id, State>>,
+    writes: WriteEpoch,
+}
+
+/// The client for one write of mail. No answer from before the end of the
+/// write serves a [`MailCheck`] after its start.
+struct Writer<'a>(&'a MailSync);
+
+impl std::ops::Deref for Writer<'_> {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.0.client
+    }
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        self.0.writes.end();
+    }
 }
 
 impl MailSync {
@@ -169,7 +193,14 @@ impl MailSync {
             client,
             account_id,
             shared_mailbox_states: Mutex::new(BTreeMap::new()),
+            writes: WriteEpoch::new(),
         }
+    }
+
+    /// The client for a request that changes mail. Use it for each one.
+    fn writer(&self) -> Writer<'_> {
+        self.writes.start();
+        Writer(self)
     }
 
     pub fn client(&self) -> &Client {
@@ -531,30 +562,35 @@ impl MailSync {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, SyncError> {
-        self.messages_since_into(account, mailbox, since, held, |summary| summary)
+        self.messages_since_into(account, mailbox, since, held, None, |summary| summary)
     }
 
     /// [`Self::messages_since_as`], with each summary of a relist given to
     /// `convert` as its `Email/get` chunk arrives, as
     /// [`Self::messages_into`] does. A delta does not use `convert`.
+    ///
+    /// The folders of one mail check give the same `check`, and then one
+    /// request serves all of them. `None` always asks the server.
     pub fn messages_since_into<T>(
         &self,
         account: &Id,
         mailbox: &Id,
         since: &State,
         held: usize,
+        check: Option<&MailCheck>,
         convert: impl FnMut(MessageSummary) -> T,
     ) -> Result<MessageUpdate<T>, SyncError> {
-        let changes = match self.client.all_changes(account, "Email", since) {
-            Ok(changes) if changes.is_empty() => {
-                return Ok(MessageUpdate::Unchanged(changes.new_state));
-            }
-            Ok(changes) => changes,
+        let answer = match self.answer(account, mailbox, since, check) {
+            Ok(answer) => answer,
             Err(error) if error.needs_full_resync() => {
                 return self.relist_into(account, mailbox, convert);
             }
             Err(error) => return Err(error.into()),
         };
+        let changes = &answer.changes;
+        if changes.is_empty() {
+            return Ok(MessageUpdate::Unchanged(changes.new_state.clone()));
+        }
 
         // Created and updated go into one list. Neither category tells if the
         // message is in this mailbox (see `MessageUpdate`).
@@ -575,39 +611,48 @@ impl MailSync {
             return self.relist_into(account, mailbox, convert);
         }
 
-        let mut absent = changes.destroyed;
+        let mut absent = changes.destroyed.clone();
         let mut present = Vec::new();
-        self.fetch_each(account, &touched, &filing_properties(), |email| {
+        let mut file = |message: &Placed| {
             // RFC 8621 §4.1.1 sets each `mailboxIds` value to `true`. A `false`
             // entry for this mailbox is a protocol violation. Refuse it, as
             // `message_mailboxes` does; do not read it as absence.
-            let filed = match email
-                .mailbox_ids
-                .as_ref()
-                .and_then(|mailboxes| mailboxes.get(mailbox).copied())
-            {
+            match message.mailboxes.get(mailbox) {
                 Some(false) => {
                     return Err(SyncError::protocol(format!(
                         "Email/get returned {} with a false-valued mailboxIds entry for {mailbox}",
-                        email
-                            .id
-                            .as_ref()
-                            .map(Id::to_string)
-                            .unwrap_or_else(|| "<no id>".to_string())
+                        message.summary.uid
                     )));
                 }
-                Some(true) => true,
-                None => false,
-            };
-            let summary = MessageSummary::from_email(email)?;
-            match filed {
-                true => present.push(summary),
-                false => {
-                    absent.insert(summary.uid);
+                Some(true) => present.push(message.summary.clone()),
+                None => {
+                    absent.insert(message.summary.uid.clone());
                 }
             }
             Ok(())
-        })?;
+        };
+        if let Some(messages) = answer.messages.get() {
+            messages.iter().try_for_each(&mut file)?;
+        } else {
+            // One `Email/get` is a good limit for the memory of a kept answer.
+            let keeps = check.is_some() && touched.len() <= self.objects_in_get();
+            let mut kept = Vec::new();
+            self.fetch_each(account, &touched, &filing_properties(), |mut email| {
+                let message = Placed {
+                    mailboxes: email.mailbox_ids.take().unwrap_or_default(),
+                    summary: MessageSummary::from_email(email)?,
+                };
+                file(&message)?;
+                if keeps {
+                    kept.push(message);
+                }
+                Ok(())
+            })?;
+            if keeps {
+                // A folder that got the messages at the same time can be first.
+                let _ = answer.messages.set(kept);
+            }
+        }
 
         // If the `/get` does not return an id from the delta, the message was
         // destroyed between the two calls. A listing drops the id. Here, report
@@ -629,10 +674,36 @@ impl MailSync {
         });
 
         Ok(MessageUpdate::Changed {
-            state: changes.new_state,
+            state: changes.new_state.clone(),
             present,
             absent: absent.into_iter().collect(),
         })
+    }
+
+    /// What changed in the mail of `account` since `since`, from `check` if it
+    /// has an answer for `mailbox`, or from the server.
+    fn answer(
+        &self,
+        account: &Id,
+        mailbox: &Id,
+        since: &State,
+        check: Option<&MailCheck>,
+    ) -> Result<Arc<Answer>, jmap_client::Error> {
+        let epoch = self.writes.current();
+        if let Some(answer) =
+            check.and_then(|check| check.answer_for(mailbox, account, since, epoch))
+        {
+            return Ok(answer);
+        }
+        let asked = Instant::now();
+        let answer = Arc::new(Answer {
+            changes: self.client.all_changes(account, "Email", since)?,
+            messages: OnceLock::new(),
+        });
+        if let Some(check) = check {
+            check.keep(mailbox, account, since, epoch, asked, &answer);
+        }
+        Ok(answer)
     }
 
     /// The full mailbox listing, with its own state and not the state of the
@@ -839,7 +910,7 @@ impl MailSync {
         let account_id = account.to_string();
         let count = changes.len();
         tracing::debug!(account_id, count, "setting the keywords of messages");
-        let response = self.client.email_set(&request).inspect_err(|error| {
+        let response = self.writer().email_set(&request).inspect_err(|error| {
             tracing::warn!(account_id, count, %error, "message keyword changes failed");
         })?;
         let outcome = |(uid, change): &(Id, KeywordChange)| {
@@ -940,7 +1011,7 @@ impl MailSync {
         for uid in uids {
             tracing::debug!(account_id, uid = uid.as_str(), "filing message");
         }
-        let response = self.client.email_set(&request).inspect_err(|error| {
+        let response = self.writer().email_set(&request).inspect_err(|error| {
             tracing::warn!(account_id, count, %error, "filing of messages failed");
         })?;
         let outcome = |uid: &Id| {
@@ -1022,7 +1093,7 @@ impl MailSync {
             received_at: None,
             delete_original: filing.out_of_mailbox().is_some(),
         };
-        match self.client.transfer_email_between_accounts(&transfer) {
+        match self.writer().transfer_email_between_accounts(&transfer) {
             Ok(outcome) => {
                 tracing::debug!(
                     from_account,
@@ -1055,8 +1126,9 @@ impl MailSync {
     ///
     /// The server can copy the message and lose the answer, or refuse the
     /// sign-in after the copy. This first looks for that copy in the
-    /// destination mailbox. If it is there, a move only removes the original.
-    /// Otherwise the transfer starts again.
+    /// destination mailbox. If it is there, it gets the keywords that only the
+    /// original has, and a move then removes the original. Otherwise the
+    /// transfer starts again.
     pub fn resume_transfer_as(
         &self,
         account: &Id,
@@ -1067,9 +1139,16 @@ impl MailSync {
         let (original, state) = self.email_with_state_as(
             account,
             uid,
-            &["id", "blobId", "size", "receivedAt", "mailboxIds"],
+            &[
+                "id",
+                "blobId",
+                "size",
+                "receivedAt",
+                "mailboxIds",
+                "keywords",
+            ],
         )?;
-        let Some(arrived) =
+        let Some((arrived, has)) =
             self.earlier_transfer(account, &original, &into_account, filing.into_mailbox())?
         else {
             return self.transfer_as(account, uid, filing);
@@ -1079,6 +1158,15 @@ impl MailSync {
             arrived = arrived.as_str(),
             "an earlier try made the copy already"
         );
+        match self.set_keywords_as(&into_account, &arrived, &later_keywords(&original, &has)) {
+            Ok(()) => {}
+            // The original can be the only one now.
+            Err(SyncError::NoSuchMessage(_)) => return self.transfer_as(account, uid, filing),
+            Err(SyncError::Client(jmap_client::Error::Set(refusal))) => {
+                tracing::debug!(?refusal, "the copy does not take the later keywords");
+            }
+            Err(error) => return Err(error),
+        }
         if let Some(out_of) = filing.out_of_mailbox() {
             if original.mailbox_ids.is_none() {
                 return Err(SyncError::protocol(format!(
@@ -1092,7 +1180,7 @@ impl MailSync {
     }
 
     /// The copy of `original` that an earlier transfer made in `mailbox` of
-    /// `into_account`, or `None`.
+    /// `into_account`, with its keywords, or `None`.
     ///
     /// A match has the same `receivedAt` second and the same bytes. The size
     /// and the `Message-ID` are not sufficient: two versions of a draft can
@@ -1103,7 +1191,7 @@ impl MailSync {
         original: &Email,
         into_account: &Id,
         mailbox: &Id,
-    ) -> Result<Option<Id>, SyncError> {
+    ) -> Result<Option<(Id, Keywords)>, SyncError> {
         let received = original
             .received_at
             .as_ref()
@@ -1148,11 +1236,8 @@ impl MailSync {
         let mut wanted = None;
         for candidate in candidates {
             // The next expunge of an IMAP client removes such a message.
-            if candidate
-                .keywords
-                .as_ref()
-                .is_some_and(|keywords| keywords.contains_key("$deleted"))
-            {
+            let keywords = candidate.keywords.unwrap_or_default();
+            if keywords.contains_key(DELETED) {
                 continue;
             }
             let (Some(id), Some(copy), true) = (
@@ -1169,7 +1254,7 @@ impl MailSync {
                 return Ok(None);
             };
             if self.blob_if_readable(into_account, &copy, size)?.as_ref() == Some(wanted) {
-                return Ok(Some(id));
+                return Ok(Some((id, keywords.into_keys().collect())));
             }
         }
         Ok(None)
@@ -1264,7 +1349,7 @@ impl MailSync {
         copy.received_at = original.received_at.clone();
         let request = jmap_proto::methods::CopyRequest::new(account.clone(), into_account.clone())
             .copy_object(COPY, copy);
-        let response = match self.client.email_copy(&request) {
+        let response = match self.writer().email_copy(&request) {
             Ok(response) => response,
             Err(error) if refused(&error) => {
                 tracing::debug!(uid = uid.as_str(), %error, "Email/copy refused, using the next path");
@@ -1330,13 +1415,13 @@ impl MailSync {
             }
             let patched = filed.iter().any(|id| id != out_of);
             let removed = if patched {
-                self.client
+                self.writer()
                     .email_update(account, uid, mailboxes::out_of(out_of))
             } else {
                 let request = SetRequest::<Email>::new(account.clone())
                     .destroy(uid.clone())
                     .if_in_state(state.clone());
-                self.client
+                self.writer()
                     .email_set(&request)
                     .and_then(|response| expect_destroyed(&response, uid))
             };
@@ -1401,7 +1486,7 @@ impl MailSync {
             return Ok(None);
         };
         let patch = Filing::copied_into(filing.into_mailbox().clone()).patch();
-        match self.client.email_update(into_account, &existing, patch) {
+        match self.writer().email_update(into_account, &existing, patch) {
             Ok(()) => Ok(Some(existing)),
             Err(error @ jmap_client::Error::Set(_)) => {
                 tracing::debug!(existing = existing.as_str(), %error, "the server does not file the message that Email/copy names");
@@ -1612,7 +1697,7 @@ impl MailSync {
             }
             let written = request.destroy.is_some() || request.update.is_some();
             let response = match written {
-                true => self.client.email_set(&request),
+                true => self.writer().email_set(&request),
                 false => Ok(SetResponse::new(account.clone(), read.state)),
             };
             let response = match response {
@@ -1788,7 +1873,7 @@ impl MailSync {
         }
 
         let imported = self
-            .client
+            .writer()
             .email_import(account, &import)
             .map_err(|error| {
                 tracing::warn!(account_id, mailbox_id, %error, "message import failed");
@@ -2100,7 +2185,7 @@ impl MailSync {
 
         let patch = outgoing.accepted_patch();
         let submitted = self
-            .client
+            .writer()
             .submit_email_and_update(
                 &self.account_id,
                 uid,
@@ -2115,7 +2200,7 @@ impl MailSync {
         let (Some(refusal), Some(patch)) = (submitted.update_error, patch) else {
             return Ok(true);
         };
-        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, refusal);
+        let filed = send::file_sent(&self.writer(), &self.account_id, uid, patch, refusal);
         // With no destination, the message is already in its last mailbox.
         Ok(filed || outgoing.destination.is_none())
     }
@@ -2153,7 +2238,7 @@ impl MailSync {
             return Ok(is_filed);
         };
         let reason = "an earlier send lost its answer";
-        let filed = send::file_sent(&self.client, &self.account_id, uid, patch, reason);
+        let filed = send::file_sent(&self.writer(), &self.account_id, uid, patch, reason);
         Ok(filed || is_filed)
     }
 
@@ -2389,6 +2474,7 @@ impl MailSync {
             // The server was not asked for `myRights` on a create, and the
             // caller who just created the mailbox is its owner.
             may_add_items: None,
+            may_remove_items: None,
             may_set_seen: None,
             may_set_keywords: None,
             may_share: None,
@@ -2434,7 +2520,7 @@ impl MailSync {
         let account_id = account.to_string();
         let mailbox_id = mailbox.to_string();
         tracing::debug!(account_id, mailbox_id, "deleting mail folder");
-        if let Err(error) = self.client.mailbox_destroy(account, mailbox) {
+        if let Err(error) = self.writer().mailbox_destroy(account, mailbox) {
             tracing::warn!(account_id, mailbox_id, %error, "mail folder delete failed");
             return Err(folder_error(mailbox, error));
         }
@@ -2529,7 +2615,7 @@ impl MailSync {
         uid: &Id,
         patch: serde_json::Value,
     ) -> Result<(), SyncError> {
-        self.client
+        self.writer()
             .email_update(account, uid, patch)
             .map_err(|error| missing_message(uid, error))
     }
@@ -2972,6 +3058,21 @@ const MAX_OBJECTS_PER_GET: usize = 500;
 /// account, so a busy account can miss more than once.
 const DESTROY_TRIES: u32 = 3;
 
+/// The IMAP `\Deleted` flag. The next expunge of an IMAP client removes such
+/// a message.
+const DELETED: &str = "$deleted";
+
+/// The change that gives a copy with the keywords `has` those that only
+/// `original` has. The copy keeps its own ones, which a user can have set
+/// after the copy.
+fn later_keywords(original: &Email, has: &Keywords) -> KeywordChange {
+    let named = original.keywords.iter().flatten();
+    let named = named.filter(|(name, _)| !name.eq_ignore_ascii_case(DELETED));
+    let named = named.map(|(name, _)| name.clone()).collect();
+    let added = KeywordChange::between(&Keywords::default(), &named);
+    KeywordChange::between(has, &has.patched(&added))
+}
+
 /// The mailboxes of `email` (`uid`). A false-valued `mailboxIds` entry is a
 /// protocol violation (RFC 8621 4.1.1), and no write is safe to select from it.
 fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
@@ -2994,13 +3095,62 @@ fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Keywords, ListingUpdate, MailSync, SharedStates, changes_in_set, created_folder_name,
-        is_same_message, message_id_of,
+        Filing, KeywordChange, Keywords, ListingUpdate, MailSync, SharedStates, changes_in_set,
+        created_folder_name, is_same_message, message_id_of,
     };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
     use jmap_proto::{Id, State};
     use std::collections::BTreeMap;
+
+    /// An answer from before a write must not serve a folder of a mail check.
+    #[test]
+    fn each_write_of_mail_ends_the_use_of_older_answers() {
+        let server = MockServer::builder().start();
+        let account = server.account_id();
+        let (inbox, archive) = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let own = state.account_mut(&account).unwrap();
+            (
+                own.seed_mailbox("Inbox", None),
+                own.seed_mailbox("Archive", None),
+            )
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account.clone());
+        let known = Keywords::default();
+        let source = b"Subject: one\r\n\r\nbody".to_vec();
+        let mut epoch = sync.writes.current();
+        let mut wrote = |what: &str| {
+            assert_ne!(sync.writes.current(), epoch, "{what}");
+            epoch = sync.writes.current();
+            assert_eq!(sync.writes.current(), epoch, "{what} still runs");
+        };
+
+        let uid = sync
+            .import_message_as(&account, &inbox, source, &known, None)
+            .unwrap();
+        wrote("import");
+        let seen = Keywords::from_iter(["$seen".to_owned()]);
+        let read = KeywordChange::between(&known, &seen);
+        sync.set_keywords_as(&account, &uid, &read).unwrap();
+        wrote("keywords");
+        let unseen = [(uid.clone(), KeywordChange::between(&seen, &known))];
+        sync.set_many_keywords_as(&account, &unseen).unwrap();
+        wrote("keywords of many");
+        let filing = Filing::moved(inbox.clone(), archive.clone());
+        sync.file_message_as(&account, &uid, &filing).unwrap();
+        wrote("move");
+        let back = Filing::moved(archive.clone(), inbox.clone());
+        sync.file_messages_as(&account, std::slice::from_ref(&uid), &back)
+            .unwrap();
+        wrote("move of many");
+        sync.expunge_message_as(&account, &uid, &inbox).unwrap();
+        wrote("expunge");
+        sync.delete_folder_as(&account, &archive).unwrap();
+        wrote("folder delete");
+    }
 
     /// Only an answer about the blob makes the client ask for another blob id.
     #[test]

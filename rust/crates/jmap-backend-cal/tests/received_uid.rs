@@ -18,6 +18,7 @@ use glib_sys::{GError, g_error_free};
 use gobject_sys::g_type_class_peek;
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::subclass::register_static;
+use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
@@ -176,6 +177,23 @@ fn on_server(server: &MockServer) -> Vec<String> {
     uids
 }
 
+/// Another client puts the one event of the server into a second calendar too.
+/// Returns the calendars of the event.
+fn in_a_second_calendar(server: &MockServer) -> BTreeMap<Id, bool> {
+    let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+    let account_id = server.account_id();
+    let second = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_calendar("Team", false)
+    });
+    let id = Id::from(JMAP_ID);
+    let patch = json!({ format!("calendarIds/{second}"): true });
+    client.event_update(&account_id, &id, patch).unwrap();
+    let events = client.event_get(&account_id, &[id]).unwrap().list;
+    let calendars = events[0].calendar_ids.clone().unwrap();
+    assert_eq!(calendars.len(), 2);
+    calendars
+}
+
 /// The cache holds each event under its JMAP id. The mock server starts with this one.
 const JMAP_ID: &str = "CE1";
 
@@ -320,6 +338,59 @@ fn a_cancellation_with_the_uid_of_an_event_deletes_it() {
 
     assert_eq!(on_server(&server), [""; 0]);
     assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_cancellation_deletes_the_event_from_each_calendar() {
+    // The organizer cancelled the meeting. A second calendar must not keep it.
+    let (server, backend) = series(&[TEAM]);
+    in_a_second_calendar(&server);
+
+    let cancel = event(TEAM).replace("SUMMARY", "STATUS:CANCELLED\r\nSUMMARY");
+    let error = receive(&backend, &message("CANCEL", &cancel));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [""; 0]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_guest_who_is_taken_off_the_list_keeps_the_event_in_the_other_calendar() {
+    // RFC 5546 3.2.5: a CANCEL without `STATUS` removes the guest. The meeting takes place.
+    let (server, backend) = series(&[TEAM]);
+    in_a_second_calendar(&server);
+
+    let error = receive(&backend, &message("CANCEL", &event(TEAM)));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(on_server(&server), [TEAM]);
+    assert_eq!(backend.cached_components(), BTreeMap::new());
+}
+
+#[test]
+fn a_cancelled_occurrence_keeps_the_event_in_each_calendar() {
+    let (server, backend) = series(&[TEAM]);
+    let calendars = in_a_second_calendar(&server);
+
+    let cancel = occurrence(TEAM, "20261116T090000", "20261116T090000");
+    let error = receive(&backend, &message("CANCEL", &cancel));
+    assert_no_gerror(error, "receive_objects CANCEL");
+
+    assert_eq!(
+        overrides(&server, TEAM)["2026-11-16T09:00:00"],
+        json!({ "excluded": true })
+    );
+    let held = server.with_account_mut(server.account_id(), |account| {
+        account
+            .calendar_events
+            .iter()
+            .next()
+            .unwrap()
+            .1
+            .calendar_ids
+            .clone()
+    });
+    assert_eq!(held, Some(calendars));
 }
 
 #[test]

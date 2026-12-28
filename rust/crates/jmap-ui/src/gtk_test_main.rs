@@ -28,7 +28,7 @@
 //! which is the order Evolution gives them.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -38,10 +38,11 @@ use std::sync::{Mutex, OnceLock};
 
 use glib_sys::{
     G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GFALSE, GList, GLogLevelFlags,
-    GTRUE, g_list_free, g_log_default_handler, g_log_set_default_handler, g_main_context_acquire,
-    g_main_context_iteration, gboolean, gpointer,
+    GTRUE, g_idle_add, g_list_free, g_log_default_handler, g_log_set_default_handler,
+    g_main_context_acquire, g_main_context_iteration, gboolean, gpointer,
 };
-use gobject_sys::{g_type_check_instance_is_a, g_type_from_name};
+use gobject_sys::{GObject, g_object_set_data_full, g_type_check_instance_is_a, g_type_from_name};
+use jmap_tracing_capture::capture;
 
 /// The test thread, started one time.
 static GTK_THREAD: OnceLock<()> = OnceLock::new();
@@ -251,6 +252,81 @@ pub(crate) unsafe extern "C" fn destroy_dialogs(_data: gpointer) -> gboolean {
         g_list_free(list);
     }
     G_SOURCE_REMOVE
+}
+
+/// What [`close_editor_during_dialog`] gives for a correct action: the action keeps
+/// the page alive to its end, and then makes no write and no call on a freed widget.
+pub(crate) const PAGE_KEPT_AND_NO_WRITE: [&str; 4] = [
+    "window destroyed",
+    "dialog answered",
+    "page finalized",
+    "action returned",
+];
+
+/// The callback of an idle source.
+type Idle = unsafe extern "C" fn(gpointer) -> gboolean;
+
+thread_local! {
+    static EDITOR_EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static EDITOR_ANSWER: Cell<Option<Idle>> = const { Cell::new(None) };
+}
+
+fn note(event: &'static str) {
+    EDITOR_EVENTS.with_borrow_mut(|events| events.push(event));
+}
+
+/// Destroys `window` while the dialog of `act` runs, then calls `answer`. The shell
+/// does the same to the account editor on quit. Returns the events in order.
+///
+/// # Safety
+///
+/// `window` must own the only reference to `page`. Call from a test body of [`run`].
+/// `act` must open one dialog, and `answer` must close it.
+pub(crate) unsafe fn close_editor_during_dialog(
+    window: *mut evo_sys::GtkWidget,
+    page: *mut GObject,
+    act: impl FnOnce(),
+    answer: Idle,
+) -> Vec<&'static str> {
+    unsafe extern "C" fn finalized(_data: gpointer) {
+        note("page finalized");
+    }
+
+    unsafe extern "C" fn close(window: gpointer) -> gboolean {
+        // SAFETY: the window is live until this call destroys it.
+        unsafe { evo_sys::gtk_widget_destroy(window.cast()) };
+        note("window destroyed");
+        G_SOURCE_REMOVE
+    }
+
+    unsafe extern "C" fn answer_dialog(data: gpointer) -> gboolean {
+        note("dialog answered");
+        let answer = EDITOR_ANSWER.take().expect("one answer for each dialog");
+        // SAFETY: this idle runs in the nested loop of the dialog, as `answer` needs.
+        unsafe { answer(data) }
+    }
+
+    EDITOR_EVENTS.take();
+    EDITOR_ANSWER.set(Some(answer));
+    // SAFETY: the window and the page are live, per the contract. GObject frees
+    // qdata in finalize, and a NULL value would remove the key. The two idles
+    // run in the nested loop of the dialog, in this order.
+    unsafe {
+        g_object_set_data_full(page, c"probe".as_ptr(), page.cast(), Some(finalized));
+        g_idle_add(Some(close), window.cast());
+        g_idle_add(Some(answer_dialog), ptr::null_mut());
+    }
+    let (criticals, captured) = capture(|| criticals_from(act));
+    if criticals != 0 {
+        note("call on a freed widget");
+    }
+    let is_start =
+        |(_, name, value): &(_, String, String)| name == "message" && value.ends_with(" started");
+    if captured.iter().any(is_start) {
+        note("write started");
+    }
+    note("action returned");
+    EDITOR_EVENTS.take()
 }
 
 /// The message of a panic payload, as `panic!` and `assert!` make it.

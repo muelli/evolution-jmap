@@ -6,7 +6,8 @@
 //! A source change for another reason, for example a rename, must not send
 //! the local colour to the server. Only a colour change by the user is sent.
 
-use std::ffi::{CStr, CString};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 use std::time::Duration;
 
@@ -500,6 +501,80 @@ fn a_colour_of_the_last_fan_out_does_not_replace_a_newer_one() {
     backend.connect();
 
     assert_eq!(calendar_sets(&server), 0);
+}
+
+thread_local! {
+    /// Runs before and after the next colour read of this thread.
+    static AROUND_READ: RefCell<(Option<Hook>, Option<Hook>)> = const { RefCell::new((None, None)) };
+}
+
+type Hook = Box<dyn FnOnce()>;
+
+/// Takes the place of the EDS function in this test binary, and runs the hooks.
+///
+/// # Safety
+///
+/// The contract of the EDS function.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn e_source_selectable_dup_color(
+    selectable: *mut ESourceSelectable,
+) -> *mut c_char {
+    type DupColor = unsafe extern "C" fn(*mut ESourceSelectable) -> *mut c_char;
+    let (before, after) = AROUND_READ.take();
+    if let Some(before) = before {
+        before();
+    }
+    // SAFETY: the next definition of this symbol is the one of EDS.
+    let color = unsafe {
+        let real = libc::dlsym(libc::RTLD_NEXT, c"e_source_selectable_dup_color".as_ptr());
+        assert!(!real.is_null(), "EDS does not have the function");
+        std::mem::transmute::<*mut c_void, DupColor>(real)(selectable)
+    };
+    if let Some(after) = after {
+        after();
+    }
+    color
+}
+
+/// The user changed the colour offline. The fan-out writes the newer colour of
+/// another client before (`true`) or after the connection reads the source.
+fn connect_during_a_fan_out(before: bool) -> MockServer {
+    let server = server_with_color("#e01b24");
+    let backend = restarted(&server, "#ff8800", "#33d17a");
+    let source = backend.source.as_ptr();
+    let fan_out: Hook = Box::new(move || {
+        // SAFETY: the backend holds the source during `connect`. The order of
+        // the two writes is the order of the fan-out.
+        unsafe {
+            let calendar = e_source_get_extension(source, E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+            e_source_selectable_set_color(calendar.cast(), c"#e01b24".as_ptr());
+            jmap_config::server_color::write(source, "#e01b24");
+        }
+    });
+    AROUND_READ.set(match before {
+        true => (Some(fan_out), None),
+        false => (None, Some(fan_out)),
+    });
+
+    backend.connect();
+
+    assert!(
+        AROUND_READ.with_borrow(|hooks| hooks.0.is_none() && hooks.1.is_none()),
+        "the connection read no colour"
+    );
+    server
+}
+
+#[test]
+fn a_fan_out_during_the_connection_keeps_the_colour_of_another_client() {
+    for before in [true, false] {
+        let server = connect_during_a_fan_out(before);
+        assert_eq!(
+            server_colors(&server),
+            ["#e01b24"],
+            "the old choice replaced the newer colour, before: {before}"
+        );
+    }
 }
 
 #[test]

@@ -17,8 +17,8 @@ use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass, parent_clas
 use jmap_backend_cal::scheduling::{
     BACKEND_CAPABILITIES, CAL_EMAIL_ADDRESS_PROPERTY, CREATE_MESSAGES,
     ITIP_SUPPRESS_ON_REMOVE_SUPPORTED, NO_ALARM_REPEAT, NO_PROCEDURE_ALARMS, NO_THISANDPRIOR,
-    SAVE_SCHEDULES, capabilities, dismissal, itip, normalize_calendar_email,
-    preferred_email_address, received,
+    Removal, SAVE_SCHEDULES, capabilities, dismissal, itip, normalize_calendar_email,
+    preferred_email_address, received, removal,
 };
 use jmap_backend_core::subclass::register_static;
 use jmap_cal_sync::Itip;
@@ -250,6 +250,23 @@ fn the_received_mark_is_one_bit_outside_the_eds_flags() {
     // EDS 3.52 to master define bits 0 to 4. The cache keeps the flags as a guint32.
     assert_eq!(mark & 0x1f, 0, "the mark is not an EDS flag");
     assert!(mark < 1 << 31, "the mark stays positive in a gint");
+}
+
+#[test]
+fn only_a_received_cancel_removes_the_event_from_each_calendar() {
+    let cancel = REQUEST.replace(
+        "REQUEST\r\n",
+        "cancel\r\nBEGIN:VEVENT\r\nSTATUS:cancelled\r\nEND:VEVENT\r\n",
+    );
+    let flags = received(E_CAL_OPERATION_FLAG_NONE, &cancel);
+    assert_eq!(removal(flags), Removal::Cancelled);
+    // The save of a series without one cancelled date needs the received mark.
+    assert_eq!(itip(flags), Itip::Received { reply: true });
+
+    // A declined invitation goes out of this calendar only.
+    let declined = received(E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, REQUEST);
+    assert_eq!(removal(declined), Itip::Received { reply: false }.into());
+    assert_eq!(removal(E_CAL_OPERATION_FLAG_NONE), Itip::Send.into());
 }
 
 // ---------------------------------------------------------------------------

@@ -1111,7 +1111,7 @@ mod tests {
 
     use super::*;
     use crate::delegation::PrincipalSearch;
-    use crate::gtk_test_main::pump_until;
+    use crate::gtk_test_main::{PAGE_KEPT_AND_NO_WRITE, close_editor_during_dialog, pump_until};
     use crate::link::ShellOffline;
     use crate::session_cache::AccountFeatures;
 
@@ -1595,14 +1595,22 @@ mod tests {
         }
     }
 
-    /// Takes the shell offline, then answers the open share dialog with OK.
-    /// An empty person entry gets a person first. The access changes to
-    /// read and write, so that the Change dialog has a change to write.
+    /// Takes the shell offline, then answers as [`change_then_answer_ok`].
     unsafe extern "C" fn go_offline_then_answer_ok(page: gpointer) -> glib_sys::gboolean {
-        // SAFETY: the test passes the live page. The dialog is live inside its
-        // nested loop. The list is freed below; GTK owns the windows.
+        // SAFETY: the test passes the live page. The dialog is live inside its nested loop.
         unsafe {
             apply_offline_change(page.cast(), true);
+            change_then_answer_ok(ptr::null_mut())
+        }
+    }
+
+    /// Answers the open share dialog with OK. An empty person entry gets a
+    /// person first. The access changes to read and write, so that the Change
+    /// dialog has a change to write.
+    unsafe extern "C" fn change_then_answer_ok(_data: gpointer) -> glib_sys::gboolean {
+        // SAFETY: the dialog is live inside its nested loop. The list is freed
+        // below; GTK owns the windows.
+        unsafe {
             let list = gtk_window_list_toplevels();
             let mut node = list;
             while !node.is_null() {
@@ -1757,6 +1765,32 @@ mod tests {
         crate::gtk_test_main::run(|| {
             if let Some(busy) = write_after_dialog(act_add, go_offline_then_answer_ok) {
                 assert!(!busy, "the share went to the server while offline");
+            }
+        });
+    }
+
+    /// The shell destroys the account editor while the dialog runs. OK then writes
+    /// nothing, and the page stays alive until the action ends.
+    #[test]
+    fn destroying_the_page_during_a_dialog_keeps_it_until_the_action_ends() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: GTK stays on this test thread.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            for act in [act_change, act_add] {
+                let server = MockServer::builder().start();
+                // SAFETY: the window sinks the floating page and owns its only reference.
+                let events = unsafe {
+                    let page = page_with_a_share_selected(&server);
+                    let window = evo_sys::gtk_window_new(0);
+                    gtk_container_add(window.cast(), page.cast());
+                    gtk_widget_show_all(window);
+                    let act = || act(page);
+                    close_editor_during_dialog(window, page, act, change_then_answer_ok)
+                };
+                assert_eq!(events, PAGE_KEPT_AND_NO_WRITE);
             }
         });
     }

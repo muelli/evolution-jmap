@@ -34,7 +34,8 @@ pub enum Combine {
 
 /// One condition: a field, how to compare it, and the value to compare it with.
 ///
-/// Comparisons do not distinguish `a` from `A`.
+/// Comparisons do not distinguish `a` from `A`. This applies to ASCII letters
+/// only (`i;ascii-casemap`, RFC 4790 Section 9.2): `ä` and `Ä` are different.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Condition {
     /// The part of the message to compare.

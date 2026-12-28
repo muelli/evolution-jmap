@@ -79,7 +79,7 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
-use jmap_cal_sync::{CalSync, ComponentInfo, Itip, SyncError, edit_base};
+use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -385,8 +385,9 @@ unsafe extern "C" fn connect_sync(
                 |sync| push::authorization_headers(sync.client()),
             );
             // The user can change the colour while there is no connection.
-            let color = marshal::selectable_color(source);
+            // A fan-out can run now. It writes the colour first, so read that last.
             let shown = jmap_config::server_color::read(source);
+            let color = marshal::selectable_color(source);
             drop_replaced_color(backend, color.as_deref(), shown.as_deref());
             reconcile_color(backend, color);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
@@ -766,38 +767,41 @@ unsafe extern "C" fn load_component_sync(
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> gboolean {
+    let mut retry_uid = None;
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        with_connection(
+        let loaded = with_connection(
             "load_component_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                retry_uid = None;
                 let loaded = match saved_answer_state(meta_backend, uid, extra) {
-                    SavedMatch::Fresh => ops::load_saved_component(
-                        sync,
-                        uid,
-                        extra,
-                        false,
-                        out_component,
-                        out_extra,
-                        error,
-                    ),
-                    SavedMatch::Stale => ops::load_saved_component(
-                        sync,
-                        uid,
-                        extra,
-                        true,
-                        out_component,
-                        out_extra,
-                        error,
-                    ),
-                    SavedMatch::Other => {
-                        ops::load_component(sync, uid, extra, out_component, out_extra, error)
+                    state @ (SavedMatch::Fresh | SavedMatch::Stale) => {
+                        ops::load_saved_component_with_retry(
+                            sync,
+                            uid,
+                            extra,
+                            matches!(state, SavedMatch::Stale),
+                            out_component,
+                            out_extra,
+                            &mut retry_uid,
+                            error,
+                        )
                     }
+                    SavedMatch::Other => ops::load_component_with_retry(
+                        sync,
+                        uid,
+                        extra,
+                        out_component,
+                        out_extra,
+                        &mut retry_uid,
+                        error,
+                    ),
                 };
                 if loaded == GFALSE || out_component.is_null() || (*out_component).is_null() {
+                    retry_uid = None;
                     return loaded;
                 }
                 let component = *out_component;
@@ -842,6 +846,7 @@ unsafe extern "C" fn load_component_sync(
                     }
                 };
                 if !stored {
+                    retry_uid = None;
                     g_object_unref(component.cast());
                     *out_component = ptr::null_mut();
                     if !out_extra.is_null() && !(*out_extra).is_null() {
@@ -852,8 +857,52 @@ unsafe extern "C" fn load_component_sync(
                 }
                 GTRUE
             },
-        )
+        );
+        // Update the sync tag after `with_connection` drops the session lock so
+        // the `e_cache_lock` -> `session` lock order is preserved.
+        if loaded != GFALSE
+            && let Some(uid) = retry_uid
+        {
+            note_retry_uid(meta_backend, &uid, false);
+        }
+        loaded
     }
+}
+
+/// Adds `uid` to the stored sync tag's retry set so the next refresh asks for it again.
+///
+/// When `cache_locked` is false, acquires `e_cache_lock(WRITE)` around the read-modify-write
+/// so concurrent refreshes cannot interleave. Must not be called while holding the session lock
+/// unless `cache_locked` is already true.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live `ECalMetaBackend`.
+unsafe fn note_retry_uid(meta_backend: *mut ECalMetaBackend, uid: &str, cache_locked: bool) {
+    guard("note_retry_uid", (), || {
+        // SAFETY: `meta_backend` is live by this function's contract; `cache` is owned here.
+        unsafe {
+            let cache = if cache_locked {
+                None
+            } else {
+                let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+                else {
+                    return;
+                };
+                e_cache_lock(cache.as_ptr().cast(), E_CACHE_LOCK_WRITE);
+                Some(cache)
+            };
+            if let Some(current) = take_string(e_cal_meta_backend_dup_sync_tag(meta_backend))
+                && let Some(updated) = jmap_cal_sync::retry_in_sync_tag(&current, uid)
+            {
+                let c_tag = cstring_lossy(&updated);
+                e_cal_meta_backend_set_sync_tag(meta_backend, c_tag.as_ptr());
+            }
+            if let Some(cache) = cache {
+                e_cache_unlock(cache.as_ptr().cast(), E_CACHE_UNLOCK_COMMIT);
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)] // C vfunc signature requires all parameters.
@@ -888,12 +937,14 @@ unsafe extern "C" fn save_component_sync(
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
         let mut sent = None;
+        let mut retry_uid = None;
         let saved = with_connection(
             "save_component_sync",
             meta_backend,
             cancellable,
             error,
             |sync, error| {
+                retry_uid = None;
                 // The id can name a different object on the new server.
                 if overwrite_existing != GFALSE
                     && origin::is_other(
@@ -958,7 +1009,7 @@ unsafe extern "C" fn save_component_sync(
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
                 let before = refresh_generation(meta_backend);
-                let saved = ops::save_component(
+                let saved = ops::save_component_with_retry(
                     sync,
                     overwrite_existing,
                     conflict_resolution,
@@ -970,6 +1021,7 @@ unsafe extern "C" fn save_component_sync(
                     out_new_extra,
                     &mut refused,
                     &mut sent,
+                    &mut retry_uid,
                     error,
                 );
                 if !cloned.is_null() {
@@ -986,6 +1038,11 @@ unsafe extern "C" fn save_component_sync(
                 saved
             },
         );
+        if saved != GFALSE
+            && let Some(uid) = retry_uid
+        {
+            note_retry_uid(meta_backend, &uid, false);
+        }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, row, Some(pending))) = row else {
             return saved;
@@ -1125,7 +1182,7 @@ unsafe extern "C" fn remove_component_sync(
                     set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
                     return GFALSE;
                 }
-                ops::remove_component(sync, uid, scheduling::itip(opflags), &mut refused, error)
+                ops::remove_component(sync, uid, scheduling::removal(opflags), &mut refused, error)
             },
         );
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
@@ -2276,13 +2333,19 @@ unsafe fn reconcile_components(
 
         let mut modified_infos = Vec::new();
         let mut removed_uids = Vec::new();
+        let mut retry_uids = Vec::new();
         // The refresh already stored a newer sync tag, so its changes do not name a failed event again.
         let mut failed = false;
 
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
         for uid in uids {
             match load_component_for_reconcile(meta_backend, uid, cancellable) {
-                Ok(Some(info)) => modified_infos.push(info),
+                Ok(Some(loaded)) => {
+                    if loaded.retry_files {
+                        retry_uids.push(loaded.info.uid.clone());
+                    }
+                    modified_infos.push(loaded.info);
+                }
                 Ok(None) => removed_uids.push(uid.clone()),
                 Err(message) => {
                     tracing::warn!(
@@ -2336,6 +2399,10 @@ unsafe fn reconcile_components(
             // No sync tag makes the next refresh list the whole calendar.
             // Clear it under the lock, so that a refresh in work cannot store a tag after it.
             e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
+        } else {
+            for uid in &retry_uids {
+                note_retry_uid(meta_backend, uid, true);
+            }
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
 
@@ -2381,7 +2448,7 @@ unsafe fn load_component_for_reconcile(
     meta_backend: *mut ECalMetaBackend,
     uid: &str,
     cancellable: *mut GCancellable,
-) -> Result<Option<ComponentInfo>, String> {
+) -> Result<Option<LoadedComponent>, String> {
     // SAFETY: `cancellable` and `meta_backend` follow the caller contract.
     unsafe {
         let _cancel = observe(cancellable);
@@ -2392,13 +2459,13 @@ unsafe fn load_component_for_reconcile(
         let Some(sync) = guard.as_ref() else {
             return Err("not connected".to_owned());
         };
-        match sync.load_component(uid) {
-            Ok(info) => Ok(Some(info)),
+        match sync.load_component_status(uid, None) {
+            Ok(loaded) => Ok(Some(loaded)),
             Err(SyncError::NotFound(_)) => Ok(None),
             Err(SyncError::Client(err)) if err.is_unauthorized() => {
                 if refresh_credentials(meta_backend, sync, cancellable) {
-                    match sync.load_component(uid) {
-                        Ok(info) => Ok(Some(info)),
+                    match sync.load_component_status(uid, None) {
+                        Ok(loaded) => Ok(Some(loaded)),
                         Err(SyncError::NotFound(_)) => Ok(None),
                         Err(other) => Err(other.to_string()),
                     }

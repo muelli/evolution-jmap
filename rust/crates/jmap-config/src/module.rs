@@ -144,6 +144,7 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
             register_dynamic::<JmapBookConfig>(type_module);
             register_dynamic::<JmapCalConfig>(type_module);
         }
+        crate::delete_refused::ensure_registered();
         crate::oauth2::ensure_registered();
         crate::pending_delete::ensure_registered();
         crate::pending_delete_server::ensure_registered();

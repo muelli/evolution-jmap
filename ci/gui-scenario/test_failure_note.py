@@ -48,6 +48,21 @@ class ReasonTest(unittest.TestCase):
             "AttributeError: 'NoneType' object has no attribute 'childCount'",
         )
 
+    def test_a_traceback_gives_all_lines_of_the_error_text(self):
+        write(
+            os.path.join(self.out, "transcript.txt"),
+            "[13:01:30] wait\n"
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 1, in <module>\n'
+            "gi.repository.GLib.GError: atspi_error: Method \"GetChildAtIndex\" doesn't exist\n"
+            " (1)\n",
+        )
+        self.assertEqual(
+            reason(self.out),
+            "gi.repository.GLib.GError: atspi_error: "
+            "Method \"GetChildAtIndex\" doesn't exist (1)",
+        )
+
     def test_each_instance_names_its_own_reason(self):
         write(os.path.join(self.out, "alice", "transcript.txt"), "[1] alice: PASS\n")
         write(os.path.join(self.out, "bob", "transcript.txt"), "[1] FAIL: no invite\n")

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use jmap_client::{Client, Credentials};
-use jmap_mail_sync::{Filing, MailSync, OtherAccount, SyncError};
+use jmap_mail_sync::{Filing, MailCheck, MailSync, MessageUpdate, OtherAccount, SyncError};
 use jmap_mock::{EmailSeed, HoldPoint, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::{keyword, role};
@@ -716,6 +716,58 @@ fn a_mailbox_another_client_adds_during_the_import_keeps_the_original() {
         Some(vec![own_archive]),
         "the move destroyed a message that another client filed into Archive"
     );
+}
+
+/// A folder of a mail check asks the server during the import of a move. That
+/// answer still names the original, so it must not serve the Inbox after the
+/// move: the message would come back in the list.
+#[test]
+fn a_mail_check_during_the_import_does_not_bring_the_original_back() {
+    let accounts = Accounts::started_with(
+        MockServer::builder().refuse_email_copy("accountNotSupportedByMethod"),
+    );
+    let own_archive = accounts.fixture.seed_mailbox("Archive", None);
+    let sync = accounts.fixture.sync();
+    let account_id = &accounts.fixture.account_id;
+    let (since, _) = sync.messages(&accounts.own_inbox).expect("a listing");
+    accounts.fixture.edit(|account| {
+        account.emails.transaction(|txn| {
+            let mut email = txn.get(&accounts.uid).expect("the original").clone();
+            email
+                .keywords
+                .get_or_insert_default()
+                .insert(keyword::FLAGGED.to_owned(), true);
+            txn.update(&accounts.uid, email);
+        });
+    });
+    let check = MailCheck::new();
+    let refresh = |mailbox: &Id| {
+        sync.messages_since_into(account_id, mailbox, &since, 1, Some(&check), |row| row)
+            .expect("a refresh")
+    };
+    let filing = Filing::moved(accounts.own_inbox.clone(), accounts.shared_archive.clone())
+        .into_other_account(OtherAccount::Shared(accounts.shared.clone()));
+    let hold = accounts
+        .fixture
+        .server
+        .hold_next_method_at("Email/import", HoldPoint::BeforeResponse);
+
+    thread::scope(|scope| {
+        let moved = scope.spawn(|| sync.transfer_as(account_id, &accounts.uid, &filing));
+        hold.wait_until_held(Duration::from_secs(5));
+        refresh(&own_archive);
+        hold.release();
+        moved.join().unwrap().expect("the message moves");
+    });
+
+    let MessageUpdate::Changed {
+        present, absent, ..
+    } = refresh(&accounts.own_inbox)
+    else {
+        panic!("the Inbox changed");
+    };
+    assert!(present.is_empty(), "the moved message is back: {present:?}");
+    assert_eq!(absent, std::slice::from_ref(&accounts.uid));
 }
 
 /// The same as with `Email/copy`, on the path of a server that refuses it:

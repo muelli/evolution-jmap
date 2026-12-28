@@ -8,7 +8,7 @@
 use std::ffi::CStr;
 
 use eds_sys::{E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, ECalOperationFlags};
-use jmap_cal_sync::{Itip, is_import, without_mailto};
+use jmap_cal_sync::{Itip, is_cancellation, is_import, without_mailto};
 use jmap_proto::calendars::ParticipantIdentity;
 
 /// Static capability indicating the backend creates messages.
@@ -150,6 +150,9 @@ const RECEIVED: ECalOperationFlags = 1 << 30;
 /// restore. Such a change never earns a reply, whatever the other flags say.
 const IMPORTED: ECalOperationFlags = 1 << 29;
 
+/// Marks a received change from a CANCEL of the meeting ([`is_cancellation`]).
+const CANCELLED: ECalOperationFlags = 1 << 28;
+
 /// Determines whether an operation sends iTIP messages to guests.
 ///
 /// Returns [`Itip::Send`] unless `opflags` suppresses the message.
@@ -178,8 +181,35 @@ pub fn received(opflags: ECalOperationFlags, calobj: &str) -> ECalOperationFlags
     let opflags = opflags | RECEIVED;
     if is_import(calobj) {
         opflags | IMPORTED
+    } else if is_cancellation(calobj) {
+        opflags | CANCELLED
     } else {
         opflags
+    }
+}
+
+/// How an event goes from the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// [`CalSync::remove_component_with`](jmap_cal_sync::CalSync::remove_component_with).
+    ThisCalendar(Itip),
+    /// [`CalSync::remove_cancelled`](jmap_cal_sync::CalSync::remove_cancelled).
+    Cancelled,
+}
+
+impl From<Itip> for Removal {
+    fn from(itip: Itip) -> Self {
+        Self::ThisCalendar(itip)
+    }
+}
+
+/// Returns how `remove_component_sync` removes an event. A [`received`] CANCEL
+/// removes it from each calendar.
+pub fn removal(opflags: ECalOperationFlags) -> Removal {
+    if opflags & CANCELLED != 0 {
+        Removal::Cancelled
+    } else {
+        itip(opflags).into()
     }
 }
 

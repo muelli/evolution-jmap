@@ -53,7 +53,7 @@ use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static
 use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
     Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
-    ListingUpdate, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
+    ListingUpdate, MailCheck, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
     folder_tree_from_json, folder_tree_to_json,
 };
 use jmap_proto::error::request;
@@ -418,6 +418,13 @@ impl JmapStore {
         {
             refresher.request(work);
         }
+    }
+
+    /// Tells the coalescing worker that an append runs until the result drops.
+    /// `None` without a worker: then no push starts a pass.
+    pub fn append_started(&self) -> Option<crate::push::RunningAppend> {
+        let slot = self.refresher.get()?;
+        lock(slot).as_ref().map(FolderRefresh::append_started)
     }
 
     /// Puts `push` in the subscription slot and tells if it replaced a
@@ -951,6 +958,15 @@ impl JmapStore {
         tree.by_id_in_account(mailbox, owner)?.may_add_items
     }
 
+    /// The display name of `mailbox`, if the held folder listing does not let
+    /// the user take a message out of it ([`FolderInfo::may_remove_items`]).
+    /// This makes no request: an open folder has a listing.
+    fn keeps_its_messages(&self, mailbox: &Id, owner: Option<&Id>) -> Option<String> {
+        let tree = self.cached_tree()?;
+        let folder = tree.by_id_in_account(mailbox, owner)?;
+        (folder.may_remove_items == Some(false)).then(|| folder.display_name.clone())
+    }
+
     /// Tells if the folder listing lets this mailbox mark a message seen or
     /// unseen ([`FolderInfo::may_set_seen`]), the same way as
     /// [`Self::may_add_items`].
@@ -1125,7 +1141,7 @@ impl JmapStore {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, StoreError> {
-        self.messages_since_into(mailbox, owner, since, held, |summary| summary)
+        self.messages_since_into(mailbox, owner, since, held, None, |summary| summary)
     }
 
     /// The older messages that changed since `since` (see `MailSync::updated_since`).
@@ -1146,6 +1162,7 @@ impl JmapStore {
         owner: Option<&Id>,
         since: &State,
         held: usize,
+        check: Option<&MailCheck>,
         mut convert: impl FnMut(MessageSummary) -> T,
     ) -> Result<MessageUpdate<T>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
@@ -1156,7 +1173,7 @@ impl JmapStore {
             "fetching message changes"
         );
         match self.retried(&sync, || {
-            sync.messages_since_into(&account, mailbox, since, held, &mut convert)
+            sync.messages_since_into(&account, mailbox, since, held, check, &mut convert)
         }) {
             Ok(update) => {
                 tracing::debug!(
@@ -1404,6 +1421,12 @@ impl JmapStore {
         filing: &Filing,
         tried_before: bool,
     ) -> Result<Id, StoreError> {
+        // The copy comes before the removal, so a refused removal is too late.
+        if let Some(out_of) = filing.out_of_mailbox()
+            && let Some(name) = self.keeps_its_messages(out_of, owner)
+        {
+            return Err(StoreError::NoRemovePermission(name));
+        }
         let (sync, account) = self.connection_for(owner)?;
         let unfinished = self
             .unfinished_transfers

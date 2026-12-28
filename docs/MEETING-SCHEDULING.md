@@ -186,6 +186,12 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
    - The cache keeps an event under its JMAP id, and the message names it by
      its `UID`. Before EDS gets the message, the backend gives each event of
      the message the id under which the cache holds it.
+   - A cancelled event that is in more than one calendar goes out of each of
+     them, because the meeting does not take place. If the server refuses that
+     with `forbidden`, the event goes out of this calendar only. A declined
+     invitation always goes out of this calendar only. The same applies to a
+     CANCEL without `STATUS:CANCELLED`, because it can mean that the organizer
+     removed only this guest (RFC 5546, section 3.2.5).
    - A cancelled series, or a declined series that EDS deletes or does not
      create: the backend removes the moved dates of that series from the
      message. EDS removes them with the series.
@@ -241,10 +247,10 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
     `receive_objects_sync` gives to EDS, and the save reads it. EDS keeps
     these flags with a change that it queues offline, so the mark stays when
     EDS uploads the change later. The account's `ParticipantIdentity`
-    addresses tell if the user is the organizer. `remove_component_with`
+    addresses tell if the user is the organizer. For a received CANCEL, a
+    third mark selects `remove_cancelled`. `remove_component_with`
     ignores `Itip::Received`'s `reply` field entirely: a removal it describes
-    is a received CANCEL or a declined invitation, and neither earns a
-    message from the removal. With `Itip::Suppress`, it asks the server for
+    is a declined invitation, which earns no message from the removal. With `Itip::Suppress`, it asks the server for
     the event and still schedules if `isOrigin` is true. For a create or
     edit, `jmap_cal_sync::is_import` reads `receive_objects_sync`'s raw
     payload for a top-level `METHOD`; the calendar backend sets a second mark

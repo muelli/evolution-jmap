@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
@@ -22,6 +23,7 @@ pub struct BlobFault {
     failure: Arc<Mutex<Option<Failure>>>,
     /// The only blob whose download fails. `None` is each blob.
     only: Arc<Mutex<Option<String>>>,
+    downloads: Arc<AtomicUsize>,
 }
 
 impl BlobFault {
@@ -38,6 +40,14 @@ impl BlobFault {
     pub fn clear(&self) {
         *self.failure.lock().unwrap() = None;
     }
+
+    pub fn downloads(&self) -> usize {
+        self.downloads.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_downloads(&self) {
+        self.downloads.store(0, Ordering::Relaxed);
+    }
 }
 
 struct BlobTransport {
@@ -47,10 +57,13 @@ struct BlobTransport {
 
 impl Transport for BlobTransport {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let is_download = request.url.contains("/download/");
+        if is_download {
+            self.fault.downloads.fetch_add(1, Ordering::Relaxed);
+        }
         let failure = *self.fault.failure.lock().unwrap();
         let only = self.fault.only.lock().unwrap().clone();
-        let fails = request.url.contains("/download/")
-            && only.is_none_or(|blob| request.url.contains(&blob));
+        let fails = is_download && only.is_none_or(|blob| request.url.contains(&blob));
         match failure.filter(|_| fails) {
             None => self.inner.execute(request),
             Some(Failure::Lost) => Err(TransportError::Failed("connection lost".into())),

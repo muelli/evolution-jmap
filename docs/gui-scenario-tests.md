@@ -330,6 +330,18 @@ The mock has no plain shared account. These scenarios start the mock with
 `--shared-account-name-copies-user`, so the shared account has the name of
 the user, and the collection shows as "alice@example.com: Team calendar".
 
+### `shared-calendar-delete-refused`
+
+The user deletes a shared calendar, and the owner takes the right to delete
+away before the undo window ends. The scenario does these steps and checks:
+
+1. Delete the shared calendar. The info bar with **Undo** shows.
+2. Take the right to delete away on the server. At the end of the window, the
+   server refuses the delete.
+3. The calendar shows again. A warning shows the name of the calendar and the
+   reason of the server.
+4. Start Evolution again. The calendar shows, and the warning does not.
+
 ### `shared-book-while-running`
 
 An owner shares an address book while Evolution runs. The server sends no

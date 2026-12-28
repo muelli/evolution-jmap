@@ -189,6 +189,7 @@ unsafe extern "C" fn append_message_sync(
                 );
             }
 
+            let _append = store.append_started();
             // The upload takes `source` by value, so a failed attempt gives it
             // back no other way than a clone kept for the offline path below.
             match store.import_message(

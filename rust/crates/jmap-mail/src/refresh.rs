@@ -67,6 +67,9 @@
 //! summary's row count is passed down with the state it was current at. The
 //! judgement itself is `jmap-mail-sync`'s, in `catch_up_limit`.
 //!
+//! That answer is the same for each folder of a mail check, so the check asks
+//! one time ([`jmap_mail_sync::MailCheck`]).
+//!
 //! ## Stopping one
 //!
 //! A listing of a large mailbox is many round trips where a folder list is one
@@ -77,6 +80,7 @@
 //! completed — a refresh stopped half way is a refresh that did not happen, and
 //! the next one asks the same question again.
 
+use std::ffi::CStr;
 use std::ptr;
 
 use eds_sys::{
@@ -85,12 +89,13 @@ use eds_sys::{
     camel_folder_summary_save, camel_store_folder_info_stale,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gpointer};
+use gobject_sys::{g_object_get_data, g_object_replace_data};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::fail_bool;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::{MessageSummary, MessageUpdate};
+use jmap_mail_sync::{MailCheck, MessageSummary, MessageUpdate};
 use jmap_proto::Id;
 
 use crate::changes::Changes;
@@ -100,6 +105,9 @@ use crate::summary::{
     Adopted, Loaded, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state, listed_row,
     load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
+
+/// The key of the [`MailCheck`] on a `GCancellable`.
+const MAIL_CHECK: &CStr = c"evolution-jmap-mail-check";
 
 /// Installs the folder's own vfuncs on a class whose first member is a
 /// `CamelFolderClass`.
@@ -204,6 +212,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                     owner.as_ref(),
                     &since,
                     summary_rows(summary),
+                    mail_check(cancellable),
                     row_of,
                 ),
                 None => store
@@ -287,6 +296,49 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             }
             GTRUE
         })
+    }
+}
+
+/// The [`MailCheck`] of the operation that `cancellable` stands for.
+///
+/// Evolution refreshes all folders of one mail check with one cancellable, and
+/// a click on Refresh has its own. The check lives on the cancellable, so it
+/// goes away with the operation. NULL has no check: each folder asks.
+///
+/// # Safety
+///
+/// `cancellable` must be NULL or live for `'a`.
+unsafe fn mail_check<'a>(cancellable: *mut GCancellable) -> Option<&'a MailCheck> {
+    unsafe extern "C" fn free(check: gpointer) {
+        // SAFETY: GObject gives back the box from below, one time.
+        drop(unsafe { Box::from_raw(check.cast::<MailCheck>()) });
+    }
+    if cancellable.is_null() {
+        return None;
+    }
+    let object = cancellable.cast();
+    // SAFETY: a live object by the contract. Only this function uses the key.
+    // It sets the data only where there is none, so a set box stays until the
+    // object goes away.
+    unsafe {
+        if g_object_get_data(object, MAIL_CHECK.as_ptr()).is_null() {
+            let check = Box::into_raw(Box::new(MailCheck::new())).cast();
+            let none = ptr::null_mut();
+            if g_object_replace_data(
+                object,
+                MAIL_CHECK.as_ptr(),
+                none,
+                check,
+                Some(free),
+                none.cast(),
+            ) == GFALSE
+            {
+                free(check);
+            }
+        }
+        g_object_get_data(object, MAIL_CHECK.as_ptr())
+            .cast::<MailCheck>()
+            .as_ref()
     }
 }
 

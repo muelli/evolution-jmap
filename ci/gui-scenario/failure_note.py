@@ -33,10 +33,14 @@ def _transcript_reason(path):
         text = _STAMP.sub("", line, count=1)
         if text.startswith("FAIL: "):
             return text[len("FAIL: "):]
-    if any(line.startswith("Traceback ") for line in lines):
-        for line in reversed(lines):
-            if line.strip():
-                return line.strip()
+    starts = [i for i, line in enumerate(lines) if line.startswith("Traceback ")]
+    if starts:
+        # The text of an exception can have more than one line. It starts at
+        # the first line after the frames, which have an indent.
+        text = [line for line in lines[starts[-1] + 1 :] if line.strip()]
+        while len(text) > 1 and text[0].startswith(" "):
+            del text[0]
+        return " ".join(line.strip() for line in text) or None
     return None
 
 

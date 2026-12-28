@@ -92,11 +92,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
     drawn_alert, drawn_passthrough, draws_override_field, excluded, geo_uri_position,
-    known_privacy, override_fields, safe_param_name, uses_default_alerts,
+    known_privacy, normalize_keyword, override_fields, safe_param_name, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
-    maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    maps_keyword, maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
     occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{whole_set_for_star, without_unedited_text};
@@ -148,20 +148,23 @@ pub(crate) fn with_restated_length(
 /// answer of a guest that came after the copy.
 ///
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
-/// with the length from [`with_restated_length`].
+/// with the length from [`with_restated_length`]. Returns the override ids whose
+/// `participants` field was edited by the user in this save.
 pub(crate) fn keep_unedited_occurrences(
     restated: &mut CalendarEvent,
     edited: &CalendarEvent,
     icalendar: &str,
     earlier: &CalendarEvent,
     newer: Option<&CalendarEvent>,
-) {
+) -> BTreeSet<String> {
+    let mut edited_guests = BTreeSet::new();
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
     let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
+    let series_newer = newer.map(whole);
     let empty = Map::new();
     let Some(overrides) = restated.recurrence_overrides.as_mut() else {
-        return;
+        return edited_guests;
     };
     for (id, after) in overrides {
         let before = earlier
@@ -176,28 +179,32 @@ pub(crate) fn keep_unedited_occurrences(
             continue;
         }
         let value = |fields: &Map<String, Value>, series: &Value, name: &str| {
-            let inherited = || match name {
-                START => Value::String(id.clone()),
-                _ => series.get(name).cloned().unwrap_or(Value::Null),
-            };
-            fields.get(name).cloned().unwrap_or_else(inherited)
+            occurrence_value(id, fields, series, name)
         };
         let own = newer
             .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
-            .filter(|fields| !fields.contains_key(EXCLUDED))
-            .unwrap_or(before);
+            .filter(|fields| !fields.contains_key(EXCLUDED));
+        let (own, series_of_own) = match (own, &series_newer) {
+            (Some(own), Some(series)) => (own, series),
+            _ => (before, &series_was),
+        };
+        let differs =
+            |name: &str| value(before, &series_was, name) != value(stated, &series_stated, name);
+        // The start is a time in the zone, so both come from the same side.
+        let moved = differs(START) || differs(TIME_ZONE);
         let mut kept = Map::new();
         let names: BTreeSet<&str> = before
             .keys()
             .chain(stated.keys())
             .chain(own.keys())
             .map(String::as_str)
-            .chain([DURATION])
+            .chain([DURATION, START, TIME_ZONE])
             .collect();
         for name in names {
             let was = value(before, &series_was, name);
             let now = value(stated, &series_stated, name);
-            let unedited = was == now
+            let of_the_time = [START, TIME_ZONE].contains(&name);
+            let unedited = was == now && !(of_the_time && moved)
                 || (name == DURATION
                     && was.as_str().is_some_and(|length| {
                         occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
@@ -205,22 +212,166 @@ pub(crate) fn keep_unedited_occurrences(
             if unedited {
                 if let Some(own) = own.get(name) {
                     kept.insert(name.to_owned(), own.clone());
-                } else if name == TIME_ZONE
-                    && kept.contains_key(START)
-                    && now != value(&empty, &series_now, name)
-                {
-                    // A start of its own means a time in the old zone of the series.
+                } else if name == TIME_ZONE && kept.contains_key(START) {
+                    // A start of its own means a time in the zone that the series had with it.
                     // The names are in order, so the start is known here.
+                    let zone = value(own, series_of_own, name);
+                    if zone != value(&empty, &series_now, name) {
+                        kept.insert(name.to_owned(), zone);
+                    }
+                }
+            } else {
+                if name == PARTICIPANTS {
+                    edited_guests.insert(id.clone());
+                }
+                if now != value(&empty, &series_now, name) {
                     kept.insert(name.to_owned(), now);
                 }
-            } else if now != value(&empty, &series_now, name) {
-                kept.insert(name.to_owned(), now);
             }
         }
         *after = Value::Object(kept);
     }
+    edited_guests
 }
 
+/// Names the zone of the start of an occurrence, when `patch` leaves the series in a different one.
+///
+/// A start with no zone of its own is a time in the zone of the series, and that zone can change
+/// after the user read the event. A new time has the zone of the series in `edited`. A time
+/// that stays has the zone of the series on the server, unless the edit from `shown` states it.
+pub(crate) fn name_zones_of_starts(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    shown: Option<&CalendarEvent>,
+    edited: &CalendarEvent,
+) {
+    let series_zone = match patch.get(TIME_ZONE) {
+        Some(zone) => zone.clone(),
+        None => json!(current.time_zone),
+    };
+    let ids: BTreeSet<&String> = [current, edited]
+        .into_iter()
+        .flat_map(|event| event.recurrence_overrides.iter().flatten())
+        .map(|(id, _)| id)
+        .collect();
+    let whole = patch.contains_key(OVERRIDES);
+    let mut named = false;
+    for id in ids {
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let held = own_value(current, id);
+        let sent = match whole {
+            true => patch.get(OVERRIDES).and_then(|all| all.get(id)),
+            false => patch.get(&entry).or(held),
+        };
+        let Some(mut fields) = sent.and_then(Value::as_object).cloned() else {
+            continue;
+        };
+        let Some(start) = fields.get(START).filter(|_| !fields.contains_key(EXCLUDED)) else {
+            continue;
+        };
+        // An edit can also remove the zone and keep the start.
+        let new_time = [START, TIME_ZONE]
+            .iter()
+            .any(|name| held.and_then(|held| held.get(name)) != fields.get(*name));
+        let zone = if new_time {
+            match own_value(edited, id).and_then(|own| own.get(TIME_ZONE)) {
+                Some(zone) => zone.clone(),
+                None if maps_time_zone(edited) => json!(edited.time_zone),
+                // The save cannot send the zone of the series in `edited`.
+                None => {
+                    let [_, zone] = time_of(id, current);
+                    zone
+                }
+            }
+        } else {
+            let stated = shown.and_then(|shown| stated_zone(id, start, shown, edited));
+            match (fields.contains_key(TIME_ZONE), stated) {
+                // The text shows no difference between the zone of the series and the same zone
+                // in the occurrence, so `patch` can miss the edit.
+                (true, Some(zone))
+                    if shown.is_some_and(|shown| time_of(id, shown) == time_of(id, current)) =>
+                {
+                    zone
+                }
+                (true, _) => continue,
+                (false, stated) => stated.unwrap_or_else(|| json!(current.time_zone)),
+            }
+        };
+        if fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
+            fields.insert(TIME_ZONE.to_owned(), zone);
+            named = true;
+            match patch.get_mut(OVERRIDES).and_then(Value::as_object_mut) {
+                Some(all) => all.insert(id.clone(), Value::Object(fields)),
+                None => patch.insert(entry, Value::Object(fields)),
+            };
+        }
+    }
+    if named {
+        diff_time_zones(patch, current, edited);
+    }
+}
+
+/// The override `id` of `event`.
+fn own_value<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
+    event.recurrence_overrides.as_ref()?.get(id)
+}
+
+/// The zone of the occurrence `id` in `edited`, if the edit from `shown` gives it the time `start`,
+/// for example the same time in a new zone. `None` for a zone that a save cannot send.
+fn stated_zone(
+    id: &str,
+    start: &Value,
+    shown: &CalendarEvent,
+    edited: &CalendarEvent,
+) -> Option<Value> {
+    let now = time_of(id, edited);
+    let stated = now[0] == *start && now != time_of(id, shown);
+    let [_, zone] = now;
+    let sendable = || sends_recurrence_override(edited, id, &json!({TIME_ZONE: &zone}));
+    (stated && sendable()).then_some(zone)
+}
+
+/// The start and the zone of the occurrence `id` of `event`.
+fn time_of(id: &str, event: &CalendarEvent) -> [Value; 2] {
+    // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+    let series = serde_json::to_value(event).unwrap_or(Value::Null);
+    let own = own_value(event, id).and_then(Value::as_object);
+    let own = own.cloned().unwrap_or_default();
+    [START, TIME_ZONE].map(|name| occurrence_value(id, &own, &series, name))
+}
+
+/// Takes the length of the event from the side that gives the all-day flag, when the server
+/// and `edited` differ in that flag.
+///
+/// A length of one day belongs to an all-day event. With a time of day, it is 24 hours.
+pub(crate) fn keep_length_with_all_day_flag(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    base: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    // The default of the flag is false, and a server can send it.
+    let all_day = |event: &CalendarEvent| event.show_without_time == Some(true);
+    if patch.contains_key(ALL_DAY) {
+        if current.duration != edited.duration {
+            set(patch, DURATION, edited.duration.as_deref());
+        }
+    } else if all_day(base) != all_day(edited) && all_day(current) != all_day(edited) {
+        // The conflict kept the flag of the server.
+        patch.remove(DURATION);
+    }
+}
+
+/// The value of `name` in the occurrence `id`: its own, or the one of the series.
+fn occurrence_value(id: &str, own: &Map<String, Value>, series: &Value, name: &str) -> Value {
+    let inherited = || match name {
+        START => Value::String(id.to_owned()),
+        _ => series.get(name).cloned().unwrap_or(Value::Null),
+    };
+    own.get(name).cloned().unwrap_or_else(inherited)
+}
+
+const ALL_DAY: &str = "showWithoutTime";
 const DURATION: &str = "duration";
 const EXCLUDED: &str = "excluded";
 const START: &str = "start";
@@ -376,11 +527,11 @@ fn diff_from(
     diff_virtual_locations(&mut patch, current, baseline, edited);
     diff_links(&mut patch, current, baseline, edited);
     diff_web_page(&mut patch, current, baseline, edited);
-    diff_keywords(&mut patch, baseline, edited);
+    diff_keywords(&mut patch, current, baseline, edited);
     diff_alerts(&mut patch, current, baseline, edited);
     diff_recurrence(&mut patch, current, baseline, edited);
-    diff_overrides(&mut patch, current, baseline, edited);
     diff_participants(&mut patch, current, baseline, edited);
+    diff_overrides(&mut patch, current, baseline, edited);
     patch
 }
 
@@ -505,14 +656,15 @@ pub(crate) fn diff_time_zones(
                 None => custom_zone(Some(value)).into_iter().collect(),
             })
             .collect();
-        // The document defines each identifier that it lets into the patch, so
+        // The document or the server defines each identifier in the patch, so
         // these lookups succeed. If one fails, remove the property from the
         // patch, as for a zone that the document cannot name. A reference to no
         // definition can cause the server to refuse the full `CalendarEvent/set`.
-        if named
-            .iter()
-            .any(|tzid| time_zone_definition(edited, tzid).is_none())
-        {
+        if named.iter().any(|tzid| {
+            [edited, current]
+                .iter()
+                .all(|event| time_zone_definition(event, tzid).is_none())
+        }) {
             for path in paths {
                 patch.remove(&path);
             }
@@ -979,13 +1131,29 @@ fn non_empty_map(map: Option<&BTreeMap<String, Value>>) -> Option<&BTreeMap<Stri
 /// carries it. There [`sends_recurrence_override`] asks [`jmap_ical::maps_keyword`] about
 /// each tag. If an override holds a refused tag, the save does not touch
 /// `recurrenceOverrides` and does not copy the tag.
-fn diff_keywords(patch: &mut Map<String, Value>, baseline: &CalendarEvent, edited: &CalendarEvent) {
+///
+/// The line shows a tag with its spaces normalised. A removal names each key of
+/// the server that shows as that tag.
+fn diff_keywords(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
     let empty = BTreeMap::new();
     let was = baseline.keywords.as_ref().unwrap_or(&empty);
     let now = edited.keywords.as_ref().unwrap_or(&empty);
     let path = |tag: &str| format!("{KEYWORDS}/{}", escaped(tag));
     for tag in was.keys().filter(|tag| !now.contains_key(*tag)) {
-        patch.insert(path(tag), Value::Null);
+        let shown_as = |(key, set): &(&String, &Value)| {
+            maps_keyword(key, set) && normalize_keyword(key) == *tag
+        };
+        let mut held = current.keywords.iter().flatten().filter(shown_as);
+        let first = held.next().map_or(tag, |(key, _)| key);
+        patch.insert(path(first), Value::Null);
+        for (key, _) in held {
+            patch.insert(path(key), Value::Null);
+        }
     }
     for (tag, set) in now {
         if !tag.is_empty() && was.get(tag) != Some(set) {
@@ -1268,24 +1436,41 @@ fn diff_overrides(
         .chain(now)
         .flat_map(BTreeMap::keys)
         .collect();
+    let series_guests = series_guests_after(current, patch);
+    let empty = Value::Object(Map::new());
     for key in keys.into_iter().filter(|key| !blocked.contains(key)) {
         let before = was.and_then(|map| map.get(key));
         let after = now.and_then(|map| map.get(key));
         if before == after {
             continue;
         }
-        let value = match shown_in_part(current, key) {
-            None => after.cloned().unwrap_or(Value::Null),
-            Some(held) => {
+        let current_held = current
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|map| map.get(key));
+        let value = match after {
+            None => {
+                if shown_in_part(current, key).is_some() {
+                    continue;
+                }
+                Value::Null
+            }
+            Some(after_val) if excluded(after_val) => after_val.clone(),
+            Some(_) => {
+                let held = current_held
+                    .filter(|held| !excluded(held))
+                    .unwrap_or(&empty);
+                let before_obj = before.filter(|before| !excluded(before)).unwrap_or(&empty);
                 let edit = OccurrenceEdit {
                     current,
                     baseline,
                     edited,
-                    before,
+                    before: Some(before_obj),
                     after,
+                    series_guests: &series_guests,
                 };
                 match edit.merged_into(held) {
-                    Some(merged) if merged != *held => merged,
+                    Some(merged) if Some(&merged) != current_held => merged,
                     _ => continue,
                 }
             }
@@ -1301,19 +1486,132 @@ fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> 
     (!sends_recurrence_override(current, id, held)).then_some(held)
 }
 
-/// Removes the entries for the overrides that the component shows only in part.
-/// A removed occurrence stays: the organizer cancelled it.
-pub(crate) fn leave_shown_in_part(patch: &mut Map<String, Value>, current: &CalendarEvent) {
-    for id in current.recurrence_overrides.iter().flat_map(BTreeMap::keys) {
+/// Applies the rules for a received message to the entries of `patch` for the occurrences.
+///
+/// `shown` is the event before the message, and `stated` is the event that the message states.
+///
+/// - An override that the component shows only in part keeps its guests, for example an answer.
+///   It gets only the [`ORGANIZERS_VALUES`] that the message changes for that occurrence.
+/// - A different occurrence gets the guest list that the message states for it. A guest that the
+///   message adds to the series does not join, and a guest that leaves the series can stay.
+/// - A removed occurrence stays removed: the organizer cancelled it.
+pub(crate) fn apply_received_occurrences(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    shown: Option<&CalendarEvent>,
+    stated: &CalendarEvent,
+) {
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
-        if shown_in_part(current, id).is_some() && !patch.get(&entry).is_some_and(excluded) {
-            patch.remove(&entry);
+        if shown_in_part(current, id).is_none() || patch.get(&entry).is_some_and(excluded) {
+            continue;
+        }
+        // No component means that the occurrence follows the series again.
+        let stated_here = stated
+            .recurrence_overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.contains_key(id));
+        let merged = match patch.remove(&entry) {
+            Some(merged) => merged,
+            None if stated_here => continue,
+            None => Value::Object(Map::new()),
+        };
+        let changed = shown.map(|shown| changed_values(id, shown, stated));
+        if let Some(kept) = changed.and_then(|names| with_values_of(held, &merged, &names))
+            && kept != *held
+        {
+            patch.insert(entry, kept);
         }
     }
+    state_guests_of_occurrences(patch, current, stated);
     drop_answers_of_removed_guests(patch, current);
 }
 
-/// An edit of an occurrence whose override the component shows only in part.
+/// The values of an occurrence that the organizer decides. A reminder or a tag is the user's own.
+const ORGANIZERS_VALUES: [&str; 8] = [
+    START,
+    DURATION,
+    "title",
+    "description",
+    "descriptionContentType",
+    "status",
+    LOCATIONS,
+    "virtualLocations",
+];
+
+/// The [`ORGANIZERS_VALUES`] that the occurrence `id` has different in `stated` than in
+/// `shown`. A new start also names the zone. A new zone beside a start of its own names both.
+fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BTreeSet<String> {
+    let parts = |event: &CalendarEvent| {
+        let overrides = event.recurrence_overrides.as_ref();
+        let own = overrides.and_then(|overrides| overrides.get(id)?.as_object().cloned());
+        // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+        let series = serde_json::to_value(event).unwrap_or(Value::Null);
+        (own.unwrap_or_default(), series)
+    };
+    let ((was, series_was), (now, series_now)) = (parts(shown), parts(stated));
+    let mut names: BTreeSet<String> = ORGANIZERS_VALUES
+        .into_iter()
+        .filter(|name| {
+            occurrence_value(id, &was, &series_was, name)
+                != occurrence_value(id, &now, &series_now, name)
+        })
+        .map(str::to_owned)
+        .collect();
+    let zone = |own| occurrence_value(id, own, &series_now, TIME_ZONE);
+    if names.contains(START) || (was.contains_key(START) && zone(&was) != zone(&now)) {
+        names.extend([START, TIME_ZONE].map(str::to_owned));
+    }
+    names
+}
+
+/// The override `held` with the values `names` of `merged`, each whole or as paths.
+fn with_values_of(held: &Value, merged: &Value, names: &BTreeSet<String>) -> Option<Value> {
+    let named = |key: &String| names.contains(key.split('/').next().unwrap_or(key));
+    let mut kept = held.as_object()?.clone();
+    kept.retain(|key, _| !named(key));
+    let new = merged.as_object()?.iter().filter(|(key, _)| named(key));
+    kept.extend(new.map(|(key, value)| (key.clone(), value.clone())));
+    Some(Value::Object(kept))
+}
+
+/// Writes the guest list of an occurrence whole, if `stated` names one and `patch` changes the
+/// guests of the series. Without a list of its own, the occurrence would follow that change.
+fn state_guests_of_occurrences(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    stated: &CalendarEvent,
+) {
+    let below = format!("{PARTICIPANTS}/");
+    if !patch
+        .keys()
+        .any(|path| path == PARTICIPANTS || path.starts_with(&below))
+    {
+        return;
+    }
+    for (id, instance) in stated.recurrence_overrides.iter().flatten() {
+        let held = current
+            .recurrence_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.get(id));
+        let Some(guests) = instance.get(PARTICIPANTS) else {
+            continue;
+        };
+        if shown_in_part(current, id).is_some() || !sends_recurrence_override(stated, id, instance)
+        {
+            continue;
+        }
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let base = patch.get(&entry).or(held).and_then(Value::as_object);
+        let mut fields = base.cloned().unwrap_or_default();
+        fields.retain(|key, _| !key.starts_with(&below));
+        fields.insert(PARTICIPANTS.to_owned(), guests.clone());
+        patch.insert(entry, Value::Object(fields));
+    }
+}
+
+/// An edit of an occurrence, merged into its server override so hidden fields
+/// and participant pointer patches stay intact.
 struct OccurrenceEdit<'a> {
     current: &'a CalendarEvent,
     baseline: &'a CalendarEvent,
@@ -1321,6 +1619,8 @@ struct OccurrenceEdit<'a> {
     /// The override in `baseline` and in `edited`.
     before: Option<&'a Value>,
     after: Option<&'a Value>,
+    /// The series `participants` after applying the series-level patch.
+    series_guests: &'a BTreeMap<String, Value>,
 }
 
 impl OccurrenceEdit<'_> {
@@ -1350,8 +1650,14 @@ impl OccurrenceEdit<'_> {
                 continue;
             }
             if name == PARTICIPANTS {
-                self.merge_guests(&mut merged, &shown);
-                continue;
+                let plain_without_series = self.series_guests.is_empty()
+                    && shown.get(PARTICIPANTS).is_none_or(|value| {
+                        draws_override_field(self.current, PARTICIPANTS, value)
+                    });
+                if !plain_without_series {
+                    self.merge_guests(&mut merged, &shown);
+                    continue;
+                }
             }
             let hidden = shown.get(name).is_some_and(|value| match name {
                 LOCATIONS => serde_json::from_value::<Option<_>>(value.clone())
@@ -1390,28 +1696,70 @@ impl OccurrenceEdit<'_> {
             Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
             None => self.current.participants.clone(),
         };
+        let mut extra_taken: BTreeSet<String> = self.series_guests.keys().cloned().collect();
+        for path in merged.keys() {
+            if let Some(segment) = guest_segment(path) {
+                extra_taken.insert(unescaped(segment));
+            }
+        }
         let mut changes = Map::new();
-        diff_participants(
+        diff_participants_with_taken(
             &mut changes,
             &held,
             &guests(self.before, self.baseline),
             &guests(self.after, self.edited),
+            &extra_taken,
         );
         // The whole value stays whole, and each other change is a path below
         // the guests of the series.
         if let Some(whole) = merged.get_mut(PARTICIPANTS) {
             let mut now = held.participants.unwrap_or_default();
             apply_to_guests(&mut now, changes);
-            *whole = match now.is_empty() {
-                true => Value::Null,
-                false => Value::Object(now.into_iter().collect()),
-            };
+            if now.is_empty() && self.series_guests.is_empty() {
+                merged.remove(PARTICIPANTS);
+            } else {
+                *whole = match now.is_empty() {
+                    true => Value::Null,
+                    false => Value::Object(now.into_iter().collect()),
+                };
+            }
             return;
         }
+        let old_series = self.current.participants.as_ref();
         for (path, value) in changes {
+            // If this guest was also just added to the series in the same save,
+            // inherit it from the series rather than duplicating it in the override.
+            if !value.is_null()
+                && guest_segment(&path)
+                    .is_some_and(|seg| path.len() == PARTICIPANTS.len() + 1 + seg.len())
+                && let Some(address) = calendar_address(&value)
+                && !old_series.is_some_and(|held| holds(held, address))
+                && let Some(series_key) = servers_key(self.series_guests, address)
+            {
+                let mut diff = Map::new();
+                diff_participant(
+                    &mut diff,
+                    series_key,
+                    &self.series_guests[series_key],
+                    &self.series_guests[series_key],
+                    &value,
+                );
+                for (member_path, member_value) in diff {
+                    merged.insert(member_path, member_value);
+                }
+                continue;
+            }
             let below = format!("{path}/");
             // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
             merged.retain(|key, _| !key.starts_with(&below));
+            if value.is_null()
+                && let Some(segment) = guest_segment(&path)
+                && path.len() == PARTICIPANTS.len() + 1 + segment.len()
+                && !self.series_guests.contains_key(&unescaped(segment))
+            {
+                merged.remove(&path);
+                continue;
+            }
             let whole = path
                 .rsplit_once('/')
                 .and_then(|(guest, member)| Some((merged.get_mut(guest)?, member)));
@@ -1422,7 +1770,180 @@ impl OccurrenceEdit<'_> {
                 }
             }
         }
+        prune_redundant_guest_paths(merged, self.series_guests);
+        if self.series_guests.is_empty() {
+            whole_map(merged, PARTICIPANTS);
+        }
     }
+}
+
+/// Drops participant member paths in `merged` that now match the series value.
+fn prune_redundant_guest_paths(
+    merged: &mut Map<String, Value>,
+    series_guests: &BTreeMap<String, Value>,
+) {
+    merged.retain(|path, value| {
+        let Some(rest) = path.strip_prefix("participants/") else {
+            return true;
+        };
+        let Some((segment, member)) = rest.split_once('/') else {
+            return true;
+        };
+        if member.contains('/') {
+            return true;
+        }
+        let Some(Value::Object(series_guest)) = series_guests.get(&unescaped(segment)) else {
+            return true;
+        };
+        let series_val = series_guest.get(member);
+        let matches = (value.is_null() && series_val.is_none())
+            || Some(&*value) == series_val
+            || (member == "participationStatus"
+                && value.as_str() == Some("needs-action")
+                && series_val.is_none());
+        !matches
+    });
+}
+
+/// Rewrites whole `participants` maps in `event.recurrence_overrides` as
+/// participant pointer patches against `event.participants` (RFC 8984 section 1.4.9).
+pub(crate) fn override_guests_as_paths(event: &mut CalendarEvent) {
+    let Some(series_guests) = event.participants.as_ref().filter(|map| !map.is_empty()) else {
+        return;
+    };
+    let mut series_only = CalendarEvent::default();
+    series_only.participants = Some(series_guests.clone());
+    let mut taken: BTreeSet<String> = series_guests.keys().cloned().collect();
+    let Some(overrides) = event.recurrence_overrides.as_mut() else {
+        return;
+    };
+    for instance in overrides.values_mut() {
+        let Some(fields) = instance.as_object_mut() else {
+            continue;
+        };
+        let Some(Value::Object(own)) = fields.get(PARTICIPANTS) else {
+            continue;
+        };
+        let Ok(own_map) =
+            serde_json::from_value::<BTreeMap<String, Value>>(Value::Object(own.clone()))
+        else {
+            continue;
+        };
+        let mut edited = CalendarEvent::default();
+        edited.participants = Some(own_map);
+        let mut changes = Map::new();
+        diff_participants_with_taken(&mut changes, &series_only, &series_only, &edited, &taken);
+        if changes.is_empty() {
+            continue;
+        }
+        fields.remove(PARTICIPANTS);
+        for (path, value) in changes {
+            if let Some(segment) = guest_segment(&path) {
+                taken.insert(unescaped(segment));
+            }
+            fields.insert(path, value);
+        }
+    }
+}
+
+/// Adds guests newly added to the series into any unedited server override that
+/// stores a whole `participants` map containing all earlier series guests.
+///
+/// Overrides that explicitly omitted a series guest or cleared `participants`
+/// with `null` stay untouched.
+pub(crate) fn propagate_new_series_guests(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    edited_guest_overrides: &BTreeSet<String>,
+) {
+    let series_guests = series_guests_after(current, patch);
+    let empty = BTreeMap::new();
+    let old_series = current.participants.as_ref().unwrap_or(&empty);
+    let added: Vec<(&String, &Value)> = series_guests
+        .iter()
+        .filter(|(_, participant)| {
+            calendar_address(participant).is_some_and(|address| !holds(old_series, address))
+        })
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        if edited_guest_overrides.contains(id) {
+            continue;
+        }
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let base_override = patch.get(&entry).unwrap_or(held);
+        let Some(base_fields) = base_override.as_object() else {
+            continue;
+        };
+        let Some(Value::Object(own_guests)) = base_fields.get(PARTICIPANTS) else {
+            continue;
+        };
+        let has_all_series_guests =
+            old_series
+                .iter()
+                .all(|(key, guest)| match calendar_address(guest) {
+                    Some(address) => own_guests.values().any(|other| {
+                        calendar_address(other).is_some_and(|a| a.eq_ignore_ascii_case(address))
+                    }),
+                    None => own_guests.contains_key(key),
+                });
+        if !has_all_series_guests {
+            continue;
+        }
+        let mut updated_guests = own_guests.clone();
+        let mut changed = false;
+        for (series_key, participant) in &added {
+            let Some(address) = calendar_address(participant) else {
+                continue;
+            };
+            let present = updated_guests.values().any(|other| {
+                calendar_address(other).is_some_and(|a| a.eq_ignore_ascii_case(address))
+            });
+            if present {
+                continue;
+            }
+            let key = if !updated_guests.contains_key(*series_key) {
+                (*series_key).clone()
+            } else {
+                (1..)
+                    .map(|n| format!("p{n}"))
+                    .find(|candidate| !updated_guests.contains_key(candidate))
+                    .expect("an unbounded range always has a free key")
+            };
+            updated_guests.insert(key, (*participant).clone());
+            changed = true;
+        }
+        if changed {
+            let mut updated_fields = base_fields.clone();
+            updated_fields.insert(PARTICIPANTS.to_owned(), Value::Object(updated_guests));
+            patch.insert(entry, Value::Object(updated_fields));
+        }
+    }
+}
+
+/// The series `participants` map after applying `patch` to `current`.
+fn series_guests_after(
+    current: &CalendarEvent,
+    patch: &Map<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut guests = current.participants.clone().unwrap_or_default();
+    match patch.get(PARTICIPANTS) {
+        Some(whole) => {
+            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
+        }
+        None => {
+            let below = format!("{PARTICIPANTS}/");
+            let changes = patch
+                .iter()
+                .filter(|(path, _)| path.starts_with(&below))
+                .map(|(path, value)| (path.clone(), value.clone()))
+                .collect();
+            apply_to_guests(&mut guests, changes);
+        }
+    }
+    guests
 }
 
 /// Applies the paths of [`diff_participants`] to `guests`.
@@ -1521,21 +2042,7 @@ pub(crate) fn complete(
 /// [`drop_paths_to_missing_guests`]).
 fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &CalendarEvent) {
     let held = current.participants.clone().unwrap_or_default();
-    let mut guests = held.clone();
-    match patch.get(PARTICIPANTS) {
-        Some(whole) => {
-            guests = serde_json::from_value(whole.clone()).unwrap_or_default();
-        }
-        None => {
-            let below = format!("{PARTICIPANTS}/");
-            let changes = patch
-                .iter()
-                .filter(|(path, _)| path.starts_with(&below))
-                .map(|(path, value)| (path.clone(), value.clone()))
-                .collect();
-            apply_to_guests(&mut guests, changes);
-        }
-    }
+    let guests = series_guests_after(current, patch);
     if held.keys().all(|key| guests.contains_key(key)) {
         return;
     }
@@ -1677,6 +2184,16 @@ fn diff_participants(
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
+    diff_participants_with_taken(patch, current, baseline, edited, &BTreeSet::new());
+}
+
+fn diff_participants_with_taken(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+    extra_taken: &BTreeSet<String>,
+) {
     let empty = BTreeMap::new();
     let held = current.participants.as_ref().unwrap_or(&empty);
     let was = by_address(baseline);
@@ -1705,7 +2222,12 @@ fn diff_participants(
         .filter_map(Value::as_object)
         .flat_map(Map::keys)
         .filter_map(|path| Some(unescaped(guest_segment(path)?)));
-    let mut taken: BTreeSet<String> = held.keys().cloned().chain(own_keys).collect();
+    let mut taken: BTreeSet<String> = held
+        .keys()
+        .cloned()
+        .chain(own_keys)
+        .chain(extra_taken.iter().cloned())
+        .collect();
     let added: Vec<&Value> = now
         .iter()
         .filter(|(address, after)| {
@@ -1881,8 +2403,9 @@ pub(crate) fn mark_delegated_answers(
 /// The key of a guest differs between the base copy and the server's event,
 /// so a guest is named by its address: `participants/<address>/<member>`. A guest
 /// with no address keeps its key. An entry of a different keyed map, for example
-/// `locations`, keeps its path: the patch names it by the server's key. Every other
-/// property is one unit.
+/// `locations`, keeps its path: the patch names it by the server's key. The start, its
+/// zone and the all-day flag are one unit: each has a different meaning without the others.
+/// Every other property is one unit.
 pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
     let mut segments = path.splitn(3, '/');
     let property = segments.next().unwrap_or(path);
@@ -1910,6 +2433,7 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
         "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES | KEYWORDS => {
             path.to_owned()
         }
+        TIME_ZONE | ALL_DAY => START.to_owned(),
         _ => property.to_owned(),
     }
 }

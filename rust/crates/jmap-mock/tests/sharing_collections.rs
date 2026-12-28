@@ -273,3 +273,39 @@ fn grantee_writes_past_collection_rights_are_forbidden() {
         json!("forbidden")
     );
 }
+
+/// A real server checks the right again at the destroy. The caller here is not a
+/// different principal, so `shareWith` does not tell its rights.
+#[test]
+fn a_collection_without_the_delete_right_is_not_destroyed() {
+    let server = MockServer::builder().start();
+    for method in ["Calendar/set", "AddressBook/set"] {
+        let set = |arguments: Value| {
+            let mut arguments = arguments;
+            arguments["accountId"] = json!(server.account_id());
+            let body = json!({
+                "using": [
+                    "urn:ietf:params:jmap:core",
+                    "urn:ietf:params:jmap:calendars",
+                    "urn:ietf:params:jmap:contacts",
+                ],
+                "methodCalls": [[method, arguments, "0"]],
+            });
+            api(&server, None, body)["methodResponses"][0][1].clone()
+        };
+        let created = set(json!({"create": {"c": {
+            "name": "Team",
+            "myRights": {"mayRead": true, "mayDelete": true},
+        }}}));
+        let id = created["created"]["c"]["id"].as_str().expect("an id");
+        let rights = json!({"mayRead": true, "mayDelete": false});
+        set(json!({"update": {id: {"myRights": rights}}}));
+
+        let refused = set(json!({"destroy": [id]}));
+        assert_eq!(refused["notDestroyed"][id]["type"], "forbidden", "{method}");
+
+        set(json!({"update": {id: {"myRights": {"mayDelete": true}}}}));
+        let destroyed = set(json!({"destroy": [id]}));
+        assert_eq!(destroyed["destroyed"], json!([id]), "{method}");
+    }
+}

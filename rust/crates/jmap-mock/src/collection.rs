@@ -34,6 +34,7 @@ pub(crate) trait SharedCollection: Clone + Serialize + DeserializeOwned {
     fn name(&self) -> &str;
     fn is_subscribed_mut(&mut self) -> &mut Option<bool>;
     fn share_with(&self) -> Option<&BTreeMap<Id, Self::Rights>>;
+    fn my_rights(&self) -> Option<&Self::Rights>;
     fn set_my_rights(&mut self, rights: Self::Rights);
     /// Every owner right except `mayShare`.
     fn owner_rights_without_share() -> Self::Rights;
@@ -70,6 +71,9 @@ impl SharedCollection for Calendar {
     }
     fn share_with(&self) -> Option<&BTreeMap<Id, CalendarRights>> {
         self.share_with.as_ref()
+    }
+    fn my_rights(&self) -> Option<&CalendarRights> {
+        self.my_rights.as_ref()
     }
     fn set_my_rights(&mut self, rights: CalendarRights) {
         self.my_rights = Some(rights);
@@ -121,6 +125,9 @@ impl SharedCollection for AddressBook {
     }
     fn share_with(&self) -> Option<&BTreeMap<Id, AddressBookRights>> {
         self.share_with.as_ref()
+    }
+    fn my_rights(&self) -> Option<&AddressBookRights> {
+        self.my_rights.as_ref()
     }
     fn set_my_rights(&mut self, rights: AddressBookRights) {
         self.my_rights = Some(rights);
@@ -203,7 +210,7 @@ pub(crate) fn collection_set<T: SharedCollection>(
     state: &mut ServerState,
     mut request: SetRequest<T>,
     caller: Option<&Id>,
-    validate_destroy: impl FnMut(&Id, &T) -> Result<(), SetError>,
+    mut validate_destroy: impl FnMut(&Id, &T) -> Result<(), SetError>,
     after: impl FnOnce(&mut AccountState, &SetResponse<T>),
 ) -> Result<Value, MethodError> {
     let default_unsubscribed = state.new_collections_default_unsubscribed;
@@ -297,7 +304,14 @@ pub(crate) fn collection_set<T: SharedCollection>(
             Ok(())
         },
         |_id, _before, patched| validate_share_with::<T>(patched.share_with(), owner.as_ref()),
-        validate_destroy,
+        |id, collection| {
+            // `shareWith` has the rights of a foreign caller.
+            let rights = collection.my_rights().filter(|_| foreign.is_none());
+            if rights.is_some_and(|rights| !T::may_delete(rights)) {
+                return Err(no_access());
+            }
+            validate_destroy(id, collection)
+        },
     )?;
     merge(&mut response.not_created, forbidden_created);
     merge(&mut response.not_updated, forbidden_updated);

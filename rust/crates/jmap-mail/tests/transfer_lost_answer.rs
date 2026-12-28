@@ -102,6 +102,30 @@ impl Fixture {
         emails.iter().map(|(id, _)| id.clone()).collect()
     }
 
+    fn set_keywords(&self, account: &Id, uid: &Id, keywords: &[&str]) {
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(account).unwrap();
+        account.emails.transaction(|emails| {
+            let mut email = emails.get(uid).expect("the message").clone();
+            let keywords = keywords.iter().map(|name| ((*name).to_owned(), true));
+            email.keywords = Some(keywords.collect());
+            emails.update(uid, email);
+        });
+    }
+
+    fn keywords(&self, account: &Id, uid: &Id) -> Vec<String> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let email = state.account(account).unwrap().emails.get(uid).unwrap();
+        email
+            .keywords
+            .clone()
+            .unwrap_or_default()
+            .into_keys()
+            .collect()
+    }
+
     /// Runs `filing` with `fault` on the next `method`. The first try fails.
     fn fail_first(&self, method: &str, fault: Fault, filing: &Filing) {
         self.faults.on_next(method, fault);
@@ -189,6 +213,79 @@ fn a_move_that_failed_after_the_copy_only_removes_the_original() {
         .expect("the second try");
 
     assert_eq!(fixture.ids(&fixture.shared).len(), 1);
+    assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
+}
+
+/// The user sets a star between the two tries. The original has it, but it
+/// goes away, so the copy must get it. A change of the copy stays. With
+/// `$deleted`, an IMAP client would remove the only copy.
+#[test]
+fn a_star_set_between_the_two_tries_reaches_the_copy() {
+    let fixture = Fixture::start(MockServer::builder());
+    let filing = fixture.moved();
+    fixture.fail_first("Email/copy", Fault::DropResponse, &filing);
+    let copy = fixture.ids(&fixture.shared).remove(0);
+    fixture.set_keywords(
+        &fixture.own,
+        &fixture.uid,
+        &["$deleted", "$flagged", "$junk"],
+    );
+    fixture.set_keywords(&fixture.shared, &copy, &["$seen", "$notjunk"]);
+
+    fixture
+        .store
+        .transfer_between_accounts(&fixture.uid, None, &filing)
+        .expect("the second try");
+
+    assert_eq!(fixture.ids(&fixture.shared), std::slice::from_ref(&copy));
+    assert_eq!(
+        fixture.keywords(&fixture.shared, &copy),
+        ["$flagged", "$junk", "$seen"]
+    );
+    assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
+}
+
+/// The other account refuses the star for good. The move goes on.
+#[test]
+fn a_star_that_the_copy_cannot_have_does_not_stop_the_move() {
+    let fixture = Fixture::start(MockServer::builder());
+    let filing = fixture.moved();
+    fixture.fail_first("Email/copy", Fault::DropResponse, &filing);
+    let copy = fixture.ids(&fixture.shared).remove(0);
+    fixture.set_keywords(&fixture.own, &fixture.uid, &["$flagged"]);
+    fixture
+        .server
+        .fail_next_email_set_update(copy.clone(), "forbidden");
+
+    fixture
+        .store
+        .transfer_between_accounts(&fixture.uid, None, &filing)
+        .expect("the second try");
+
+    assert_eq!(fixture.ids(&fixture.shared), [copy]);
+    assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
+}
+
+/// The copy goes away before it gets the star. The original is then the only
+/// one, so it must not go without a new copy.
+#[test]
+fn a_copy_that_goes_away_during_the_second_try_is_made_again() {
+    let fixture = Fixture::start(MockServer::builder());
+    let filing = fixture.moved();
+    fixture.fail_first("Email/copy", Fault::DropResponse, &filing);
+    let copy = fixture.ids(&fixture.shared).remove(0);
+    fixture.set_keywords(&fixture.own, &fixture.uid, &["$flagged"]);
+    fixture
+        .server
+        .fail_next_email_set_update(copy.clone(), "notFound");
+
+    let arrived = fixture
+        .store
+        .transfer_between_accounts(&fixture.uid, None, &filing)
+        .expect("the second try");
+
+    assert_ne!(arrived, copy);
+    assert_eq!(fixture.keywords(&fixture.shared, &arrived), ["$flagged"]);
     assert!(fixture.ids(&fixture.own).is_empty(), "the original goes");
 }
 

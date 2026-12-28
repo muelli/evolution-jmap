@@ -418,8 +418,9 @@ fn write(
 
 /// What [`activate_now`] answers once its write succeeds.
 pub enum ActivateOutcome {
-    /// The write succeeded, and this reload shows it.
-    Reloaded(Loaded),
+    /// The write succeeded, and this reload shows it. The reload can also hold
+    /// a later change of another client; [`Saved`] holds only this write.
+    Reloaded(Loaded, Saved),
     /// The write succeeded, but the reload after it failed. The activation
     /// already took effect: the caller must not treat this as a refusal.
     WrittenReloadFailed { reason: String, saved: Saved },
@@ -433,7 +434,7 @@ pub enum ActivateOutcome {
 pub fn activate_now(link: &AccountLink, plan: &SavePlan) -> Result<ActivateOutcome, String> {
     let saved = save(link, plan)?;
     match load(link) {
-        Ok(loaded) => Ok(ActivateOutcome::Reloaded(loaded)),
+        Ok(loaded) => Ok(ActivateOutcome::Reloaded(loaded, saved)),
         Err(reason) => Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }),
     }
 }
@@ -1453,7 +1454,7 @@ mod tests {
         .unwrap();
 
         match outcome {
-            ActivateOutcome::Reloaded(loaded) => {
+            ActivateOutcome::Reloaded(loaded, _) => {
                 assert_eq!(loaded.scripts.len(), 1);
                 assert!(loaded.scripts[0].script.is_active);
             }
@@ -1486,7 +1487,7 @@ mod tests {
 
         match outcome {
             Err(error) => assert!(error.contains("broken"), "error names the script: {error}"),
-            Ok(ActivateOutcome::Reloaded(_)) => panic!("an invalid script must not save"),
+            Ok(ActivateOutcome::Reloaded(..)) => panic!("an invalid script must not save"),
             Ok(ActivateOutcome::WrittenReloadFailed { reason, .. }) => {
                 panic!("an invalid script must not save: {reason}")
             }
@@ -1530,7 +1531,7 @@ mod tests {
         .unwrap();
 
         match outcome {
-            ActivateOutcome::Reloaded(loaded) => {
+            ActivateOutcome::Reloaded(loaded, _) => {
                 assert_eq!(loaded.scripts.len(), 1);
                 assert!(
                     !loaded.scripts[0].script.is_active,

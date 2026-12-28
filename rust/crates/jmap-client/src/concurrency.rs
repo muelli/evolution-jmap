@@ -10,10 +10,84 @@
 //! than the server limit.
 
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::transport::CancelFlag;
+
+/// How often a request goes out to a server that refuses it because of
+/// `maxConcurrentRequests` or `maxConcurrentUpload`. The waits take 5 s at most.
+const BUSY_ATTEMPTS: u32 = 8;
+
+/// After one request used all its waits, a new request does not wait for this
+/// time. Else each request of a loop waits 5 s while the server stays busy.
+const BUSY_PAUSE: Duration = Duration::from_secs(10);
+
+/// When a request last used all its waits, for each of the two limits.
+#[derive(Debug, Default)]
+pub(crate) struct BusyPauses {
+    requests: Option<Instant>,
+    uploads: Option<Instant>,
+}
+
+impl BusyPauses {
+    /// Ends the pause when the server answers. The answer to a request that is
+    /// not an upload says nothing about the limit for uploads.
+    pub(crate) fn answered(&mut self, is_upload: bool) {
+        self.requests = None;
+        if is_upload {
+            self.uploads = None;
+        }
+    }
+}
+
+/// The waits of one request for a server that is busy with other requests of
+/// the user. Other clients of the user count for the limit too, so
+/// [`ConcurrencyLimiter`] cannot prevent the refusal.
+#[derive(Debug, Default)]
+pub(crate) struct BusyWaits {
+    refusals: u32,
+}
+
+impl BusyWaits {
+    /// The wait before `error` lets the request go out again, or `None` when
+    /// the error is final.
+    ///
+    /// The server did not process a request that it refuses for a limit
+    /// (RFC 8620 §3.6.1), so also a `/set` can go out again. A 429 has its own
+    /// rule, which repeats only reads.
+    ///
+    /// `pauses` are those of this client.
+    pub(crate) fn next(&mut self, error: &Error, pauses: &Mutex<BusyPauses>) -> Option<Duration> {
+        let Error::Http {
+            status,
+            problem: Some(problem),
+        } = error
+        else {
+            return None;
+        };
+        let limit = problem.extra.get("limit").and_then(|limit| limit.as_str());
+        if *status == 429 || problem.error_type != jmap_proto::error::request::LIMIT {
+            return None;
+        }
+        let mut pauses = pauses.lock().unwrap_or_else(PoisonError::into_inner);
+        let gave_up_at = match limit {
+            Some("maxConcurrentRequests") => &mut pauses.requests,
+            Some("maxConcurrentUpload") => &mut pauses.uploads,
+            _ => return None,
+        };
+        self.refusals += 1;
+        if self.refusals == 1 && gave_up_at.is_some_and(|at| at.elapsed() < BUSY_PAUSE) {
+            return None;
+        }
+        if self.refusals >= BUSY_ATTEMPTS {
+            *gave_up_at = Some(Instant::now());
+            return None;
+        }
+        let wait = Duration::from_millis(50 << (self.refusals - 1));
+        Some(apply_jitter(wait.min(Duration::from_secs(2))))
+    }
+}
 
 /// Tracks in-flight operations against an advertised concurrency limit.
 #[derive(Debug)]
@@ -103,5 +177,67 @@ pub(crate) struct ConcurrencyPermit<'a> {
 impl Drop for ConcurrencyPermit<'_> {
     fn drop(&mut self) {
         self.limiter.release();
+    }
+}
+
+struct SimpleRng(u64);
+
+impl SimpleRng {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x853c49e6748fea9b);
+        Self(nanos ^ 0x9e3779b97f4a7c15)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        self.0
+    }
+
+    fn next_ratio(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+/// A random time between the half of `base` and `base`.
+pub(crate) fn apply_jitter(base: Duration) -> Duration {
+    let mut rng = SimpleRng::new();
+    let factor = 0.5 + 0.5 * rng.next_ratio();
+    base.mul_f64(factor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_waits_again_after_the_pause() {
+        let problem = json!({
+            "type": jmap_proto::error::request::LIMIT,
+            "limit": "maxConcurrentRequests",
+        });
+        let error = Error::Http {
+            status: 400,
+            problem: serde_json::from_value(problem).unwrap(),
+        };
+        let gave_up = |ago: Duration| {
+            Mutex::new(BusyPauses {
+                requests: Instant::now().checked_sub(ago),
+                uploads: None,
+            })
+        };
+
+        let old = gave_up(BUSY_PAUSE + Duration::from_secs(1));
+        assert!(BusyWaits::default().next(&error, &old).is_some());
+
+        let recent = gave_up(Duration::from_secs(1));
+        assert!(BusyWaits::default().next(&error, &recent).is_none());
+
+        // A request that waits already goes on.
+        let mut waits = BusyWaits { refusals: 1 };
+        assert!(waits.next(&error, &recent).is_some());
     }
 }

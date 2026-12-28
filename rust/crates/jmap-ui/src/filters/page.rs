@@ -1483,13 +1483,13 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
             flag(!plan.want_rules && plan.buttons.edit && !locked && !plan.external_editor_open),
         );
         let wanted = if plan.want_rules {
-            ""
+            String::new()
         } else {
-            &plan.script_text
+            editor_text(&plan.script_text)
         };
         // A write of the same text moves the cursor and emits "changed".
         if get_text(buffer.cast()) != wanted {
-            set_text(buffer.cast(), wanted);
+            set_text(buffer.cast(), &wanted);
         }
 
         gtk_widget_set_visible(rules_box, flag(plan.want_rules));
@@ -1537,6 +1537,12 @@ unsafe fn show_selected(cell: &RefCell<UiState>) {
     }
 }
 
+/// `text` as the editor shows it. GTK ends a text at a NUL, thus the editor
+/// shows U+FFFD for each NUL.
+fn editor_text(text: &str) -> String {
+    text.replace('\0', "\u{fffd}")
+}
+
 /// Copies the text view back into the script it belongs to. Every action
 /// calls this first, because the page's own buffer signal (item 171b) only
 /// debounces a local syntax check, not staging into the form. A no-op while
@@ -1559,6 +1565,10 @@ unsafe fn flush(cell: &RefCell<UiState>) {
     };
     // SAFETY: the buffer is a live child of the page, and no borrow is held.
     let text = unsafe { get_text(buffer.cast()) };
+    let unedited = |entry: &ScriptEntry| editor_text(&entry.text) == text;
+    if cell.borrow().form.entries().get(row).is_some_and(unedited) {
+        return;
+    }
     // A script the vacation responder owns refuses the write, which is the
     // wanted answer: its text view is read-only anyway.
     let _ = cell.borrow_mut().form.set_text(row, &text);
@@ -1719,7 +1729,7 @@ fn shown_text_is_edited(cell: &RefCell<UiState>, text: &str) -> bool {
     let ui = cell.borrow();
     ui.showing
         .and_then(|row| ui.form.entries().get(row))
-        .is_none_or(|entry| entry.text_differs(text))
+        .is_none_or(|entry| editor_text(entry.original_text()) != text)
 }
 
 /// Saves the script text at the earliest safe point (item 180(a)) instead of
@@ -1831,7 +1841,7 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
         // A newer Check or save started after this one: its reply is stale.
         let current = cell.borrow().check_is_current(generation);
         match outcome {
-            Ok(ActivateOutcome::Reloaded(loaded)) => {
+            Ok(ActivateOutcome::Reloaded(loaded, saved)) => {
                 tracing::trace!(script = name, "filters: script text written");
                 // The selection and the edits that are newer than this save.
                 let (selected_name, newer) = {
@@ -1852,7 +1862,15 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                         .collect();
                     (selected_name, newer)
                 };
-                take_reload(&mut cell.borrow_mut(), loaded, selected_name, newer);
+                let mut ui = cell.borrow_mut();
+                ui.take_saved(saved);
+                // Another client changed a script that the user edits. The
+                // page keeps the state of its own save, thus the server
+                // refuses the next save and nothing is lost.
+                if !changed_elsewhere(&ui.form, &loaded, &newer) {
+                    take_reload(&mut ui, loaded, selected_name, newer);
+                }
+                drop(ui);
                 // SAFETY: as above.
                 unsafe {
                     if current {
@@ -1896,6 +1914,16 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
     // on: this page's own `Drop` cancels the debounce before freeing it, and
     // this call runs from that debounce.
     unsafe { dispatch::spawn_for(page, work, finish) };
+}
+
+/// Whether `loaded` holds a different text than `form` knows for one of the
+/// scripts in `newer`, or does not hold that script.
+fn changed_elsewhere(form: &FiltersForm, loaded: &Loaded, newer: &[(String, String)]) -> bool {
+    newer.iter().any(|(name, _)| {
+        let known = form.entries().iter().find(|entry| entry.name == *name);
+        let theirs = loaded.scripts.iter().find(|s| s.script.name == *name);
+        known.map(ScriptEntry::original_text) != theirs.map(|script| script.text.as_str())
+    })
 }
 
 /// Puts the reload of a text save in the form. The selection follows the
@@ -2946,7 +2974,7 @@ unsafe fn write_now(
         };
         cell.borrow_mut().busy = false;
         let (text, kind) = match outcome {
-            Ok(ActivateOutcome::Reloaded(loaded)) => {
+            Ok(ActivateOutcome::Reloaded(loaded, _)) => {
                 let name = match reselect {
                     Reselect::Row(row) => cell
                         .borrow()
@@ -3625,7 +3653,7 @@ unsafe extern "C" fn on_external_editor_poll(page: gpointer) -> gboolean {
                         let buffer = cell.borrow().buffer;
                         // SAFETY: the buffer is a live child of the page,
                         // and no borrow of `cell` is held across the call.
-                        unsafe { set_text(buffer.cast(), &new_text) };
+                        unsafe { set_text(buffer.cast(), &editor_text(&new_text)) };
                     }
                 }
                 let path = cell
@@ -3911,13 +3939,14 @@ mod tests {
         G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_SOURCE_REMOVE, GList, GLogLevelFlags,
         g_idle_add, g_list_free, g_log_set_default_handler, g_main_context_iteration,
     };
-    use gobject_sys::{g_object_get, g_object_new_with_properties, g_object_set_data_full};
+    use gobject_sys::{g_object_get, g_object_new_with_properties};
     use jmap_backend_core::marshal::read_string;
     use jmap_backend_core::subclass::register_static;
     use jmap_tracing_capture::{capture, has};
     use tracing::Level;
 
     use super::*;
+    use crate::gtk_test_main::{PAGE_KEPT_AND_NO_WRITE, close_editor_during_dialog};
     use crate::tree_list::{GTK_TREE_VIEW_COLUMN_FIXED, TEXT_COLUMN_WIDTH as NAME_COLUMN_WIDTH};
     use jmap_proto::Id;
 
@@ -3931,23 +3960,6 @@ mod tests {
         fn gtk_text_view_get_editable(view: *mut GtkWidget) -> gboolean;
     }
 
-    static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-    fn note(event: &'static str) {
-        EVENTS.lock().unwrap().push(event);
-    }
-
-    unsafe extern "C" fn page_finalized(_data: gpointer) {
-        note("page finalized");
-    }
-
-    unsafe extern "C" fn close_window(window: gpointer) -> gboolean {
-        // SAFETY: the test window is live until this call destroys it.
-        unsafe { gtk_widget_destroy(window.cast()) };
-        note("window destroyed");
-        G_SOURCE_REMOVE
-    }
-
     unsafe extern "C" fn answer_ok(_data: gpointer) -> gboolean {
         // SAFETY: the list and its windows are live on this thread. The
         // list is freed below; GTK owns the windows.
@@ -3958,7 +3970,6 @@ mod tests {
             while !node.is_null() {
                 let window = (*node).data;
                 if g_type_check_instance_is_a(window.cast(), dialog_type) != GFALSE {
-                    note("dialog answered");
                     gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
                 }
                 node = (*node).next;
@@ -5006,48 +5017,39 @@ mod tests {
         );
     }
 
-    /// The shell destroys the account editor while the name dialog of Add
-    /// runs. The page must stay alive until the action ends, and the action
-    /// must not continue on the destroyed page. Needs a display; skips
-    /// without one.
+    /// The shell destroys the account editor while a dialog runs. The page must
+    /// stay alive until the action ends, and the action must not write or
+    /// touch the destroyed page. Needs a display; skips without one.
     #[test]
-    fn destroying_the_page_during_the_name_dialog_keeps_it_until_the_action_ends() {
+    fn destroying_the_page_during_a_dialog_keeps_it_until_the_action_ends() {
+        type Case = (unsafe fn(gpointer), Idle);
+        type Idle = unsafe extern "C" fn(gpointer) -> gboolean;
+
+        unsafe fn edit_rule(page: gpointer) {
+            // SAFETY: the caller passes the live page.
+            unsafe { act_rule(page, RuleAction::Edit) }
+        }
         crate::gtk_test_main::run(|| {
-            // Other tests answer their own dialogs through `answer_ok`, which
-            // notes into the same list. This test reads the whole list, so it
-            // starts from an empty one.
-            EVENTS.lock().unwrap().clear();
             // SAFETY: no arguments. GTK stays on this thread for the whole test.
             if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
                 eprintln!("skipped: no display for GTK");
                 return;
             }
-            let gtype = register_static::<FiltersPage>();
-            // SAFETY: the type is registered. The window sinks the floating page
-            // and owns its only reference, as the account editor does.
-            unsafe {
-                let window = gtk_window_new(0);
-                let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
-                // GObject frees qdata in finalize, not in dispose. A NULL value
-                // would remove the key, so the probe stores a dummy one.
-                g_object_set_data_full(page, c"probe".as_ptr(), page.cast(), Some(page_finalized));
-                gtk_container_add(window.cast(), page.cast());
-                gtk_widget_show_all(window);
-                // Both run inside the nested main loop of the dialog, in order.
-                g_idle_add(Some(close_window), window.cast());
-                g_idle_add(Some(answer_ok), ptr::null_mut());
-                add_now(page.cast());
+            let cases: [(&str, Case); 3] = [
+                ("add", (add_now, answer_rename)),
+                ("rename", (rename_now, answer_rename)),
+                ("edit rule", (edit_rule, answer_ok)),
+            ];
+            for (name, (act, answer)) in cases {
+                let server = jmap_mock::MockServer::builder().start();
+                // SAFETY: the window owns the only reference to the page.
+                let events = unsafe {
+                    let (window, page, _) = shown_page_in_rules_mode(&server);
+                    let act = || act(page.cast());
+                    close_editor_during_dialog(window, page, act, answer)
+                };
+                assert_eq!(events, PAGE_KEPT_AND_NO_WRITE, "{name}");
             }
-            note("action returned");
-            assert_eq!(
-                *EVENTS.lock().unwrap(),
-                [
-                    "window destroyed",
-                    "dialog answered",
-                    "page finalized",
-                    "action returned"
-                ]
-            );
         });
     }
 
@@ -5365,7 +5367,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
@@ -5549,7 +5551,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
@@ -5645,7 +5647,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -5772,7 +5774,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -5805,9 +5807,7 @@ mod tests {
                 gtk_tree_path_free(path);
 
                 // Runs inside the dialog's own nested main loop: types a new
-                // name, then answers OK, the way
-                // `destroying_the_page_during_the_name_dialog_keeps_it_until_
-                // the_action_ends` answers Add's dialog.
+                // name, then answers OK.
                 g_idle_add(Some(answer_rename), ptr::null_mut());
                 rename_now(page.cast());
 
@@ -5874,7 +5874,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -5992,7 +5992,7 @@ mod tests {
             baseline: io::Baseline::default(),
         };
         let loaded = match io::activate_now(&link, &seed).unwrap() {
-            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::Reloaded(loaded, _) => loaded,
             ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }
@@ -6862,7 +6862,7 @@ mod tests {
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -6946,6 +6946,105 @@ mod tests {
         });
     }
 
+    /// Another client changes the script between the save of the page and the
+    /// reload after it, while the user types. The next save must not replace
+    /// the change of the other client. Needs a display; skips without one.
+    #[test]
+    fn text_typed_during_a_save_does_not_replace_a_newer_script_of_another_client() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).unwrap();
+                let id = cell.borrow().form.entries()[0].id.clone().unwrap();
+
+                let hold = server.hold_next_method("SieveScript/get");
+                type_text(cell, "keep;\nstop;\n");
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                hold.wait_until_held(Duration::from_secs(10));
+                type_text(cell, "discard;\nkeep;\nstop;\n");
+                let theirs = io::ScriptWrite::Update {
+                    id,
+                    name: "custom".to_owned(),
+                    text: "redirect \"other@example.com\";\n".to_owned(),
+                };
+                write_as_another_client(&server, &plan_of(vec![theirs], Vec::new()));
+                hold.release();
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                let text = get_text(cell.borrow().buffer.cast());
+                let status = status_text(cell);
+                gtk_widget_destroy(window);
+
+                assert_eq!(
+                    scripts_on(&server)[0].1,
+                    "redirect \"other@example.com\";\n",
+                    "the save replaced the script of the other client"
+                );
+                assert_eq!(text, "discard;\nkeep;\nstop;\n", "the typed text is gone");
+                assert!(
+                    status.contains(&translate(io::SCRIPTS_CHANGED)),
+                    "the page does not name the conflict: {status}"
+                );
+            }
+        });
+    }
+
+    /// GTK ends a text at a NUL. The page must not save the part before it.
+    /// Needs a display; skips without one.
+    #[test]
+    fn a_script_with_a_nul_is_shown_whole_and_not_saved_without_an_edit() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: the page is live until `gtk_widget_destroy` below.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).unwrap();
+                let stored = "keep;\n# a\0b\nstop;\n";
+                {
+                    let mut ui = cell.borrow_mut();
+                    let mut saved = Saved::default();
+                    let id = ui.form.entries()[0].id.clone().unwrap();
+                    saved.scripts.push(io::SavedScript {
+                        key: None,
+                        blob_id: id.clone(),
+                        id,
+                        name: "custom".to_owned(),
+                        text: stored.to_owned(),
+                    });
+                    ui.form.set_text(0, stored).unwrap();
+                    ui.form.take_saved(saved);
+                }
+                refresh(cell);
+
+                let shown = get_text(cell.borrow().buffer.cast());
+                flush(cell);
+                let kept = cell.borrow().form.entries()[0].text.clone();
+                let planned = cell.borrow().form.plan().unwrap().is_some();
+                let edited = shown_text_is_edited(cell, &shown);
+                gtk_widget_destroy(window);
+
+                assert_eq!(shown, "keep;\n# a\u{fffd}b\nstop;\n");
+                assert_eq!(kept, stored);
+                assert!(!planned, "the page saves a script that nobody edited");
+                assert!(!edited, "the page takes the shown text for an edit");
+            }
+        });
+    }
+
     /// A Check click can race the instant-apply debounce save of the same
     /// text (item 180(a)): both validate the same script text with the
     /// server. Before this fix, `maybe_save_text`'s finish handler had no
@@ -7000,7 +7099,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7097,7 +7196,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7212,7 +7311,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7338,7 +7437,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7519,7 +7618,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7664,7 +7763,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the scripts failed: {reason}")
                 }
@@ -7789,7 +7888,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
@@ -7882,7 +7981,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -7970,7 +8069,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
@@ -8346,7 +8445,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             )
             .unwrap()
             {
-                ActivateOutcome::Reloaded(loaded) => loaded,
+                ActivateOutcome::Reloaded(loaded, _) => loaded,
                 ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
@@ -8468,11 +8567,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// A page whose initial load never finished (offline from a cold start,
-    /// or a load that failed) has no link, so a later shell online/offline
-    /// change must not touch it: showing the last loaded scripts read-only
-    /// from a cold start is a separate, still open, slice (item 180(c)).
-    /// Needs a display; skips without one.
+    /// A page whose first load failed has no link, so a later change of the
+    /// shell state must not touch it. Needs a display; skips without one.
     #[test]
     fn a_page_with_no_link_ignores_a_shell_online_change() {
         crate::gtk_test_main::run(|| {
@@ -8483,29 +8579,26 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             }
             let gtype = register_static::<FiltersPage>();
             // SAFETY: the type is registered; `instance_init` runs `build_widgets`.
-            // No network call happens: `LoadOutcome::Offline` is applied directly.
+            // No network call happens: `LoadOutcome::Failed` is applied directly.
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
 
-                let _shell = crate::link::ShellOffline::set(true);
-                apply_outcome(page, LoadOutcome::Offline, None);
-
                 let cell = state(page).unwrap();
-                apply_offline_change(page, true);
-                assert!(
-                    !cell.borrow().offline,
-                    "a page with no link must not record a shell offline change"
-                );
+                let label = cell.borrow().status.label();
+                let text = || read_string(gtk_label_get_text(label.cast())).unwrap_or_default();
+                let online = crate::link::ShellOffline::set(false);
+                let failed = LoadOutcome::Failed("no route to host".to_owned());
+                apply_outcome(page, failed, None);
+                drop(online);
+                let shown = text();
+                assert!(shown.contains("no route to host"), "{shown}");
 
-                let text = read_string(gtk_label_get_text(
-                    state(page).unwrap().borrow().status.label().cast(),
-                ))
-                .unwrap_or_default();
-                assert_eq!(
-                    text,
-                    translate(OFFLINE),
-                    "the cold-start offline message changed"
-                );
+                for offline in [true, false] {
+                    let _shell = crate::link::ShellOffline::set(offline);
+                    apply_offline_change(page, offline);
+                    assert!(!cell.borrow().offline, "a page with no link has no lock");
+                    assert_eq!(text(), shown, "the message changed: offline = {offline}");
+                }
 
                 gtk_widget_destroy(page.cast());
             }
@@ -8635,7 +8728,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             crate::session_cache::AccountFeatures::from_session(&client.session()).unwrap();
         let link = AccountLink::without_refresh(client, features);
         match io::activate_now(&link, plan).unwrap() {
-            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::Reloaded(loaded, _) => loaded,
             ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("the write failed: {reason}")
             }
@@ -8686,7 +8779,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         )
         .unwrap()
         {
-            ActivateOutcome::Reloaded(loaded) => loaded,
+            ActivateOutcome::Reloaded(loaded, _) => loaded,
             ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }

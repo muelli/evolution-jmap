@@ -886,3 +886,1300 @@ fn a_new_title_of_the_series_does_not_write_an_occurrence() {
     assert_eq!(fixture.event(&id).title.as_deref(), Some("Daily"));
     assert_eq!(occurrence(&fixture, &id), own);
 }
+
+#[test]
+fn an_occurrence_given_an_answer_from_evolution_still_gets_a_new_guest_of_the_series() {
+    for prior in [None, Some(json!({"start": "2026-01-20T11:00:00"}))] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        let mut init = json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "participants": {
+                "ann": {
+                    "@type": "Participant",
+                    "name": "Ann",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"attendee": true},
+                },
+                "bob": {
+                    "@type": "Participant",
+                    "name": "Bob",
+                    "calendarAddress": "mailto:bob@example.com",
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action",
+                    "scheduleSequence": 3,
+                },
+            },
+        });
+        if let Some(instance) = &prior {
+            init["recurrenceOverrides"] = json!({MOVED: instance});
+        }
+        fixture.patch(&id, init);
+        let sync = fixture.sync();
+
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = if prior.is_some() {
+            in_the_occurrence(&shown, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED")
+        } else {
+            let detached = format!(
+                "BEGIN:VEVENT\r\n\
+                 UID:{id}\r\n\
+                 RECURRENCE-ID:20260120T090000Z\r\n\
+                 DTSTART:20260120T090000Z\r\n\
+                 DTEND:20260120T100000Z\r\n\
+                 STATUS:CONFIRMED\r\n\
+                 SUMMARY:Standup\r\n\
+                 ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+                 ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.com\r\n\
+                 END:VEVENT\r\n\
+                 END:VCALENDAR\r\n"
+            );
+            shown.replacen("END:VCALENDAR\r\n", &detached, 1)
+        };
+        let shown = sync
+            .save_component(&edited, Some(id.as_str()))
+            .unwrap()
+            .icalendar;
+
+        let mut expected = prior
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        expected.insert(DECLINED.to_owned(), json!("declined"));
+        assert_eq!(occurrence(&fixture, &id), Value::Object(expected));
+
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(
+            unfolded.matches("mailto:carol@example.com").count(),
+            2,
+            "{unfolded}"
+        );
+        assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+    }
+}
+
+#[test]
+fn an_edited_occurrence_with_p1_keys_keeps_its_answer_as_a_path_and_gets_a_new_guest() {
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "participants": {
+                "p1": {
+                    "@type": "Participant",
+                    "name": "Ann",
+                    "calendarAddress": "mailto:ann@example.com",
+                    "roles": {"attendee": true},
+                },
+                "p2": {
+                    "@type": "Participant",
+                    "name": "Bob",
+                    "calendarAddress": "mailto:bob@example.com",
+                    "roles": {"attendee": true},
+                    "participationStatus": "needs-action",
+                },
+            },
+            "recurrenceOverrides": {
+                MOVED: {"participants/p2/participationStatus": "declined"},
+            },
+        }),
+    );
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "SUMMARY:Standup", "SUMMARY:Review");
+    let shown = sync
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"participants/p2/participationStatus": "declined", "title": "Review"})
+    );
+
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+}
+
+#[test]
+fn a_created_series_with_a_declined_occurrence_gives_it_a_new_guest_of_the_series() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let icalendar = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        PRODID:-//Test//Test//EN\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:created-declined-1\r\n\
+        DTSTART:20260115T090000Z\r\n\
+        DTEND:20260115T100000Z\r\n\
+        RRULE:FREQ=DAILY\r\n\
+        STATUS:CONFIRMED\r\n\
+        SUMMARY:Standup\r\n\
+        ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:created-declined-1\r\n\
+        RECURRENCE-ID:20260120T090000Z\r\n\
+        DTSTART:20260120T090000Z\r\n\
+        DTEND:20260120T100000Z\r\n\
+        STATUS:CONFIRMED\r\n\
+        SUMMARY:Standup\r\n\
+        ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=DECLINED:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let created = sync.save_component(icalendar, None).unwrap();
+    let id = Id::from(created.uid.as_str());
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"participants/p2/participationStatus": "declined"})
+    );
+
+    let edited = in_the_series(&created.icalendar, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(unfolded.matches("PARTSTAT=DECLINED").count(), 1);
+}
+
+#[test]
+fn an_occurrence_with_a_whole_guest_list_containing_the_series_guests_gets_a_new_guest() {
+    for with_base in [false, true] {
+        let fixture = Fixture::start();
+        let own = json!({
+            "ann": {
+                "@type": "Participant",
+                "name": "Ann",
+                "calendarAddress": "mailto:ann@example.com",
+                "roles": {"attendee": true},
+            },
+            "bob": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:bob@example.com",
+                "roles": {"attendee": true},
+                "participationStatus": "declined",
+                "scheduleSequence": 4,
+            },
+        });
+        let id = seed_shown_in_part(&fixture, json!({"participants": own}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync
+            .save_component_since(base, &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(
+            unfolded.matches("mailto:carol@example.com").count(),
+            2,
+            "{unfolded}"
+        );
+        let stored = occurrence(&fixture, &id);
+        assert_eq!(
+            stored["participants"]["bob"]["participationStatus"],
+            "declined"
+        );
+        assert_eq!(stored["participants"]["bob"]["scheduleSequence"], 4);
+    }
+}
+
+#[test]
+fn an_occurrence_whose_series_had_no_guests_gets_a_new_guest_of_the_series() {
+    let fixture = Fixture::start();
+    let carol = json!({
+        "@type": "Participant",
+        "calendarAddress": "mailto:carol@example.com",
+        "roles": {"attendee": true},
+    });
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "recurrenceOverrides": {MOVED: {"participants": {"c": carol}}},
+        }),
+    );
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("dave"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:dave@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}
+
+#[test]
+fn an_occurrence_with_a_reduced_whole_guest_list_or_no_guests_keeps_its_own_list() {
+    let reduced = json!({"participants": {"bob": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:bob@example.com",
+        "roles": {"attendee": true},
+        "participationStatus": "declined",
+    }}});
+    for own in [reduced, json!({"participants": null})] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, own.clone());
+        let sync = fixture.sync();
+
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+        let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+        assert_eq!(occurrence(&fixture, &id), own);
+        let unfolded = saved.icalendar.replace("\r\n ", "");
+        assert_eq!(unfolded.matches("mailto:carol@example.com").count(), 1);
+    }
+
+    // A received message states each occurrence in full and must not inject the series guest.
+    let fixture = Fixture::start();
+    let own = json!({"participants": {
+        "ann": {
+            "@type": "Participant",
+            "name": "Ann",
+            "calendarAddress": "mailto:ann@example.com",
+            "roles": {"attendee": true},
+        },
+        "bob": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:bob@example.com",
+            "roles": {"attendee": true},
+            "participationStatus": "declined",
+            "scheduleSequence": 4,
+        },
+    }});
+    let id = seed_shown_in_part(&fixture, own.clone());
+    fixture.patch(
+        &id,
+        json!({"organizerCalendarAddress": "mailto:dave@example.com"}),
+    );
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    assert_eq!(occurrence(&fixture, &id), own);
+}
+
+#[test]
+fn a_new_guest_of_the_series_and_of_an_occurrence_in_one_save_take_different_keys() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({DECLINED: "declined"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let edited = in_the_occurrence(&edited, "END:VEVENT", &guest_line("dave"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:dave@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}
+
+#[test]
+fn restoring_an_answer_on_an_occurrence_clears_its_participant_path() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own", DECLINED: "declined"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_occurrence(&shown, "PARTSTAT=DECLINED", "PARTSTAT=NEEDS-ACTION");
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Own"}));
+}
+
+#[test]
+fn adding_and_removing_an_occurrence_only_guest_leaves_no_stale_null_path() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own"}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let added = in_the_occurrence(&shown, "END:VEVENT", &guest_line("carol"));
+    let shown = sync
+        .save_component(&added, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+    assert!(
+        occurrence(&fixture, &id).get("participants").is_none(),
+        "occurrence-only guest must use a pointer path"
+    );
+
+    let unfolded = shown.replace("\r\n ", "");
+    let line = unfolded
+        .lines()
+        .rfind(|line| line.ends_with(":mailto:carol@example.com"))
+        .expect("carol on the occurrence");
+    let removed = in_the_occurrence(&unfolded, &format!("{line}\r\n"), "");
+    sync.save_component(&removed, Some(id.as_str())).unwrap();
+
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Own"}));
+}
+
+#[test]
+fn a_whole_guest_list_keeps_an_occurrence_only_guest_when_its_key_matches_the_series() {
+    let fixture = Fixture::start();
+    let own = json!({
+        "ann": {
+            "@type": "Participant",
+            "name": "Ann",
+            "calendarAddress": "mailto:ann@example.com",
+            "roles": {"attendee": true},
+        },
+        "bob": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:bob@example.com",
+            "roles": {"attendee": true},
+            "participationStatus": "declined",
+        },
+        "p1": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:eve@example.com",
+            "roles": {"attendee": true},
+        },
+    });
+    let id = seed_shown_in_part(&fixture, json!({"participants": own}));
+    let sync = fixture.sync();
+
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "END:VEVENT", &guest_line("carol"));
+    let saved = sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    let unfolded = saved.icalendar.replace("\r\n ", "");
+    assert_eq!(
+        unfolded.matches("mailto:carol@example.com").count(),
+        2,
+        "{unfolded}"
+    );
+    assert_eq!(
+        unfolded.matches("mailto:eve@example.com").count(),
+        1,
+        "{unfolded}"
+    );
+}
+
+/// The guests that the last component of `icalendar` names.
+fn guests_of_the_occurrence(icalendar: &str) -> Vec<String> {
+    let unfolded = icalendar.replace("\r\n ", "");
+    let occurrence = unfolded.rfind("BEGIN:VEVENT").expect("two components");
+    assert!(
+        unfolded[occurrence..].contains("RECURRENCE-ID"),
+        "{unfolded}"
+    );
+    let mut guests: Vec<String> = unfolded[occurrence..]
+        .lines()
+        .filter(|line| line.starts_with("ATTENDEE"))
+        .filter_map(|line| Some(line.rsplit_once("mailto:")?.1.to_owned()))
+        .collect();
+    guests.sort();
+    guests
+}
+
+/// Saves a received message, and returns the guests of the occurrence before and after.
+fn received_guests(instance: Value, edit: impl Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, instance);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = edit(&shown);
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
+    let stored = occurrence(&fixture, &id);
+    let mut names = stored.as_object().unwrap().keys();
+    assert!(
+        !names.any(|name| name.starts_with("participants/")),
+        "{stored}"
+    );
+    let stored = sync.load_component(id.as_str()).unwrap().icalendar;
+    (
+        guests_of_the_occurrence(&edited),
+        guests_of_the_occurrence(&stored),
+    )
+}
+
+#[test]
+fn a_received_occurrence_without_the_new_guest_of_the_series_does_not_get_the_guest() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), |shown| {
+        in_the_series(shown, "END:VEVENT", &guest_line("carol"))
+    });
+    assert_eq!(stated.len(), 2);
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_received_occurrence_keeps_a_guest_who_leaves_the_series() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), without_bob);
+    assert_eq!(stated.len(), 2);
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_received_occurrence_with_a_new_answer_does_not_get_the_new_guest_of_the_series() {
+    let (stated, stored) = received_guests(json!({"title": "Own"}), |shown| {
+        let edited = in_the_series(shown, "END:VEVENT", &guest_line("carol"));
+        let edited = in_the_occurrence(&edited, "SUMMARY:Own", "SUMMARY:Other");
+        in_the_occurrence(&edited, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+    });
+    assert_eq!(stored, stated);
+}
+
+#[test]
+fn a_new_time_from_the_organizer_reaches_an_occurrence_that_the_user_declined() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own"}));
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let unfolded = shown.replace("\r\n ", "");
+    let line = unfolded
+        .lines()
+        .rfind(|line| line.ends_with(":mailto:bob@example.com"))
+        .expect("bob on the occurrence");
+    let declined = line.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED");
+    assert_ne!(declined, line);
+    let edited = in_the_occurrence(&unfolded, line, &declined);
+    let shown = sync
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap()
+        .icalendar;
+
+    let moved = in_the_occurrence(&shown, "SUMMARY:Own", "SUMMARY:New");
+    let moved = in_the_occurrence(&moved, "DTSTART:20260120T09", "DTSTART:20260120T08");
+    sync.save_component_with(&moved, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({DECLINED: "declined", "title": "New", "start": "2026-01-20T08:00:00"})
+    );
+}
+
+#[test]
+fn a_received_message_leaves_the_reminder_of_a_declined_occurrence() {
+    let fixture = Fixture::start();
+    let alerts = json!({"a": {
+        "@type": "Alert",
+        "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
+        "action": "display",
+    }});
+    let own = json!({DECLINED: "declined", "alerts": alerts});
+    let id = seed_shown_in_part(&fixture, own);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let (before, alarm) = shown.split_once("BEGIN:VALARM").expect("the reminder");
+    let (_, after) = alarm.split_once("END:VALARM\r\n").expect("its end");
+    let edited = in_the_occurrence(
+        &format!("{before}{after}"),
+        "SUMMARY:Standup",
+        "SUMMARY:New",
+    );
+
+    sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({DECLINED: "declined", "alerts": alerts, "title": "New"})
+    );
+}
+
+/// The occurrence with an answer of its own and `own`, after the organizer changed it by `edit`.
+fn declined_after_a_message(own: Value, edit: impl Fn(&str) -> String) -> Value {
+    let fixture = Fixture::start();
+    let mut instance = own;
+    instance[DECLINED] = json!("declined");
+    let id = seed_shown_in_part(&fixture, instance);
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let received = Itip::Received { reply: false };
+    sync.save_component_with(&edit(&shown), Some(id.as_str()), received)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+#[test]
+fn a_declined_occurrence_gets_the_title_of_the_series_back_from_the_organizer() {
+    let after = declined_after_a_message(json!({"title": "Own"}), |shown| {
+        in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Standup")
+    });
+    assert_eq!(after, json!({DECLINED: "declined"}));
+}
+
+#[test]
+fn a_declined_occurrence_gets_a_new_time_in_the_zone_of_the_organizer() {
+    let after = declined_after_a_message(json!({}), |shown| {
+        let edited = in_the_occurrence(
+            shown,
+            "DTSTART:20260120T090000Z",
+            "DTSTART;TZID=Europe/Berlin:20260120T110000",
+        );
+        let occurrence = edited.rfind("BEGIN:VEVENT").expect("two components");
+        let (series, rest) = edited.split_at(occurrence);
+        let rest: String = rest
+            .split_inclusive("\r\n")
+            .filter(|line| !line.starts_with("DTEND") && !line.starts_with("DURATION"))
+            .collect();
+        format!(
+            "{series}{}",
+            rest.replacen("SUMMARY", "DURATION:PT1H\r\nSUMMARY", 1)
+        )
+    });
+    assert_eq!(after["start"], "2026-01-20T11:00:00");
+    assert_eq!(after["timeZone"], "Europe/Berlin");
+    assert_eq!(after[DECLINED], "declined");
+}
+
+/// The declined occurrence with `own`, after the organizer moves the series from Berlin
+/// to New York. The occurrence in the message still names Berlin.
+fn declined_after_a_new_zone(own: Value) -> Value {
+    let fixture = Fixture::start();
+    let mut instance = own;
+    instance[DECLINED] = json!("declined");
+    let id = seed_shown_in_part(&fixture, instance);
+    let berlin = json!({
+        "organizerCalendarAddress": "mailto:dave@example.com",
+        "timeZone": "Europe/Berlin",
+    });
+    fixture.patch(&id, berlin);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=America/New_York");
+    let received = Itip::Received { reply: false };
+    sync.save_component_with(&edited, Some(id.as_str()), received)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+#[test]
+fn a_moved_and_declined_occurrence_keeps_its_time_when_the_series_gets_a_new_zone() {
+    // 11:00 in Berlin is not 11:00 in New York.
+    let start = "2026-01-20T11:00:00";
+    assert_eq!(
+        declined_after_a_new_zone(json!({"start": start})),
+        json!({DECLINED: "declined", "start": start, "timeZone": "Europe/Berlin"})
+    );
+}
+
+#[test]
+fn a_declined_occurrence_at_the_time_of_the_series_gets_its_new_zone() {
+    assert_eq!(
+        declined_after_a_new_zone(json!({})),
+        json!({DECLINED: "declined"})
+    );
+}
+
+#[test]
+fn a_declined_occurrence_follows_the_series_again_when_the_organizer_no_longer_states_it() {
+    let own = json!({"start": "2026-01-20T11:00:00", "title": "Own"});
+    let after = declined_after_a_message(own, |shown| series_only(shown, "COMMENT:x\r\n"));
+    assert_eq!(after, json!({DECLINED: "declined"}));
+}
+
+/// The occurrence `own` after `edit` of the document, while another client writes `theirs`.
+fn beside_another_client(
+    own: Value,
+    theirs: Value,
+    itip: Itip,
+    edit: impl Fn(&str) -> String,
+) -> Value {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, own);
+    let berlin = json!({
+        "organizerCalendarAddress": "mailto:dave@example.com",
+        "timeZone": "Europe/Berlin",
+    });
+    fixture.patch(&id, berlin);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, theirs);
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync.save_component_since(Some(base), &edit(&shown), Some(id.as_str()), itip)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+/// 11:00 in Berlin is 05:00 in New York. The server can state the time in the new zone of
+/// the series. The start of one side with the zone of the other side is a wrong time.
+#[test]
+fn a_new_zone_of_the_series_keeps_the_time_of_an_occurrence_that_the_server_already_changed() {
+    let received = Itip::Received { reply: false };
+    for (itip, answer) in [(received, true), (received, false), (Itip::Suppress, false)] {
+        let with_answer = |mut value: Value| {
+            if answer {
+                value[DECLINED] = json!("declined");
+            }
+            value
+        };
+        let start = "2026-01-20T11:00:00";
+        let theirs = with_answer(json!({"start": "2026-01-20T05:00:00"}));
+        let after = beside_another_client(
+            with_answer(json!({"start": start})),
+            json!({
+                "timeZone": "America/New_York",
+                format!("recurrenceOverrides/{MOVED}"): theirs,
+            }),
+            itip,
+            |shown| in_the_series(shown, "TZID=Europe/Berlin", "TZID=America/New_York"),
+        );
+        // The user did not change the occurrence, so it keeps the time of the server.
+        let expected = with_answer(match itip {
+            Itip::Suppress => json!({"start": "2026-01-20T05:00:00"}),
+            _ => json!({"start": start, "timeZone": "Europe/Berlin"}),
+        });
+        assert_eq!(after, expected, "{itip:?}");
+    }
+}
+
+#[test]
+fn a_new_zone_of_an_occurrence_goes_with_the_start_that_the_user_saw() {
+    let tokyo = |start: &str| json!({"start": start, "timeZone": "Asia/Tokyo"});
+    let after = beside_another_client(
+        tokyo("2026-01-20T11:00:00"),
+        json!({format!("recurrenceOverrides/{MOVED}"): tokyo("2026-01-20T12:00:00")}),
+        Itip::Suppress,
+        |shown| {
+            in_the_occurrence(
+                shown,
+                "DTSTART;TZID=Asia/Tokyo",
+                "DTSTART;TZID=Europe/Berlin",
+            )
+        },
+    );
+    assert_eq!(after, json!({"start": "2026-01-20T11:00:00"}));
+}
+
+/// 12:00 in Berlin, saved while another client gives the series the zone of New York.
+#[test]
+fn a_new_start_of_an_occurrence_keeps_the_zone_that_the_user_saw() {
+    let start = |start: &str| json!({"start": start});
+    let received = Itip::Received { reply: false };
+    let mut declined = start("2026-01-20T05:00:00");
+    declined[DECLINED] = json!("declined");
+    let in_berlin = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+    for (theirs, itip) in [
+        (start("2026-01-20T05:00:00"), Itip::Suppress),
+        (in_berlin, Itip::Suppress),
+        (start("2026-01-20T05:00:00"), received),
+        (declined, received),
+    ] {
+        let after = beside_another_client(
+            start("2026-01-20T11:00:00"),
+            json!({
+                "timeZone": "America/New_York",
+                format!("recurrenceOverrides/{MOVED}"): theirs,
+            }),
+            itip,
+            |shown| in_the_occurrence(shown, ":20260120T110000", ":20260120T120000"),
+        );
+        assert_eq!(after["start"], "2026-01-20T12:00:00", "{theirs} {itip:?}");
+        assert_eq!(after["timeZone"], "Europe/Berlin", "{theirs} {itip:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_title_keeps_the_time_that_another_client_gave_the_occurrence() {
+    let own = |start: &str| json!({"start": start, "title": "Own"});
+    let theirs = json!({
+        "timeZone": "America/New_York",
+        format!("recurrenceOverrides/{MOVED}"): own("2026-01-20T05:00:00"),
+    });
+    let after = beside_another_client(
+        own("2026-01-20T11:00:00"),
+        theirs,
+        Itip::Suppress,
+        |shown| in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Review"),
+    );
+    assert_eq!(after["title"], "Review");
+    assert_eq!(after["start"], "2026-01-20T05:00:00");
+    // The zone of the series on the server, stated or not.
+    let zone = after.get("timeZone");
+    assert!(
+        zone.is_none_or(|zone| zone == "America/New_York"),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_message_with_a_new_title_leaves_the_start_and_the_zone_of_the_server() {
+    let own =
+        |title: &str| json!({DECLINED: "declined", "start": "2026-01-20T11:00:00", "title": title});
+    let after = beside_another_client(
+        own("Own"),
+        json!({"timeZone": "America/New_York"}),
+        Itip::Received { reply: false },
+        |shown| in_the_occurrence(shown, "SUMMARY:Own", "SUMMARY:Review"),
+    );
+    assert_eq!(after, own("Review"));
+}
+
+/// The first moved date of a series writes the whole map, and its zone can need a definition.
+#[test]
+fn the_first_moved_occurrence_keeps_a_custom_zone_that_the_server_no_longer_has() {
+    const ZONE: &str = "/example.com/Berlin";
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    let definition = json!({
+        "@type": "TimeZone",
+        "tzId": ZONE,
+        "standard": [{
+            "@type": "TimeZoneRule",
+            "start": "1970-10-25T03:00:00",
+            "offsetFrom": "+0200",
+            "offsetTo": "+0100",
+        }],
+    });
+    fixture.patch(
+        &id,
+        json!({
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+            "timeZones": {ZONE: definition},
+            "timeZone": ZONE,
+        }),
+    );
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let line = format!("DTSTART;TZID={ZONE}:20260115T090000\r\n");
+    let event = &shown[shown.find("BEGIN:VEVENT").unwrap()..shown.find("END:VCALENDAR").unwrap()];
+    let moved: String = event
+        .replacen(&line, &line.replace("20260115T09", "20260120T12"), 1)
+        .replacen(
+            "DTSTART",
+            &format!("RECURRENCE-ID;TZID={ZONE}:20260120T090000\r\nDTSTART"),
+            1,
+        )
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("RRULE"))
+        .collect();
+    assert!(moved.contains(":20260120T120000"), "{shown}");
+    let edited = shown.replace("END:VCALENDAR", &format!("{moved}END:VCALENDAR"));
+    let theirs = json!({
+        "timeZone": "America/New_York",
+        "start": "2026-01-15T03:00:00",
+        "timeZones": null,
+    });
+    fixture.patch(&id, theirs);
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.time_zone.as_deref(), Some("America/New_York"));
+    let after = occurrence(&fixture, &id);
+    assert_eq!(after["start"], "2026-01-20T12:00:00");
+    assert_eq!(after["timeZone"], ZONE);
+    assert!(stored.time_zones.expect("definitions").contains_key(ZONE));
+}
+
+#[test]
+fn a_new_start_in_the_new_zone_of_the_series_states_no_zone() {
+    let after = beside_another_client(
+        json!({"start": "2026-01-20T11:00:00"}),
+        json!({"title": "Other"}),
+        Itip::Suppress,
+        |shown| {
+            let edited = in_the_occurrence(shown, ":20260120T110000", ":20260120T120000");
+            edited.replace(
+                "DTSTART;TZID=Europe/Berlin",
+                "DTSTART;TZID=America/New_York",
+            )
+        },
+    );
+    assert_eq!(after, json!({"start": "2026-01-20T12:00:00"}));
+}
+
+/// A date that the save does not move keeps its time when the series gets an older zone back.
+#[test]
+fn a_restored_zone_of_the_series_does_not_move_the_other_occurrences() {
+    const UNSEEN: &str = "2026-01-22T09:00:00";
+    let start = |start: &str| json!({"start": start});
+    let received = Itip::Received { reply: false };
+    for (itip, answer) in [
+        (Itip::Suppress, false),
+        (Itip::Suppress, true),
+        (received, false),
+        (received, true),
+    ] {
+        let with_answer = |mut value: Value| {
+            if answer {
+                value[DECLINED] = json!("declined");
+            }
+            value
+        };
+        let fixture = Fixture::start();
+        let own = with_answer(start("2026-01-20T11:00:00"));
+        let id = seed_shown_in_part(&fixture, own);
+        let berlin = json!({
+            "organizerCalendarAddress": "mailto:dave@example.com",
+            "timeZone": "Europe/Berlin",
+        });
+        fixture.patch(&id, berlin);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let theirs = json!({
+            "timeZone": "America/New_York",
+            "start": "2026-01-15T03:00:00",
+            format!("recurrenceOverrides/{MOVED}"): with_answer(start("2026-01-20T05:00:00")),
+            format!("recurrenceOverrides/{UNSEEN}"): start("2026-01-22T05:00:00"),
+        });
+        fixture.patch(&id, theirs);
+        let edited = in_the_series(&shown, ":20260115T090000", ":20260115T100000");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), itip)
+            .unwrap();
+
+        let stored = fixture.event(&id);
+        assert_eq!(stored.time_zone.as_deref(), Some("Europe/Berlin"));
+        assert_eq!(stored.start.as_deref(), Some("2026-01-15T10:00:00"));
+        let in_new_york = |start: &str| json!({"start": start, "timeZone": "America/New_York"});
+        let overrides = stored.recurrence_overrides.expect("overrides");
+        assert_eq!(
+            overrides[MOVED],
+            with_answer(in_new_york("2026-01-20T05:00:00")),
+            "{itip:?}"
+        );
+        assert_eq!(
+            overrides[UNSEEN],
+            in_new_york("2026-01-22T05:00:00"),
+            "{itip:?}"
+        );
+    }
+}
+
+/// The message states 11:00 in the new zone, so the old zone does not go to the occurrence.
+#[test]
+fn a_received_zone_applies_to_an_occurrence_that_the_message_states_in_it() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00"});
+        let id = seed_shown_in_part(&fixture, own.clone());
+        let berlin = json!({
+            "organizerCalendarAddress": "mailto:dave@example.com",
+            "timeZone": "Europe/Berlin",
+        });
+        fixture.patch(&id, berlin);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        });
+        let edited = shown.replace("Europe/Berlin", "America/New_York");
+        let received = Itip::Received { reply: false };
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), received)
+            .unwrap();
+
+        let zone = fixture.event(&id).time_zone;
+        assert_eq!(zone.as_deref(), Some("America/New_York"));
+        assert_eq!(occurrence(&fixture, &id), own, "with a base: {with_base}");
+    }
+}
+
+/// The text of the user has no definition of the zone, but the server has one.
+#[test]
+fn a_date_in_a_custom_zone_of_the_server_does_not_stop_the_edit_of_another_date() {
+    const ZONE: &str = "/example.com/York";
+    const UNSEEN: &str = "2026-01-22T09:00:00";
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let definition = json!({
+        "@type": "TimeZone",
+        "tzId": ZONE,
+        "standard": [{
+            "@type": "TimeZoneRule",
+            "start": "1970-11-01T02:00:00",
+            "offsetFrom": "-0400",
+            "offsetTo": "-0500",
+        }],
+    });
+    let theirs = json!({
+        "timeZones": {ZONE: definition},
+        "timeZone": ZONE,
+        "start": "2026-01-15T03:00:00",
+        format!("recurrenceOverrides/{UNSEEN}"): {"start": "2026-01-22T05:00:00"},
+    });
+    fixture.patch(&id, theirs);
+    let edited = in_the_series(&shown, ":20260115T090000", ":20260115T100000");
+    let edited = in_the_occurrence(&edited, ":20260120T110000", ":20260120T120000");
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T12:00:00"})
+    );
+    let unseen = &fixture.event(&id).recurrence_overrides.unwrap()[UNSEEN];
+    assert_eq!(
+        unseen,
+        &json!({"start": "2026-01-22T05:00:00", "timeZone": ZONE})
+    );
+}
+
+/// The user gives a date the zone of the series, and another client gives the series a new one.
+#[test]
+fn an_occurrence_put_in_the_zone_of_the_series_keeps_the_zone_that_the_user_saw() {
+    let in_london = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/London"});
+    let mut declined = in_london.clone();
+    declined[DECLINED] = json!("declined");
+    for own in [in_london, declined] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, own.clone());
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, json!({"timeZone": "America/New_York"}));
+        let edited = in_the_occurrence(&shown, "TZID=Europe/London", "TZID=Europe/Berlin");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        let mut expected = own;
+        expected["timeZone"] = json!("Europe/Berlin");
+        assert_eq!(occurrence(&fixture, &id), expected);
+    }
+}
+
+/// The conflict keeps the time of the server, and only the user gives the series a new zone.
+#[test]
+fn a_time_of_another_client_keeps_its_zone_when_the_series_gets_a_new_one() {
+    for policy in [OnConflict::KeepLocal, OnConflict::KeepServer] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let theirs = json!({"start": "2026-01-20T13:00:00"});
+        fixture.patch(&id, json!({format!("recurrenceOverrides/{MOVED}"): theirs}));
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: policy,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T13:00:00", "timeZone": "Europe/Berlin"}),
+            "{policy:?}"
+        );
+    }
+}
+
+/// The server states the zone of the series in the occurrence too. The text does not show that.
+#[test]
+fn a_new_zone_of_the_series_and_an_occurrence_replaces_a_stated_zone() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+        let id = seed_shown_in_part(&fixture, own);
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let edited = in_the_occurrence(
+            &edited,
+            "DTSTART;TZID=Europe/Berlin",
+            "DTSTART;TZID=Asia/Tokyo",
+        );
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T11:00:00", "timeZone": "Asia/Tokyo"}),
+            "with a base: {with_base}"
+        );
+    }
+}
+
+/// The user gives the series and the occurrence a new zone, and the server keeps its own time.
+#[test]
+fn a_time_that_wins_on_the_server_does_not_get_the_zone_that_the_user_gave() {
+    let in_berlin = json!({"start": "2026-01-20T13:00:00", "timeZone": "Europe/Berlin"});
+    let in_paris = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Paris"});
+    for (theirs, stamp, expected) in [
+        (
+            json!({"start": "2026-01-20T13:00:00"}),
+            "T120000",
+            in_berlin,
+        ),
+        (in_paris.clone(), "T110000", in_paris),
+    ] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, json!({format!("recurrenceOverrides/{MOVED}"): theirs}));
+        let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+        let edited = in_the_occurrence(
+            &edited,
+            "DTSTART;TZID=Europe/Berlin:20260120T110000",
+            &format!("DTSTART;TZID=Asia/Tokyo:20260120{stamp}"),
+        );
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepServer,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(occurrence(&fixture, &id), expected);
+    }
+}
+
+/// The text gives the occurrence a zone that nothing defines. The save leaves such an occurrence
+/// alone, but another edit in the same save must arrive.
+#[test]
+fn an_undefined_zone_of_an_occurrence_stays_out_and_other_edits_arrive() {
+    for own in [
+        json!({"start": "2026-01-20T11:00:00"}),
+        json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"}),
+    ] {
+        for zone in [
+            "TZID=Unknown Vendor Standard Time",
+            "TZID=/example.com/Office",
+        ] {
+            for with_base in [true, false] {
+                let fixture = Fixture::start();
+                let id = seed_shown_in_part(&fixture, own.clone());
+                fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+                let sync = fixture.sync();
+                let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+                let edited = in_the_occurrence(
+                    &shown,
+                    "DTSTART;TZID=Europe/Berlin",
+                    &format!("DTSTART;{zone}"),
+                );
+                let edited = in_the_series(
+                    &edited,
+                    "SUMMARY:",
+                    "EXDATE;TZID=Europe/Berlin:20260122T090000\r\nSUMMARY:",
+                );
+                let base = with_base.then_some(Base {
+                    icalendar: &shown,
+                    on_conflict: OnConflict::Fail,
+                });
+
+                sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+                    .unwrap();
+
+                assert_eq!(occurrence(&fixture, &id), own, "{zone}, base: {with_base}");
+                let overrides = fixture.event(&id).recurrence_overrides.unwrap();
+                assert_eq!(
+                    overrides.get("2026-01-22T09:00:00"),
+                    Some(&json!({"excluded": true})),
+                    "{zone}, base: {with_base}"
+                );
+            }
+        }
+    }
+}
+
+/// The series gets a new zone, and the occurrence a zone that nothing defines. The occurrence
+/// keeps the time and the zone of the server.
+#[test]
+fn an_undefined_zone_of_an_occurrence_keeps_the_zone_of_the_server() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=Asia/Tokyo");
+    let edited = in_the_occurrence(
+        &edited,
+        "DTSTART;TZID=Europe/Berlin",
+        "DTSTART;TZID=Unknown Vendor Standard Time",
+    );
+
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+
+    assert_eq!(fixture.event(&id).time_zone.as_deref(), Some("Asia/Tokyo"));
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"})
+    );
+}
+
+/// The user takes the zone from the series and from the occurrence, so both become floating.
+#[test]
+fn an_occurrence_that_becomes_floating_loses_a_stated_zone() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00", "timeZone": "Europe/Berlin"});
+        let id = seed_shown_in_part(&fixture, own);
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = shown.replace(";TZID=Europe/Berlin", "");
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::Fail,
+        });
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+            .unwrap();
+
+        assert_eq!(fixture.event(&id).time_zone, None);
+        assert_eq!(
+            occurrence(&fixture, &id),
+            json!({"start": "2026-01-20T11:00:00", "timeZone": null}),
+            "with a base: {with_base}"
+        );
+    }
+}
+
+/// The series and the occurrence get the same zone, and nothing defines it. The save cannot send
+/// it, so each of them keeps its zone.
+#[test]
+fn an_undefined_zone_of_the_series_and_an_occurrence_keeps_both_zones() {
+    for zone in [json!("Europe/Paris"), json!(null)] {
+        for (stamp, start) in [
+            ("T110000", "2026-01-20T11:00:00"),
+            ("T120000", "2026-01-20T12:00:00"),
+        ] {
+            for with_base in [true, false] {
+                let fixture = Fixture::start();
+                let own = json!({"start": "2026-01-20T11:00:00", "timeZone": zone});
+                let id = seed_shown_in_part(&fixture, own);
+                fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+                let sync = fixture.sync();
+                let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+                let undefined = "DTSTART;TZID=Unknown Vendor Standard Time";
+                let edited = in_the_series(&shown, "DTSTART;TZID=Europe/Berlin", undefined);
+                let was = match zone.as_str() {
+                    Some(zone) => format!("DTSTART;TZID={zone}:20260120T110000"),
+                    None => "DTSTART:20260120T110000".to_owned(),
+                };
+                let edited =
+                    in_the_occurrence(&edited, &was, &format!("{undefined}:20260120{stamp}"));
+                let base = with_base.then_some(Base {
+                    icalendar: &shown,
+                    on_conflict: OnConflict::Fail,
+                });
+
+                sync.save_component_since(base, &edited, Some(id.as_str()), Itip::Suppress)
+                    .unwrap();
+
+                assert_eq!(
+                    fixture.event(&id).time_zone.as_deref(),
+                    Some("Europe/Berlin")
+                );
+                assert_eq!(
+                    occurrence(&fixture, &id),
+                    json!({"start": start, "timeZone": zone}),
+                    "with a base: {with_base}"
+                );
+            }
+        }
+    }
+}
+
+/// Another client gives a floating series a zone. The user saw no zone at the new time.
+#[test]
+fn a_new_floating_time_of_an_occurrence_stays_floating_when_the_series_gets_a_zone() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": null}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(&id, json!({"timeZone": "America/New_York"}));
+    let edited = in_the_occurrence(&shown, "20260120T110000", "20260120T120000");
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::Fail,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T12:00:00", "timeZone": null})
+    );
+}

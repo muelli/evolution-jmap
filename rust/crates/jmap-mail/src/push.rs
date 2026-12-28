@@ -47,6 +47,13 @@
 //!   too many: the server also pushes each `Email/set` of this client back
 //!   to it, so the writes of the client would cause a refresh storm.
 //!
+//! An append is the one write that comes in long runs: an import, or a copy
+//! from a different account, appends one message at a time. The server pushes
+//! each of them back, and a pass holds the folder that the next append needs.
+//! Thus a pass waits until no append ran for a short time, but at most two
+//! seconds. The wait only delays a pass and never drops one, because the same
+//! push can name a change of another client.
+//!
 //! The worker gets the store through a
 //! [`WeakBackend`](jmap_backend_core::weak::WeakBackend). If Camel releases
 //! the store between two passes, the worker stops and does not touch it. A
@@ -100,16 +107,19 @@
 use std::io;
 use std::ptr;
 use std::slice;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eds_sys::camel_store_dup_opened_folders;
 use eds_sys::{
-    CamelFolder, CamelStore, CamelSubscribable, camel_folder_refresh_info_sync,
-    camel_service_ref_session, camel_store_folder_created, camel_store_folder_deleted,
-    camel_store_folder_info_stale, camel_store_folder_renamed,
-    camel_subscribable_folder_subscribed, camel_subscribable_folder_unsubscribed,
+    CAMEL_SERVICE_DISCONNECTING, CamelFolder, CamelStore, CamelSubscribable,
+    camel_folder_refresh_info_sync, camel_service_get_connection_status, camel_service_ref_session,
+    camel_store_folder_created, camel_store_folder_deleted, camel_store_folder_info_stale,
+    camel_store_folder_renamed, camel_subscribable_folder_subscribed,
+    camel_subscribable_folder_unsubscribed,
 };
+use gio_sys::g_cancellable_new;
 use glib_sys::g_ptr_array_free;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error};
 use gobject_sys::GObject;
@@ -141,6 +151,16 @@ pub const PUSHED_TYPES: &[&str] = &["Email", "EmailDelivery"];
 /// check this type requests rereads the shared accounts, which drops a
 /// revoked one from the merge ([`jmap_mail_sync::MailSync::folder_tree_with_shared`]).
 pub const FOLDER_LIST_TYPES: &[&str] = &["Mailbox", "ShareNotification"];
+
+/// The time without an append after which a pass starts.
+const APPEND_QUIET: Duration = Duration::from_millis(200);
+
+/// The longest time that a pass waits for appends. During a long import, the
+/// mail of another client shows after this time.
+const APPEND_WAIT: Duration = Duration::from_secs(2);
+
+/// The time between two looks at a disconnect that runs.
+const DISCONNECT_POLL: Duration = Duration::from_millis(20);
 
 /// The work that a merged pass on the worker of [`FolderRefresh`] must do.
 /// One `StateChange` can request one kind, both kinds or neither. For
@@ -196,6 +216,9 @@ struct Inner {
     /// returns.
     weak: WeakStore,
     runs: Mutex<Runs>,
+    appends: Mutex<Appends>,
+    /// Signals the end of an append, and [`Appends::closed`].
+    append_ended: Condvar,
     /// One pass, which gets the [`Work`] that it must do. It is injected, so
     /// the tests in this module can test the merge on a plain `GObject`,
     /// without a Camel store, a `CamelSession` or a network.
@@ -213,6 +236,35 @@ struct Inner {
 struct Runs {
     running: bool,
     pending: Work,
+}
+
+/// The appends of this client, for the wait of [`Inner::wait_for_appends`].
+#[derive(Default)]
+struct Appends {
+    running: usize,
+    last_end: Option<Instant>,
+    /// The [`FolderRefresh`] is gone, so the store disconnected.
+    closed: bool,
+}
+
+/// A running append. Its drop tells the worker that the append ended.
+#[must_use = "the append counts as ended when this drops"]
+pub struct RunningAppend(Arc<Inner>);
+
+impl Drop for RunningAppend {
+    fn drop(&mut self) {
+        let mut appends = lock(&self.0.appends);
+        appends.running -= 1;
+        appends.last_end = Some(Instant::now());
+        self.0.append_ended.notify_all();
+    }
+}
+
+impl Drop for FolderRefresh {
+    fn drop(&mut self) {
+        lock(&self.inner.appends).closed = true;
+        self.inner.append_ended.notify_all();
+    }
 }
 
 impl FolderRefresh {
@@ -236,9 +288,17 @@ impl FolderRefresh {
             inner: Arc::new(Inner {
                 weak,
                 runs: Mutex::new(Runs::default()),
+                appends: Mutex::new(Appends::default()),
+                append_ended: Condvar::new(),
                 pass: Box::new(pass),
             }),
         }
+    }
+
+    /// Tells the worker that an append runs until the result drops.
+    pub fn append_started(&self) -> RunningAppend {
+        lock(&self.inner.appends).running += 1;
+        RunningAppend(Arc::clone(&self.inner))
     }
 
     /// Requests a refresh that does at least `work`, and returns immediately.
@@ -319,6 +379,14 @@ impl Inner {
     /// permanent justifies a `catch_unwind`.
     fn run(&self, mut work: Work) {
         loop {
+            if !self.wait_for_appends() {
+                *lock(&self.runs) = Runs::default();
+                tracing::debug!("the mail store disconnected; stopping its folder refresh");
+                return;
+            }
+            // The pass reads the server after this line, so it also answers
+            // the pushes that arrived during the wait.
+            work = work.union(std::mem::take(&mut lock(&self.runs).pending));
             let reached = jmap_backend_core::trampoline::guard(
                 "push folder refresh",
                 // A pass that panicked counts as a pass that ran. The store was
@@ -344,6 +412,36 @@ impl Inner {
             }
             runs.running = false;
             return;
+        }
+    }
+
+    /// Returns when no append ran for [`APPEND_QUIET`], or after
+    /// [`APPEND_WAIT`]. The worker holds no store and no folder here, so the
+    /// appends and a disconnect do not wait for it.
+    ///
+    /// Gives `false` if the store disconnected during the wait. A pass would
+    /// connect it again, and the next connect refreshes the folders.
+    fn wait_for_appends(&self) -> bool {
+        let latest = Instant::now() + APPEND_WAIT;
+        let mut appends = lock(&self.appends);
+        loop {
+            let until = match appends.last_end {
+                _ if appends.running > 0 => latest,
+                Some(end) => latest.min(end + APPEND_QUIET),
+                None => return true,
+            };
+            if appends.closed {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            appends = self
+                .append_ended
+                .wait_timeout(appends, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -409,9 +507,13 @@ pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
 /// refresh, so it is not an account failure. Nothing waits for a result
 /// from here.
 ///
-/// This function gives no `GCancellable`. It has none, because a server push
-/// starts it, not an operation that the user can cancel.
-/// `camel_folder_refresh_info_sync` accepts NULL for this case.
+/// The pass ends when the store disconnects. Camel connects such a store before
+/// it refreshes a folder, and that undoes a disconnect of the user. The next
+/// connect refreshes the folders. While a disconnect runs, the pass waits for its
+/// result, because a connect or a cancel can end it with the store connected.
+///
+/// Nobody cancels the `GCancellable` of the pass. It tells the refresh that the
+/// folders belong to one pass, so one request serves all of them.
 ///
 /// # Safety
 ///
@@ -431,6 +533,9 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
         count,
         "refreshing the mail store's open folders after a push"
     );
+    // SAFETY: the constructor has no precondition, and gives one reference.
+    let pass = unsafe { Owned::from_raw(g_cancellable_new()) };
+    let cancellable = pass.as_ref().map_or(ptr::null_mut(), Owned::as_ptr);
     for index in 0..count {
         // SAFETY: `index` is less than the length of the array. Each element
         // of this array is a `CamelFolder *` (`transfer full`). The reference
@@ -439,12 +544,17 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
         let folder =
             unsafe { Owned::from_raw((*(*folders).pdata.add(index)).cast::<CamelFolder>()) };
         let Some(folder) = folder else { continue };
+        // SAFETY: a live store by the contract of this function.
+        if !unsafe { stays_connected(store) } {
+            tracing::debug!("the mail store disconnected; skipping its pushed refresh");
+            // The loop goes on, because it releases each folder.
+            continue;
+        }
         let mut error: *mut GError = ptr::null_mut();
-        // SAFETY: a live folder from the array, no cancellable (see above),
+        // SAFETY: a live folder from the array, the cancellable of the pass,
         // and a valid location for an error.
-        let refreshed = unsafe {
-            camel_folder_refresh_info_sync(folder.as_ptr(), ptr::null_mut(), &raw mut error)
-        };
+        let refreshed =
+            unsafe { camel_folder_refresh_info_sync(folder.as_ptr(), cancellable, &raw mut error) };
         if refreshed == GFALSE {
             // SAFETY: `error` is NULL or a `GError` that this call now owns.
             // Its `message` is a NUL-terminated string that it owns.
@@ -461,6 +571,26 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
     // SAFETY: this frees the array itself. The loop already released its
     // elements. `TRUE` frees the backing storage, which this code now owns.
     unsafe { g_ptr_array_free(folders, GTRUE) };
+}
+
+/// Tells if the store has a connection. Waits for the end of a disconnect that
+/// runs. The disconnect does not wait for the pass, so this cannot block it.
+///
+/// # Safety
+///
+/// `store` must be a live `CamelStore` of this provider.
+unsafe fn stays_connected(store: *mut CamelStore) -> bool {
+    // SAFETY: a live store, by the contract above.
+    let jmap_store = unsafe { JmapStore::borrow(store) };
+    while jmap_store.is_some_and(JmapStore::is_connected) {
+        // SAFETY: as above.
+        let status = unsafe { camel_service_get_connection_status(store.cast()) };
+        if status != CAMEL_SERVICE_DISCONNECTING {
+            return true;
+        }
+        thread::sleep(DISCONNECT_POLL);
+    }
+    false
 }
 
 /// The folder-list half of [`Work`]. It gets the tree again and tells Camel
@@ -609,12 +739,12 @@ fn actions_for(types: &[String]) -> Actions {
     }
 }
 
-/// A poisoned lock means that a worker panicked during a pass. The lock
-/// guards two booleans, and a panic cannot damage them. Thus the book-keeping
+/// A poisoned lock means that a worker panicked during a pass. The locks
+/// guard plain values, and a panic cannot damage them. Thus the book-keeping
 /// continues and does not stop the account after the first failure. The locks
 /// of [`crate::store`] follow the same rule.
-fn lock(runs: &Mutex<Runs>) -> MutexGuard<'_, Runs> {
-    runs.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -994,6 +1124,93 @@ mod tests {
             ],
             "the coalesced pass must do both kinds of work, not just one"
         );
+
+        // SAFETY: this releases the last reference, which this test owns.
+        unsafe { g_object_unref(object) };
+    }
+
+    /// A pass holds the folder, so it must not start between two appends. The
+    /// pushes that arrive during the wait get the same pass.
+    #[test]
+    fn a_pass_waits_for_a_run_of_appends() {
+        let object = plain_object();
+        let (gate, seen, pass) = gated_recording();
+        // SAFETY: a new object, and this test holds one reference.
+        let refresh = unsafe { FolderRefresh::new(object, pass) };
+        let folder_list = Work {
+            refresh_messages: false,
+            check_folder_list: true,
+        };
+
+        let first = refresh.append_started();
+        refresh.request(ANY_WORK);
+        thread::sleep(APPEND_QUIET / 4);
+        drop(first);
+        thread::sleep(APPEND_QUIET / 4);
+        let second = refresh.append_started();
+        refresh.request(folder_list);
+        thread::sleep(APPEND_QUIET * 2);
+        assert_eq!(gate.passes(), 0, "the second append still runs");
+        let end = Instant::now();
+        drop(second);
+
+        gate.await_start();
+        assert!(end.elapsed() >= APPEND_QUIET, "the pass started too early");
+        gate.release_one();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while refresh.busy() {
+            assert!(Instant::now() < deadline, "the worker must finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            *seen.lock().expect("not poisoned"),
+            vec![ANY_WORK.union(folder_list)],
+            "one pass answers both pushes"
+        );
+
+        // SAFETY: this releases the last reference, which this test owns.
+        unsafe { g_object_unref(object) };
+    }
+
+    /// A refresh connects a store that is not connected. So a pass that waits
+    /// must not start after the disconnect; the next connect refreshes.
+    #[test]
+    fn a_pass_that_waits_for_appends_does_not_start_after_the_disconnect() {
+        let object = plain_object();
+        let (gate, pass) = gated();
+        // SAFETY: a new object, and this test holds one reference.
+        let refresh = unsafe { FolderRefresh::new(object, pass) };
+        let append = refresh.append_started();
+        refresh.request(ANY_WORK);
+        let inner = Arc::clone(&refresh.inner);
+
+        drop(refresh);
+        drop(append);
+        thread::sleep(APPEND_QUIET * 2);
+
+        assert_eq!(gate.passes(), 0, "a pass started after the disconnect");
+        assert!(!lock(&inner.runs).running, "the worker still waits");
+
+        // SAFETY: this releases the last reference, which this test owns.
+        unsafe { g_object_unref(object) };
+    }
+
+    /// An append that does not end must not keep the mail of another client
+    /// away.
+    #[test]
+    fn a_pass_does_not_wait_for_an_append_without_end() {
+        let object = plain_object();
+        let (gate, pass) = gated();
+        // SAFETY: a new object, and this test holds one reference.
+        let refresh = unsafe { FolderRefresh::new(object, pass) };
+
+        let append = refresh.append_started();
+        let start = Instant::now();
+        refresh.request(ANY_WORK);
+        gate.await_start();
+        assert!(start.elapsed() >= APPEND_WAIT, "the pass did not wait");
+        gate.release_one();
+        drop(append);
 
         // SAFETY: this releases the last reference, which this test owns.
         unsafe { g_object_unref(object) };

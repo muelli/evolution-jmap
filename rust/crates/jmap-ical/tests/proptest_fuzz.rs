@@ -953,7 +953,7 @@ proptest! {
     }
 
     #[test]
-    fn prop_emitted_ical_lines_target_75_octets_and_are_valid_utf8(event in arb_calendar_event()) {
+    fn prop_emitted_ical_lines_target_75_octets(event in arb_calendar_event()) {
         let ical = event_to_ical(&event);
         for line in ical.split("\r\n") {
             // RFC 5545 3.1: Lines must not exceed 75 octets.
@@ -961,12 +961,6 @@ proptest! {
                 line.len() <= 75,
                 "Physical line exceeds maximum line length (len = {}): {:?}",
                 line.len(),
-                line
-            );
-            // Multi-byte UTF-8 code points must not be split across a fold.
-            prop_assert!(
-                std::str::from_utf8(line.as_bytes()).is_ok(),
-                "Invalid UTF-8 sequence in line slice: {:?}",
                 line
             );
         }

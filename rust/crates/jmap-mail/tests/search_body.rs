@@ -45,6 +45,7 @@ fn mailbox(id: Id) -> FolderInfo {
         unread: 0,
         subscribed: true,
         may_add_items: None,
+        may_remove_items: None,
         may_set_seen: None,
         may_set_keywords: None,
         may_share: None,

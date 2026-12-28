@@ -976,9 +976,9 @@ impl PendingChild for LiveChild {
         unsafe { deferred_delete::clear_due(self.child) };
     }
 
-    fn restore(&self) {
+    fn restore(&self, reason: &str) {
         // SAFETY: a live source.
-        unsafe { deferred_delete::restore(self.child) };
+        unsafe { deferred_delete::restore(self.child, reason) };
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -1676,7 +1676,7 @@ mod live_child_tests {
         unsafe { e_source_set_enabled(fixture.child.as_ptr(), GFALSE) };
         assert!(!fixture.live.enabled(), "expected enabled() to read GFALSE");
 
-        fixture.live.restore();
+        fixture.live.restore("no");
         assert!(fixture.live.enabled(), "restore() did not set the property");
     }
 

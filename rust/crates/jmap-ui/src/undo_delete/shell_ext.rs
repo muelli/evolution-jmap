@@ -40,6 +40,7 @@ use gobject_sys::{
     GClosure, GObject, g_object_ref, g_object_unref, g_signal_connect_data, g_signal_connect_object,
 };
 use jmap_backend_core::callback::gcallback;
+use jmap_backend_core::error::message_cstring;
 use jmap_backend_core::extension::{Extension, ExtensionObject};
 use jmap_backend_core::i18n::{N_, translate_static, translate_with};
 use jmap_backend_core::marshal::read_string;
@@ -259,6 +260,17 @@ unsafe fn consider(view: *mut EShellView, kind: ChildKind, source: *mut ESource)
     if deleted.kind != kind {
         return;
     }
+    if let Some((primary, secondary)) = deleted.refusal() {
+        // SAFETY: the contract of this function. The write needs no callback:
+        // if it fails, the next start of Evolution shows the warning again.
+        unsafe {
+            // First, so that a second window does not show the warning too.
+            jmap_config::delete_refused::write(source, None);
+            e_source_write(source, ptr::null_mut(), None, ptr::null_mut());
+            warn(view, &primary, &secondary);
+        }
+        return;
+    }
     let Some(notice) = deleted.notice(SystemTime::now()) else {
         return;
     };
@@ -280,6 +292,30 @@ unsafe fn consider(view: *mut EShellView, kind: ChildKind, source: *mut ESource)
     }
     // SAFETY: the contract of this function.
     unsafe { show(view, source, &notice) };
+}
+
+/// Shows a warning in the content of `view`.
+///
+/// # Safety
+///
+/// `view` must be a live shell view, on the main loop.
+unsafe fn warn(view: *mut EShellView, primary: &str, secondary: &str) {
+    let (primary, secondary) = (message_cstring(primary), message_cstring(secondary));
+    // SAFETY: the contract of this function. The view owns the content, and the
+    // content keeps its own reference to the alert.
+    unsafe {
+        let alert: *mut EAlert = e_alert_new(
+            c"system:simple-warning".as_ptr(),
+            secondary.as_ptr(),
+            ptr::null::<c_char>(),
+        );
+        if alert.is_null() {
+            return;
+        }
+        e_alert_set_primary_text(alert, primary.as_ptr());
+        e_alert_sink_submit_alert(e_shell_view_get_shell_content(view).cast(), alert);
+        g_object_unref(alert.cast());
+    }
 }
 
 /// The data of the Undo button: the source and the alert of the info bar.

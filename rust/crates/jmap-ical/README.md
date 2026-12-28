@@ -35,7 +35,7 @@ The evolution-jmap plugin for GNOME Evolution uses this crate for all calendars.
 - **Scheduling**: invitations, replies, and cancellations (iTIP), and free/busy
   times.
 - **Data with no JSCalendar property**: `COMMENT` and `X-` lines stay in the
-  `iCalendar` member of the event.
+  `iCalendar` member of the event, without their parameters.
 - **Hostile input**: no `unsafe` code, a limit on the nesting depth, and fuzz
   tests. The tests also read exports of Google Calendar, Outlook, Apple Calendar,
   Thunderbird, Nextcloud, and others.

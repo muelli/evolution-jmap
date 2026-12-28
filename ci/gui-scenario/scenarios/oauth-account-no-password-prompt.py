@@ -102,17 +102,28 @@ def _calendar_cells():
 
 def run():
     calendar_seen = False
+    unread = None
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
-        titles = _password_dialogs()
+        try:
+            titles = _password_dialogs()
+            cells = 0 if calendar_seen else _calendar_cells()
+            unread = None
+        except Exception as error:  # noqa: BLE001
+            # The sign-in window closes while this reads it. A password dialog
+            # stays open, so the next round finds it.
+            titles, cells, unread = [], 0, error
+            say(f"a window went away: {error!r}")
         if titles:
             screenshot("password-dialog")
             raise ScenarioFailure(f"an OAuth 2.0 account asked for a password: {titles}")
-        if not calendar_seen and _calendar_cells() >= 2:
+        if cells >= 2:
             calendar_seen = True
             say(f"the calendar {CALENDAR!r} of the account shows")
         time.sleep(1)
     screenshot("no-password-dialog")
+    if unread is not None:
+        raise ScenarioFailure(f"the windows were not readable at the end: {unread!r}")
     if not calendar_seen:
         raise ScenarioFailure(f"the calendar {CALENDAR!r} of the account never showed")
     say(f"no password dialog in {WAIT_SECONDS} s")

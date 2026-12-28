@@ -409,9 +409,10 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
   collapse. Normalising whitespace on the first read gives the same result as
   the unfolding tokenizer of `calcard` on the second read. The round trip is
   therefore a fixed point.
-- Save (`diff_keywords`): the save replaces the whole set. It copies the tags
-  that the line could not show from the set of the server into the new set. A
-  save therefore never deletes a tag that the user did not see.
+- Save (`diff_keywords`): the save patches each changed tag by its key. It does
+  not touch a tag that the line could not show. A save therefore never deletes a
+  tag that the user did not see. A removed tag removes each key of the server
+  that has the same text after the whitespace is normalised.
 
 ### 3.8 Participants (`ORGANIZER`, `ATTENDEE`)
 
@@ -971,7 +972,7 @@ absolute trigger stays at its instant when the event moves. A recurring event
 keeps it as one instant and does not shift it for each occurrence. It reads it as
 `{"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": ..., ["relativeTo": "end"]}, "action": "display"}`.
 The offset keeps its sign and drops a leading `+`. The mapping writes zero as
-`PT0S` or `-PT0S`.
+`PT0S`, also when it has a sign.
 
 `ACKNOWLEDGED` (RFC 9074 §6.1) maps to `acknowledged` (RFC 8984 §4.5.2) in both
 directions. Both properties tell that the user dismissed the reminder at that

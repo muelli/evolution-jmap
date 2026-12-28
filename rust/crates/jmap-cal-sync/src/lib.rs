@@ -62,6 +62,31 @@ pub struct ComponentInfo {
     pub icalendar: String,
 }
 
+/// A rendered event together with whether a file download failed transiently and
+/// should be retried on a later refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedComponent {
+    pub info: ComponentInfo,
+    /// True when at least one attachment failed to download and can succeed later.
+    pub retry_files: bool,
+}
+
+/// Adds `uid` to the retry set of `sync_tag` so the next `get_changes` asks for it again.
+///
+/// Returns `None` when `sync_tag` is empty (the next refresh already lists the full
+/// calendar), when `uid` is already listed, or when `uid` cannot be encoded in a tag.
+pub fn retry_in_sync_tag(sync_tag: &str, uid: &str) -> Option<String> {
+    if sync_tag.is_empty() {
+        return None;
+    }
+    let mut tag = SyncTag::parse(&State::from(sync_tag));
+    if !tag.retry.insert(Id::from(uid)) {
+        return None;
+    }
+    let updated = tag.to_state();
+    (updated.as_str() != sync_tag).then(|| updated.to_string())
+}
+
 /// The copy of an event that a local edit started from.
 ///
 /// EDS keeps the `extra` string of a cached component through an offline edit.
@@ -145,8 +170,8 @@ pub enum Itip {
     /// another organizer, and only when `reply` is true. See
     /// [`CalSync::save_component_with`]. On a remove, the server never sends
     /// anything: [`CalSync::remove_component_with`] ignores `reply`. Such a
-    /// removal comes from a received CANCEL, which RFC 5546 does not answer,
-    /// or from a declined invitation, whose answer goes out with a save first.
+    /// removal comes from a declined invitation, whose answer goes out with a
+    /// save first. For a received CANCEL, see [`CalSync::remove_cancelled`].
     Received {
         /// False when EDS set `E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE`.
         reply: bool,
@@ -161,16 +186,38 @@ pub enum Itip {
 /// when this check cannot tell is never to schedule a reply the user did not
 /// ask for.
 pub fn is_import(icalendar: &str) -> bool {
-    let Ok(calendar) = jmap_ical::event::parse_ical(icalendar) else {
-        return true;
-    };
-    let Some(root) = calendar.components.first() else {
-        return true;
-    };
-    match jmap_ical::event::component_entry(root, "METHOD") {
-        Some(entry) => jmap_ical::event::entry_text(entry).eq_ignore_ascii_case("PUBLISH"),
-        None => true,
+    method(icalendar).is_none_or(|method| method.eq_ignore_ascii_case("PUBLISH"))
+}
+
+/// Whether `icalendar` is a `CANCEL` that says of each event that it does not take place.
+///
+/// Without `STATUS:CANCELLED`, a `CANCEL` can only take the user off the guest
+/// list (RFC 5546 3.2.5), and the meeting still takes place.
+pub fn is_cancellation(icalendar: &str) -> bool {
+    if !method(icalendar).is_some_and(|method| method.eq_ignore_ascii_case("CANCEL")) {
+        return false;
     }
+    let Ok(calendar) = jmap_ical::event::parse_ical(icalendar) else {
+        return false;
+    };
+    let mut events = calendar
+        .components
+        .iter()
+        .filter(|component| component.component_type.as_str() == "VEVENT")
+        .peekable();
+    events.peek().is_some()
+        && events.all(|event| {
+            jmap_ical::event::component_entry(event, "STATUS").is_some_and(|entry| {
+                jmap_ical::event::entry_text(entry).eq_ignore_ascii_case("CANCELLED")
+            })
+        })
+}
+
+/// The top-level `METHOD` of `icalendar`.
+fn method(icalendar: &str) -> Option<String> {
+    let calendar = jmap_ical::event::parse_ical(icalendar).ok()?;
+    let entry = jmap_ical::event::component_entry(calendar.components.first()?, "METHOD")?;
+    Some(jmap_ical::event::entry_text(entry))
 }
 
 /// The values that the `X-JMAP-UID` lines of `icalendar` can have, for a fast first search.
@@ -597,6 +644,17 @@ impl CalSync {
         uid: &str,
         earlier: Option<&str>,
     ) -> Result<ComponentInfo, SyncError> {
+        self.load_component_status(uid, earlier)
+            .map(|loaded| loaded.info)
+    }
+
+    /// As [`CalSync::load_component_with_earlier`], also reporting whether an
+    /// attachment failed to download transiently and should be retried later.
+    pub fn load_component_status(
+        &self,
+        uid: &str,
+        earlier: Option<&str>,
+    ) -> Result<LoadedComponent, SyncError> {
         tracing::trace!(uid, "load_component_sync");
         let event = match self.fetch(uid) {
             // Stalwart and Cyrus do not name an iCalendar `UID` in `notFound`.
@@ -609,7 +667,7 @@ impl CalSync {
             }
             fetched => fetched?,
         };
-        ComponentInfo::render_keeping(
+        ComponentInfo::render_keeping_status(
             &self.client,
             &self.account_id,
             &event,
@@ -620,17 +678,28 @@ impl CalSync {
     /// Renders the event that a save just wrote, with the `iCalendar` member from `kept`.
     ///
     /// `read` is the event that the request of the save read. Without one, this loads the event.
+    /// Any attachment link still present on the server whose download fails keeps its copy from
+    /// `base_files` while still flagging a transient failure for retry on the next refresh.
     fn load_saved(
         &self,
         uid: &str,
         read: Option<CalendarEvent>,
         kept: Kept<'_>,
-    ) -> Result<ComponentInfo, SyncError> {
+        base_files: &[jmap_ical::InlineAttachment],
+    ) -> Result<LoadedComponent, SyncError> {
         let event = match read {
             Some(event) => event,
             None => self.fetch(uid)?,
         };
-        ComponentInfo::render_keeping(&self.client, &self.account_id, &event, kept)
+        let downloaded = attachments::download_attachments_detailed(
+            &self.client,
+            &self.account_id,
+            &event,
+            &[],
+        )?;
+        let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
+        let info = ComponentInfo::render_with_files(&event, &files, kept)?;
+        Ok(LoadedComponent { info, retry_files })
     }
 
     /// Renders `event`, with the lines of the component that `earlier` gives for its id.
@@ -707,6 +776,19 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<ComponentInfo, SyncError> {
+        self.save_component_since_status(base, icalendar, existing_uid, itip)
+            .map(|loaded| loaded.info)
+    }
+
+    /// As [`CalSync::save_component_since`], also reporting whether an attachment
+    /// failed to download transiently and should be retried on a later refresh.
+    pub fn save_component_since_status(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        existing_uid: Option<&str>,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
         self.save(base, icalendar, existing_uid, itip, &mut || ())
     }
 
@@ -725,6 +807,19 @@ impl CalSync {
         itip: Itip,
         on_create: &mut dyn FnMut(),
     ) -> Result<ComponentInfo, SyncError> {
+        self.save_new_component_status(sent, icalendar, itip, on_create)
+            .map(|loaded| loaded.info)
+    }
+
+    /// As [`CalSync::save_new_component`], also reporting whether an attachment
+    /// failed to download transiently and should be retried on a later refresh.
+    pub fn save_new_component_status(
+        &self,
+        sent: Option<&str>,
+        icalendar: &str,
+        itip: Itip,
+        on_create: &mut dyn FnMut(),
+    ) -> Result<LoadedComponent, SyncError> {
         let base = sent.map(|icalendar| Base {
             icalendar,
             on_conflict: OnConflict::KeepLocal,
@@ -739,13 +834,13 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
         on_create: &mut dyn FnMut(),
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         tracing::trace!(existing_uid, icalendar, "iCalendar text from EDS");
         // An answer about occurrences of a series that this calendar holds, as
         // EDS creates it for an accepted occurrence: only the user's status changes.
         if let (true, None, Itip::Received { reply }) = (base.is_none(), existing_uid, itip) {
             match self.answer_occurrences_with(icalendar, reply) {
-                Ok(Some(info)) => return Ok(info),
+                Ok(Some(loaded)) => return Ok(loaded),
                 Ok(None) | Err(SyncError::NotFound(_)) => {}
                 Err(failure) => return Err(failure),
             }
@@ -847,6 +942,7 @@ impl CalSync {
                 event.created = created;
                 event.sequence = sequence;
             }
+            patch::override_guests_as_paths(&mut event);
             let uploaded = attachments::upload_for_create_keeping(
                 &self.client,
                 &self.account_id,
@@ -894,8 +990,8 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            return match self.load_saved(&id, read, Kept::Held(&event)) {
-                Ok(info) => Ok(info),
+            return match self.load_saved(&id, read, Kept::Held(&event), &[]) {
+                Ok(loaded) => Ok(loaded),
                 Err(error) => {
                     tracing::warn!(
                         account_id,
@@ -904,7 +1000,12 @@ impl CalSync {
                         %error,
                         "reading back created calendar event failed; rendering sent event"
                     );
-                    render_created_event(event, stored, &uploaded)
+                    // The files come from the text of the user.
+                    let info = render_created_event(event, stored, &uploaded)?;
+                    Ok(LoadedComponent {
+                        info,
+                        retry_files: false,
+                    })
                 }
             };
         };
@@ -934,7 +1035,7 @@ impl CalSync {
         itip: Itip,
         default_schedule: bool,
         tries: u32,
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
@@ -942,18 +1043,23 @@ impl CalSync {
             patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
-        if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-            let shown = ical_to_event(&event_to_ical(&current)).ok();
-            if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
-                patch::keep_unedited_occurrences(
-                    &mut restated,
-                    event,
-                    icalendar,
-                    earlier,
-                    shown.as_ref(),
-                );
-            }
-        }
+        let edited_guest_overrides =
+            if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
+                let shown = ical_to_event(&event_to_ical(&current)).ok();
+                if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
+                    patch::keep_unedited_occurrences(
+                        &mut restated,
+                        event,
+                        icalendar,
+                        earlier,
+                        shown.as_ref(),
+                    )
+                } else {
+                    BTreeSet::new()
+                }
+            } else {
+                BTreeSet::new()
+            };
         // The retry below starts from the text again.
         let (stated, event) = (event, &restated);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
@@ -973,17 +1079,27 @@ impl CalSync {
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
             None => patch::diff(&current, event),
         };
+        let shown = kept_from
+            .clone()
+            .or_else(|| ical_to_event(&event_to_ical(&current)).ok());
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
-            patch::leave_shown_in_part(&mut patch, &current);
-        } else if base.is_none() {
-            // With no base, "no answer yet" in the text can be older than the answer of the guest.
-            patch::keep_given_answers(&mut patch);
+            patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);
+        } else {
+            patch::propagate_new_series_guests(&mut patch, &current, &edited_guest_overrides);
+            if base.is_none() {
+                // With no base, "no answer yet" in the text can be older than the answer of the guest.
+                patch::keep_given_answers(&mut patch);
+            }
         }
+        if let Some(base) = &kept_from {
+            patch::keep_length_with_all_day_flag(&mut patch, &current, base, event);
+        }
+        patch::name_zones_of_starts(&mut patch, &current, shown.as_ref(), event);
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }
-        attachments::patch_attachments(
+        let (downloaded, base_files) = attachments::patch_attachments_with_downloaded(
             &self.client,
             &self.account_id,
             uid,
@@ -1028,7 +1144,21 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return ComponentInfo::render_keeping(&self.client, &self.account_id, &current, kept);
+            return match downloaded {
+                Some(downloaded) => {
+                    let (files, retry_files) =
+                        attachments::keep_failed_from_base(downloaded, &base_files);
+                    let info = ComponentInfo::render_with_files(&current, &files, kept)?;
+                    Ok(LoadedComponent { info, retry_files })
+                }
+                None => {
+                    let info = ComponentInfo::render_with_files(&current, &[], kept)?;
+                    Ok(LoadedComponent {
+                        info,
+                        retry_files: false,
+                    })
+                }
+            };
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -1051,7 +1181,7 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(uid)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(uid, read, kept),
+            Ok(read) => self.load_saved(uid, read, kept, &base_files),
             Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
                 uid,
                 base,
@@ -1133,6 +1263,7 @@ impl CalSync {
     /// with [`SyncError::OwnMeeting`] when this account organises the series.
     pub fn answer_occurrences(&self, icalendar: &str) -> Result<Option<ComponentInfo>, SyncError> {
         self.answer_occurrences_with(icalendar, true)
+            .map(|loaded| loaded.map(|loaded| loaded.info))
     }
 
     /// [`CalSync::answer_occurrences`]; the server sends the answer only if `reply`.
@@ -1140,7 +1271,7 @@ impl CalSync {
         &self,
         icalendar: &str,
         reply: bool,
-    ) -> Result<Option<ComponentInfo>, SyncError> {
+    ) -> Result<Option<LoadedComponent>, SyncError> {
         let occurrences = read_occurrences(icalendar)?;
         let Some((_, first)) = occurrences.first() else {
             return Ok(None);
@@ -1164,7 +1295,7 @@ impl CalSync {
         occurrences: &[(String, CalendarEvent)],
         reply: bool,
         tries: u32,
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(id)?;
         let own = self.own_addresses()?;
         if organised_here(&current, &own) {
@@ -1193,7 +1324,12 @@ impl CalSync {
             answers.insert(key.clone(), Value::Object(entry));
         }
         if answers.is_empty() {
-            return ComponentInfo::render(&self.client, &self.account_id, &current);
+            return ComponentInfo::render_keeping_status(
+                &self.client,
+                &self.account_id,
+                &current,
+                Kept::Earlier(None),
+            );
         }
         // RFC 8620 section 5.3: the parent of a patch path must exist.
         let patch: Map<String, Value> = if current.recurrence_overrides.is_some() {
@@ -1221,7 +1357,7 @@ impl CalSync {
             .event_set_and_get(&request)
             .and_then(|(response, read)| expect_updated(&response, &Id::from(id)).map(|()| read));
         match outcome {
-            Ok(read) => self.load_saved(id, read, Kept::Earlier(None)),
+            Ok(read) => self.load_saved(id, read, Kept::Earlier(None), &[]),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_answers(id, occurrences, reply, tries - 1)
             }
@@ -1298,14 +1434,38 @@ impl CalSync {
     /// sends no CANCEL itself. RFC 5546 3.2.5 requires the CANCEL, and the EDS
     /// CalDAV backend also sends it (`Schedule-Reply`, RFC 6638 8.1, is for guests).
     pub fn remove_component_with(&self, uid: &str, itip: Itip) -> Result<(), SyncError> {
-        self.remove_read(uid, itip, WRITE_TRIES)
+        self.remove_read(uid, itip, false, WRITE_TRIES)
+    }
+
+    /// Destroys an event that its organizer cancelled, also when another
+    /// calendar holds it: the meeting does not take place.
+    ///
+    /// If the server refuses that, because the user may not change the other
+    /// calendar, the event goes out of this calendar only.
+    pub fn remove_cancelled(&self, uid: &str) -> Result<(), SyncError> {
+        let itip = Itip::Received { reply: false };
+        match self.remove_read(uid, itip, true, WRITE_TRIES) {
+            Err(SyncError::Client(jmap_client::Error::Set(refusal)))
+                if refusal.error_type == jmap_proto::error::set::FORBIDDEN =>
+            {
+                self.remove_component_with(uid, itip)
+            }
+            result => result,
+        }
     }
 
     /// One try of [`CalSync::remove_component_with`]: read the event, then destroy it
     /// with `ifInState` of the read (RFC 8620 5.3). On `stateMismatch` with `tries` left, read again.
     ///
     /// The condition keeps an event that another client adds to a second calendar after the read.
-    fn remove_read(&self, uid: &str, itip: Itip, tries: u32) -> Result<(), SyncError> {
+    /// With `everywhere`, the event goes out of each calendar.
+    fn remove_read(
+        &self,
+        uid: &str,
+        itip: Itip,
+        everywhere: bool,
+        tries: u32,
+    ) -> Result<(), SyncError> {
         let received = matches!(itip, Itip::Received { .. });
         // A failed read stops the delete: a different calendar can also hold the event.
         let read = if received || (itip == Itip::Suppress && self.server_schedules) {
@@ -1347,7 +1507,7 @@ impl CalSync {
         let mut set =
             SetRequest::<CalendarEvent>::new(self.account_id.clone()).destroy(Id::from(uid));
         if let Some((event, state)) = read {
-            if let Some(left) = self.leave_other_calendars(uid, &event) {
+            if !everywhere && let Some(left) = self.leave_other_calendars(uid, &event) {
                 return left;
             }
             set = set.if_in_state(state);
@@ -1360,7 +1520,7 @@ impl CalSync {
             Ok(()) => Ok(()),
             // Another client changed an event after the read: it can be in a second calendar now.
             Err(error) if tries > 1 && error.is_state_mismatch() => {
-                self.remove_read(uid, itip, tries - 1)
+                self.remove_read(uid, itip, everywhere, tries - 1)
             }
             // RFC 8620 5.3: the event is gone already, as the user wanted. A
             // local iCalendar UID of an event that the server holds stays an error.
@@ -1636,27 +1796,23 @@ enum Kept<'a> {
 }
 
 impl ComponentInfo {
-    /// Renders an event and calculates its revision from the result.
-    ///
-    /// Downloads any `blobId` links through `client` and embeds them as inline
-    /// binary `ATTACH` properties so EDS can store them locally.
-    fn render(client: &Client, account_id: &Id, event: &CalendarEvent) -> Result<Self, SyncError> {
-        Self::render_keeping(client, account_id, event, Kept::Earlier(None))
-    }
-
-    /// [`ComponentInfo::render`], with the `iCalendar` member from `kept` when
-    /// `event` has none.
-    fn render_keeping(
+    /// Renders an event with the `iCalendar` member from `kept` when `event` has
+    /// none, also reporting whether an attachment failed to download transiently.
+    fn render_keeping_status(
         client: &Client,
         account_id: &Id,
         event: &CalendarEvent,
         kept: Kept<'_>,
-    ) -> Result<Self, SyncError> {
-        let (files, _) = attachments::download_attachments(client, account_id, event)?;
-        Self::render_with_files(event, &files, kept)
+    ) -> Result<LoadedComponent, SyncError> {
+        let (files, later) = attachments::download_attachments(client, account_id, event)?;
+        let info = Self::render_with_files(event, &files, kept)?;
+        Ok(LoadedComponent {
+            info,
+            retry_files: later.is_some(),
+        })
     }
 
-    /// [`ComponentInfo::render_keeping`], with the downloaded `files` of the event.
+    /// Renders `event` with the downloaded `files` and calculates its revision.
     fn render_with_files(
         event: &CalendarEvent,
         files: &[jmap_ical::ResolvedAttachment],
@@ -1843,6 +1999,25 @@ mod tests {
         assert!(
             matches!(result, SyncError::Client(_)),
             "only a participants refusal is a participant limit error: {result:?}"
+        );
+    }
+
+    #[test]
+    fn retry_in_sync_tag_adds_id_to_non_empty_tags_only() {
+        assert_eq!(retry_in_sync_tag("", "CE1"), None);
+        assert_eq!(
+            retry_in_sync_tag("s1", "CE1").as_deref(),
+            Some("jmap-retry=CE1;s1")
+        );
+        assert_eq!(retry_in_sync_tag("jmap-retry=CE1;s1", "CE1"), None);
+        assert_eq!(
+            retry_in_sync_tag("jmap-retry=CE1;s1", "CE2").as_deref(),
+            Some("jmap-retry=CE1,CE2;s1")
+        );
+        assert_eq!(retry_in_sync_tag("s1", "bad id"), None);
+        assert_eq!(
+            retry_in_sync_tag("jmap-retry=;jmap-retry=a;b", "CE1").as_deref(),
+            Some("jmap-retry=CE1;jmap-retry=a;b")
         );
     }
 }

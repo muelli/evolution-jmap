@@ -1421,30 +1421,27 @@ mod tests {
                 return;
             }
             // SAFETY: see the tests above; the same stand-in instance works here.
-            // No network call happens: `LoadOutcome::Offline` is applied directly.
+            // No network call happens: `LoadOutcome::Failed` is applied directly.
             unsafe {
                 let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
                 build_widgets(page.cast());
 
-                let _shell = ShellOffline::set(true);
-                apply_outcome(page.cast(), LoadOutcome::Offline);
-
                 let cell = state(page.cast()).unwrap();
-                apply_offline_change(page.cast(), true);
-                assert!(
-                    !cell.borrow().offline,
-                    "a page with no link must not record a shell offline change"
-                );
+                let label = cell.borrow().status.label();
+                let text = || read_string(gtk_label_get_text(label.cast())).unwrap_or_default();
+                let online = ShellOffline::set(false);
+                let failed = LoadOutcome::Failed("no route to host".to_owned());
+                apply_outcome(page.cast(), failed);
+                drop(online);
+                let shown = text();
+                assert!(shown.contains("no route to host"), "{shown}");
 
-                let text = read_string(gtk_label_get_text(
-                    state(page.cast()).unwrap().borrow().status.label().cast(),
-                ))
-                .unwrap_or_default();
-                assert_eq!(
-                    text,
-                    translate(OFFLINE),
-                    "the cold-start offline message changed"
-                );
+                for offline in [true, false] {
+                    let _shell = ShellOffline::set(offline);
+                    apply_offline_change(page.cast(), offline);
+                    assert!(!cell.borrow().offline, "a page with no link has no lock");
+                    assert_eq!(text(), shown, "the message changed: offline = {offline}");
+                }
 
                 gtk_widget_destroy(page.cast());
             }

@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::concurrency::ConcurrencyLimiter;
+use crate::concurrency::{BusyPauses, BusyWaits, ConcurrencyLimiter};
 use crate::each::Each;
 use crate::error::Error;
 use crate::limits::{self, IdBudget};
@@ -255,7 +255,9 @@ impl ClientBuilder {
 
     /// Set the maximum number of attempts for idempotent operations on rate limits (HTTP 429).
     ///
-    /// Defaults to 3 attempts. Setting to 1 or 0 disables automatic retries.
+    /// Defaults to 3 attempts. Setting to 1 or 0 disables automatic retries, also
+    /// those of a request that the server refused for `maxConcurrentRequests` or
+    /// `maxConcurrentUpload`.
     pub fn max_rate_limit_retries(mut self, retries: u32) -> Self {
         self.max_rate_limit_retries = retries;
         self
@@ -388,6 +390,7 @@ impl ClientBuilder {
             request_limiter,
             max_size_request,
             upload_limiter: ConcurrencyLimiter::new(None),
+            busy_pauses: std::sync::Mutex::default(),
             mailbox_share_with_refused: AtomicBool::new(false),
             send_scheduling_messages_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
@@ -442,6 +445,8 @@ pub struct Client {
     pub(crate) request_limiter: std::sync::Arc<ConcurrencyLimiter>,
     pub(crate) max_size_request: std::sync::Arc<AtomicU64>,
     pub(crate) upload_limiter: ConcurrencyLimiter,
+    /// When a request last used all its waits for a busy server.
+    busy_pauses: std::sync::Mutex<BusyPauses>,
     /// True after the server refused `shareWith` in `Mailbox/get` `properties`.
     pub(crate) mailbox_share_with_refused: AtomicBool,
     /// True after the server refused `sendSchedulingMessages: false` in `CalendarEvent/set`.
@@ -810,6 +815,8 @@ impl Client {
 
         let mut attempt = 0;
         #[cfg(feature = "websocket")]
+        let mut busy = BusyWaits::default();
+        #[cfg(feature = "websocket")]
         let mut moved_to_websocket = false;
         loop {
             attempt += 1;
@@ -832,6 +839,7 @@ impl Client {
                             %methods,
                             "JMAP API request completed"
                         );
+                        self.server_answered(false);
                         Ok(parsed)
                     }
                     #[cfg(feature = "websocket")]
@@ -842,7 +850,13 @@ impl Client {
                             error = %err,
                             "JMAP API request failed"
                         );
-                        Err(err)
+                        match self.wait_while_busy(&mut busy, err) {
+                            Ok(()) => {
+                                attempt -= 1;
+                                continue;
+                            }
+                            Err(err) => Err(err),
+                        }
                     }
                     _ => {
                         // A read waits for no HTTP timeout when the WebSocket comes back.
@@ -1534,8 +1548,62 @@ impl Client {
     /// Execute an HTTP request with explicit Accept header and response size limits.
     ///
     /// `blob_bytes` is the size of a blob that the request sends or fetches.
+    /// The request goes out again while the server is busy with other requests.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_within(
+        &self,
+        method: HttpMethod,
+        url: &str,
+        body: Option<&[u8]>,
+        content_type: Option<&str>,
+        accept: &str,
+        max_response_bytes: u64,
+        blob_bytes: Option<u64>,
+    ) -> Result<HttpResponse, Error> {
+        let mut busy = BusyWaits::default();
+        loop {
+            match self.execute_once(
+                method,
+                url,
+                body,
+                content_type,
+                accept,
+                max_response_bytes,
+                blob_bytes,
+            ) {
+                Err(error) => self.wait_while_busy(&mut busy, error)?,
+                Ok(response) => {
+                    let is_upload = method == HttpMethod::Post && blob_bytes.is_some();
+                    self.server_answered(is_upload);
+                    return Ok(response);
+                }
+            }
+        }
+    }
+
+    /// Waits when `error` says that the server is busy with other requests of
+    /// the user. Then the request can go out again. Else returns `error`.
+    fn wait_while_busy(&self, busy: &mut BusyWaits, error: Error) -> Result<(), Error> {
+        if self.max_rate_limit_retries <= 1 {
+            return Err(error);
+        }
+        let Some(wait) = busy.next(&error, &self.busy_pauses) else {
+            return Err(error);
+        };
+        tracing::debug!(?wait, "the server is busy with other requests of the user");
+        self.sleep_with_cancel(wait)
+    }
+
+    /// Ends the pause after a request that used all its waits.
+    fn server_answered(&self, is_upload: bool) {
+        self.busy_pauses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .answered(is_upload);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_once(
         &self,
         method: HttpMethod,
         url: &str,
