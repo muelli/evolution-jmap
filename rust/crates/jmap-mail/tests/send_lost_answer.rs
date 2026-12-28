@@ -393,3 +393,35 @@ fn a_sent_message_that_does_not_read_fails_the_next_try() {
         .unwrap_or_else(|error| panic!("the third send failed: {error:?}"));
     assert_eq!(setup.submissions(), 1, "the message went out two times");
 }
+
+/// A message from the composer has other bytes when Evolution sends it again
+/// from the Outbox. Camel moves `User-Agent` to the end and folds a long header
+/// at a different space. The size stays the same.
+#[test]
+fn a_retry_from_the_outbox_with_the_headers_in_another_order_goes_out_once() {
+    let first = b"From: Alice <alice@example.com>\r\n\
+To: Bob <bob@example.com>, \"Bob, the Builder\"\r\n <builder@example.com>\r\n\
+Message-ID: <lunch-3@example.com>\r\n\
+User-Agent: Evolution 3.56.2\r\n\
+MIME-Version: 1.0\r\n\
+\r\n\
+One o'clock at the usual place.\r\n";
+    let again = b"From: Alice <alice@example.com>\r\n\
+To: Bob <bob@example.com>, \"Bob, the\r\n Builder\" <builder@example.com>\r\n\
+Message-ID: <lunch-3@example.com>\r\n\
+MIME-Version: 1.0\r\n\
+User-Agent: Evolution 3.56.2\r\n\
+\r\n\
+One o'clock at the usual place.\r\n";
+    assert_eq!(first.len(), again.len());
+    let setup = setup();
+    setup.send_and_lose_the_answer(first);
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    transport
+        .send_message(again.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+}

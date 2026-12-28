@@ -1882,9 +1882,10 @@ impl MailSync {
     /// in the Outbox and sends it again. Call this before the import of a send,
     /// so the message does not go out two times and leaves no second draft.
     ///
-    /// A match has the same `Message-ID` and the same bytes. With no
-    /// `Message-ID`, the answer is `None`. A sent match can be in any mailbox: the user can move
-    /// or delete it before the next try. A draft must be in the staging mailbox.
+    /// A match has the same `Message-ID`, headers and body. With no `Message-ID`,
+    /// the answer is `None`. A sent match can be in any mailbox: the user can
+    /// move or delete it before the next try. A draft must be in the staging
+    /// mailbox.
     pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<EarlierSend>, SyncError> {
         let source = &outgoing.source;
         if message_id_of(source).is_none() {
@@ -1919,8 +1920,8 @@ impl MailSync {
             .map(EarlierSend::Staged))
     }
 
-    /// The first of `copies` with the exact bytes of `source` and a submission
-    /// that is not canceled (RFC 8621 Section 7.3).
+    /// The first of `copies` that is the message `source` ([`is_same_message`])
+    /// and has a submission that is not canceled (RFC 8621 Section 7.3).
     ///
     /// The size and the `Message-ID` are not sufficient here: Evolution keeps
     /// the `Message-ID` in a redirect, and a second redirect would not go out.
@@ -1957,7 +1958,7 @@ impl MailSync {
             let bytes = self
                 .client
                 .download_blob(&self.account_id, &blob, id.as_str(), limit)?;
-            if bytes == source {
+            if is_same_message(&bytes, source) {
                 return Ok(Some(id));
             }
         }
@@ -2866,6 +2867,38 @@ fn message_id_of(source: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// Whether two RFC 5322 messages have the same headers and the same body.
+///
+/// The order and the folding of the headers do not count. Camel changes both
+/// when a message goes from the composer to the Outbox after a failed send.
+fn is_same_message(one: &[u8], other: &[u8]) -> bool {
+    let (one_headers, one_body) = headers_and_body(one);
+    let (other_headers, other_body) = headers_and_body(other);
+    one_body == other_body && one_headers == other_headers
+}
+
+/// The headers of a message, sorted and without white space, and its body.
+fn headers_and_body(source: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
+    let mut headers: Vec<Vec<u8>> = Vec::new();
+    let mut rest = source;
+    while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+        let (line, after) = rest.split_at(end + 1);
+        rest = after;
+        if matches!(line, b"\n" | b"\r\n") {
+            break;
+        }
+        let text = line.iter().copied().filter(|b| !b.is_ascii_whitespace());
+        match headers.last_mut() {
+            Some(header) if line.starts_with(b" ") || line.starts_with(b"\t") => {
+                header.extend(text);
+            }
+            _ => headers.push(text.collect()),
+        }
+    }
+    headers.sort_unstable();
+    (headers, rest)
+}
+
 /// Whether the server does not serve this blob, but can serve another one of the
 /// same message: an HTTP 4xx answer, or more bytes than the listing promised.
 ///
@@ -2958,7 +2991,7 @@ fn filed_mailboxes(uid: &Id, email: &Email) -> Result<BTreeSet<Id>, SyncError> {
 mod tests {
     use super::{
         Keywords, ListingUpdate, MailSync, SharedStates, changes_in_set, created_folder_name,
-        message_id_of,
+        is_same_message, message_id_of,
     };
     use jmap_client::{Client, Credentials};
     use jmap_mock::MockServer;
@@ -3284,6 +3317,26 @@ mod tests {
             Some(imported),
             "a message received at exactly the given second is the earlier import"
         );
+    }
+
+    #[test]
+    fn the_same_message_can_have_another_header_order_and_folding() {
+        let message = b"To: a,\r\n b\r\nX: 1\r\n\r\nbody 1\r\n";
+        for same in [
+            &b"X: 1\r\nTo: a, b\r\n\r\nbody 1\r\n"[..],
+            b"To:\r\n\ta, b\r\nX: 1\r\n\r\nbody 1\r\n",
+        ] {
+            assert!(is_same_message(message, same));
+        }
+        for different in [
+            &b"To: a,\r\n c\r\nX: 1\r\n\r\nbody 1\r\n"[..],
+            b"To: a,\r\n b\r\nX: 1\r\n\r\nbody 2\r\n",
+            b"To: a,\r\n b\r\nX: 1\r\n\r\nbody  1\r\n",
+            b"To: a,\r\n b\r\n\r\nX: 1\r\nbody 1\r\n",
+            b"To: a,\r\n b\r\nX: 1\r\nX: 1\r\n\r\nbody 1\r\n",
+        ] {
+            assert!(!is_same_message(message, different));
+        }
     }
 
     #[test]
