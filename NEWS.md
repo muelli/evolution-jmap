@@ -7,6 +7,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.2 (2026-12-28)
 
+- When you moved an event whose description is formatted text (HTML), or
+  changed it in another way outside the editor, each semicolon in the
+  description became a comma on the server, for example in `&amp;`. Now the
+  description stays.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.

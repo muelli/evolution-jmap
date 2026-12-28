@@ -1,8 +1,12 @@
 evolution-jmap (0.8.2) unstable; urgency=medium
 
-  * Release 0.8.2. No changes since 0.8.2~rc5.
+  * Release 0.8.2. One fix since 0.8.2~rc5.
+  * When you moved an event whose description is formatted text (HTML), or
+    changed it in another way outside the editor, each semicolon in the
+    description became a comma on the server, for example in `&amp;`. Now
+    the description stays.
 
- -- Tobias Mueller <muelli@cryptobitch.de>  Sun, 27 Dec 2026 04:08:20 +0000
+ -- Tobias Mueller <muelli@cryptobitch.de>  Mon, 28 Dec 2026 13:20:00 +0000
 
 evolution-jmap (0.8.2~rc5) unstable; urgency=medium
 
