@@ -366,9 +366,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   or restarted the computer before you were online again. The calendar got
   its old colour back. Now the new colour stays, and goes to the server when you are
   online. If the colour changed on the server in the meantime, that one wins.
-- When you moved an event whose description is formatted text (HTML), or changed
-  it in another way outside the editor, each semicolon in the description became
-  a comma on the server, for example in `&amp;`. Now the description stays.
 - When you changed an event with an online meeting that has two or more features,
   for example audio and video, the server lost the list of features. Now it stays.
 - When a guest answered for one occurrence of a meeting, your later changes to
@@ -415,14 +412,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   in rare cases replace a newer one that another client had set. Now the
   newer colour stays.
 
-## 0.8.2 (unreleased)
+## 0.8.2 (2026-12-28)
 
-`0.8.2-rc1` (2026-12-13) is the first release candidate for 0.8.2.
-`0.8.2-rc2` (2026-12-16) is the second.
-`0.8.2-rc3` (2026-12-22) is the third.
-`0.8.2-rc4` (2026-12-24) is the fourth.
-`0.8.2-rc5` (2026-12-26) is the fifth.
-
+- When you moved an event whose description is formatted text (HTML), or
+  changed it in another way outside the editor, each semicolon in the
+  description became a comma on the server, for example in `&amp;`. Now the
+  description stays.
 - A contact or an event that has a NUL character in a text on the server
   could not be changed: each save failed with the message that it changed
   on the server. Now the save works.
