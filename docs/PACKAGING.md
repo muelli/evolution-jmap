@@ -222,12 +222,12 @@ names a source line in each module.
 `workflow_dispatch`.
 
 The extension branch must be the same as the branch of the Evolution
-application. A Flathub submission also needs these items. None of them exists
-yet:
+application.
 
-- the vendored sources as manifest sources
-- an AppStream MetaInfo file
-- installed licence files
+The extension contains the translations, the licence of this project and the
+list of the third-party crates, as the `.deb` does. The test `flatpak-content`
+runs the install commands of the manifest on the current build. It fails if a
+file of the `.deb` is missing in the extension.
 
 ## Reproducible builds
 

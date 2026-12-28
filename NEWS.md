@@ -466,6 +466,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution removed it with the changes that you made offline and that were not
   on the server yet. Now it stays until these changes are sent, or until you
   delete it. This does not apply to shared collections.
+- The Flatpak extension was only in English, and its editor for filter
+  scripts had no colours. Now it has the translations and the colours, and
+  also the licence files.
 
 ## 0.8.2 (2026-12-28)
 

@@ -29,6 +29,7 @@
 # Usage: ci/flatpak.sh            builds, installs into the private
 #                                 installation, and checks
 #        ci/flatpak.sh --check    only checks what the last build installed
+#        ci/flatpak.sh --list     only prints the files that the check expects
 
 set -euo pipefail
 
@@ -49,7 +50,8 @@ export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-${work_dir}/installation}"
 
 # Each entry lists a file's path relative to the extension's prefix.
 # Keep this list in step with the install commands in the from-source
-# manifest.
+# manifest. cmake/tests/check-flatpak-content.sh compares the two.
+licenses="share/licenses/${ext_id}/evolution-jmap"
 expected_files=(
 	lib/evolution-data-server/addressbook-backends/libebookbackendjmap.so
 	lib/evolution-data-server/calendar-backends/libecalbackendjmap.so
@@ -57,13 +59,26 @@ expected_files=(
 	lib/evolution-data-server/camel-providers/libcameljmap.urls
 	lib/evolution-data-server/registry-modules/module-jmap-backend.so
 	lib/evolution/modules/module-jmap-configuration.so
+	share/gtksourceview-4/language-specs/sieve.lang
+	"${licenses}/AGPL-3.0-or-later.txt"
+	"${licenses}/copyright"
+	"${licenses}/third-party-notices"
 	share/metainfo/org.gnome.Evolution.Extension.evolution-jmap.metainfo.xml
 )
+# One catalogue for each language.
+for lang in $(sed 's/#.*//' "${repo_root}/po/LINGUAS"); do
+	expected_files+=("share/locale/${lang}/LC_MESSAGES/evolution-jmap.mo")
+done
 
 fail() {
 	echo "ci/flatpak.sh: $*" >&2
 	exit 1
 }
+
+if [[ "${1-}" == --list ]]; then
+	printf '%s\n' "${expected_files[@]}"
+	exit 0
+fi
 
 for tool in flatpak flatpak-builder; do
 	command -v "${tool}" >/dev/null 2>&1 || fail "missing required tool: ${tool}"
@@ -211,5 +226,5 @@ check_debug() {
 case "${1-}" in
 "") build; check ;;
 --check) check ;;
-*) fail "unknown argument: $1 (expected nothing or --check)" ;;
+*) fail "unknown argument: $1 (expected nothing, --check or --list)" ;;
 esac
