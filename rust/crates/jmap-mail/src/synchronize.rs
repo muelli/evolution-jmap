@@ -655,7 +655,8 @@ pub(crate) unsafe fn unsent(
         // A uid that is not valid text cannot go to the server. Keep the row on
         // the work list: do not settle a row with no write.
         let text = uid.to_str().ok()?;
-        if refused_by_rights(folder, &change) {
+        let change = permitted_by_rights(folder, change);
+        if change.is_empty() {
             // `Mailbox.myRights` (RFC 8621 §2) refuses this change, the way a
             // read-only IMAP mailbox keeps a local mark unmailed. Settle the
             // row with no request and no error.
@@ -672,23 +673,23 @@ pub(crate) unsafe fn unsent(
     }
 }
 
-/// Whether the rights of the user in the mailbox of `folder` refuse `change`.
+/// The part of `change` that the user may write in the mailbox of `folder`.
 ///
 /// # Safety
 ///
 /// `folder` must point at a live `CamelFolder`.
-unsafe fn refused_by_rights(folder: *mut CamelFolder, change: &KeywordChange) -> bool {
+unsafe fn permitted_by_rights(folder: *mut CamelFolder, change: KeywordChange) -> KeywordChange {
     // SAFETY: the contract above.
     let (store, mailbox, owner) = unsafe {
         let mailbox = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox);
         (parent_store(folder), mailbox, owner_of(folder))
     };
     match (store, mailbox) {
-        (Some(store), Some(mailbox)) => change.forbidden_by(
+        (Some(store), Some(mailbox)) => change.permitted(
             store.may_set_seen(&mailbox, owner.as_ref()),
             store.may_set_keywords(&mailbox, owner.as_ref()),
         ),
-        _ => false,
+        _ => change,
     }
 }
 

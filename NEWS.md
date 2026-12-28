@@ -18,6 +18,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folder or delete it. A move to another folder of the account gives an error.
 - When Evolution crashed while offline, a deleted message could come back,
   for example the old version of a draft. Now the deletion stays.
+- In a shared folder where you may change only the read state, a message that
+  you read and starred at the same time stayed unread on the server. Now the
+  read state goes to the server.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline
