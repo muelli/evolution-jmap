@@ -354,6 +354,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - On the Delegates and Sharing pages, a change that was saved looked like a
   failure when the list could not be read after it. Now the message says that
   the change is saved.
+- When you typed in a filter script while the page saved it, and another
+  program changed the same script at that moment, your next save replaced
+  that change. Now the page keeps your text and says that the filters on the
+  server changed.
+- A filter script with a NUL character on the server lost the text after that
+  character when you opened it. Now nothing is saved before you change it.
+- A tag of an event with a space at an edge, or with two spaces in a row,
+  came back after you removed it. Now it stays removed.
 - When the Undo of a deleted calendar or address book could not be saved, the
   Undo button was gone, and the delete went on. Now the button shows again for
   the time that is left.
