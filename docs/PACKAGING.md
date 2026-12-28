@@ -194,6 +194,13 @@ extensions. It builds with cargo offline.
    flatpak info --show-extensions org.gnome.Evolution
    ```
 
+5. If Evolution was open during the installation, quit it. Then stop its
+   services and start Evolution again:
+
+   ```bash
+   flatpak kill org.gnome.Evolution
+   ```
+
 `ci/flatpak.sh` does steps 1 to 3 with one command. It uses a private Flatpak
 installation in `build-flatpak/installation`, so it does not change your own
 installation. It then checks in the sandbox of `org.gnome.Evolution` that

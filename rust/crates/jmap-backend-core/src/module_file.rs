@@ -104,20 +104,43 @@ impl Watch {
             let process = crate::version::process_name();
             let version = crate::version::STRING;
             let module = self.module.as_str();
+            let message = self.warning(change, &process, crate::flatpak::is_sandbox());
             let path = self.path.display().to_string();
-            let verb = change.verb();
             tracing::warn!(
                 target: "evolution_jmap::version",
                 process = process.as_str(),
                 module,
                 version,
                 path = path.as_str(),
-                change = verb,
-                "{version}: the file {path} of {module} was {verb} after {process} loaded it. \
-                 {process} runs the old file until it starts again"
+                change = change.verb(),
+                "{message}"
             );
         }
         Some(change)
+    }
+
+    /// The text of the warning about `change` for the log of `process`.
+    fn warning(&self, change: Change, process: &str, sandbox: bool) -> String {
+        let version = crate::version::STRING;
+        let path = self.path.display();
+        let module = &self.module;
+        // An update of the extension leaves no file at the path in a running sandbox.
+        let verb = match change {
+            Change::Removed if sandbox => "updated or removed",
+            _ => change.verb(),
+        };
+        let mut text = format!(
+            "{version}: the file {path} of {module} was {verb} after {process} loaded it. \
+             {process} runs the old file until it starts again"
+        );
+        if sandbox {
+            text.push_str(&format!(
+                ". To restart all parts, quit Evolution, run \"{}\" in a terminal, \
+                 and start Evolution again",
+                crate::flatpak::KILL_COMMAND
+            ));
+        }
+        text
     }
 }
 
@@ -256,6 +279,41 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(watch.check(), Some(Change::Removed));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn in_a_sandbox_the_warning_names_the_update_and_the_command() {
+        let watch = Watch {
+            module: "jmap-test".to_owned(),
+            path: "/app/module.so".into(),
+            loaded: FileId {
+                device: 1,
+                inode: 2,
+            },
+            warned: AtomicBool::new(false),
+        };
+        let version = crate::version::STRING;
+        assert_eq!(
+            watch.warning(Change::Removed, "evolution", false),
+            format!(
+                "{version}: the file /app/module.so of jmap-test was removed after evolution \
+                 loaded it. evolution runs the old file until it starts again"
+            )
+        );
+        for (change, verb) in [
+            (Change::Removed, "updated or removed"),
+            (Change::Replaced, "replaced"),
+        ] {
+            assert_eq!(
+                watch.warning(change, "evolution", true),
+                format!(
+                    "{version}: the file /app/module.so of jmap-test was {verb} after evolution \
+                     loaded it. evolution runs the old file until it starts again. To restart \
+                     all parts, quit Evolution, run \"flatpak kill org.gnome.Evolution\" in a \
+                     terminal, and start Evolution again"
+                )
+            );
+        }
     }
 
     #[test]

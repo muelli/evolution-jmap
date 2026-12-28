@@ -895,5 +895,51 @@ msgstr "_Betreff:"
 msgid "_Message:"
 msgstr "_Nachricht:"
 
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:93
+#, c-format
+msgid "Evolution runs %1$s."
+msgstr "Evolution verwendet %1$s."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:95
+msgid "a version from before 0.8.1"
+msgstr "eine Version vor 0.8.1"
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:98
+#, c-format
+msgid "The account service runs %1$s."
+msgstr "Der Kontodienst verwendet %1$s."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:100
+#, c-format
+msgid "The address book service runs %1$s."
+msgstr "Der Adressbuchdienst verwendet %1$s."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:102
+#, c-format
+msgid "The calendar service runs %1$s."
+msgstr "Der Kalenderdienst verwendet %1$s."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:108
+msgid ""
+"To finish the upgrade, quit Evolution, run “flatpak kill "
+"org.gnome.Evolution” in a terminal, and start Evolution again."
+msgstr ""
+"Um die Aktualisierung abzuschließen, beenden Sie Evolution, führen Sie "
+"»flatpak kill org.gnome.Evolution« in einem Terminal aus und starten Sie "
+"Evolution erneut."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:112
+msgid ""
+"To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a "
+"terminal, and start Evolution again."
+msgstr ""
+"Um die Aktualisierung abzuschließen, beenden Sie Evolution, führen Sie "
+"»evolution --force-shutdown« in einem Terminal aus und starten Sie Evolution "
+"erneut."
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:116
+msgid "The JMAP services run a different version"
+msgstr "Die JMAP-Dienste verwenden eine andere Version"
+
 #~ msgid "the account has no sending identity on the server"
 #~ msgstr "das Konto hat keine Absender-Identität auf dem Server"

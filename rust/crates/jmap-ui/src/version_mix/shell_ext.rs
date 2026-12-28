@@ -38,7 +38,7 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
-use jmap_backend_core::{module_file, version};
+use jmap_backend_core::{flatpak, module_file, version};
 use jmap_config::registry_version;
 
 use crate::version_mix::compare::{
@@ -232,7 +232,7 @@ unsafe fn check(view: *mut EShellView) {
         observe(registry, e_shell_get_client_cache(shell))
     };
     let found = differences(version::STRING, &observed);
-    let notice = notice(version::STRING, &found);
+    let notice = notice(version::STRING, &found, flatpak::is_sandbox());
     // SAFETY: per the contract.
     unsafe { update(view, notice) };
 }

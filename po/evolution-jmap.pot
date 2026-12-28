@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 13:08+0000\n"
+"POT-Creation-Date: 2026-12-28 15:57+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -804,7 +804,7 @@ msgid "Editor"
 msgstr ""
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:741
-#: rust/crates/jmap-ui/src/filters/page.rs:3324
+#: rust/crates/jmap-ui/src/filters/page.rs:3304
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:187
 #: rust/crates/jmap-ui/src/send_identity/dialog.rs:155
@@ -1146,49 +1146,49 @@ msgstr ""
 msgid "Server Filters"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:763
-#: rust/crates/jmap-ui/src/filters/page.rs:870
+#: rust/crates/jmap-ui/src/filters/page.rs:740
+#: rust/crates/jmap-ui/src/filters/page.rs:850
 #: rust/crates/jmap-ui/src/person_picker.rs:84
 msgid "Name"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:764
+#: rust/crates/jmap-ui/src/filters/page.rs:741
 msgid "Active"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:778
+#: rust/crates/jmap-ui/src/filters/page.rs:755
 msgid "Re_move"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:804
+#: rust/crates/jmap-ui/src/filters/page.rs:784
 msgid "_Script:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:869
+#: rust/crates/jmap-ui/src/filters/page.rs:849
 msgid "Enabled"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:883
+#: rust/crates/jmap-ui/src/filters/page.rs:863
 msgid "Rem_ove"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:884
+#: rust/crates/jmap-ui/src/filters/page.rs:864
 msgid "Move _Up"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:885
+#: rust/crates/jmap-ui/src/filters/page.rs:865
 msgid "Move Do_wn"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:886
+#: rust/crates/jmap-ui/src/filters/page.rs:866
 msgid "E_nable"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:887
+#: rust/crates/jmap-ui/src/filters/page.rs:867
 msgid "Disa_ble"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/filters/page.rs:3327
+#: rust/crates/jmap-ui/src/filters/page.rs:3307
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:462
 msgid "_OK"
 msgstr ""
@@ -2045,36 +2045,42 @@ msgstr ""
 msgid "_Message:"
 msgstr ""
 
-#: rust/crates/jmap-ui/src/version_mix/compare.rs:91
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:93
 #, c-format
 msgid "Evolution runs %1$s."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/version_mix/compare.rs:93
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:95
 msgid "a version from before 0.8.1"
-msgstr ""
-
-#: rust/crates/jmap-ui/src/version_mix/compare.rs:96
-#, c-format
-msgid "The account service runs %1$s."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/version_mix/compare.rs:98
 #, c-format
-msgid "The address book service runs %1$s."
+msgid "The account service runs %1$s."
 msgstr ""
 
 #: rust/crates/jmap-ui/src/version_mix/compare.rs:100
 #, c-format
+msgid "The address book service runs %1$s."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:102
+#, c-format
 msgid "The calendar service runs %1$s."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/version_mix/compare.rs:105
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:108
+msgid ""
+"To finish the upgrade, quit Evolution, run “flatpak kill "
+"org.gnome.Evolution” in a terminal, and start Evolution again."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:112
 msgid ""
 "To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a "
 "terminal, and start Evolution again."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/version_mix/compare.rs:108
+#: rust/crates/jmap-ui/src/version_mix/compare.rs:116
 msgid "The JMAP services run a different version"
 msgstr ""

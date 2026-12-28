@@ -469,6 +469,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The Flatpak extension was only in English, and its editor for filter
   scripts had no colours. Now it has the translations and the colours, and
   also the licence files.
+- In a Flatpak, the bar about different versions after an upgrade named a
+  command that does not stop the services. Now the bar and the log name
+  `flatpak kill org.gnome.Evolution`. The bar is also in German now.
 
 ## 0.8.2 (2026-12-28)
 

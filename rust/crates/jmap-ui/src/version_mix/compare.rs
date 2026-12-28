@@ -84,7 +84,9 @@ pub struct Notice {
 }
 
 /// Returns the text of the bar for `differences`, or `None` if there is no difference.
-pub fn notice(own: &str, differences: &[Difference]) -> Option<Notice> {
+///
+/// `sandbox` tells that Evolution runs in a Flatpak sandbox.
+pub fn notice(own: &str, differences: &[Difference], sandbox: bool) -> Option<Notice> {
     if differences.is_empty() {
         return None;
     }
@@ -101,9 +103,15 @@ pub fn notice(own: &str, differences: &[Difference]) -> Option<Notice> {
         };
         lines.push(line);
     }
-    lines.push(translate(
-        c"To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a terminal, and start Evolution again.",
-    ));
+    lines.push(if sandbox {
+        translate(
+            c"To finish the upgrade, quit Evolution, run “flatpak kill org.gnome.Evolution” in a terminal, and start Evolution again.",
+        )
+    } else {
+        translate(
+            c"To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a terminal, and start Evolution again.",
+        )
+    });
     Some(Notice {
         primary: translate(c"The JMAP services run a different version"),
         secondary: lines.join("\n"),
@@ -154,7 +162,7 @@ mod tests {
             (Service::Calendars, version(OWN)),
         ];
         assert_eq!(differences(OWN, &observed), []);
-        assert_eq!(notice(OWN, &[]), None);
+        assert_eq!(notice(OWN, &[], false), None);
     }
 
     #[test]
@@ -225,7 +233,7 @@ mod tests {
                 (Service::AddressBooks, Observed::Older),
             ],
         );
-        let notice = notice(OWN, &found).expect("a difference gives a notice");
+        let notice = notice(OWN, &found, false).expect("a difference gives a notice");
         assert_eq!(notice.primary, "The JMAP services run a different version");
         assert_eq!(
             notice.secondary,
@@ -234,6 +242,20 @@ mod tests {
                  The account service runs {OLD}.\n\
                  The address book service runs a version from before 0.8.1.\n\
                  To finish the upgrade, quit Evolution, run “evolution --force-shutdown” in a terminal, and start Evolution again."
+            )
+        );
+    }
+
+    #[test]
+    fn in_a_sandbox_the_notice_names_the_command_of_flatpak() {
+        let found = differences(OWN, &[(Service::Calendars, version(OLD))]);
+        let notice = notice(OWN, &found, true).expect("a difference gives a notice");
+        assert_eq!(
+            notice.secondary,
+            format!(
+                "Evolution runs {OWN}.\n\
+                 The calendar service runs {OLD}.\n\
+                 To finish the upgrade, quit Evolution, run “flatpak kill org.gnome.Evolution” in a terminal, and start Evolution again."
             )
         );
     }
