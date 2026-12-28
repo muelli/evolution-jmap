@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 10:01+0000\n"
+"POT-Creation-Date: 2026-12-28 11:58+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -444,7 +444,7 @@ msgid "Evolution"
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder.
-#: rust/crates/jmap-mail/src/append.rs:366
+#: rust/crates/jmap-mail/src/append.rs:367
 #, c-format
 msgid ""
 "The message “%1$s” in the folder “%2$s” is too large for the server. The "
@@ -452,7 +452,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder and %3$s is a size such as "50.0 MB".
-#: rust/crates/jmap-mail/src/append.rs:379
+#: rust/crates/jmap-mail/src/append.rs:380
 #, c-format
 msgid ""
 "The message “%1$s” in the folder “%2$s” is too large for the server, which "
@@ -460,7 +460,7 @@ msgid ""
 msgstr ""
 
 #. TRANSLATORS: shown for a message that the user saved into a folder while offline. %1$s is the subject of the message, %2$s is the name of the folder.
-#: rust/crates/jmap-mail/src/append.rs:481
+#: rust/crates/jmap-mail/src/append.rs:482
 #, c-format
 msgid ""
 "The content of the message “%1$s” is not on this computer any more, so it "
