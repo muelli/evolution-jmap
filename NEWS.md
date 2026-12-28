@@ -324,6 +324,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When a different page of the account editor had an error after your filter
   scripts were saved, the next OK also failed: it said that the filters on the
   server had changed. Now the next OK works.
+- When the answer of the server was lost while you turned the vacation
+  autoresponder off, your filter script stayed off. Now it is active again.
+- The page of the autoresponder said that another program had changed it when
+  only a filter script had changed, or when you clicked OK a second time. Now
+  these saves work.
 - When the server refused a part of the access that you gave to a delegate,
   the Delegates page did not show the part that the delegate had already. Now
   the list shows it, and a second Change writes all of it.
