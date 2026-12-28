@@ -1126,3 +1126,44 @@ fn a_removed_address_that_is_still_in_the_list_keeps_a_contact_with_it() {
     let [vera, other] = &list.contacts;
     assert_eq!(list.save(&alex, OnConflict::KeepLocal), [vera, other]);
 }
+
+/// The list shows a contact and also its address. The user and another client remove
+/// the address, and the card of the contact can be deleted.
+#[test]
+fn a_contact_that_the_user_kept_stays_when_its_address_also_goes() {
+    for deleted in [false, true] {
+        let mut list = linked_list([VERA, ALEX]);
+        let bare = json!([{ "email": VERA }]);
+        list.fixture
+            .patch(&list.id, json!({ VENDOR_BARE_MEMBERS: bare }));
+        let shown = list.fixture.sync().load_contact(list.id.as_str());
+        list.shown = shown.unwrap().vcard;
+        let before = member_keys(&list.fixture.card(&list.id));
+        list.fixture
+            .patch(&list.id, json!({ VENDOR_BARE_MEMBERS: null }));
+        if deleted {
+            list.fixture
+                .client()
+                .contact_destroy(&list.fixture.account_id, &list.contacts[0])
+                .unwrap();
+        }
+        let only_bare = |line: &&str| line.contains(VERA) && !line.contains("CONTACT-UID");
+        let unfolded = list.shown.replace("\r\n ", "");
+        assert_eq!(unfolded.lines().filter(only_bare).count(), 1);
+        let edited: String = unfolded
+            .lines()
+            .filter(|line| !only_bare(line))
+            .map(|line| format!("{line}\r\n"))
+            .collect();
+        let base = Base {
+            vcard: &list.shown,
+            on_conflict: OnConflict::KeepLocal,
+        };
+        list.fixture
+            .sync()
+            .save_contact_since(Some(base), &edited, Some(list.id.as_str()))
+            .unwrap();
+        let after = member_keys(&list.fixture.card(&list.id));
+        assert_eq!(after, before, "deleted: {deleted}");
+    }
+}

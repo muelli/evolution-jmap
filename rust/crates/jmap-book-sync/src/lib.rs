@@ -1328,7 +1328,8 @@ fn keep_as_bare_members(
 /// whether the user removed it from `card`.
 ///
 /// A link of a bare member to its card, for example after an import, makes it such
-/// a member. An address that two members of `current` have gives no entry.
+/// a member. An address that two members of `current` have gives no entry. The
+/// same applies to an address that a member of `base` has: the user saw both.
 fn linked_members(
     current: &ContactCard,
     base: &ContactCard,
@@ -1344,8 +1345,12 @@ fn linked_members(
     let current = with_current_vendor_names(current);
     let stored = member_details(&current);
     let (theirs, ours) = (bare(&current), bare(card));
+    let shown = member_details(base);
     let mut linked = BTreeMap::new();
     for address in bare(base).difference(&theirs) {
+        if shown.values().any(|detail| has(detail, address)) {
+            continue;
+        }
         let members = current.members.iter().flatten().map(|(uid, _)| uid);
         let matches: Vec<&String> = members
             .filter(|uid| stored.get(*uid).is_some_and(|detail| has(detail, address)))
