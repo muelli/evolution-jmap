@@ -132,29 +132,34 @@ impl<R: Refuse> Fixture<R> {
         // SAFETY: `backend.raw` is a live GObject; `NOTICES` is set once before
         // any refusal is configured and dropped when GObject finalizes `backend.raw`.
         unsafe { NOTICES.set(backend.raw.cast(), Arc::clone(&notices)) };
-        let refusal = R::default();
-        let client = Client::builder()
-            .transport(RefusingTransport {
-                inner: UreqTransport::default(),
-                refusal: refusal.clone(),
-            })
-            .connect(server.origin(), Credentials::none())
-            .expect("client connect");
-        let sync = CalSync::new(client, server.account_id(), calendar_id.clone());
-        // SAFETY: a live instance of `JmapCalBackend`.
-        unsafe { (*backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
         let fixture = Self {
             client: Client::connect(server.origin(), Credentials::none()).expect("client connect"),
             server,
             calendar_id,
             backend,
-            refusal,
+            refusal: R::default(),
             notices,
         };
+        fixture.connect(false);
         // Drain the initial refresh started by `e_backend_set_online` in
         // `LiveCalBackend::new` so it cannot coalesce with the test's first refresh.
         fixture.upload_and_refresh();
         fixture
+    }
+
+    /// Connects the backend. With `schedules`, the server sends the messages of a meeting.
+    pub fn connect(&self, schedules: bool) {
+        let client = Client::builder()
+            .transport(RefusingTransport {
+                inner: UreqTransport::default(),
+                refusal: self.refusal.clone(),
+            })
+            .connect(self.server.origin(), Credentials::none())
+            .expect("client connect");
+        let sync = CalSync::new(client, self.server.account_id(), self.calendar_id.clone())
+            .with_server_scheduling(schedules);
+        // SAFETY: a live instance of `JmapCalBackend`.
+        unsafe { (*self.backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
     }
 
     pub fn add_event(&self, title: &str) -> Id {

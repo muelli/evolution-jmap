@@ -4,7 +4,7 @@
 //! `ECalMetaBackend` subclass for JMAP calendars.
 //! Bridges EDS calendar factory requests to [`ops`] and [`connect`] operations.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{CStr, CString, OsStr};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt as _;
@@ -17,18 +17,19 @@ use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
     E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_OFFLINE_STATE_LOCALLY_DELETED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
-    ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ECalMetaBackendClass,
-    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
-    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
-    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
-    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
-    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
-    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
-    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
+    ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
+    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, EOfflineState,
+    ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT,
+    I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE,
+    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
+    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
+    e_backend_get_source, e_cache_contains, e_cache_error_quark, e_cache_get_filename,
+    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
+    e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_state,
     e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
@@ -39,15 +40,16 @@ use eds_sys::{
     e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
-    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
-    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
-    e_source_authentication_dup_user, e_source_authentication_get_type,
-    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
-    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_next_component,
-    i_cal_component_get_next_property, i_cal_component_get_summary, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
+    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
+    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
+    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
+    i_cal_component_get_first_property, i_cal_component_get_method,
+    i_cal_component_get_next_component, i_cal_component_get_next_property,
+    i_cal_component_get_summary, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
@@ -120,9 +122,10 @@ pub struct JmapCalBackend {
     color_retry_pending: AtomicBool,
     /// Server ids of temporary declined events whose cleanup destroy failed transiently.
     pending_decline_removals: Slot<Mutex<BTreeSet<String>>>,
-    /// The offline uid of each new event that this process uploaded.
-    /// A save of a new event holds the lock.
-    uploaded: Slot<Mutex<HashSet<String>>>,
+    /// A save of a new event holds this lock.
+    new_event_saves: Slot<Mutex<()>>,
+    /// The server id of each new event that this process uploaded, by its offline uid.
+    uploaded: Slot<Mutex<HashMap<String, String>>>,
 }
 
 /// Class struct holding vfunc pointers.
@@ -151,6 +154,7 @@ impl JmapCalBackend {
         backend.cal_email_scope.init(RwLock::new(None));
         backend.state.push.init(Mutex::new(None));
         backend.saved_answer.init(SavedAnswer::default());
+        backend.new_event_saves.init(Mutex::default());
         backend.uploaded.init(Mutex::default());
         backend
             .pending_decline_removals
@@ -333,6 +337,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance)
                 .pending_decline_removals
                 .init(Mutex::new(BTreeSet::new()));
+            (*instance).new_event_saves.init(Mutex::default());
             (*instance).uploaded.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
@@ -361,6 +366,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).cal_email_scope.clear();
             (*instance).saved_answer.clear();
             (*instance).pending_decline_removals.clear();
+            (*instance).new_event_saves.clear();
             (*instance).uploaded.clear();
         }
     }
@@ -1109,8 +1115,8 @@ unsafe extern "C" fn save_component_sync(
             Some((cache, row, pending))
         });
         // EDS takes no lock, so the user can save a new event while its upload runs.
-        let mut uploaded = match &row {
-            Some((_, _, Some(Pending::Created))) => lock_uploaded(meta_backend),
+        let saves = match &row {
+            Some((_, _, Some(Pending::Created))) => lock_new_event_saves(meta_backend),
             _ => None,
         };
         let earlier: Option<CString>;
@@ -1132,7 +1138,10 @@ unsafe extern "C" fn save_component_sync(
             Some((cache, row, None))
                 if ClientSave::runs() == (overwrite_existing != GFALSE)
                     && !has_row(cache.as_ptr(), row)
-                    && lock_uploaded(meta_backend).is_some_and(|uids| uids.contains(row)) =>
+                    && {
+                        drop(lock_new_event_saves(meta_backend));
+                        server_id_of(meta_backend, row).is_some()
+                    } =>
             {
                 if !ClientSave::runs() {
                     tracing::debug!("a client sent the offline event, so nothing waits");
@@ -1222,9 +1231,17 @@ unsafe extern "C" fn save_component_sync(
         if saved != GFALSE {
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &row);
-                if let Some(uploaded) = &mut uploaded {
-                    note_uploaded(meta_backend, cal_cache, &row, instances, cancellable);
-                    uploaded.insert(row);
+                if saves.is_none() || out_new_uid.is_null() {
+                    return;
+                }
+                note_uploaded(meta_backend, cal_cache, &row, instances, cancellable);
+                // `remove_uploaded_events` needs the text in the row before the id.
+                note_server_id(meta_backend, &row, read_string(*out_new_uid));
+                if !ClientSave::runs() && !has_row(cal_cache, &row) {
+                    // The user deleted the event during the upload. With no new uid, EDS
+                    // does not store the server copy, and the deletion goes on.
+                    g_free((*out_new_uid).cast());
+                    *out_new_uid = ptr::null_mut();
                 }
             });
             return saved;
@@ -1294,12 +1311,41 @@ unsafe extern "C" fn save_component_sync(
 /// # Safety
 ///
 /// `meta_backend` must be NULL or an instance of this type that outlives the guard.
-unsafe fn lock_uploaded<'a>(
+unsafe fn lock_new_event_saves<'a>(
     meta_backend: *mut ECalMetaBackend,
-) -> Option<MutexGuard<'a, HashSet<String>>> {
+) -> Option<MutexGuard<'a, ()>> {
     // SAFETY: the contract of this function.
     let backend = unsafe { instance(meta_backend) }?;
-    backend.uploaded.get().map(lock)
+    backend.new_event_saves.get().map(lock)
+}
+
+/// The server id of the event that this process uploaded from the row `row`.
+///
+/// # Safety
+///
+/// `meta_backend` must be NULL or an instance of this type.
+unsafe fn server_id_of(meta_backend: *mut ECalMetaBackend, row: &str) -> Option<String> {
+    // SAFETY: the contract of this function.
+    let backend = unsafe { instance(meta_backend) }?;
+    lock(backend.uploaded.get()?).get(row).cloned()
+}
+
+/// Sets the answer of [`server_id_of`].
+///
+/// # Safety
+///
+/// As [`server_id_of`].
+unsafe fn note_server_id(meta_backend: *mut ECalMetaBackend, row: &str, id: Option<String>) {
+    // SAFETY: the contract of this function.
+    let Some(uploaded) = unsafe { instance(meta_backend) }.and_then(|one| one.uploaded.get())
+    else {
+        return;
+    };
+    let mut uploaded = lock(uploaded);
+    match id {
+        Some(id) => uploaded.insert(row.to_owned(), id),
+        None => uploaded.remove(row),
+    };
 }
 
 /// Whether the cache has the row `row`, also one that waits for its deletion.
@@ -2624,7 +2670,8 @@ unsafe extern "C" fn modify_objects_sync(
 
 /// Wraps `ECalMetaBackend::remove_objects_sync`, which saves the series when the
 /// user deletes one occurrence. A refusal goes to the client, and a refresh that ran
-/// at the same time causes a reconcile.
+/// at the same time causes a reconcile. For a new event, EDS removes only the row, so
+/// this function removes the copy that an upload sent in the meantime.
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
 unsafe extern "C" fn remove_objects_sync(
     backend: *mut ECalBackendSync,
@@ -2645,7 +2692,8 @@ unsafe extern "C" fn remove_objects_sync(
             else {
                 return;
             };
-            with_reconcile(backend.cast(), new_components, cancellable, || {
+            let new_events = new_events_in(backend.cast(), ids);
+            let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
                 parent(
                     backend,
                     cal,
@@ -2658,6 +2706,17 @@ unsafe extern "C" fn remove_objects_sync(
                     error,
                 );
             });
+            remove_uploaded_events(
+                backend.cast(),
+                &new_events,
+                new_components
+                    .as_ref()
+                    .map_or(ptr::null(), |list| list.cast_const()),
+                &saved,
+                opflags,
+                cancellable,
+                error,
+            );
         })
     }
 }
@@ -2680,7 +2739,7 @@ unsafe fn with_reconcile(
     new_components: *mut *mut GSList,
     cancellable: *mut GCancellable,
     save: impl FnOnce(),
-) {
+) -> Vec<String> {
     // SAFETY: by this function's contract.
     unsafe {
         let before = refresh_generation(meta_backend);
@@ -2689,6 +2748,125 @@ unsafe fn with_reconcile(
         let saved = client_save.finish();
         if refresh_generation(meta_backend) != before {
             reconcile_components(meta_backend, &saved, new_components, cancellable);
+        }
+        saved
+    }
+}
+
+/// An offline event before its deletion.
+struct NewEvent {
+    /// The place in the list of the deletion.
+    index: usize,
+    row: String,
+    /// The answer of [`server_id_of`] that is from an earlier event with the same uid.
+    earlier_id: Option<String>,
+}
+
+/// The events in `ids`, a list of `ECalComponentId`, that no save brought to the server
+/// before EDS removes their rows. A save can run at this moment.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance, and `ids` a valid list or NULL.
+unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) -> Vec<NewEvent> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return Vec::new();
+        };
+        let mut events: Vec<NewEvent> = Vec::new();
+        let links = std::iter::successors(ids.as_ref(), |link| link.next.as_ref());
+        for (index, link) in links.enumerate() {
+            let id = link.data.cast::<ECalComponentId>();
+            if id.is_null() {
+                continue;
+            }
+            let Some(row) = read_string(e_cal_component_id_get_uid(id)) else {
+                continue;
+            };
+            if refused_uploads::pending(cache.as_ptr().cast(), &row) != Some(Pending::Created) {
+                continue;
+            }
+            // A row with no text had no save, so the id is from an earlier event with this uid.
+            // A save writes the text before the id, so read them in the other order.
+            let earlier_id = server_id_of(meta_backend, &row)
+                .filter(|_| component_extra(cache.as_ptr(), &row).is_none());
+            events.push(NewEvent {
+                index,
+                row,
+                earlier_id,
+            });
+        }
+        events
+    }
+}
+
+/// Removes the server copy of each event in `events` whose row the user deleted while
+/// or after a save sent it.
+///
+/// `new_components` is the answer of EDS. It has NULL for each event that is deleted,
+/// and a component for a series that lost an occurrence. It ends before the first
+/// failure. `saved` has the server ids of the series that the deletion saved.
+///
+/// # Safety
+///
+/// As [`remove_objects_sync`], after the deletion of the rows.
+unsafe fn remove_uploaded_events(
+    meta_backend: *mut ECalMetaBackend,
+    events: &[NewEvent],
+    new_components: *const GSList,
+    saved: &[String],
+    opflags: ECalOperationFlags,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return;
+        };
+        for event in events {
+            let is_deleted =
+                std::iter::successors(new_components.as_ref(), |link| link.next.as_ref())
+                    .nth(event.index)
+                    .is_some_and(|link| link.data.is_null());
+            if !is_deleted || has_row(cache.as_ptr(), &event.row) {
+                continue;
+            }
+            drop(lock_new_event_saves(meta_backend));
+            let Some(id) = server_id_of(meta_backend, &event.row)
+                .filter(|id| event.earlier_id.as_ref() != Some(id) && !saved.contains(id))
+            else {
+                continue;
+            };
+            tracing::debug!(
+                uid = id.as_str(),
+                "the user deleted this event during its upload"
+            );
+            let uid = cstring_lossy(&id);
+            // The caller can have an error already, from an event after this one.
+            let mut failure: *mut GError = ptr::null_mut();
+            let removed = e_cal_meta_backend_remove_component_sync(
+                meta_backend,
+                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+                uid.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                opflags,
+                cancellable,
+                &mut failure,
+            );
+            if removed != GFALSE {
+                note_server_id(meta_backend, &event.row, None);
+                // The upload stored the server copy if the user deleted the row after it.
+                if has_row(cache.as_ptr(), &id) {
+                    reconcile_components(meta_backend, &[id], ptr::null_mut(), cancellable);
+                }
+            } else if error.is_null() || !(*error).is_null() {
+                g_clear_error(&mut failure);
+            } else {
+                *error = failure;
+            }
         }
     }
 }

@@ -18,15 +18,15 @@ use std::thread;
 use std::time::Duration;
 
 use eds_sys::{
-    E_CACHE_IS_OFFLINE, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
-    E_OFFLINE_STATE_LOCALLY_CREATED, E_OFFLINE_STATE_LOCALLY_DELETED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
-    ECalBackendSync, ECalObjModType, e_cache_clear_offline_changes,
-    e_cal_backend_sync_modify_objects, e_cal_backend_sync_remove_objects,
-    e_cal_cache_get_component_extra, e_cal_cache_put_component, e_cal_cache_remove_component,
-    e_cal_component_id_free, e_cal_component_id_new, e_cal_component_new_from_string,
-    e_cal_meta_backend_save_component_sync, e_cal_meta_backend_set_sync_tag,
-    e_util_free_nullable_object_slist,
+    E_CACHE_IS_OFFLINE, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_CREATED,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
+    E_OFFLINE_STATE_UNKNOWN, ECacheOfflineFlag, ECalBackendSync, ECalObjModType,
+    e_cache_clear_offline_changes, e_cal_backend_sync_modify_objects,
+    e_cal_backend_sync_remove_objects, e_cal_cache_get_component_extra, e_cal_cache_put_component,
+    e_cal_cache_remove_component, e_cal_component_id_free, e_cal_component_id_new,
+    e_cal_component_new_from_string, e_cal_meta_backend_save_component_sync,
+    e_cal_meta_backend_set_sync_tag, e_util_free_nullable_object_slist,
 };
 use glib_sys::{GError, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_prepend, gchar};
 use gobject_sys::{g_object_unref, g_type_class_peek};
@@ -62,6 +62,8 @@ struct Refused {
     unusable_reads: bool,
     /// How long each create takes to reach the server.
     create_delay: Duration,
+    /// The `sendSchedulingMessages` of each deletion.
+    deletions: Vec<Value>,
 }
 
 impl Refusal {
@@ -95,6 +97,10 @@ impl Refuse for Refusal {
             thread::sleep(delay);
         }
         let mut refused = self.0.lock().unwrap();
+        if call[1]["destroy"].is_array() {
+            let tells_guests = call[1]["sendSchedulingMessages"].clone();
+            refused.deletions.push(tells_guests);
+        }
         if call[0] == "CalendarEvent/get" && refused.unusable_reads {
             let answer = json!({
                 "methodResponses": [["CalendarEvent/get", {
@@ -207,6 +213,15 @@ impl Fixture {
 
     /// Saves `ical` as EDS does it for the user with no connection.
     fn save_offline(&self, ical: &str, extra: Option<&str>) {
+        self.put(ical, extra, E_CACHE_IS_OFFLINE);
+    }
+
+    /// Stores `ical` as EDS does it with a server copy.
+    fn save_online(&self, ical: &str) {
+        self.put(ical, None, E_CACHE_IS_ONLINE);
+    }
+
+    fn put(&self, ical: &str, extra: Option<&str>, flag: ECacheOfflineFlag) {
         let ical = CString::new(ical).unwrap();
         let extra = extra.map(|extra| CString::new(extra).unwrap());
         // SAFETY: a live cache, a component that this function owns, and a string or NULL.
@@ -218,7 +233,7 @@ impl Fixture {
                 component,
                 extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr()),
                 0,
-                E_CACHE_IS_OFFLINE,
+                flag,
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
@@ -1392,4 +1407,147 @@ fn a_new_event_with_the_uid_of_an_earlier_upload_goes_to_the_server() {
 
     assert_eq!(fixture.events_on_the_server().len(), 1);
     assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+}
+
+impl Fixture {
+    /// Deletes the event `id` as a client does it, with a connection.
+    fn delete(&self, id: &Id) -> Result<(), String> {
+        let uid = CString::new(id.as_str()).unwrap();
+        // SAFETY: as `remove_occurrence`, with an id that has no recurrence id.
+        unsafe {
+            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
+            let ids = g_slist_prepend(ptr::null_mut(), id.cast());
+            let (mut old, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            e_cal_backend_sync_remove_objects(
+                self.backend.raw.cast::<ECalBackendSync>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ids,
+                E_CAL_OBJ_MOD_ALL,
+                0,
+                &mut old,
+                &mut new,
+                &mut error,
+            );
+            e_util_free_nullable_object_slist(old);
+            e_util_free_nullable_object_slist(new);
+            g_slist_free(ids);
+            e_cal_component_id_free(id.cast());
+            result(error)
+        }
+    }
+}
+
+#[test]
+fn a_new_event_that_the_user_deletes_during_its_upload_stays_deleted() {
+    let (fixture, dinner, _) = new_event_with_an_open_editor();
+    fixture.connect(true);
+
+    let deleted = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.delete(&dinner)
+    });
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    // The upload can have invited guests, so the server must tell them.
+    assert_eq!(fixture.refusal.0.lock().unwrap().deletions, [true]);
+    let cached = fixture.backend.cached_components();
+    assert!(cached.is_empty(), "{cached:?}");
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
+}
+
+/// The save sent the event, and EDS did not remove its row yet.
+#[test]
+fn a_new_event_that_the_user_deletes_after_its_upload_stays_deleted() {
+    for has_the_server_copy in [false, true] {
+        let fixture = Fixture::start();
+        let dinner = fixture.create_offline();
+        let ical = fixture.cached(dinner.as_str());
+        let id = fixture.save_only(&ical, false, false).expect("an id");
+        if has_the_server_copy {
+            fixture.save_online(&ical.replace("local-1", &id));
+        }
+
+        let deleted = fixture.delete(&dinner);
+
+        assert_eq!(deleted, Ok(()));
+        let cached = fixture.backend.cached_components();
+        assert!(cached.is_empty(), "{cached:?}");
+        assert_eq!(fixture.events_on_the_server(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_refused_deletion_of_an_event_during_its_upload_gives_the_error_to_the_client() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    let ical = fixture.cached(dinner.as_str()).replace(BAD, "good");
+    fixture.save_offline(&ical, None);
+    fixture.save_only(&ical, false, false).expect("an id");
+    fixture.refusal.refuse("forbidden", "locked");
+    fixture.refusal.refuse_deletes();
+
+    let deleted = fixture.delete(&dinner);
+
+    let reason = deleted.expect_err("the server refuses the deletion");
+    assert!(reason.contains("locked"), "{reason}");
+    // The event is on the server, so the user sees it again.
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+/// The user imports an event again and deletes this copy before it reaches the server.
+#[test]
+fn the_deletion_of_a_new_event_keeps_an_earlier_event_with_the_same_uid() {
+    let fixture = Fixture::start();
+    fixture.create_offline();
+    fixture.upload_and_refresh();
+    let before = fixture.events_on_the_server();
+    assert_eq!(before.len(), 1);
+
+    let dinner = fixture.create_offline();
+    let deleted = fixture.delete(&dinner);
+
+    assert_eq!(deleted, Ok(()));
+    assert_eq!(fixture.events_on_the_server(), before);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn the_deletion_of_one_occurrence_during_the_upload_keeps_the_series() {
+    let (fixture, dinner, ical) = new_event_with_an_open_editor();
+    fixture.save_offline(&with_line(&ical, "RRULE:FREQ=DAILY;COUNT=5"), None);
+
+    let deleted = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.remove_occurrence(&dinner, "20261231T100000Z")
+    });
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    let events = fixture.events_on_the_server();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert!(events[0].contains("excluded"), "{events:#?}");
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+/// Else EDS stores the server copy, and can do so after the deletion.
+#[test]
+fn an_upload_of_an_event_that_the_user_deletes_gives_no_server_id() {
+    let (fixture, dinner, _) = new_event_with_an_open_editor();
+    let ical = fixture.cached(dinner.as_str());
+
+    let (id, deleted) = thread::scope(|scope| {
+        let upload = scope.spawn(|| fixture.save_only(&ical, false, false));
+        thread::sleep(Duration::from_millis(200));
+        let deleted = fixture.delete(&dinner);
+        (upload.join().unwrap(), deleted)
+    });
+
+    assert_eq!(id, None);
+    assert_eq!(deleted, Ok(()));
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
 }
