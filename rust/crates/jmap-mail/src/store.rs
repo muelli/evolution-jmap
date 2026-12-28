@@ -420,6 +420,13 @@ impl JmapStore {
         }
     }
 
+    /// Tells the coalescing worker that an append runs until the result drops.
+    /// `None` without a worker: then no push starts a pass.
+    pub fn append_started(&self) -> Option<crate::push::RunningAppend> {
+        let slot = self.refresher.get()?;
+        lock(slot).as_ref().map(FolderRefresh::append_started)
+    }
+
     /// Puts `push` in the subscription slot and tells if it replaced a
     /// subscription. Dropping the replaced subscription stops and joins its
     /// pump.
