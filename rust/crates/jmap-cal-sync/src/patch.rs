@@ -1367,8 +1367,15 @@ pub(crate) fn apply_received_occurrences(
         if shown_in_part(current, id).is_none() || patch.get(&entry).is_some_and(excluded) {
             continue;
         }
-        let Some(merged) = patch.remove(&entry) else {
-            continue;
+        // No component means that the occurrence follows the series again.
+        let stated_here = stated
+            .recurrence_overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.contains_key(id));
+        let merged = match patch.remove(&entry) {
+            Some(merged) => merged,
+            None if stated_here => continue,
+            None => Value::Object(Map::new()),
         };
         let changed = shown.map(|shown| changed_values(id, shown, stated));
         if let Some(kept) = changed.and_then(|names| with_values_of(held, &merged, &names))
@@ -1394,7 +1401,8 @@ const ORGANIZERS_VALUES: [&str; 8] = [
 ];
 
 /// The [`ORGANIZERS_VALUES`] that the occurrence `id` has different in `stated` than in
-/// `shown`. A new start also names the zone.
+/// `shown`. A new start also names the zone, and so does a new zone of the series beside a
+/// start of its own.
 fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BTreeSet<String> {
     let parts = |event: &CalendarEvent| {
         let overrides = event.recurrence_overrides.as_ref();
@@ -1412,7 +1420,8 @@ fn changed_values(id: &str, shown: &CalendarEvent, stated: &CalendarEvent) -> BT
         })
         .map(str::to_owned)
         .collect();
-    if names.contains(START) {
+    let zone = |own| occurrence_value(id, own, &series_now, TIME_ZONE);
+    if names.contains(START) || (was.contains_key(START) && zone(&was) != zone(&now)) {
         names.insert(TIME_ZONE.to_owned());
     }
     names

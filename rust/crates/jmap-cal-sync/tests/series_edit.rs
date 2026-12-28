@@ -1479,3 +1479,49 @@ fn a_declined_occurrence_gets_a_new_time_in_the_zone_of_the_organizer() {
     assert_eq!(after["timeZone"], "Europe/Berlin");
     assert_eq!(after[DECLINED], "declined");
 }
+
+/// The declined occurrence with `own`, after the organizer moves the series from Berlin
+/// to New York. The occurrence in the message still names Berlin.
+fn declined_after_a_new_zone(own: Value) -> Value {
+    let fixture = Fixture::start();
+    let mut instance = own;
+    instance[DECLINED] = json!("declined");
+    let id = seed_shown_in_part(&fixture, instance);
+    let berlin = json!({
+        "organizerCalendarAddress": "mailto:dave@example.com",
+        "timeZone": "Europe/Berlin",
+    });
+    fixture.patch(&id, berlin);
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=America/New_York");
+    let received = Itip::Received { reply: false };
+    sync.save_component_with(&edited, Some(id.as_str()), received)
+        .unwrap();
+    occurrence(&fixture, &id)
+}
+
+#[test]
+fn a_moved_and_declined_occurrence_keeps_its_time_when_the_series_gets_a_new_zone() {
+    // 11:00 in Berlin is not 11:00 in New York.
+    let start = "2026-01-20T11:00:00";
+    assert_eq!(
+        declined_after_a_new_zone(json!({"start": start})),
+        json!({DECLINED: "declined", "start": start, "timeZone": "Europe/Berlin"})
+    );
+}
+
+#[test]
+fn a_declined_occurrence_at_the_time_of_the_series_gets_its_new_zone() {
+    assert_eq!(
+        declined_after_a_new_zone(json!({})),
+        json!({DECLINED: "declined"})
+    );
+}
+
+#[test]
+fn a_declined_occurrence_follows_the_series_again_when_the_organizer_no_longer_states_it() {
+    let own = json!({"start": "2026-01-20T11:00:00", "title": "Own"});
+    let after = declined_after_a_message(own, |shown| series_only(shown, "COMMENT:x\r\n"));
+    assert_eq!(after, json!({DECLINED: "declined"}));
+}
