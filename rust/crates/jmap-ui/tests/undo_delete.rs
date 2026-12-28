@@ -17,7 +17,7 @@ use glib_sys::{GFALSE, GTRUE};
 use jmap_backend_core::source::OwnedSource;
 use jmap_collection_sync::ChildKind;
 use jmap_collection_sync::pending::Due;
-use jmap_ui::undo_delete::notice::{Deleted, undo, view_kind};
+use jmap_ui::undo_delete::notice::{Deleted, take_back_undo, undo, view_kind};
 
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
@@ -191,4 +191,22 @@ fn undo_enables_the_source_and_clears_the_due_time() {
     let read = source.read().expect("still a calendar");
     assert_eq!(read.due, None);
     assert_eq!(read.notice(at(NOW)), None);
+}
+
+/// The registry refused the write of an undo, so the delete still waits there.
+/// Before, the local copy said that the delete was undone, and no info bar
+/// could show again.
+#[test]
+fn an_undo_that_was_not_written_can_be_taken_back() {
+    let due = Due::from_stamp(NOW as i64 + 30).expect("a positive stamp");
+    let source = TestSource::new(Some(E_SOURCE_EXTENSION_CALENDAR)).pending("cal1", "Team", due);
+    let before = source.read();
+    // SAFETY: a live source.
+    let cleared = unsafe { undo(source.0.as_ptr()) };
+    assert_eq!(cleared, Some(due));
+    // SAFETY: a live source.
+    unsafe { take_back_undo(source.0.as_ptr(), due) };
+    assert_eq!(source.read(), before);
+    let notice = source.read().and_then(|deleted| deleted.notice(at(NOW)));
+    assert_eq!(notice.map(|notice| notice.seconds), Some(30));
 }

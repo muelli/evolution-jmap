@@ -129,14 +129,32 @@ impl Deleted {
 /// The order is the order of the registry. An enabled source with a due time is
 /// an undo there, so a stop between the two changes keeps the collection.
 ///
+/// Returns the due time that it cleared, for [`take_back_undo`].
+///
 /// # Safety
 ///
 /// `source` must be a valid `ESource`.
-pub unsafe fn undo(source: *mut ESource) {
+pub unsafe fn undo(source: *mut ESource) -> Option<Due> {
     // SAFETY: a valid source by the contract of this function.
     unsafe {
+        let due = jmap_config::pending_delete::read(source);
         e_source_set_enabled(source, GTRUE);
         jmap_config::pending_delete::write(source, None);
+        due
+    }
+}
+
+/// Puts the pending delete back on the local copy of `source`, after the
+/// registry refused the write of [`undo`]. The delete still waits there.
+///
+/// # Safety
+///
+/// `source` must be a valid `ESource`.
+pub unsafe fn take_back_undo(source: *mut ESource, due: Due) {
+    // SAFETY: a valid source by the contract of this function.
+    unsafe {
+        jmap_config::pending_delete::write(source, Some(due));
+        e_source_set_enabled(source, GFALSE);
     }
 }
 

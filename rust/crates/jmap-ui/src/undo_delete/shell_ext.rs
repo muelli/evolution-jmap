@@ -47,9 +47,10 @@ use jmap_backend_core::object_data::ObjectData;
 use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_collection_sync::ChildKind;
+use jmap_collection_sync::pending::Due;
 
 use crate::hold::Hold;
-use crate::undo_delete::notice::{Deleted, Notice, undo, view_kind};
+use crate::undo_delete::notice::{Deleted, Notice, take_back_undo, undo, view_kind};
 
 /// The Undo of a deferred delete in the calendar and contacts views.
 pub struct UndoDeleteShell;
@@ -290,6 +291,8 @@ struct UndoData {
     /// A weak reference. The alert holds the button, so a strong reference
     /// makes a cycle.
     alert: WeakBackend,
+    /// A weak reference to the view that shows the info bar.
+    view: WeakBackend,
 }
 
 impl Drop for UndoData {
@@ -342,6 +345,7 @@ unsafe fn show(view: *mut EShellView, source: *mut ESource, notice: &Notice) {
             source: g_object_ref(source.cast()).cast(),
             content: g_object_ref(content.cast()).cast(),
             alert: WeakBackend::new(alert.cast()),
+            view: WeakBackend::new(view.cast()),
         });
         g_signal_connect_data(
             button.cast(),
@@ -373,12 +377,14 @@ unsafe extern "C" fn on_undo_clicked(_button: *mut GObject, data: gpointer) {
     guard("JmapUndoDeleteShellExtension::undo", (), || unsafe {
         // SAFETY: the handler owns the data until the button is finalized.
         let data = &*data.cast::<UndoData>();
-        undo(data.source);
+        let due = undo(data.source);
         // SAFETY: `data.content` is a live GObject, held strongly by `data`
         // itself for the full life of this call.
         let written = Box::new(WrittenContent {
             content: data.content,
             hold: Hold::new(data.content),
+            view: data.view.with_strong(|view| WeakBackend::new(view)),
+            due,
         });
         e_source_write(
             data.source,
@@ -400,6 +406,10 @@ struct WrittenContent {
     /// correct while `hold` is not disposed.
     content: *mut GObject,
     hold: Hold,
+    /// The view that shows the info bar again after a refusal.
+    view: Option<WeakBackend>,
+    /// The due time that the undo cleared.
+    due: Option<Due>,
 }
 
 /// Builds the alert text for a failed undo write, unless the shell destroyed
@@ -417,7 +427,29 @@ fn written_outcome(reason: &str, hold: &Hold) -> Option<String> {
     ))
 }
 
-/// Shows an error in the content if the registry refused the undo.
+/// Shows the info bar of `source` again, with the time that is left, so that
+/// the user can click Undo again.
+///
+/// # Safety
+///
+/// `view` must be a live shell view that `constructed` gave the set of shown
+/// deletes. `source` must be a valid `ESource`.
+unsafe fn offer_again(view: *mut EShellView, source: *mut ESource, due: Due) {
+    // SAFETY: the contract of this function. The strings belong to their objects.
+    unsafe {
+        let uid = read_string(e_source_get_uid(source));
+        let kind = read_string(e_shell_view_get_name(view));
+        if let (Some(uid), Some(shown)) = (uid, SHOWN.get(view.cast())) {
+            shown.borrow_mut().remove(&(uid, due.stamp()));
+        }
+        if let Some(kind) = kind.as_deref().and_then(view_kind) {
+            consider(view, kind, source);
+        }
+    }
+}
+
+/// Shows an error in the content if the registry refused the undo, and offers
+/// the undo again.
 ///
 /// # Safety
 ///
@@ -434,6 +466,12 @@ unsafe extern "C" fn on_written(source: *mut GObject, result: *mut GAsyncResult,
             } else {
                 read_string((*error).message).unwrap_or_default()
             };
+            if let Some(due) = written.due {
+                take_back_undo(source.cast(), due);
+                if let Some(view) = &written.view {
+                    view.with_strong(|view| offer_again(view.cast(), source.cast(), due));
+                }
+            }
             // The shell can destroy the content's window while the write
             // runs; then there is no window left to show the alert in.
             if let Some(text) = written_outcome(&reason, &written.hold)

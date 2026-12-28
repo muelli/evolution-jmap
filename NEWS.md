@@ -309,6 +309,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - On the Delegates and Sharing pages, a change that was saved looked like a
   failure when the list could not be read after it. Now the message says that
   the change is saved.
+- When the Undo of a deleted calendar or address book could not be saved, the
+  Undo button was gone, and the delete went on. Now the button shows again for
+  the time that is left.
 
 ## 0.8.2 (unreleased)
 
