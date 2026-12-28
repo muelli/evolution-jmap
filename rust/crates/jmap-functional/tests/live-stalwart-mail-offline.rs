@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! ROADMAP item 181's live verification: does a move queued while offline
-//! (181(a)) survive a restart and land on a real JMAP server, not only on
-//! `jmap-mock`?
+//! Does a move queued while offline survive a restart and land on a real JMAP
+//! server, not only on `jmap-mock`?
 //!
 //! `rust/crates/jmap-functional/tests/mail-offline-move-restart.rs` answers
 //! this against the mock. This file runs the same `restart-prime`/
@@ -31,9 +30,12 @@
 
 use std::env;
 
+use jmap_client::{Client, Credentials};
 use jmap_functional::{
     Keyfile, Session, SourceKind, observations, required_path, spawn_loopback_proxy,
 };
+use jmap_proto::mail::EmailQueryFilter;
+use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::unique_suffix;
 
 /// `(origin, user, password)`, or `None` to skip. A copy of the function of
@@ -56,20 +58,11 @@ fn keyfile(port: u16, user: &str) -> String {
         .to_string()
 }
 
-/// One observation as a number. Panics with the name of the observation if it
-/// is missing or not a number. A copy of the function of the same name in
-/// `live-stalwart-mail.rs`.
-fn parsed(seen: &std::collections::BTreeMap<&str, &str>, key: &str, report: &str) -> u32 {
-    seen.get(key)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| panic!("the client reported no parseable {key}\n{report}"))
-}
-
 /// Runs the client twice against the same session directory, the live
 /// equivalent of `mail-offline-move-restart.rs`'s own pair. The first run
 /// (`offline-move-restart-prime`) connects normally, appends a message, goes
 /// offline and moves it into Trash: `transfer_messages_to_sync`'s offline
-/// queue (181(a)) must queue the move, not fail, even against the real
+/// queue must queue the move, not fail, even against the real
 /// provider and a real `CamelStore`. The second
 /// (`offline-move-restart-second`) starts a fresh process, with neither
 /// folder reopened, reads Trash from disk, then goes online and
@@ -159,24 +152,46 @@ fn a_queued_move_made_offline_survives_a_restart_and_lands_on_the_real_server() 
         "the restarted process never synchronized Inbox directly\n{restart_report}"
     );
 
-    // The main check: the queued move actually reached the real server, not
-    // only the local summary. A second store with no summary database would
-    // show this more directly, but `restart-second` already opens a fresh
-    // process at a fresh moment; the synchronize call above is what would
-    // send the queued filing, so the count after it is the server's answer.
-    let trash_before = parsed(
-        &restart_seen,
-        "restart-trash-count-blind-reconnect",
-        &restart_report,
-    );
-    let trash_after = parsed(
-        &restart_seen,
-        "restart-trash-count-after-synchronize",
-        &restart_report,
-    );
+    // The main check: the queued move reached the server. The folders of the
+    // client cannot show this, because Trash has a row for a queued move too.
+    let server = Client::builder()
+        .rebase_urls_to_origin(true)
+        .connect(&origin, Credentials::basic(&user, &password))
+        .expect("the session document");
+    let account = server
+        .primary_account(CAPABILITY_MAIL)
+        .expect("an account with mail");
+    let trash = server
+        .mailbox_get(&account)
+        .expect("Mailbox/get failed")
+        .list
+        .into_iter()
+        .find(|mailbox| mailbox.role.as_deref() == Some("trash"))
+        .and_then(|mailbox| mailbox.id)
+        .expect("the account has a Trash");
+    let ids = server
+        .email_query_every_id(
+            &account,
+            EmailQueryFilter::default().subject(&subject),
+            None,
+        )
+        .expect("Email/query failed");
+    let mails = server
+        .email_get(&account, &ids, Some(&["id", "subject", "mailboxIds"]))
+        .expect("Email/get failed");
+    let folders: Vec<_> = mails
+        .iter()
+        .filter(|mail| mail.subject.as_deref() == Some(subject.as_str()))
+        .map(|mail| {
+            mail.mailbox_ids
+                .iter()
+                .flat_map(|ids| ids.keys())
+                .collect::<Vec<_>>()
+        })
+        .collect();
     assert_eq!(
-        trash_after,
-        trash_before + 1,
+        folders,
+        [vec![&trash]],
         "the queued move never reached Trash on the real server\n{restart_report}"
     );
 }

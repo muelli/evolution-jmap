@@ -25,17 +25,13 @@
 //! `UreqTransport` and has no such seam. To add one would change production
 //! code only for test coverage.
 //!
-//! Thus this test asserts the failure path of `run()`. A real RFC 8414
-//! rejection of the metadata document of real Stalwart causes the failure.
-//! That document is more complete than the fixture of the mock: it has
+//! Thus this test asserts what the user gets then: one account with a
+//! password, and no OAuth 2.0 account. The metadata document of real Stalwart
+//! is more complete than the fixture of the mock: it has
 //! `device_authorization_endpoint`, `introspection_endpoint`,
 //! `token_endpoint_auth_methods_supported` and
-//! `authorization_response_iss_parameter_supported`. The test asserts that
-//! the failure gets to the `"worker-finished"` signal of a real
-//! `EConfigLookup` with a real `GError`, and that no result is added.
-//! `config-lookup.rs` tests only the success path of the mock, and the unit
-//! tests of `Error::to_gerror` in `jmap-config` do not use a real
-//! `EConfigLookup`.
+//! `authorization_response_iss_parameter_supported`. `config-lookup.rs` tests
+//! the OAuth 2.0 result against the mock.
 //!
 //! This test needs no throwaway account. RFC 8414 discovery and RFC 7591
 //! registration need no authentication, thus only `$STALWART_URL` is
@@ -59,7 +55,7 @@ const EMAIL_ADDRESS: &str = "agent-fnconfiglookup@example.com";
 
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
-fn a_real_config_lookup_rejects_real_stalwarts_mismatched_issuer() {
+fn a_real_config_lookup_offers_only_a_password_for_a_mismatched_issuer() {
     let Some(origin) = env::var("STALWART_URL").ok() else {
         eprintln!("STALWART_URL not set; skipping the real-server config-lookup leg");
         return;
@@ -107,21 +103,15 @@ fn a_real_config_lookup_rejects_real_stalwarts_mismatched_issuer() {
          signal\n{report}"
     );
 
-    let message = seen.get("worker-error-message").unwrap_or_else(|| {
-        panic!(
-            "real Stalwart's issuer should not match the proxy's own origin, \
-             so discovery should have failed\n{report}"
-        )
-    });
-    assert!(
-        message.contains("RFC 8414"),
-        "the failure should be the RFC 8414 §3.3 issuer mismatch, not \
-         something else: {message:?}\n{report}"
-    );
-
     assert_eq!(
         seen.get("result-count"),
-        Some(&"0"),
-        "a rejected discovery must not add a result\n{report}"
+        Some(&"1"),
+        "the issuer is not the address of the server, so there is no OAuth 2.0 \
+         account\n{report}"
+    );
+    assert_eq!(
+        seen.get("result-0-display-name"),
+        Some(&"JMAP account (password)"),
+        "the one account must be the account with a password\n{report}"
     );
 }

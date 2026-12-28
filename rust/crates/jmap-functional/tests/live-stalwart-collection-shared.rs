@@ -40,7 +40,6 @@ use jmap_functional::{
 };
 use jmap_proto::calendars::Calendar;
 use jmap_proto::contacts::AddressBook;
-use jmap_proto::principals::PrincipalQueryFilter;
 use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_PRINCIPALS};
 use jmap_test_support::unique_suffix;
 use serde_json::json;
@@ -117,15 +116,14 @@ fn shared_collections_appear_in_the_source_registry_and_go_when_unshared() {
     let calendars_account = owner
         .primary_account(CAPABILITY_CALENDARS)
         .expect("the owner account needs the calendars capability");
-    let recipient_principal = owner
-        .principal_query(
-            &contacts_account,
-            PrincipalQueryFilter::email(&recipient_user),
-        )
-        .expect("Principal/query failed against the real server")
-        .into_iter()
-        .next()
-        .expect("the owner cannot resolve the recipient's principal id by email");
+    // The administrator can disable `Principal/query`, so the recipient gives its own id.
+    let recipient = connect(&origin, &recipient_user, &recipient_password);
+    let recipient_principal = recipient
+        .primary_account(CAPABILITY_PRINCIPALS)
+        .map(|account| recipient.current_user_principal_id(&account))
+        .expect("the recipient has an account for principals")
+        .expect("Principal/get failed against the real server")
+        .expect("the session of the recipient names its principal");
 
     let suffix = unique_suffix();
     let book_name = format!("agent-functional-shared-book-{suffix}");

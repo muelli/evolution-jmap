@@ -50,6 +50,7 @@ const HOMEPAGE: &str = "https://dana.example/profile?tags=x-files,ufo";
 const CALENDAR_URI: &str = "https://dana.example/cal/dana.ics";
 const FREEBUSY_URI: &str = "https://dana.example/fb/dana.ifb";
 const SPOUSE: &str = "Fox Mulder";
+const IM_HANDLE: &str = "dana,scully@jabber.example";
 const CATEGORY_ONE: &str = "Friends";
 const CATEGORY_TWO: &str = "beer, in Berlin";
 const CATEGORY_SEPARATOR: &str = "|";
@@ -212,18 +213,11 @@ fn evolution_opens_the_book_and_a_write_reaches_the_real_server() {
         Some(&BIRTHDAY),
         "the contact EDS handed back lost or moved its birthday\n{report}"
     );
-    // Not the `IM_HANDLE` of `address-book.rs`. A vCard `X-JABBER` line
-    // gives only a `user`, never a `uri` (module doc of `patch.rs` in
-    // `jmap-book-sync`). Real Stalwart discards an `onlineServices` entry
-    // that has a `user` but no `uri` (RFC-SUSPECT, RFC 9553 section 2.3.2).
-    // The test asserts the dropped value. Thus a fix on the server or in
-    // this crate causes the test to fail, and somebody must examine it again.
+    // The card on the server has a `user` and no `uri` for this handle.
     assert_eq!(
         seen.get("read-back-jabber"),
-        Some(&"(null)"),
-        "the Jabber handle survived where it was expected to be dropped -- \
-         has real Stalwart's RFC-SUSPECT `user`-without-`uri` behaviour \
-         changed?\n{report}"
+        Some(&IM_HANDLE),
+        "the contact EDS handed back lost or cut off its Jabber handle\n{report}"
     );
     let categories = [CATEGORY_ONE, CATEGORY_TWO].join(CATEGORY_SEPARATOR);
     assert_eq!(
