@@ -584,9 +584,11 @@ fn an_expunge_with_nothing_marked_deleted_announces_nothing() {
     // closes one, so the common case must be free.
     let context = Context::push();
     let fixture = Fixture::start().watched(&context);
+    let writes = common::calls_of(&fixture.server, "Email/set");
 
     fixture.expunge().expect_ok();
 
+    assert_eq!(common::calls_of(&fixture.server, "Email/set"), writes);
     assert!(emissions(&context).is_empty());
     assert_eq!(fixture.rows(), 2);
     assert!(fixture.holds(fixture.uid()));

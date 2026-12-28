@@ -196,6 +196,8 @@ fn a_message_that_is_not_in_this_mailbox_is_left_exactly_as_it_is() {
         .expunge_message(&uid, &inbox)
         .expect("an expunge of a mailbox the message is not in to be no work");
 
+    let calls = fixture.server.method_calls();
+    assert!(!calls.iter().any(|call| call == "Email/set"), "{calls:?}");
     assert!(fixture.holds(&uid), "the message must survive untouched");
     assert_eq!(
         fixture.mailboxes_on_server(&uid).keys().collect::<Vec<_>>(),
