@@ -1594,8 +1594,9 @@ mod live_child_tests {
         g_file_new_for_path,
     };
     use glib_sys::{
-        GMainContext, g_main_context_new, g_main_context_pop_thread_default,
-        g_main_context_push_thread_default, g_main_context_unref,
+        GMainContext, g_main_context_iteration, g_main_context_new,
+        g_main_context_pop_thread_default, g_main_context_push_thread_default,
+        g_main_context_unref,
     };
     use jmap_backend_core::source::OwnedSource;
     use jmap_collection_sync::pending::Due;
@@ -1638,6 +1639,8 @@ mod live_child_tests {
         fn drop(&mut self) {
             // SAFETY: `new` pushed this context on this thread and owns one reference.
             unsafe {
+                // A waiting callback refers to its source, and the source to this context.
+                while g_main_context_iteration(self.0, GFALSE) != GFALSE {}
                 g_main_context_pop_thread_default(self.0);
                 g_main_context_unref(self.0);
             }

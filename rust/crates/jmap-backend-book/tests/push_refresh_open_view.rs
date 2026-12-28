@@ -15,7 +15,7 @@ use std::ffi::{CStr, CString};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -290,8 +290,12 @@ impl Fixture {
 fn refresh_while_the_view_sends(
     change: impl FnOnce(&Fixture),
 ) -> (&'static Fixture, *mut GDBusConnection, u32) {
+    /// The address of each fixture, so that the leak check does not report them.
+    static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
     // A failed run leaves blocked threads: leak, so that no drop waits.
     let fixture: &'static Fixture = Box::leak(Box::new(Fixture::start()));
+    KEPT.lock().unwrap().push(ptr::from_ref(fixture) as usize);
     let client = fixture.open_contacts_view();
     let before = n_total(client);
 

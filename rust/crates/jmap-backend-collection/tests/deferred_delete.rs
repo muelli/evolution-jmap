@@ -88,6 +88,8 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
+        // A waiting callback refers to the source, and the source to its context.
+        self.iterate();
         // SAFETY: this struct holds the only reference. The release is the pair
         // of the acquire in `new`.
         unsafe {

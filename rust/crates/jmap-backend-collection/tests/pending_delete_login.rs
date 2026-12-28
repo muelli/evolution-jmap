@@ -16,10 +16,11 @@ use eds_sys::{
     e_source_dup_display_name, e_source_get_enabled, e_source_registry_server_add_source,
     e_source_registry_server_new, e_source_set_enabled, g_file_new_for_path,
 };
-use glib_sys::{GFALSE, gchar};
+use glib_sys::{GFALSE, g_list_free, gchar};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_ref};
 use jmap_backend_collection::backend::{JmapCollectionBackend, JmapCollectionBackendClass};
 use jmap_backend_core::marshal::take_string;
+use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::register_static;
 use jmap_collection_sync::pending::Due;
 use jmap_mock::MockServer;
@@ -125,21 +126,24 @@ impl Account {
         assert!(deleted != GFALSE && error.is_null(), "the delete failed");
     }
 
-    /// The child for the calendar `name`. The reference stays with the test.
-    fn calendar(&self, name: &str) -> *mut ESource {
-        // SAFETY: a live backend. The list and its references leak, which is
-        // harmless in a test.
+    /// The child for the calendar `name`.
+    fn calendar(&self, name: &str) -> Owned<ESource> {
+        let mut found = None;
+        // SAFETY: a live backend. The list and one reference to each child go to
+        // the caller.
         unsafe {
-            let mut node = e_collection_backend_list_calendar_sources(self.backend);
+            let list = e_collection_backend_list_calendar_sources(self.backend);
+            let mut node = list;
             while !node.is_null() {
-                let child = (*node).data.cast::<ESource>();
-                if take_string(e_source_dup_display_name(child)).as_deref() == Some(name) {
-                    return child;
+                let child = Owned::from_raw((*node).data.cast::<ESource>()).expect("a child");
+                if take_string(e_source_dup_display_name(child.as_ptr())).as_deref() == Some(name) {
+                    found = Some(child);
                 }
                 node = (*node).next;
             }
+            g_list_free(list);
         }
-        panic!("no child for the calendar {name}");
+        found.unwrap_or_else(|| panic!("no child for the calendar {name}"))
     }
 }
 
@@ -222,7 +226,10 @@ fn a_login_sends_the_delete_that_got_no_answer() {
         let port = port_of(&server);
         let account = Account::new("jmap-pending-login", port);
         account.log_in();
-        leave_pending(account.calendar("Work"), &format!("@127.0.0.1:{port}"));
+        leave_pending(
+            account.calendar("Work").as_ptr(),
+            &format!("@127.0.0.1:{port}"),
+        );
 
         account.log_in();
 
@@ -241,15 +248,15 @@ fn a_login_to_a_different_server_deletes_nothing_and_shows_the_calendar() {
         let account = Account::new("jmap-pending-moved", port_of(&server));
         account.log_in();
         let work = account.calendar("Work");
-        leave_pending(work, "@old.example.com:0");
+        leave_pending(work.as_ptr(), "@old.example.com:0");
 
         account.log_in();
 
         wait_until("the calendar stays hidden", || {
             // SAFETY: a live child source.
             unsafe {
-                e_source_get_enabled(work) != GFALSE
-                    && jmap_config::pending_delete::read(work).is_none()
+                e_source_get_enabled(work.as_ptr()) != GFALSE
+                    && jmap_config::pending_delete::read(work.as_ptr()).is_none()
             }
         });
         assert_eq!(calendars(&server), 2);
@@ -265,9 +272,9 @@ fn a_login_in_the_undo_window_deletes_nothing() {
         let account = Account::new("jmap-pending-window", port_of(&server));
         account.log_in();
         let work = account.calendar("Work");
-        account.delete(work);
+        account.delete(work.as_ptr());
         // SAFETY: a live child source.
-        let login = unsafe { jmap_config::pending_delete_server::read(work) };
+        let login = unsafe { jmap_config::pending_delete_server::read(work.as_ptr()) };
         let expected = format!("@127.0.0.1:{}", port_of(&server));
         assert_eq!(login, Some(expected), "the login of the delete");
 
