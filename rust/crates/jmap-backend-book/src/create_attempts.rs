@@ -16,9 +16,9 @@ use std::ptr;
 use std::sync::Mutex;
 
 use eds_sys::{
-    E_CACHE_ERROR_NOT_FOUND, EBookCache, ECache, e_book_cache_get_contact,
-    e_book_cache_get_contact_extra, e_book_cache_set_contact_extra, e_cache_dup_key,
-    e_cache_error_quark, e_cache_set_key,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, EBookCache, ECache, e_book_cache_get_contact,
+    e_book_cache_get_contact_extra, e_book_cache_set_contact_extra, e_cache_contains,
+    e_cache_dup_key, e_cache_error_quark, e_cache_set_key,
 };
 use glib_sys::{GFALSE, g_clear_error, g_error_matches};
 use jmap_backend_core::error::cstring_lossy;
@@ -172,7 +172,13 @@ pub unsafe fn row(cache: *mut EBookCache, uid: &str) -> Row {
         );
         let gone = g_error_matches(error, e_cache_error_quark(), E_CACHE_ERROR_NOT_FOUND as i32);
         g_clear_error(&mut error);
-        (take_string(extra), gone != GFALSE)
+        let uploaded = take_string(extra);
+        // EDS looks for the row and then reads it. If the row goes between the two, EDS
+        // reports no error and no content.
+        let gone = gone != GFALSE
+            || uploaded.is_none()
+                && e_cache_contains(cache.cast(), uid.as_ptr(), E_CACHE_INCLUDE_DELETED) == GFALSE;
+        (uploaded, gone)
     };
     if gone {
         Row::Gone
