@@ -171,7 +171,7 @@ pub(crate) fn keep_unedited_occurrences(
         }
         let value = |fields: &Map<String, Value>, series: &Value, name: &str| {
             let inherited = || match name {
-                "start" => Value::String(id.clone()),
+                START => Value::String(id.clone()),
                 _ => series.get(name).cloned().unwrap_or(Value::Null),
             };
             fields.get(name).cloned().unwrap_or_else(inherited)
@@ -194,6 +194,13 @@ pub(crate) fn keep_unedited_occurrences(
             if unedited {
                 if let Some(own) = before.get(name) {
                     kept.insert(name.to_owned(), own.clone());
+                } else if name == TIME_ZONE
+                    && kept.contains_key(START)
+                    && now != value(&empty, &series_now, name)
+                {
+                    // A start of its own means a time in the old zone of the series.
+                    // The names are in order, so the start is known here.
+                    kept.insert(name.to_owned(), now);
                 }
             } else if now != value(&empty, &series_now, name) {
                 kept.insert(name.to_owned(), now);
@@ -205,6 +212,8 @@ pub(crate) fn keep_unedited_occurrences(
 
 const DURATION: &str = "duration";
 const EXCLUDED: &str = "excluded";
+const START: &str = "start";
+const TIME_ZONE: &str = "timeZone";
 
 /// [`diff`] without the `timeZones` definitions.
 pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Map<String, Value> {

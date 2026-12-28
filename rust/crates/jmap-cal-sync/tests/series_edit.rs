@@ -125,6 +125,47 @@ fn a_new_length_and_title_since_a_base_also_apply_to_a_moved_occurrence() {
     assert_eq!(occurrence(&fixture, &id), moved);
 }
 
+/// The occurrence after the series moves from Berlin to New York.
+fn occurrence_after_a_new_zone(instance: Value, edit: (&str, &str)) -> Value {
+    let fixture = Fixture::start();
+    let id = seed(&fixture, instance);
+    fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let edited = in_the_series(&shown, "TZID=Europe/Berlin", "TZID=America/New_York");
+    let edited = in_the_occurrence(&edited, edit.0, edit.1);
+    sync.save_component(&edited, Some(id.as_str())).unwrap();
+    assert_eq!(
+        fixture.event(&id).time_zone.as_deref(),
+        Some("America/New_York")
+    );
+    occurrence(&fixture, &id)
+}
+
+#[test]
+fn a_moved_occurrence_keeps_its_time_when_the_series_gets_a_new_zone() {
+    // 11:00 in Berlin is not 11:00 in New York.
+    let berlin = |start: &str| json!({"start": start, "timeZone": "Europe/Berlin"});
+    let moved = json!({"start": "2026-01-20T11:00:00"});
+    assert_eq!(
+        occurrence_after_a_new_zone(moved.clone(), ("T110000", "T110000")),
+        berlin("2026-01-20T11:00:00")
+    );
+    assert_eq!(
+        occurrence_after_a_new_zone(moved, ("T110000", "T120000")),
+        berlin("2026-01-20T12:00:00")
+    );
+}
+
+#[test]
+fn an_occurrence_at_the_time_of_the_series_gets_its_new_zone() {
+    let titled = json!({"title": "Board"});
+    assert_eq!(
+        occurrence_after_a_new_zone(titled.clone(), ("Board", "Board")),
+        titled
+    );
+}
+
 #[test]
 fn an_occurrence_keeps_its_own_title_when_the_series_gets_a_new_one() {
     let fixture = Fixture::start();
