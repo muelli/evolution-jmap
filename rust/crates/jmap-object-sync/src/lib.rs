@@ -325,12 +325,13 @@ pub fn holds<K: ObjectKind>(
 /// An object that does not parse is left out of a refresh, but the state moves
 /// on. Thus no later delta names it while it stays unchanged on the server. The
 /// tag keeps its id, so that each refresh asks for it again until it parses or
-/// is gone. The tag holds the ids, so that EDS stores them with the state.
+/// is gone. The same applies to an object with a file that did not download.
+/// The tag holds the ids, so that EDS stores them with the state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncTag {
     /// The JMAP state of the collection.
     pub state: State,
-    /// The objects that did not parse, to ask for at the next refresh.
+    /// The objects to ask for at the next refresh: they did not parse, or a file is missing.
     pub retry: BTreeSet<Id>,
 }
 
@@ -402,6 +403,42 @@ fn is_id(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether a failed download of a file can succeed at a later refresh.
+///
+/// A file that the server refuses, or that is too large, stays missing. A new
+/// request for it at each refresh would have no use.
+pub fn can_download_later(error: &jmap_client::Error) -> bool {
+    match error {
+        jmap_client::Error::Http { status, .. } => {
+            matches!(status, 401 | 408 | 429) || !(400..500).contains(status)
+        }
+        jmap_client::Error::ResponseTooLarge { .. }
+        | jmap_client::Error::CrossOriginRedirect { .. } => false,
+        _ => true,
+    }
+}
+
+/// Moves the id next to each changed object into the `retry` of the tag.
+///
+/// The render function gives the id of an object with a file that did not
+/// download. The object itself is in the refresh, without that file.
+pub fn retry_missing_files<I>(changes: Changes<(I, Option<Id>)>) -> Changes<I> {
+    let mut tag = SyncTag::parse(&changes.new_state);
+    let changed = changes
+        .changed
+        .into_iter()
+        .map(|(info, missing)| {
+            tag.retry.extend(missing);
+            info
+        })
+        .collect();
+    Changes {
+        new_state: tag.to_state(),
+        changed,
+        removed: changes.removed,
+    }
 }
 
 /// Turn a raw `/changes` delta into the two lists that the meta backend uses.

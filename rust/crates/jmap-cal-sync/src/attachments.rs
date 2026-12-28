@@ -50,11 +50,14 @@ pub fn has_blob_id(link: &Value) -> bool {
 /// [`jmap_client::Error::Cancelled`] so an interrupted sync does not cache an
 /// event missing its attachments. Other per-blob download failures are logged
 /// and skipped so one broken blob does not prevent loading the calendar.
+///
+/// The second value is the first of those failures that can pass, so that a
+/// later download can succeed.
 pub fn download_attachments(
     client: &Client,
     account_id: &Id,
     event: &CalendarEvent,
-) -> Result<Vec<ResolvedAttachment>, SyncError> {
+) -> Result<(Vec<ResolvedAttachment>, Option<jmap_client::Error>), SyncError> {
     let max_bytes = client
         .session()
         .max_size_upload()
@@ -78,6 +81,7 @@ pub fn download_attachments(
 
     let uid = event.id.as_ref().map_or("", |id| id.as_str());
     let mut resolved = Vec::new();
+    let mut later = None;
     for (((key, link), (_, title)), filename) in links
         .into_iter()
         .zip(&titles)
@@ -106,10 +110,13 @@ pub fn download_attachments(
                     %error,
                     "failed to download calendar attachment blob"
                 );
+                if jmap_object_sync::can_download_later(&error) {
+                    later.get_or_insert(error);
+                }
             }
         }
     }
-    Ok(resolved)
+    Ok((resolved, later))
 }
 
 /// The longest part of a link key that a file name shows.
@@ -342,6 +349,9 @@ fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment
 /// A file that the user removed and a different client replaced or renamed
 /// after the base (the same link key) is a conflict. The `on_conflict` of the
 /// base decides it.
+///
+/// If a file of the server does not download now, it looks like a file that is
+/// gone, and a removal by the user would have no effect. That is an error.
 #[allow(clippy::too_many_arguments)]
 pub fn patch_attachments(
     client: &Client,
@@ -363,12 +373,21 @@ pub fn patch_attachments(
         return Ok(());
     }
 
-    let server_blobs = download_attachments(client, account_id, current)?;
+    let (server_blobs, missing) = download_attachments(client, account_id, current)?;
     let base_inline = base
         .map(|base| read_inline_attachments(base.icalendar))
         .transpose()?;
     let shown = base_inline.as_deref().unwrap_or_default();
     restore_overwritten(&mut edited_inline, shown);
+    if let Some(error) = missing
+        && shown.iter().any(|file| {
+            !edited_inline
+                .iter()
+                .any(|kept| kept.data == file.data && kept.filename == file.filename)
+        })
+    {
+        return Err(SyncError::Client(error));
+    }
     restore_links(&mut edited_inline, shown, &server_blobs);
 
     let has_link = |key: &str| current.links.iter().flatten().any(|(own, _)| own == key);

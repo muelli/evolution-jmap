@@ -225,6 +225,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then came only with the next check for new messages. This was so on a server
   that has no WebSocket push. Now Evolution gets a new token at once, and
   push starts again.
+- A file of an event or a photo of a contact stayed missing when its
+  download failed during a refresh, until somebody changed the event or the
+  contact. Now each refresh tries again.
+- When you removed a file from an event or a photo from a contact while the
+  server could not send it, the file or the photo came back without an
+  error. Now you get an error, or the change waits for the next try.
 
 ## 0.8.2 (unreleased)
 

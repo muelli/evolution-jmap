@@ -25,7 +25,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
-use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
+use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Media, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
 use jmap_proto::session::{CAPABILITY_CONTACTS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
@@ -143,6 +143,7 @@ impl BookSync {
     /// A card that does not parse is not in the list, unless `earlier` has a
     /// vCard for it: then the list has that vCard, so EDS keeps it. The
     /// returned tag names the card, so that the next delta asks for it again.
+    /// It also names each card with a photo that did not download.
     pub fn list_existing_with_earlier(
         &self,
         earlier: &dyn Fn(&str) -> Option<String>,
@@ -152,13 +153,14 @@ impl BookSync {
             ContactCardQueryFilter::in_address_book(self.address_book_id.clone()),
         )?;
         let (state, ids, response) = (listing.state, listing.ids, listing.objects);
-        let mut contacts = response
-            .list
-            .iter()
-            .map(|card| ContactInfo::render(&self.client, &self.account_id, card))
-            .collect::<Result<Vec<_>, _>>()?;
-        let retry = jmap_object_sync::unparsed::<Cards>(&ids, &response);
-        contacts.extend(kept_copies(&retry, earlier));
+        let mut retry = jmap_object_sync::unparsed::<Cards>(&ids, &response);
+        let mut contacts = kept_copies(&retry, earlier);
+        for card in &response.list {
+            let (info, missing) =
+                ContactInfo::render_for_refresh(&self.client, &self.account_id, card)?;
+            contacts.push(info);
+            retry.extend(missing);
+        }
         Ok((SyncTag { state, retry }.to_state(), contacts))
     }
 
@@ -332,9 +334,17 @@ impl BookSync {
         // card's photo never carries a `blobId` (a vCard has no such
         // property), so diffing against the raw copy would read every
         // untouched `blobId` photo as edited.
-        let resolved = resolve_inline_photos(&self.client, &self.account_id, &current)?;
+        let (resolved, missing) = resolve_inline_photos(&self.client, &self.account_id, &current)?;
         let mut card = card.clone();
         let mut base_card = base.map(|base| vcard_to_card(base.vcard));
+        // A photo that does not download now is not in `resolved`. The removal of
+        // that photo would then have no effect, so the save must fail.
+        if let (Some(error), Some(Ok(shown))) = (missing, &base_card)
+            && photos(shown)
+                .any(|photo| !photos(&card).any(|kept| jmap_vcard::same_photo(photo, kept)))
+        {
+            return Err(error.into());
+        }
         let parsed_base = base_card.as_mut().and_then(|parsed| parsed.as_mut().ok());
         merge_members(
             &self.client,
@@ -546,8 +556,9 @@ impl BookSync {
             &tag.retry,
             &self.address_book_id,
             |ids| self.client.contact_get(&self.account_id, ids),
-            |card| ContactInfo::render(&self.client, &self.account_id, card),
+            |card| ContactInfo::render_for_refresh(&self.client, &self.account_id, card),
         )
+        .map(jmap_object_sync::retry_missing_files)
     }
 
     /// The card with only its address books, and the `state` of the answer. `None` when the
@@ -660,18 +671,30 @@ impl ContactInfo {
     /// [`resolve_member_ids`]. A card with no file-as of its own gets one
     /// derived from its name; see [`default_file_as`].
     fn render(client: &Client, account_id: &Id, card: &ContactCard) -> Result<Self, SyncError> {
-        let uid = jmap_object_sync::id_of::<Cards>(card)?.to_string();
-        let card = resolve_inline_photos(client, account_id, card)?;
+        Self::render_for_refresh(client, account_id, card).map(|(info, _)| info)
+    }
+
+    /// [`ContactInfo::render`]. The second value is the id of the card if a
+    /// photo did not download and can do so later.
+    fn render_for_refresh(
+        client: &Client,
+        account_id: &Id,
+        card: &ContactCard,
+    ) -> Result<(Self, Option<Id>), SyncError> {
+        let id = jmap_object_sync::id_of::<Cards>(card)?.clone();
+        let uid = id.to_string();
+        let (card, later) = resolve_inline_photos(client, account_id, card)?;
         let card = resolve_member_ids(client, account_id, &card)?;
         let card = default_file_as(&card);
         // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
         let vcard = card_to_vcard(&card).replace('\0', "\u{fffd}");
         tracing::trace!(uid = uid.as_str(), vcard = %vcard, "vCard text for EDS");
-        Ok(Self {
+        let info = Self {
             revision: revision_of(&vcard),
             uid,
             vcard,
-        })
+        };
+        Ok((info, later.map(|_| id)))
     }
 }
 
@@ -796,12 +819,16 @@ const WRITE_TRIES: u32 = 5;
 ///
 /// A cancelled download is an error: EDS stores the result of a listing that
 /// succeeds, and a later sync does not ask again for a card that did not change.
+///
+/// The second value is the first failure that can pass, so that a later
+/// download can succeed.
 fn resolve_inline_photos(
     client: &Client,
     account_id: &Id,
     card: &ContactCard,
-) -> Result<ContactCard, SyncError> {
+) -> Result<(ContactCard, Option<jmap_client::Error>), SyncError> {
     let mut card = card.clone();
+    let mut later = None;
     for (_, entry) in card.media.iter_mut().flatten() {
         if entry.kind.as_deref() != Some("photo") || entry.uri.is_some() {
             continue;
@@ -824,10 +851,22 @@ fn resolve_inline_photos(
                 entry.uri = Some(format!("data:{media_type};base64,{}", BASE64.encode(bytes)));
             }
             Err(jmap_client::Error::Cancelled) => return Err(jmap_client::Error::Cancelled.into()),
-            Err(_) => {}
+            Err(error) => {
+                if jmap_object_sync::can_download_later(&error) {
+                    later.get_or_insert(error);
+                }
+            }
         }
     }
-    Ok(card)
+    Ok((card, later))
+}
+
+/// Each photo of a card that a vCard gave.
+fn photos(card: &ContactCard) -> impl Iterator<Item = &Media> {
+    card.media
+        .iter()
+        .flat_map(BTreeMap::values)
+        .filter(|entry| entry.kind.as_deref() == Some("photo"))
 }
 
 /// Give a group card's `members` the id EDS recognises for each member.
@@ -1568,7 +1607,7 @@ fn upload_inline_photos(client: &Client, account_id: &Id, patch: &mut Map<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jmap_proto::contacts::{Media, NameComponent};
+    use jmap_proto::contacts::NameComponent;
     use jmap_proto::error::{RequestError, SetError, set};
     use serde_json::json;
 

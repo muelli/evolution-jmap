@@ -550,6 +550,7 @@ impl CalSync {
     /// An event that does not parse is not in the list, unless `earlier` has a
     /// component for it: then the list has that component, so EDS keeps it.
     /// The returned tag names the event, so that the next delta asks for it again.
+    /// It also names each event with a file that did not download.
     pub fn list_existing_with_earlier(
         &self,
         earlier: &dyn Fn(&str) -> Option<String>,
@@ -559,13 +560,13 @@ impl CalSync {
             CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()),
         )?;
         let (state, ids, response) = (listing.state, listing.ids, listing.objects);
-        let mut events = response
-            .list
-            .iter()
-            .map(|event| self.render_since(event, earlier))
-            .collect::<Result<Vec<_>, _>>()?;
-        let retry = jmap_object_sync::unparsed::<Events>(&ids, &response);
-        events.extend(kept_copies(&retry, earlier));
+        let mut retry = jmap_object_sync::unparsed::<Events>(&ids, &response);
+        let mut events = kept_copies(&retry, earlier);
+        for event in &response.list {
+            let (info, missing) = self.render_since(event, earlier)?;
+            events.push(info);
+            retry.extend(missing);
+        }
         Ok((SyncTag { state, retry }.to_state(), events))
     }
 
@@ -626,18 +627,19 @@ impl CalSync {
     }
 
     /// Renders `event`, with the lines of the component that `earlier` gives for its id.
+    ///
+    /// The second value is its id if a file did not download and can do so later.
     fn render_since(
         &self,
         event: &CalendarEvent,
         earlier: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<ComponentInfo, SyncError> {
+    ) -> Result<(ComponentInfo, Option<Id>), SyncError> {
         let earlier = event.id.as_ref().and_then(|id| earlier(id.as_str()));
-        ComponentInfo::render_keeping(
-            &self.client,
-            &self.account_id,
-            event,
-            Kept::Earlier(earlier.as_deref()),
-        )
+        let (files, later) =
+            attachments::download_attachments(&self.client, &self.account_id, event)?;
+        let info =
+            ComponentInfo::render_with_files(event, &files, Kept::Earlier(earlier.as_deref()))?;
+        Ok((info, event.id.clone().filter(|_| later.is_some())))
     }
 
     /// Stores an iCalendar object (`save_component_sync`).
@@ -1413,6 +1415,7 @@ impl CalSync {
             |ids| self.client.event_get(&self.account_id, ids),
             |event| self.render_since(event, earlier),
         )
+        .map(jmap_object_sync::retry_missing_files)
     }
 
     /// The event with only its calendars, and the `state` of the answer. `None` when the
@@ -1527,12 +1530,20 @@ impl ComponentInfo {
         event: &CalendarEvent,
         kept: Kept<'_>,
     ) -> Result<Self, SyncError> {
+        let (files, _) = attachments::download_attachments(client, account_id, event)?;
+        Self::render_with_files(event, &files, kept)
+    }
+
+    /// [`ComponentInfo::render_keeping`], with the downloaded `files` of the event.
+    fn render_with_files(
+        event: &CalendarEvent,
+        files: &[jmap_ical::ResolvedAttachment],
+        kept: Kept<'_>,
+    ) -> Result<Self, SyncError> {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
-        let resolved = attachments::download_attachments(client, account_id, event)?;
         let render = |event: &CalendarEvent| {
             // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
-            let icalendar =
-                event_to_ical_with_attachments(event, &resolved).replace('\0', "\u{fffd}");
+            let icalendar = event_to_ical_with_attachments(event, files).replace('\0', "\u{fffd}");
             tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),
