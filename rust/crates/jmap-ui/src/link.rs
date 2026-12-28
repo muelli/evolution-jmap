@@ -33,7 +33,8 @@ use std::time::Duration;
 
 use eds_sys::{ESource, e_source_lookup_password_sync};
 use evo_sys::{e_shell_get_default, e_shell_get_network_available, e_shell_get_online};
-use glib_sys::{GError, GFALSE, g_error_free, g_free};
+use glib_sys::{GError, GFALSE, g_error_free, g_free, gpointer};
+use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::deadline::DeadlineCancellable;
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::marshal::read_string;
@@ -163,6 +164,37 @@ pub(crate) unsafe fn default_shell() -> *mut gobject_sys::GObject {
     }
     // SAFETY: no arguments; the shell singleton is NULL or lives for the process.
     unsafe { e_shell_get_default().cast() }
+}
+
+/// Connects `handler` to `notify::online` and `notify::network-available` of
+/// the shell, with `object` as its data. The dispose of `object` removes both
+/// connections. A NULL shell connects nothing.
+///
+/// # Safety
+///
+/// `object` must be live, and `shell` NULL or a live shell. `handler` must
+/// accept `object` as its last argument. Call on the main loop.
+pub(crate) unsafe fn watch_shell(
+    shell: *mut gobject_sys::GObject,
+    object: *mut gobject_sys::GObject,
+    handler: unsafe extern "C" fn(*mut gobject_sys::GObject, gpointer, gpointer),
+) {
+    if shell.is_null() {
+        return;
+    }
+    for signal in [c"notify::online", c"notify::network-available"] {
+        // SAFETY: both objects are live, per the contract. The connection
+        // ends when either object is disposed.
+        unsafe {
+            gobject_sys::g_signal_connect_object(
+                shell.cast(),
+                signal.as_ptr(),
+                gcallback(handler),
+                object,
+                gobject_sys::G_CONNECT_DEFAULT,
+            )
+        };
+    }
 }
 
 #[cfg(test)]

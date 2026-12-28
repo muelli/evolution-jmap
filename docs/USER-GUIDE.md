@@ -299,7 +299,7 @@ A few actions need the server at once. Evolution shows an "offline" message or a
 
 - Accepting or declining a meeting invitation.
 - Saving the `Server Filters`, `Vacation Responder`, `Delegates` or `Sharing` page. Each page shows "You are offline" when you open it offline, instead of failing only when you save. The page loads its data when Evolution is online again.
-- Scheduling a message with `Send Later`. The menu shows "You are offline" and stays disabled.
+- Scheduling a message with `Send Later`. The menu shows "You are offline" and stays disabled until Evolution is online again.
 
 ## Known limits
 

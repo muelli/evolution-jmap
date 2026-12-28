@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: a composer's File > Send Later submenu while offline (ROADMAP
-item 176(a), the "Send Later/Outbox offline" row of the offline matrix).
+"""Scenario: a composer's File > Send Later submenu while offline.
 
 Before this scenario's fix, the Send Later gate (`send_later::extension::
 gate`) never checked the shell's online state: it always connected to the
@@ -20,6 +19,9 @@ sub-second gate round trip (see `send-later.py`, which waits for the
 submenu to become sensitive with no explicit sleep at all), so a reverted
 fix makes the submenu end up sensitive within that window and this
 scenario fails, not passes late.
+
+The same composer then stays open while the user works online and offline
+again. The submenu must follow each change.
 """
 
 import time
@@ -85,6 +87,16 @@ def run():
         )
     say("composer: Send Later stays insensitive while offline, no server reached")
     screenshot("send-later-offline-insensitive")
+
+    # Only the first change needs an answer of the server.
+    for item, sensitive in (("Online", True), ("Offline", False), ("Online", True)):
+        menu_item(f"File/Work {item}")
+        wait_for(
+            lambda: in_one_hour.getState().contains(pyatspi.STATE_SENSITIVE) == sensitive,
+            f"Send Later follows Work {item} in the open composer",
+        )
+        say(f"composer: Send Later sensitive={sensitive} after Work {item}")
+        screenshot(f"send-later-work-{item.lower()}")
 
     expect_no_errors()
 

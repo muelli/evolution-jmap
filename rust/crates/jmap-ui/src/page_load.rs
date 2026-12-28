@@ -28,11 +28,7 @@ use gio_sys::{
     g_task_return_boolean,
 };
 use glib_sys::{GFALSE, GTRUE, gpointer};
-use gobject_sys::{
-    G_CONNECT_DEFAULT, GObject, g_object_ref, g_object_unref, g_signal_connect_object,
-    g_type_from_name,
-};
-use jmap_backend_core::callback::gcallback;
+use gobject_sys::{GObject, g_object_ref, g_object_unref, g_type_from_name};
 use jmap_backend_core::i18n::{translate, translate_with};
 use jmap_backend_core::trampoline::{guard, log_critical};
 
@@ -390,25 +386,8 @@ pub(crate) unsafe fn apply_offline_change<P: LoadedPage>(page: *mut GObject, off
 /// `page` must be a live page of `P`, and `shell` NULL or a live shell. Call
 /// on the main loop.
 pub(crate) unsafe fn connect_shell<P: LoadedPage>(page: *mut GObject, shell: *mut GObject) {
-    if shell.is_null() {
-        return;
-    }
-    for signal in [c"notify::online", c"notify::network-available"] {
-        // SAFETY: both objects are live, per the contract. The connection
-        // ends when either object is disposed.
-        unsafe {
-            g_signal_connect_object(
-                shell.cast(),
-                signal.as_ptr(),
-                gcallback(
-                    on_shell_online_changed::<P>
-                        as unsafe extern "C" fn(*mut GObject, gpointer, gpointer),
-                ),
-                page.cast(),
-                G_CONNECT_DEFAULT,
-            )
-        };
-    }
+    // SAFETY: the contract of this function is the contract of the call.
+    unsafe { link::watch_shell(shell, page, on_shell_online_changed::<P>) };
 }
 
 /// The handler of `notify::online` and `notify::network-available` on the

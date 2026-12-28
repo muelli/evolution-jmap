@@ -190,6 +190,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the sign-in of an OAuth 2.0 account ran out in the middle of a large
   change on a settings page, for example the rights of a delegate for many
   folders, the page gave an error. Now it signs in again and finishes.
+- `Send Later` did not see that Evolution went offline or online while the
+  message window was open. After you wrote a message offline and connected
+  again, it stayed disabled. Now it follows the connection at once.
 
 ## 0.8.2 (unreleased)
 
