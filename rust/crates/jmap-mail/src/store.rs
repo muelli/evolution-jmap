@@ -53,8 +53,8 @@ use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static
 use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
     Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
-    ListingUpdate, MailCheck, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
-    folder_tree_from_json, folder_tree_to_json,
+    ListingUpdate, MailCheck, MailSync, MessageSummary, MessageUpdate, OwnWrites, SharedStates,
+    SyncError, folder_tree_from_json, folder_tree_to_json,
 };
 use jmap_proto::error::request;
 use jmap_proto::mail::EmailQueryFilter;
@@ -217,6 +217,16 @@ pub struct JmapStore {
     /// Held while one junk mark is sent. The two folders of a junk move both
     /// have a row for it, and two threads can walk them at the same time.
     junk_turn: Slot<Mutex<()>>,
+    /// The writes of the connections to the last account. It stays with no
+    /// connection, for [`JmapStore::state_after_own_writes`].
+    own_writes: Slot<Mutex<Option<AccountWrites>>>,
+}
+
+/// The writes to one account of one server, and to the accounts shared with it.
+struct AccountWrites {
+    origin: String,
+    account: Id,
+    writes: Arc<OwnWrites>,
 }
 
 impl JmapStore {
@@ -240,7 +250,11 @@ impl JmapStore {
     /// The check occurs under the transition lock and the connection write
     /// lock. A disconnect that replaced this connect has ended before then, or
     /// it starts after the install and drops the connection.
-    pub fn store_connection_unless(&self, sync: MailSync, superseded: &dyn Fn() -> bool) -> bool {
+    pub fn store_connection_unless(
+        &self,
+        mut sync: MailSync,
+        superseded: &dyn Fn() -> bool,
+    ) -> bool {
         let _transition = self.transition.get().map(lock);
         if let Some(connection) = self.connection() {
             let mut guard = write(connection);
@@ -248,6 +262,7 @@ impl JmapStore {
                 return false;
             }
             self.forget_folders();
+            self.keep_own_writes(&mut sync);
             tracing::debug!("storing mail connection in store");
             *guard = Some(Arc::new(sync));
             // The new connection can go to a server that takes the message.
@@ -264,6 +279,51 @@ impl JmapStore {
         // change that did arrive.
         self.start_push();
         true
+    }
+
+    /// Gives `sync` the writes of the last connection to the same account.
+    fn keep_own_writes(&self, sync: &mut MailSync) {
+        let Some(slot) = self.own_writes.get() else {
+            return;
+        };
+        let origin = origin_of(sync);
+        let mut known = lock(slot);
+        match known.as_ref().filter(|known| known.origin == origin) {
+            Some(known) => sync.continue_own_writes(Arc::clone(&known.writes)),
+            None => {
+                *known = Some(AccountWrites {
+                    origin,
+                    account: sync.account_id().clone(),
+                    writes: sync.own_writes(),
+                });
+            }
+        }
+    }
+
+    /// The last state after `since` with only writes of this store between the
+    /// two (`OwnWrites::end_of_run`). It needs no connection.
+    ///
+    /// `origin` is that of the folder with the state. The states of a
+    /// different server mean nothing here, so the answer is then `since`.
+    pub(crate) fn state_after_own_writes(
+        &self,
+        origin: Option<&str>,
+        owner: Option<&Id>,
+        since: &State,
+    ) -> State {
+        let known = self.own_writes.get().map(lock);
+        known
+            .as_ref()
+            .and_then(|known| known.as_ref())
+            .filter(|known| Some(known.origin.as_str()) == origin)
+            .map_or_else(
+                || since.clone(),
+                |known| {
+                    known
+                        .writes
+                        .end_of_run(owner.unwrap_or(&known.account), since)
+                },
+            )
     }
 
     /// Subscribes to the JMAP Push stream of the account, if the server has
@@ -2129,6 +2189,7 @@ impl JmapStore {
         store.oversized.init(Mutex::new(HashMap::new()));
         store.unfinished_transfers.init(Mutex::default());
         store.junk_turn.init(Mutex::new(()));
+        store.own_writes.init(Mutex::default());
         store
     }
 
@@ -2314,6 +2375,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).oversized.init(Mutex::new(HashMap::new()));
             (*instance).unfinished_transfers.init(Mutex::default());
             (*instance).junk_turn.init(Mutex::new(()));
+            (*instance).own_writes.init(Mutex::default());
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2370,6 +2432,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).oversized.clear();
             (*instance).unfinished_transfers.clear();
             (*instance).junk_turn.clear();
+            (*instance).own_writes.clear();
         };
     }
 }

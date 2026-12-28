@@ -1283,6 +1283,71 @@ fn a_message_rescued_and_deleted_again_survives_an_offline_empty_trash() {
     }
 }
 
+/// Sends a flag of this client, as the walk of an open folder does.
+fn flag_online(folder: *mut CamelFolder, uid: &Id) {
+    set_flags_in(folder, uid, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
+    synchronize_of(folder, false).expect_ok();
+}
+
+#[test]
+fn a_flag_sent_before_the_offline_time_does_not_stop_an_offline_empty_trash() {
+    let fixture = Fixture::with_trash();
+    let read = fixture.seed_into_trash("Read, then removed");
+    let trash = fixture.open_trash();
+    // No push, so that no refresh sees the change of this client.
+    let hold = fixture.connect_without_push();
+    flag_online(trash.0, &read);
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    hold.release();
+    fixture.reconnect();
+
+    refresh(trash.0);
+
+    assert!(!fixture.holds(&read), "Empty Trash was lost");
+}
+
+/// The connection can break and come back with no refresh of the trash.
+#[test]
+fn a_flag_sent_over_an_earlier_connection_does_not_stop_an_offline_empty_trash() {
+    let fixture = Fixture::with_trash();
+    let read = fixture.seed_into_trash("Read, then removed");
+    let trash = fixture.open_trash();
+    let first = fixture.connect_without_push();
+    flag_online(trash.0, &read);
+    let second = fixture.connect_without_push();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    first.release();
+    second.release();
+    fixture.reconnect();
+
+    refresh(trash.0);
+
+    assert!(!fixture.holds(&read), "Empty Trash was lost");
+}
+
+#[test]
+fn a_rescue_after_a_change_of_this_client_survives_an_offline_empty_trash() {
+    let fixture = Fixture::with_trash();
+    let again = fixture.seed_into_trash("Deleted again");
+    let trash = fixture.open_trash();
+    let hold = fixture.connect_without_push();
+    flag_online(trash.0, &again);
+    fixture.file_only_into_archive(&again);
+    fixture.file_only_into(&again, fixture.trash_id());
+    flag_online(fixture.inbox, fixture.uid());
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    hold.release();
+    fixture.reconnect();
+
+    refresh(trash.0);
+
+    assert!(fixture.holds(&again), "the second delete destroyed it");
+    assert!(!is_deleted_in(trash.0, &again), "the row does not show");
+}
+
 /// The user deletes the message from its other mailbox after "Empty Trash".
 /// That delete only asks for the trash.
 #[test]

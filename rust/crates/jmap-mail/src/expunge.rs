@@ -87,7 +87,8 @@
 //!
 //! The request keeps the state for this question ([`removal_state`]). A later
 //! listing moves the state of the folder, also after a failed try, and then
-//! hides the change.
+//! hides the change. The state is that of the last listing, or the one after
+//! the writes of this client that directly follow it.
 //!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
@@ -124,7 +125,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::message_info::{pending_filing, removal_requested, removal_state, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
-use crate::summary::{remove_settled_row, summary_state};
+use crate::summary::{remove_settled_row, summary_origin, summary_state};
 use crate::synchronize::one_change_can_cause;
 use crate::transfer::waits_for_upload;
 
@@ -328,7 +329,11 @@ unsafe fn walk_rows(
                 && (!only_requested || requested(uid))
     };
     // SAFETY: the live summary of the folder.
-    let seen = unsafe { summary_state(summary) };
+    let seen = unsafe { summary_state(summary) }.map(|since| {
+        // SAFETY: as above.
+        let origin = unsafe { summary_origin(summary) };
+        store.state_after_own_writes(origin.as_deref(), owner.as_ref(), &since)
+    });
     let mut waiting = false;
     let mut wait = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.

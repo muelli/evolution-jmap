@@ -42,7 +42,7 @@ use eds_sys::{
 use glib_sys::{GError, GFALSE};
 use gobject_sys::g_object_unref;
 use jmap_mail::folder::new_folder;
-use jmap_mail_sync::{Filing, FolderRole, Keywords, MailSync};
+use jmap_mail_sync::{Filing, FolderRole, KeywordChange, Keywords, MailSync};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, unique_suffix};
 
@@ -199,6 +199,7 @@ fn expunge_sync_removes_only_the_deleted_message_on_the_real_server() {
 
 /// An offline "Empty Trash" goes out at the refresh after the reconnect. A
 /// message that another client took out of the trash and deleted again stays.
+/// A change that this client sent before the offline time keeps no message.
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn an_offline_empty_trash_spares_a_changed_message_on_the_real_server() {
@@ -230,7 +231,7 @@ fn an_offline_empty_trash_spares_a_changed_message_on_the_real_server() {
             )
             .expect("import_message failed")
     };
-    let (old, again) = (import("old"), import("again"));
+    let (old, again, read) = (import("old"), import("again"), import("read"));
     // SAFETY: as in the test above.
     let folder = unsafe { new_folder(account.store, &trash) };
     assert!(!folder.is_null(), "the folder would not construct");
@@ -241,6 +242,14 @@ fn an_offline_empty_trash_spares_a_changed_message_on_the_real_server() {
         assert_ne!(ok, GFALSE, "the folder would not refresh");
     };
     refresh();
+    let seen = Keywords::from_iter(["$seen".to_string()]);
+    for uid in [&read, &again] {
+        let change = KeywordChange::between(&Keywords::default(), &seen);
+        account
+            .jmap()
+            .set_keywords(uid, &change, None)
+            .expect("the keyword change failed");
+    }
 
     assert!(account.jmap().drop_connection());
     let mut error: *mut GError = ptr::null_mut();
@@ -265,6 +274,7 @@ fn an_offline_empty_trash_spares_a_changed_message_on_the_real_server() {
     let (_, messages) = other.messages(&trash.id).expect("the listing failed");
     let holds = |uid| messages.iter().any(|listed| &listed.uid == uid);
     assert!(!holds(&old), "Empty Trash was lost");
+    assert!(!holds(&read), "the own change kept the message");
     assert!(holds(&again), "the second delete destroyed the message");
     other
         .expunge_message(&again, &trash.id)

@@ -27,6 +27,7 @@ pub mod keywords;
 mod mail_check;
 pub mod mailboxes;
 pub mod message;
+mod own_writes;
 pub mod path;
 pub(crate) mod pointer;
 pub mod send;
@@ -62,6 +63,7 @@ pub use message::{
     ListedBlob, MessageFlags, MessageSummary, SOURCE_PROPERTIES, SUMMARY_PROPERTIES,
     download_ceiling,
 };
+pub use own_writes::OwnWrites;
 pub use send::{EarlierSend, Outgoing, OutgoingMailboxes, Refusals, Submitted};
 pub use shared::{SharedMailAccount, shared_mail_accounts};
 pub use transport::{
@@ -167,6 +169,7 @@ pub struct MailSync {
     /// Callers that list at the same time keep their own [`SharedStates`].
     shared_mailbox_states: Mutex<BTreeMap<Id, State>>,
     writes: WriteEpoch,
+    own_writes: Arc<OwnWrites>,
 }
 
 /// The client for one write of mail. No answer from before the end of the
@@ -178,6 +181,37 @@ impl std::ops::Deref for Writer<'_> {
 
     fn deref(&self) -> &Client {
         &self.0.client
+    }
+}
+
+impl Writer<'_> {
+    /// [`Client::email_set`], with a record of the states in the answer.
+    fn email_set(
+        &self,
+        request: &SetRequest<Email>,
+    ) -> Result<SetResponse<Email>, jmap_client::Error> {
+        let response = self.0.client.email_set(request)?;
+        let updates = request.update.as_ref().map_or(0, |update| update.len());
+        let destroys = request.destroy.as_ref().map_or(0, |destroy| destroy.len());
+        // The client divides a larger request, and another client can write
+        // between its parts.
+        if updates + destroys <= self.0.changes_per_request()
+            && let (Some(before), Some(after)) = (&response.old_state, &response.new_state)
+        {
+            self.0.own_writes.record(&request.account_id, before, after);
+        }
+        Ok(response)
+    }
+
+    /// [`Client::email_update`], through [`Self::email_set`].
+    fn email_update(
+        &self,
+        account: &Id,
+        uid: &Id,
+        patch: serde_json::Value,
+    ) -> Result<(), jmap_client::Error> {
+        let request = SetRequest::<Email>::new(account.clone()).update(uid.clone(), patch);
+        expect_updated(&self.email_set(&request)?, uid)
     }
 }
 
@@ -194,7 +228,18 @@ impl MailSync {
             account_id,
             shared_mailbox_states: Mutex::new(BTreeMap::new()),
             writes: WriteEpoch::new(),
+            own_writes: Arc::default(),
         }
+    }
+
+    /// Goes on with the record of an earlier connection to the same account.
+    pub fn continue_own_writes(&mut self, earlier: Arc<OwnWrites>) {
+        self.own_writes = earlier;
+    }
+
+    /// The writes of this connection and of those that it continues.
+    pub fn own_writes(&self) -> Arc<OwnWrites> {
+        Arc::clone(&self.own_writes)
     }
 
     /// The client for a request that changes mail. Use it for each one.
