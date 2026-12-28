@@ -1779,3 +1779,24 @@ proptest! {
         round_trips(&current, &edited)?;
     }
 }
+
+/// libical sorts the lists of an `RRULE`, so another order is not an edit.
+#[test]
+fn a_rule_in_another_order_is_not_an_edit() {
+    let event = |rule: Value| -> CalendarEvent {
+        serde_json::from_value(json!({
+            "@type": "Event", "uid": "u", "start": "2026-01-15T13:00:00", "recurrenceRule": rule
+        }))
+        .unwrap()
+    };
+    let rule = |days: [&str; 2], months: [&str; 2], hours: [u32; 2]| {
+        event(json!({
+            "@type": "RecurrenceRule", "frequency": "yearly", "byMonth": months, "byHour": hours,
+            "byDay": days.map(|day| json!({ "@type": "NDay", "day": day }))
+        }))
+    };
+    let current = rule(["tu", "mo"], ["11", "3"], [13, 9]);
+    assert!(diff(&current, &rule(["mo", "tu"], ["3", "11"], [9, 13])).is_empty());
+    let other_day = diff(&current, &rule(["mo", "we"], ["3", "11"], [9, 13]));
+    assert!(other_day.contains_key("recurrenceRule"), "{other_day:?}");
+}

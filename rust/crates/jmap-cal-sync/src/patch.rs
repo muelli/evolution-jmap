@@ -99,7 +99,7 @@ use jmap_ical::{
     occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{whole_set_for_star, without_unedited_text};
-use jmap_proto::calendars::CalendarEvent;
+use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 use serde_json::{Map, Value, json};
 
 /// Returns the patch that changes the server's event into the event that
@@ -1177,7 +1177,9 @@ fn diff_recurrence(
     }) {
         return;
     }
-    if baseline.recurrence_rule == edited.recurrence_rule {
+    if baseline.recurrence_rule.as_ref().map(sorted_parts)
+        == edited.recurrence_rule.as_ref().map(sorted_parts)
+    {
         return;
     }
     patch.insert(
@@ -1191,6 +1193,27 @@ fn diff_recurrence(
             None => Value::Null,
         },
     );
+}
+
+/// The rule with each list in one order. The lists are sets, and libical sorts them.
+fn sorted_parts(rule: &RecurrenceRule) -> RecurrenceRule {
+    let mut rule = rule.clone();
+    if let Some(days) = &mut rule.by_day {
+        days.sort_by(|a, b| (&a.day, a.nth_of_period).cmp(&(&b.day, b.nth_of_period)));
+    }
+    for list in [
+        &mut rule.by_month_day,
+        &mut rule.by_year_day,
+        &mut rule.by_week_no,
+        &mut rule.by_set_position,
+    ] {
+        list.iter_mut().for_each(|list| list.sort_unstable());
+    }
+    for list in [&mut rule.by_second, &mut rule.by_minute, &mut rule.by_hour] {
+        list.iter_mut().for_each(|list| list.sort_unstable());
+    }
+    rule.by_month.iter_mut().for_each(|months| months.sort());
+    rule
 }
 
 /// Patches the separately named instances one instance at a time. The function
