@@ -460,7 +460,7 @@ unsafe fn give_component(
 /// replaces the event.
 ///
 /// `refused` gets the reason if a later try of the same save gets the same answer.
-/// `sent` gets the text of a new event before its create goes to the server. If the save
+/// `sent` gets the text of a new event if the server can have it. If the save
 /// then fails, the caller gives this text as the `extra` of the next try.
 ///
 /// # Safety
@@ -604,6 +604,7 @@ pub(crate) unsafe fn save_component_with_retry(
         "saving component"
     );
 
+    let sent_before = sent.clone();
     let saved = match &existing_uid {
         Some(uid) => sync.save_component_since_status(base, &icalendar, Some(uid), itip),
         None => {
@@ -628,6 +629,9 @@ pub(crate) unsafe fn save_component_with_retry(
                 ?failure,
                 "saving component failed"
             );
+            if refused_by_answer(&failure) {
+                *sent = sent_before;
+            }
             *refused = refused_save(&failure);
             // SAFETY: `error` is NULL or a valid `GError **`, by this function's contract.
             return unsafe { fail_bool(error, &failure, to_gerror) };
@@ -881,6 +885,16 @@ fn refused_save(failure: &SyncError) -> Option<RefusedSave> {
         SyncError::TooManyParticipants { count, limit } => too_many_participants(*count, *limit),
     };
     Some(RefusedSave::Because(reason))
+}
+
+/// Whether the server gave an answer that it did not make the event.
+fn refused_by_answer(failure: &SyncError) -> bool {
+    matches!(
+        failure,
+        SyncError::Client(Error::Set(_))
+            | SyncError::Unscheduled(_)
+            | SyncError::TooManyParticipants { .. }
+    )
 }
 
 /// Allocates a `GError` for `failure`, mapping `NotFound` to `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND`.

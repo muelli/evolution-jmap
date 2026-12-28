@@ -1942,3 +1942,29 @@ fn a_late_deletion_waits_as_long_as_the_server_is_unavailable() {
         assert_eq!(fixture.events_on_the_server(), [""; 0], "{case}");
     }
 }
+
+/// The server refused the create, so an event with this uid is of another client.
+#[test]
+fn the_deletion_after_a_refused_create_keeps_the_event_of_another_client() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.refusal.refuse("invalidProperties", "locked");
+    fixture.upload_and_refresh();
+    fixture.refusal.accept();
+    let mut meeting = CalendarEvent::simple(
+        fixture.calendar_id.clone(),
+        "Dinner",
+        "2026-12-30T10:00:00",
+        "PT1H",
+    );
+    meeting.uid = Some("local-1".into());
+    fixture.create(&meeting);
+    let ical = fixture.cached(dinner.as_str());
+    let id = fixture.save_only(&ical, false, false);
+    assert!(id.is_some());
+
+    let deleted = fixture.delete(&dinner);
+
+    assert_eq!(deleted, Ok(()));
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+}
