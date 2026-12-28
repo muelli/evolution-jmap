@@ -85,6 +85,7 @@ use jmap_backend_core::invoke::wait_for_queued;
 use jmap_backend_core::marshal::{dup_string, read_string, take_string};
 pub use jmap_backend_core::meta::MetaState;
 use jmap_backend_core::oauth2::{access_token, source_uses_oauth2};
+use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::{lock, read};
 use jmap_backend_core::push::{self, PushRefresh};
@@ -425,6 +426,72 @@ unsafe extern "C" fn list_existing_sync(
     }
 }
 
+/// Whose rows the cache has at the start of a refresh.
+enum Rows {
+    OfThisServer,
+    /// They were of another server. The refresh must list everything.
+    Forgotten,
+    /// They are of another server, and some have an offline change. The next upload
+    /// drops these changes, so this refresh must do nothing.
+    Wait,
+}
+
+/// Compares the server of the rows in the cache with the server of `sync`.
+///
+/// The user can change the server of an account, and EDS keeps the cache. The ids
+/// and the sync tag of the old server can also be valid on the new one.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend, and this thread must hold the write lock of its cache.
+unsafe fn settle_origin(meta_backend: *mut EBookMetaBackend, sync: &BookSync) -> Rows {
+    guard("settle_origin", Rows::OfThisServer, || {
+        let now = origin::of_client(sync.client(), sync.account_id());
+        // SAFETY: the contract of this function. The cache is a reference that this function owns.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+                return Rows::OfThisServer;
+            };
+            let cache = cache.as_ptr().cast();
+            let known = origin::recorded(cache);
+            let other = origin::is_other(known.as_deref(), &now);
+            if other && !refused_uploads::not_sent(cache).is_empty() {
+                return Rows::Wait;
+            }
+            if other {
+                tracing::info!(
+                    "the account has a different server now, so the cache is listed again"
+                );
+                // Before the note: a failure after this lists again.
+                e_book_meta_backend_set_sync_tag(meta_backend, ptr::null());
+            }
+            if other || known.is_none() {
+                origin::record(cache, &now);
+            }
+            if other {
+                Rows::Forgotten
+            } else {
+                Rows::OfThisServer
+            }
+        }
+    })
+}
+
+/// The server of the rows in the cache of `meta_backend`, for [`origin::is_other`].
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend.
+unsafe fn origin_of_rows(meta_backend: *mut EBookMetaBackend) -> Option<String> {
+    guard("origin_of_rows", None, || {
+        // SAFETY: the contract of this function. The cache is a reference that this function owns.
+        unsafe {
+            let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+            origin::recorded(cache.as_ptr().cast())
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
 unsafe extern "C" fn get_changes_sync(
     meta_backend: *mut EBookMetaBackend,
@@ -458,6 +525,14 @@ unsafe extern "C" fn get_changes_sync(
             error,
             |sync, error| {
                 list_instead = false;
+                match settle_origin(meta_backend, sync) {
+                    Rows::OfThisServer => {}
+                    Rows::Forgotten => {
+                        list_instead = true;
+                        return GTRUE;
+                    }
+                    Rows::Wait => return GTRUE,
+                }
                 match ops::get_changes(
                     sync,
                     last_sync_tag,
@@ -666,6 +741,8 @@ unsafe extern "C" fn save_contact_sync(
             _ => None,
         }
         .unwrap_or_else(CreateAttempt::first);
+        // Read it before the connection, because a refresh takes the two locks in this order.
+        let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
         let saved = with_connection(
             "save_contact_sync",
@@ -673,6 +750,18 @@ unsafe extern "C" fn save_contact_sync(
             cancellable,
             error,
             |sync, error| {
+                // The id can name a different object on the new server.
+                if overwrite_existing != GFALSE
+                    && origin::is_other(
+                        of_rows.as_deref(),
+                        &origin::of_client(sync.client(), sync.account_id()),
+                    )
+                {
+                    let uid = row.as_ref().map_or("", |(_, uid, _)| uid.as_str());
+                    refused = Some(RefusedSave::Deleted);
+                    set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid.to_owned())));
+                    return GFALSE;
+                }
                 let before = refresh_generation(meta_backend);
                 let saved = ops::save_contact_as(
                     sync,
@@ -916,13 +1005,25 @@ unsafe extern "C" fn remove_contact_sync(
 ) -> gboolean {
     // SAFETY: as `connect_sync`.
     unsafe {
+        let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
         let removed = with_connection(
             "remove_contact_sync",
             meta_backend,
             cancellable,
             error,
-            |sync, error| ops::remove_contact(sync, uid, &mut refused, error),
+            |sync, error| {
+                // The id can name a different object on the new server.
+                if origin::is_other(
+                    of_rows.as_deref(),
+                    &origin::of_client(sync.client(), sync.account_id()),
+                ) {
+                    let uid = read_string(uid).unwrap_or_default();
+                    set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
+                    return GFALSE;
+                }
+                ops::remove_contact(sync, uid, &mut refused, error)
+            },
         );
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
         if let Some(reason) = refused

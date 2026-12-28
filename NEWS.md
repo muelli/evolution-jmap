@@ -43,6 +43,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   that waits for its upload stays, and goes to the new server.
 - When you made a new calendar or address book, it could show two times in
   the list, if the hourly refresh ran at the same moment. Now it shows once.
+- When you changed the server of an account, the contacts and events of the
+  old server could stay in the list, and those of the new server did not
+  show. A change or a deletion that still waited for the old server could go
+  to a different contact or event on the new server. Now the list comes from
+  the new server, and such a change is dropped with a message. A new contact
+  or event that waits for its upload goes to the new server.
 - When you added or changed a contact offline and the server refused it,
   the upload stopped there each time, and your later changes did not go to
   the server. When the picture was too large, your change was lost. Now

@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use eds_sys::{
     E_CACHE_IS_OFFLINE, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_OFFLINE_STATE_LOCALLY_CREATED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
-    ECalBackendSync, ECalObjModType, e_cache_clear_offline_changes,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
+    E_OFFLINE_STATE_UNKNOWN, ECalBackendSync, ECalObjModType, e_cache_clear_offline_changes,
     e_cal_backend_sync_modify_objects, e_cal_backend_sync_remove_objects,
     e_cal_cache_get_component_extra, e_cal_cache_put_component, e_cal_cache_remove_component,
     e_cal_component_id_free, e_cal_component_id_new, e_cal_component_new_from_string,
@@ -231,6 +231,24 @@ impl Fixture {
             self.extra(uid).as_deref(),
         );
         assert_eq!(self.offline_state(id), E_OFFLINE_STATE_LOCALLY_MODIFIED);
+    }
+
+    fn delete_offline(&self, id: &Id) {
+        let uid = CString::new(id.as_str()).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let ok = unsafe {
+            e_cal_cache_remove_component(
+                self.backend.cache,
+                uid.as_ptr(),
+                ptr::null(),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(ok, GTRUE);
+        assert_eq!(self.offline_state(id), E_OFFLINE_STATE_LOCALLY_DELETED);
     }
 
     /// Adds an event offline that the server refuses, and gives its local uid.
@@ -925,4 +943,72 @@ fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
         assert_eq!(cached.len(), 1, "{cached:?}");
         assert!(cached.values().all(|ical| ical.contains("Roma")));
     }
+}
+
+/// The standup, the lunch and the review in the cache, with the account changed to `new` after that.
+///
+/// Three other events on the new server have the same ids and the same state.
+fn with_changed_server(new: &common::Fixture) -> (Fixture, [Id; 3]) {
+    let fixture = Fixture::start();
+    let old_ids = ["Standup", "Lunch", "Review"].map(|title| fixture.add_event(title));
+    fixture.upload_and_refresh();
+    let new_ids =
+        ["Zoo", "Yoga", "Xmas"].map(|title| new.seed_default(title, "2026-12-29T10:00:00"));
+    assert_eq!(old_ids, new_ids, "the servers must give equal ids");
+    fixture.change_server(&new.server, &new.ours);
+    (fixture, old_ids)
+}
+
+fn events_of(new: &common::Fixture) -> Vec<String> {
+    let events = new.client().events(&new.account_id);
+    events
+        .expect("the server answers")
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_offline_change_for_the_old_server_changes_no_event_on_the_new_server() {
+    let new = common::Fixture::start();
+    let (fixture, [standup, lunch, review]) = with_changed_server(&new);
+    let before = events_of(&new);
+    fixture.edit_offline(&standup, "DESCRIPTION:for the old server");
+    fixture.delete_offline(&lunch);
+    let dinner = fixture.create_offline();
+
+    // A push refresh uploads nothing. The changes still wait after it.
+    fixture.backend.refresh();
+    assert_eq!(events_of(&new), before);
+    fixture.upload_and_refresh();
+
+    let mut after = events_of(&new);
+    after.retain(|event| !event.contains("Dinner"));
+    assert_eq!(after, before);
+    assert_eq!(events_of(&new).len(), 4, "the dinner waits for any server");
+    for (id, title) in [(&standup, "Zoo"), (&lunch, "Yoga"), (&review, "Xmas")] {
+        assert!(fixture.cached(id.as_str()).contains(title), "{title}");
+        assert_eq!(fixture.offline_state(id), E_OFFLINE_STATE_SYNCED);
+    }
+    assert_eq!(fixture.cached(dinner.as_str()), "", "the server gave an id");
+    assert_eq!(
+        fixture.notices(),
+        ["The event “Standup” was deleted on the server, so your change to it was not saved"]
+    );
+}
+
+#[test]
+fn a_save_before_the_first_refresh_from_the_new_server_gives_an_error() {
+    let new = common::Fixture::start();
+    let (fixture, [standup, ..]) = with_changed_server(&new);
+    let before = events_of(&new);
+
+    let edited = with_line(
+        &fixture.cached(standup.as_str()),
+        "DESCRIPTION:for the old server",
+    );
+    let saved = fixture.modify(&edited, E_CAL_OBJ_MOD_ALL);
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(events_of(&new), before);
 }

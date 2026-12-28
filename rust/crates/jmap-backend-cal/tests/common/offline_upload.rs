@@ -174,6 +174,14 @@ impl<R: Refuse> Fixture<R> {
             .expect("the server gave an id")
     }
 
+    /// Changes the account to `server`, as the user does it in the account editor.
+    pub fn change_server(&self, server: &MockServer, calendar_id: &Id) {
+        let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+        let sync = CalSync::new(client, server.account_id(), calendar_id.clone());
+        // SAFETY: a live instance of `JmapCalBackend`.
+        unsafe { (*self.backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
+    }
+
     pub fn is_on_the_server(&self, id: &Id) -> bool {
         let answer = self
             .client

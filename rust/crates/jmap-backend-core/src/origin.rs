@@ -1,14 +1,61 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The origin of an account: the server and the account id that the summary
-//! rows and the message cache belong to.
+//! The origin of an account: the server and the account id that the rows of a
+//! cache belong to.
 //!
 //! The server part is the scheme, the host and the port of the `apiUrl`. The
 //! path is not part of it. A server can give a different `apiUrl` path in a
-//! new session document (RFC 8620 section 2), and the messages stay the same.
+//! new session document (RFC 8620 section 2), and the objects stay the same.
 
 use std::borrow::Cow;
+use std::ffi::CStr;
+use std::ptr;
+
+use eds_sys::{ECache, e_cache_dup_key, e_cache_set_key};
+use glib_sys::GFALSE;
+use jmap_client::{Client, Id};
+
+use crate::error::cstring_lossy;
+use crate::marshal::take_string;
+
+const KEY: &CStr = c"jmap-origin";
+
+/// The origin of `account_id` on the server of `client`.
+pub fn of_client(client: &Client, account_id: &Id) -> String {
+    of(&client.session().api_url, account_id.as_str())
+}
+
+/// The origin that [`record`] stored in `cache`.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECache`.
+pub unsafe fn recorded(cache: *mut ECache) -> Option<String> {
+    // SAFETY: a live cache; the call gives an owned string or NULL.
+    unsafe { take_string(e_cache_dup_key(cache, KEY.as_ptr(), ptr::null_mut())) }
+}
+
+/// Notes that the rows of `cache` belong to `origin`.
+///
+/// # Safety
+///
+/// As [`recorded`].
+pub unsafe fn record(cache: *mut ECache, origin: &str) {
+    let origin = cstring_lossy(origin);
+    // SAFETY: a live cache and NUL-terminated strings.
+    let stored = unsafe { e_cache_set_key(cache, KEY.as_ptr(), origin.as_ptr(), ptr::null_mut()) };
+    if stored == GFALSE {
+        tracing::warn!("could not note the server of the cache");
+    }
+}
+
+/// Whether the recorded origin `known` names a different server or account than `origin`.
+///
+/// A cache of an earlier version has no recorded origin, and counts as the same.
+pub fn is_other(known: Option<&str>, origin: &str) -> bool {
+    known.is_some_and(|known| !same(known, origin))
+}
 
 /// The origin of `account_id` on the server of `api_url`.
 pub fn of(api_url: &str, account_id: &str) -> String {

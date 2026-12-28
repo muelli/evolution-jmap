@@ -1225,3 +1225,83 @@ fn a_push_refresh_replaces_a_refused_edit_when_the_server_copy_changed() {
         E_OFFLINE_STATE_SYNCED
     );
 }
+
+/// Alice, Bob and Carol in the cache, with the account changed to `new` after that.
+///
+/// Zoe, Yann and Xena on the new server have the same ids and the same state.
+fn with_changed_server(new: &MockServer) -> (Fixture, [Id; 3]) {
+    let fixture = Fixture::start();
+    let old_ids = ["Alice Adams", "Bob Brown", "Carol Clark"].map(|name| fixture.add_contact(name));
+    fixture.upload_and_refresh();
+    let book_id = new.with_account_mut(new.account_id(), |account| {
+        account.seed_address_book("Personal", true)
+    });
+    let client = Client::connect(new.origin(), Credentials::none()).expect("client connect");
+    let new_ids = ["Zoe Zimmer", "Yann Young", "Xena Xu"].map(|name| {
+        let card = ContactCard::simple(book_id.clone(), name, "z@example.com");
+        let created = client.contact_create(&new.account_id(), &card);
+        created
+            .expect("the server made the card")
+            .id
+            .expect("an id")
+    });
+    assert_eq!(old_ids, new_ids, "the servers must give equal ids");
+    let sync = BookSync::new(client, new.account_id(), book_id);
+    // SAFETY: a live instance of `JmapBookBackend`.
+    unsafe { (*fixture.backend.raw.cast::<JmapBookBackend>()).store_connection(sync) };
+    (fixture, old_ids)
+}
+
+/// The JSON text of each card on `server`.
+fn cards_of(server: &MockServer) -> Vec<String> {
+    let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+    let cards = client.contact_cards(&server.account_id());
+    cards
+        .expect("the server answers")
+        .iter()
+        .map(|card| serde_json::to_string(card).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_offline_change_for_the_old_server_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, bob, carol]) = with_changed_server(&new);
+    let before = cards_of(&new);
+    fixture.edit_offline(&alice, "NOTE:for the old server");
+    fixture.delete_offline(&bob);
+    let dora = fixture.create_offline();
+
+    // A push refresh uploads nothing. The changes still wait after it.
+    fixture.backend.refresh();
+    assert_eq!(cards_of(&new), before);
+    fixture.upload_and_refresh();
+
+    let mut after = cards_of(&new);
+    after.retain(|card| !card.contains("Dora Dean"));
+    assert_eq!(after, before);
+    assert_eq!(cards_of(&new).len(), 4, "Dora waits for any server");
+    for (id, name) in [(&alice, "Zoe"), (&bob, "Yann"), (&carol, "Xena")] {
+        assert!(fixture.cached(id.as_str()).contains(name), "{name}");
+        assert_eq!(fixture.offline_state(id.as_str()), E_OFFLINE_STATE_SYNCED);
+    }
+    assert_eq!(fixture.cached(dora), "", "the server gave Dora an id");
+    assert_eq!(
+        fixture.notices(),
+        ["The contact “Alice Adams” was deleted on the server, so your change to it was not saved"]
+    );
+}
+
+#[test]
+fn a_save_before_the_first_refresh_from_the_new_server_gives_an_error() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server(&new);
+    let before = cards_of(&new);
+
+    let saved = fixture
+        .backend
+        .modify_contact(&fixture.with_line(alice.as_str(), "NOTE:for the old server"));
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(cards_of(&new), before);
+}
