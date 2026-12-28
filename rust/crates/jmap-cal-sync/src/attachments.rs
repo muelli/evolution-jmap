@@ -109,19 +109,23 @@ impl FileContents {
         self.written.clear();
     }
 
-    /// The content of the stored `link` with this `key`.
+    /// The content of the link `key` of the stored `event`.
     ///
     /// Stalwart gives an uploaded blob a new id when it stores the event, so a written
-    /// link also counts if only its `blobId` differs.
-    fn get(&self, key: &str, link: &Value) -> Option<&Vec<u8>> {
-        let same = |written: &&Value| {
+    /// link also counts if only its `blobId` differs. It does not count if a second link
+    /// looks the same: then only a download tells which content belongs to which link.
+    fn get(&self, key: &str, event: &CalendarEvent) -> Option<&Vec<u8>> {
+        let links = event.links.as_ref()?;
+        let link = links.get(key)?;
+        let same = |other: &&Value| {
             ["size", "title", "contentType"]
                 .iter()
-                .all(|name| written.get(name) == link.get(name))
+                .all(|name| other.get(name) == link.get(name))
         };
         self.by_blob.get(&blob_id(link)?).or_else(|| {
             let written = self.written.get(key).filter(same)?;
-            self.by_blob.get(&blob_id(written)?)
+            let only = links.values().filter(same).count() == 1;
+            self.by_blob.get(&blob_id(written).filter(|_| only)?)
         })
     }
 }
@@ -241,7 +245,7 @@ pub(crate) fn download_attachments_detailed(
             .map(str::to_owned);
         // A file over the limit does not download at the next refresh, so do not show it now.
         let held = contents
-            .get(key, link)
+            .get(key, event)
             .filter(|data| data.len() as u64 <= max_bytes);
         let data = match held {
             Some(data) => Ok(data.clone()),
@@ -1132,17 +1136,25 @@ mod tests {
     #[test]
     fn a_written_link_counts_only_in_the_read_of_its_write() {
         let link = |blob: &str, title: &str| json!({"blobId": blob, "size": 5, "title": title, "contentType": "text/plain"});
+        let event = |links: Value| -> CalendarEvent {
+            serde_json::from_value(json!({"links": links})).unwrap()
+        };
         let mut contents = FileContents::default();
         contents.add_uploaded("a1", &link("up", "a.txt"), b"hello".to_vec());
         let hello = b"hello".to_vec();
-        assert_eq!(contents.get("a1", &link("stored", "a.txt")), Some(&hello));
-        assert_eq!(contents.get("a2", &link("stored", "a.txt")), None);
-        assert_eq!(contents.get("a1", &link("stored", "b.txt")), None);
+        let stored = event(json!({"a1": link("stored", "a.txt"), "a2": link("other", "b.txt")}));
+        assert_eq!(contents.get("a1", &stored), Some(&hello));
+        assert_eq!(contents.get("a2", &stored), None);
+        let renamed = event(json!({"a1": link("stored", "b.txt")}));
+        assert_eq!(contents.get("a1", &renamed), None);
+        let twice = event(json!({"a1": link("stored", "a.txt"), "a2": link("other", "a.txt")}));
+        assert_eq!(contents.get("a1", &twice), None);
 
         contents.forget_written();
 
-        assert_eq!(contents.get("a1", &link("stored", "a.txt")), None);
-        assert_eq!(contents.get("a2", &link("up", "b.txt")), Some(&hello));
+        assert_eq!(contents.get("a1", &stored), None);
+        let uploaded = event(json!({"a2": link("up", "b.txt")}));
+        assert_eq!(contents.get("a2", &uploaded), Some(&hello));
     }
 
     #[test]

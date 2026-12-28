@@ -218,3 +218,47 @@ fn a_file_that_the_server_changed_is_downloaded() {
 
     assert_eq!(fault.downloads(), 1);
 }
+
+/// Two files can have the same name, size and media type. If the server also gives them
+/// other keys, only a download tells which content belongs to which link.
+#[test]
+fn two_files_that_look_the_same_keep_the_content_of_the_server() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    fault.rename_stored_blobs();
+    fault.swap_stored_keys();
+
+    let text = new_event(&[attach("a.txt", HELLO), attach("a.txt", WORLD)]);
+    let saved = sync.save_component(&text, None).unwrap();
+
+    let loaded = sync.load_component(&saved.uid).unwrap();
+    assert_eq!(saved.icalendar, loaded.icalendar);
+}
+
+/// Another client replaces a new file before the save reads the event. The new file has the
+/// same name, size and media type.
+#[test]
+fn a_file_that_another_client_replaced_after_the_write_is_downloaded() {
+    let fixture = Fixture::start();
+    let (sync, fault) = sync(&fixture);
+    fault.rename_stored_blobs();
+    let (state, account_id) = (fixture.server.state(), fixture.account_id.clone());
+    fault.after_write(move || {
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let blob = account.add_blob("text/plain", b"world".to_vec());
+        let (id, event) = account.calendar_events.iter().next().unwrap();
+        let (id, mut event) = (id.clone(), event.clone());
+        let links = event.links.as_mut().unwrap();
+        links.values_mut().next().unwrap()["blobId"] = json!(blob.as_str());
+        account
+            .calendar_events
+            .transaction(|txn| txn.update(&id, event));
+    });
+
+    let text = new_event(&[attach("a.txt", HELLO)]);
+    let saved = sync.save_component(&text, None).unwrap();
+
+    assert_eq!(files(&saved), named(&[("a.txt", "world")]));
+    assert_eq!(fault.downloads(), 1);
+}

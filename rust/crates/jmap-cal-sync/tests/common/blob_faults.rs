@@ -31,7 +31,11 @@ pub struct BlobFault {
     downloads: Arc<AtomicUsize>,
     rename: Arc<AtomicBool>,
     shrink: Arc<AtomicBool>,
+    swap: Arc<AtomicBool>,
+    after_write: Arc<Mutex<Option<Hook>>>,
 }
+
+type Hook = Box<dyn FnOnce() + Send>;
 
 impl BlobFault {
     /// Each download gets the HTTP `status`, or a lost connection for `None`.
@@ -58,7 +62,34 @@ impl BlobFault {
         self.shrink.store(true, Ordering::Relaxed);
     }
 
+    /// The links of a stored event have their keys in the opposite order.
+    pub fn swap_stored_keys(&self) {
+        self.swap.store(true, Ordering::Relaxed);
+    }
+
+    /// Runs `hook` after the next write of an event. The answer of that write has no read.
+    pub fn after_write(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_write.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Runs the hook of [`BlobFault::after_write`] if `answer` is the answer of a write.
+    fn finish_write(&self, answer: &mut Value) {
+        let calls = answer["methodResponses"].as_array_mut().unwrap();
+        if calls.iter().any(|call| call[0] == "CalendarEvent/set")
+            && let Some(hook) = self.after_write.lock().unwrap().take()
+        {
+            calls.retain(|call| call[0] != "CalendarEvent/get");
+            hook();
+        }
+    }
+
     fn change_links(&self, value: &mut Value) {
+        if self.swap.load(Ordering::Relaxed)
+            && let Some(links) = value.get_mut("links").and_then(Value::as_object_mut)
+        {
+            let keys: Vec<String> = links.keys().rev().cloned().collect();
+            *links = keys.into_iter().zip(links.values().cloned()).collect();
+        }
         match value {
             Value::Object(link) if link.get("@type") == Some(&json!("Link")) => {
                 if let Some(blob) = link.get("blobId").and_then(Value::as_str) {
@@ -110,6 +141,7 @@ impl BlobTransport {
         if let Ok(mut answer) = serde_json::from_slice::<Value>(&response.body)
             && answer.get("methodResponses").is_some()
         {
+            self.fault.finish_write(&mut answer);
             self.fault.change_links(&mut answer);
             response.body = serde_json::to_vec(&answer).unwrap();
         }
