@@ -321,6 +321,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed a filter script and clicked OK at once in the account
   editor, on a slow connection the save could fail with the message that the
   filters on the server had changed. Now the save works.
+- When a different page of the account editor had an error after your filter
+  scripts were saved, the next OK also failed: it said that the filters on the
+  server had changed. Now the next OK works.
 - When the server refused a part of the access that you gave to a delegate,
   the Delegates page did not show the part that the delegate had already. Now
   the list shows it, and a second Change writes all of it.

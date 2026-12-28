@@ -38,8 +38,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use eds_sys::{ESource, e_source_get_uid};
 use evo_sys::{
@@ -76,8 +76,8 @@ use evo_sys::{
 };
 use gio_sys::{
     GAsyncReadyCallback, GAsyncResult, GCancellable, GTask, g_io_error_quark,
-    g_task_get_source_object, g_task_new, g_task_propagate_boolean, g_task_return_boolean,
-    g_task_return_error, g_task_run_in_thread, g_task_set_task_data,
+    g_task_get_source_object, g_task_get_task_data, g_task_new, g_task_propagate_boolean,
+    g_task_return_boolean, g_task_return_error, g_task_run_in_thread, g_task_set_task_data,
 };
 use glib_sys::{
     G_SOURCE_CONTINUE, G_SOURCE_REMOVE, GError, GFALSE, GTRUE, GType, g_error_new_literal,
@@ -104,7 +104,7 @@ use crate::filters::cache;
 use crate::filters::completion;
 use crate::filters::external_editor;
 use crate::filters::form::{Buttons, FiltersForm, NO_SCRIPT_SELECTED, ScriptEntry};
-use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan};
+use crate::filters::io::{self, ActivateOutcome, Loaded, SavePlan, Saved};
 use crate::filters::rule_dialog;
 use crate::filters::rule_form::{self, NO_RULE_SELECTED, RuleDraft, RulesEditor};
 use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME, Rule};
@@ -450,6 +450,14 @@ impl UiState {
     /// Takes the scripts of the server, also into the cold-start cache.
     fn show_loaded(&mut self, loaded: Loaded) {
         self.form = FiltersForm::from_loaded(loaded);
+        if let Some(slot) = &self.cache {
+            save_cache(slot, &self.form);
+        }
+    }
+
+    /// Takes the result of a save with no reload, also into the cold-start cache.
+    fn take_saved(&mut self, saved: Saved) {
+        self.form.take_saved(saved);
         if let Some(slot) = &self.cache {
             save_cache(slot, &self.form);
         }
@@ -1853,7 +1861,8 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
                     refresh(cell);
                 }
             }
-            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+            Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }) => {
+                cell.borrow_mut().take_saved(saved);
                 tracing::trace!(script = name, "filters: script text written");
                 let text = translate_with(SAVE_TEXT_RELOAD_FAILED, &[&reason]);
                 // SAFETY: as above.
@@ -2959,7 +2968,8 @@ unsafe fn write_now(
                 tracing::trace!(script, "filters: script {}", texts.done);
                 (String::new(), StatusKind::Info)
             }
-            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+            Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }) => {
+                cell.borrow_mut().take_saved(saved);
                 tracing::trace!(
                     script,
                     reason,
@@ -3657,7 +3667,9 @@ struct SubmitJob {
     link: Arc<AccountLink>,
     plan: SavePlan,
     /// [`io::save`]; a test gives another function.
-    save: fn(&AccountLink, &SavePlan) -> Result<(), String>,
+    save: fn(&AccountLink, &SavePlan) -> Result<Saved, String>,
+    /// The result of `save`, for [`submit_finish`].
+    saved: Mutex<Option<Saved>>,
 }
 
 unsafe extern "C" fn drop_job(data: gpointer) {
@@ -3678,7 +3690,11 @@ unsafe extern "C" fn submit_thread(
     let outcome = guard("JmapFiltersPage::submit_thread", None, || {
         // SAFETY: `submit` attached the job. This is a borrow; the task frees it.
         let job = unsafe { &*task_data.cast::<SubmitJob>() };
-        Some((job.save)(&job.link, &job.plan))
+        Some((job.save)(&job.link, &job.plan).map(|saved| {
+            if let Ok(mut slot) = job.saved.lock() {
+                *slot = Some(saved);
+            }
+        }))
     })
     .unwrap_or_else(|| Err(dispatch::worker_panicked_message()));
     // SAFETY: `task` is the live task of this thread function, with no value yet.
@@ -3818,6 +3834,7 @@ unsafe fn submit_task(page: *mut GObject, task: *mut GTask) {
                 link,
                 plan,
                 save: io::save,
+                saved: Mutex::new(None),
             });
             // SAFETY: the task is live and gets the ownership of the
             // data (drop_job). run_in_thread keeps its own reference,
@@ -3846,10 +3863,19 @@ unsafe extern "C" fn submit_finish(
         // SAFETY: `result` is the task from submit. The GIO contract gives
         // finish the same result that the callback received.
         let saved = unsafe { g_task_propagate_boolean(result.cast::<GTask>(), error) };
+        // SAFETY: as above. A task of `submit` with data has a `SubmitJob`, and owns it.
+        let written = unsafe {
+            let job = g_task_get_task_data(result.cast::<GTask>()).cast::<SubmitJob>();
+            job.as_ref().and_then(|job| job.saved.lock().ok()?.take())
+        };
         // SAFETY: the page is live, per the vfunc contract.
         if let Some(cell) = unsafe { state(page.cast()) } {
             let pending = {
                 let mut ui = cell.borrow_mut();
+                // A different page can fail, and then the user can click OK again.
+                if let Some(written) = written {
+                    ui.take_saved(written);
+                }
                 let submitted = std::mem::take(&mut ui.submitting);
                 if submitted && saved != GFALSE {
                     std::mem::take(&mut ui.validate_timeout)
@@ -5340,7 +5366,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
             };
@@ -5524,7 +5550,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the active script failed: {reason}")
                 }
             };
@@ -5620,7 +5646,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5747,7 +5773,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5849,7 +5875,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -5967,7 +5993,7 @@ mod tests {
         };
         let loaded = match io::activate_now(&link, &seed).unwrap() {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }
         };
@@ -6034,7 +6060,7 @@ mod tests {
         );
     }
 
-    fn panicking_save(_: &AccountLink, _: &SavePlan) -> Result<(), String> {
+    fn panicking_save(_: &AccountLink, _: &SavePlan) -> Result<Saved, String> {
         panic!("a bug in the save of the scripts");
     }
 
@@ -6076,6 +6102,7 @@ mod tests {
                 link,
                 plan,
                 save: panicking_save,
+                saved: Mutex::new(None),
             });
             let task = g_task_new(page.cast(), ptr::null_mut(), None, ptr::null_mut());
             gio_sys::g_task_set_task_data(task, Box::into_raw(job).cast(), Some(drop_job));
@@ -6622,6 +6649,97 @@ mod tests {
         });
     }
 
+    /// A different page of the account editor fails after this page saved.
+    /// The user changes the script and clicks OK again.
+    #[test]
+    fn each_submit_saves_only_what_is_newer_than_the_last_one() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder()
+                .sieve_vacation_script()
+                .start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                let submit = || crate::gtk_test_main::submit(submit, submit_finish, page);
+                cell.borrow_mut().form.add("second").unwrap();
+                cell.borrow_mut().form.activate(1).unwrap();
+                refresh(cell);
+                assert_eq!(submit(), None, "the first save failed");
+                assert_eq!(submit(), None, "a save with no change failed");
+                assert_eq!(sets_on(&server) - before, 1, "a save wrote no change");
+
+                cell.borrow_mut().form.remove(1).unwrap();
+                refresh(cell);
+                assert_eq!(submit(), None, "the save of the removal failed");
+                assert_eq!(submit(), None, "the script was removed two times");
+                type_text(cell, "discard;\n");
+                assert_eq!(submit(), None, "the save of the text failed");
+
+                // The vacation responder has the active script now.
+                let link = cell.borrow().link.clone().unwrap();
+                let on = serde_json::json!({ "isEnabled": true });
+                link.call(|client| {
+                    client.vacation_response_update(&link.features.account_id, on.clone())
+                })
+                .unwrap();
+                type_text(cell, "stop;\n");
+                assert_eq!(submit(), None, "the save beside the responder failed");
+                cell.borrow_mut().form.activate(0).unwrap();
+                let refused = submit().expect("the save turned the responder off");
+                assert_eq!(refused, translate(io::SCRIPTS_CHANGED));
+                gtk_widget_destroy(window);
+            }
+            let scripts = scripts_on(&server);
+            assert_eq!(
+                scripts[0],
+                ("custom".to_owned(), "stop;\n".to_owned(), false)
+            );
+            assert!(scripts[1].2, "the responder is off");
+        });
+    }
+
+    /// The text is on the server, but the page could not read the scripts
+    /// again. OK must not write the same text with the old state.
+    #[test]
+    fn a_submit_after_a_text_save_with_a_failed_reload_works() {
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let before = sets_on(&server);
+                server.fail_next_method_with_status("SieveScript/get", 403);
+                type_text(cell, "discard;\n");
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                let submit = || crate::gtk_test_main::submit(submit, submit_finish, page);
+                assert_eq!(submit(), None, "the save of the editor failed");
+                assert_eq!(sets_on(&server) - before, 1, "the page wrote two times");
+
+                type_text(cell, "stop;\n");
+                assert_eq!(submit(), None, "the save of the newer text failed");
+                gtk_widget_destroy(window);
+            }
+            assert_eq!(
+                scripts_on(&server),
+                [("custom".to_owned(), "stop;\n".to_owned(), false)]
+            );
+        });
+    }
+
     /// OK in the account editor during the save of the typed text.
     #[test]
     fn a_submit_during_a_text_save_waits_for_it() {
@@ -6745,7 +6863,7 @@ mod tests {
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6883,7 +7001,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -6980,7 +7098,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7095,7 +7213,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7221,7 +7339,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7402,7 +7520,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7547,7 +7665,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the scripts failed: {reason}")
                 }
             };
@@ -7672,7 +7790,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
             };
@@ -7765,7 +7883,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -7853,7 +7971,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the empty account failed: {reason}")
                 }
             };
@@ -8229,7 +8347,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             .unwrap()
             {
                 ActivateOutcome::Reloaded(loaded) => loaded,
-                ActivateOutcome::WrittenReloadFailed(reason) => {
+                ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                     panic!("seeding the script failed: {reason}")
                 }
             };
@@ -8518,7 +8636,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         let link = AccountLink::without_refresh(client, features);
         match io::activate_now(&link, plan).unwrap() {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => panic!("the write failed: {reason}"),
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
+                panic!("the write failed: {reason}")
+            }
         }
     }
 
@@ -8567,7 +8687,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         .unwrap()
         {
             ActivateOutcome::Reloaded(loaded) => loaded,
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("seeding the script failed: {reason}")
             }
         };

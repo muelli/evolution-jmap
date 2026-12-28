@@ -185,6 +185,24 @@ impl Baseline {
         baseline.scripts.sort();
         baseline
     }
+
+    /// Takes the scripts and the active script of a save.
+    pub fn take_saved(&mut self, saved: &Saved) {
+        self.scripts.retain(|(id, ..)| {
+            !saved.destroyed.contains(id) && saved.scripts.iter().all(|script| script.id != *id)
+        });
+        for script in &saved.scripts {
+            self.scripts.push((
+                script.id.clone(),
+                script.name.clone(),
+                script.blob_id.clone(),
+            ));
+        }
+        self.scripts.sort();
+        if let Some(active) = &saved.active {
+            self.active = active.clone();
+        }
+    }
 }
 
 impl Loaded {
@@ -262,11 +280,34 @@ pub struct SavePlan {
     pub baseline: Baseline,
 }
 
+/// What the server holds after a [`save`], for
+/// [`FiltersForm::take_saved`](crate::filters::form::FiltersForm::take_saved).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Saved {
+    /// The new script state, if the server gave one.
+    pub state: Option<State>,
+    pub scripts: Vec<SavedScript>,
+    pub destroyed: Vec<Id>,
+    /// The active script, or `None` if the save did not change it.
+    pub active: Option<Option<Id>>,
+}
+
+/// One script that a save created or updated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedScript {
+    /// The creation key of a new script.
+    pub key: Option<String>,
+    pub id: Id,
+    pub blob_id: Id,
+    pub name: String,
+    pub text: String,
+}
+
 /// Writes `plan` to the server. On an invalid script, returns the server's
 /// description prefixed with that script's name, and writes nothing (RFC
 /// 9661 Section 2.2 separates an upload from the script it becomes part of;
 /// an unused blob left on the server is not a script change).
-pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
+pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<Saved, String> {
     let account = link.features.account_id.clone();
 
     let mut blob_ids = Vec::with_capacity(plan.writes.len());
@@ -296,10 +337,17 @@ pub fn save(link: &AccountLink, plan: &SavePlan) -> Result<(), String> {
                     ..failed
                 })
             })?;
-            let Some(state) = state else {
+            let Some((state, same_active)) = state else {
                 return Err(refused(&failed));
             };
-            write(link, plan, &blob_ids, Some(state)).map_err(|failed| refused(&failed))
+            let mut saved =
+                write(link, plan, &blob_ids, Some(state)).map_err(|failed| refused(&failed))?;
+            if !same_active {
+                // The page shows an old active script. With its old state, a
+                // later change of the active script is refused.
+                saved.state = None;
+            }
+            Ok(saved)
         }
         other => other.map_err(|failed| refused(&failed)),
     }
@@ -318,7 +366,7 @@ fn write(
     plan: &SavePlan,
     blob_ids: &[Id],
     mut state: Option<State>,
-) -> Result<(), WriteFailed> {
+) -> Result<Saved, WriteFailed> {
     let account = link.features.account_id.clone();
     if plan.deactivate_first {
         let request = SieveScriptSetRequest::new(guarded(SetRequest::new(account.clone()), &state))
@@ -362,7 +410,7 @@ fn write(
         ActivationChange::Deactivate => request.deactivating(),
     };
 
-    write_results(link, &request, plan).map_err(|error| WriteFailed {
+    write_results(link, &request, plan, blob_ids).map_err(|error| WriteFailed {
         left_inactive: plan.deactivate_first && !restore_active(link, plan),
         error: Box::new(error),
     })
@@ -374,7 +422,7 @@ pub enum ActivateOutcome {
     Reloaded(Loaded),
     /// The write succeeded, but the reload after it failed. The activation
     /// already took effect: the caller must not treat this as a refusal.
-    WrittenReloadFailed(String),
+    WrittenReloadFailed { reason: String, saved: Saved },
 }
 
 /// Writes `plan` and reloads, for the Activate and Deactivate buttons'
@@ -383,10 +431,10 @@ pub enum ActivateOutcome {
 /// still an `Err`, so the caller can undo the local activation change it
 /// staged before calling this.
 pub fn activate_now(link: &AccountLink, plan: &SavePlan) -> Result<ActivateOutcome, String> {
-    save(link, plan)?;
+    let saved = save(link, plan)?;
     match load(link) {
         Ok(loaded) => Ok(ActivateOutcome::Reloaded(loaded)),
-        Err(reason) => Ok(ActivateOutcome::WrittenReloadFailed(reason)),
+        Err(reason) => Ok(ActivateOutcome::WrittenReloadFailed { reason, saved }),
     }
 }
 
@@ -395,24 +443,70 @@ fn write_results(
     link: &AccountLink,
     request: &SieveScriptSetRequest,
     plan: &SavePlan,
-) -> Result<(), jmap_client::Error> {
+    blob_ids: &[Id],
+) -> Result<Saved, jmap_client::Error> {
     let response = link.call(|client| client.sieve_script_set(request))?;
 
-    for write in &plan.writes {
-        match write {
-            ScriptWrite::Create { key, .. } => {
-                expect_created(&response, key)?;
+    let mut scripts = Vec::with_capacity(plan.writes.len());
+    for (write, uploaded) in plan.writes.iter().zip(blob_ids) {
+        let (key, id, answer, name, text) = match write {
+            ScriptWrite::Create { key, name, text } => {
+                let created = expect_created(&response, key)?;
+                (
+                    Some(key.clone()),
+                    created.id,
+                    Some(created.blob_id),
+                    name,
+                    text,
+                )
             }
-            ScriptWrite::Update { id, .. } => {
+            ScriptWrite::Update { id, name, text } => {
                 expect_updated(&response, id)?;
+                let updated = response.updated.as_ref().and_then(|all| all.get(id));
+                let updated = updated.and_then(Option::as_ref);
+                let blob_id = updated.map(|script| script.blob_id.clone());
+                (None, Some(id.clone()), blob_id, name, text)
             }
-        }
+        };
+        let Some(id) = id else {
+            return Err(jmap_client::Error::Protocol(
+                "the created script has no id".to_owned(),
+            ));
+        };
+        // The server can store the script as a different blob.
+        let blob_id = answer
+            .filter(|blob_id| !blob_id.as_str().is_empty())
+            .unwrap_or_else(|| uploaded.clone());
+        scripts.push(SavedScript {
+            key,
+            id,
+            blob_id,
+            name: name.clone(),
+            text: text.clone(),
+        });
     }
     for id in &plan.destroys {
         expect_destroyed(&response, id)?;
     }
+    let active = match &plan.activation {
+        ActivationChange::Keep if plan.deactivate_first => Some(None),
+        ActivationChange::Keep => None,
+        ActivationChange::Deactivate => Some(None),
+        ActivationChange::Activate(ActivationTarget::Existing(id)) => Some(Some(id.clone())),
+        ActivationChange::Activate(ActivationTarget::Created(key)) => {
+            let created = scripts
+                .iter()
+                .find(|script| script.key.as_ref() == Some(key));
+            Some(created.map(|script| script.id.clone()))
+        }
+    };
 
-    Ok(())
+    Ok(Saved {
+        state: response.new_state,
+        scripts,
+        destroyed: plan.destroys.clone(),
+        active,
+    })
 }
 
 /// Turns the script that `deactivate_first` turned off on again, after a
@@ -444,19 +538,23 @@ fn restore_active(link: &AccountLink, plan: &SavePlan) -> bool {
     restored.is_ok()
 }
 
-/// The current state, if the change that moved it leaves `plan` valid.
+/// The current state, if the change that moved it leaves `plan` valid, and
+/// whether the active script is still the one that the page loaded.
 /// `None` means that the save must stop.
 ///
 /// The plan stays valid when no script other than the vacation responder's
 /// changed. If the active script changed, it also must not touch activation:
 /// a deactivation would then turn off a script the user did not select.
-fn rebase(link: &AccountLink, plan: &SavePlan) -> Result<Option<State>, jmap_client::Error> {
+fn rebase(
+    link: &AccountLink,
+    plan: &SavePlan,
+) -> Result<Option<(State, bool)>, jmap_client::Error> {
     let account = &link.features.account_id;
     let (scripts, state) = link.call(|client| client.sieve_scripts_with_state(account))?;
     let now = Baseline::of(&scripts);
-    let valid = now.scripts == plan.baseline.scripts
-        && (now.active == plan.baseline.active || !touches_activation(plan));
-    Ok(valid.then_some(state))
+    let same_active = now.active == plan.baseline.active;
+    let valid = now.scripts == plan.baseline.scripts && (same_active || !touches_activation(plan));
+    Ok(valid.then_some((state, same_active)))
 }
 
 /// Whether `plan` changes which script is active.
@@ -642,7 +740,7 @@ mod tests {
             if_in_state: None,
             baseline: Baseline::default(),
         };
-        assert_eq!(save(&link, &plan), Ok(()));
+        save(&link, &plan).unwrap();
 
         let loaded = load(&link).unwrap();
         assert_eq!(loaded.scripts.len(), 1);
@@ -682,7 +780,7 @@ mod tests {
             if_in_state: None,
             baseline: Baseline::default(),
         };
-        assert_eq!(save(&link, &update), Ok(()));
+        save(&link, &update).unwrap();
 
         let loaded = load(&link).unwrap();
         assert_eq!(loaded.scripts.len(), 1);
@@ -724,7 +822,8 @@ mod tests {
                     if_in_state: None,
                     baseline: Baseline::default(),
                 },
-            ),
+            )
+            .map(|_| ()),
             Ok(())
         );
 
@@ -782,7 +881,8 @@ mod tests {
                     if_in_state: None,
                     baseline: Baseline::default(),
                 },
-            ),
+            )
+            .map(|_| ()),
             Ok(())
         );
         assert!(load(&link).unwrap().scripts.is_empty());
@@ -901,7 +1001,7 @@ mod tests {
             },
         );
 
-        assert_eq!(saved, Ok(()));
+        assert_eq!(saved.map(|_| ()), Ok(()));
         assert!(load(&link).unwrap().scripts.is_empty());
     }
 
@@ -1195,7 +1295,7 @@ mod tests {
             },
         );
 
-        assert_eq!(saved, Ok(()));
+        assert_eq!(saved.map(|_| ()), Ok(()));
         let after = load(&link).unwrap();
         let script = after
             .scripts
@@ -1357,7 +1457,7 @@ mod tests {
                 assert_eq!(loaded.scripts.len(), 1);
                 assert!(loaded.scripts[0].script.is_active);
             }
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("the reload must succeed against a live mock server: {reason}")
             }
         }
@@ -1387,7 +1487,7 @@ mod tests {
         match outcome {
             Err(error) => assert!(error.contains("broken"), "error names the script: {error}"),
             Ok(ActivateOutcome::Reloaded(_)) => panic!("an invalid script must not save"),
-            Ok(ActivateOutcome::WrittenReloadFailed(reason)) => {
+            Ok(ActivateOutcome::WrittenReloadFailed { reason, .. }) => {
                 panic!("an invalid script must not save: {reason}")
             }
         }
@@ -1437,7 +1537,7 @@ mod tests {
                     "the script is still active after a Deactivate plan"
                 );
             }
-            ActivateOutcome::WrittenReloadFailed(reason) => {
+            ActivateOutcome::WrittenReloadFailed { reason, .. } => {
                 panic!("the reload must succeed against a live mock server: {reason}")
             }
         }

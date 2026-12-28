@@ -17,7 +17,7 @@ use jmap_proto::sieve::SieveCapability;
 use jmap_proto::{Id, State};
 
 use crate::filters::io::{
-    ActivationChange, ActivationTarget, Baseline, Loaded, SavePlan, ScriptWrite,
+    ActivationChange, ActivationTarget, Baseline, Loaded, SavePlan, Saved, ScriptWrite,
 };
 use crate::filters::rules::{self, Folder, MANAGED_SCRIPT_NAME};
 
@@ -165,6 +165,31 @@ impl FiltersForm {
         }
         form.selected = (!form.entries.is_empty()).then_some(0);
         form
+    }
+
+    /// Takes the result of a save. The next [`FiltersForm::plan`] then holds
+    /// only the changes that are newer than that save.
+    pub fn take_saved(&mut self, saved: Saved) {
+        self.baseline.take_saved(&saved);
+        self.destroys.retain(|id| !saved.destroyed.contains(id));
+        if let Some(active) = saved.active {
+            self.original_active = active;
+        }
+        for script in saved.scripts {
+            let entry = self.entries.iter_mut().find(|entry| match &entry.id {
+                Some(id) => *id == script.id,
+                None => script.key.as_ref() == Some(&entry.key),
+            });
+            if let Some(entry) = entry {
+                entry.id = Some(script.id);
+                entry.original_name = script.name;
+                entry.original_text = script.text;
+            }
+        }
+        // An old state refuses the next save. No state overwrites blindly.
+        if saved.state.is_some() {
+            self.state = saved.state;
+        }
     }
 
     /// Builds a read-only view from item 180(c)'s cold-start cache. Every
