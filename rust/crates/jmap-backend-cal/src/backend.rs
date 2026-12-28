@@ -65,6 +65,7 @@ use glib_sys::{
 use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
+use jmap_backend_core::deleted_creates::{self, DeletedCreate};
 use jmap_backend_core::error::{
     cstring_lossy, fail_bool, message_cstring, refusal, set_raw_gerror, visible_text,
 };
@@ -90,7 +91,7 @@ use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
-use crate::ops::{self, Outcome};
+use crate::ops::{self, LateRemoval, Outcome};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope,
 };
@@ -126,6 +127,8 @@ pub struct JmapCalBackend {
     new_event_saves: Slot<Mutex<()>>,
     /// The server copy of each new event that this process uploaded, by its offline uid.
     uploaded: Slot<Mutex<HashMap<String, Uploaded>>>,
+    /// The uid and the title of each create of this process that got no answer, by the offline uid.
+    unanswered: Slot<Mutex<HashMap<String, (String, String)>>>,
 }
 
 /// The server copy of a new event.
@@ -348,6 +351,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
                 .init(Mutex::new(BTreeSet::new()));
             (*instance).new_event_saves.init(Mutex::default());
             (*instance).uploaded.init(Mutex::default());
+            (*instance).unanswered.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -377,6 +381,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).pending_decline_removals.clear();
             (*instance).new_event_saves.clear();
             (*instance).uploaded.clear();
+            (*instance).unanswered.clear();
         }
     }
 }
@@ -751,10 +756,18 @@ unsafe extern "C" fn get_changes_sync(
                 match settle_origin(meta_backend, sync) {
                     Rows::OfThisServer => {}
                     Rows::Forgotten => {
+                        if let Some(cache) =
+                            Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+                        {
+                            deleted_creates::forget_all(cache.as_ptr().cast());
+                        }
                         list_instead = true;
                         return GTRUE;
                     }
                     Rows::Wait => return GTRUE,
+                }
+                if let Err(failure) = remove_deleted_creates(meta_backend, sync) {
+                    return fail_bool(error, &failure, ops::to_gerror);
                 }
                 let changes = |earlier: &dyn Fn(&str) -> Option<String>| {
                     ops::get_changes(
@@ -1123,6 +1136,17 @@ unsafe extern "C" fn save_component_sync(
             let pending = refused_uploads::pending(cache.as_ptr().cast(), &row);
             Some((cache, row, pending))
         });
+        // The user can make a deleted event again before the deletion reaches the server.
+        let made_again = guard("made_again", None, || {
+            let (cache, ..) = row.as_ref()?;
+            let notes = deleted_creates::all(cache.as_ptr().cast());
+            if notes.is_empty() {
+                return None;
+            }
+            let saved = marshal::icalendar_from_instances(instances, meta_backend.cast())?;
+            let (uid, _) = jmap_cal_sync::created_name(&saved.icalendar)?;
+            notes.iter().any(|note| note.uid == uid).then_some(uid)
+        });
         // EDS takes no lock, so the user can save a new event while its upload runs.
         let saves = match &row {
             Some((_, _, Some(Pending::Created))) => lock_new_event_saves(meta_backend),
@@ -1231,6 +1255,11 @@ unsafe extern "C" fn save_component_sync(
         {
             note_retry_uid(meta_backend, &uid, false);
         }
+        if saved != GFALSE
+            && let (Some(uid), Some((cache, ..))) = (&made_again, &row)
+        {
+            deleted_creates::forget(cache.as_ptr().cast(), uid);
+        }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, row, Some(pending))) = row else {
             return saved;
@@ -1266,7 +1295,14 @@ unsafe extern "C" fn save_component_sync(
         // The server can have the event although its answer got lost.
         if let Some(sent) = sent {
             guard("note_sent_create", (), || {
-                note_sent_create(cal_cache, &row, &sent)
+                note_sent_create(cal_cache, &row, &sent);
+                // The calendar did not have an earlier copy when this create went out.
+                note_uploaded_event(meta_backend, &row, None);
+                if let Some(slot) = instance(meta_backend).and_then(|one| one.unanswered.get())
+                    && let Some(name) = jmap_cal_sync::created_name(&sent)
+                {
+                    lock(slot).insert(row.clone(), name);
+                }
             });
         }
         if ClientSave::runs() {
@@ -1367,6 +1403,53 @@ unsafe fn note_uploaded_event(
         Some(copy) => uploaded.insert(row.to_owned(), copy),
         None => uploaded.remove(row),
     };
+}
+
+/// Takes the name of the event that this process sent from the row `row` with no answer.
+///
+/// # Safety
+///
+/// As [`uploaded_event`].
+unsafe fn take_unanswered(
+    meta_backend: *mut ECalMetaBackend,
+    row: &str,
+) -> Option<(String, String)> {
+    // SAFETY: the contract of this function.
+    let backend = unsafe { instance(meta_backend) }?;
+    lock(backend.unanswered.get()?).remove(row)
+}
+
+/// Removes each event from the server that the user deleted after a create with no answer.
+///
+/// Fails if a later try can succeed. Then the refresh must stop, because it would show the event.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend.
+unsafe fn remove_deleted_creates(
+    meta_backend: *mut ECalMetaBackend,
+    sync: &CalSync,
+) -> Result<(), SyncError> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return Ok(());
+        };
+        let cache = cache.as_ptr().cast();
+        for deleted in deleted_creates::all(cache) {
+            match ops::remove_created(sync, &deleted.uid, scheduling::removal(deleted.flags)) {
+                LateRemoval::Done => {}
+                LateRemoval::Refused(reason) => {
+                    let title = visible_text(&deleted.title).unwrap_or(deleted.uid.clone());
+                    let message = message_cstring(&ops::removal_refused(&title, &reason));
+                    e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                }
+                LateRemoval::Failed(failure) => return Err(failure),
+            }
+            deleted_creates::forget(cache, &deleted.uid);
+        }
+        Ok(())
+    }
 }
 
 /// Whether the cache has the row `row`, also one that waits for its deletion.
@@ -2781,6 +2864,8 @@ struct NewEvent {
     row: String,
     /// The id of an earlier [`uploaded_event`] with the same uid.
     earlier_id: Option<String>,
+    /// The uid and the title in the text that a save sent, if there is one.
+    sent: Option<(String, String)>,
 }
 
 /// The events in `ids`, a list of `ECalComponentId`, that no save brought to the server
@@ -2810,13 +2895,13 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
             }
             // A row with no text had no save, so the id is from an earlier event with this uid.
             // A save writes the text before the id, so read them in the other order.
-            let earlier_id = uploaded_event(meta_backend, &row)
-                .map(|copy| copy.id)
-                .filter(|_| component_extra(cache.as_ptr(), &row).is_none());
+            let earlier_id = uploaded_event(meta_backend, &row).map(|copy| copy.id);
+            let extra = component_extra(cache.as_ptr(), &row);
             events.push(NewEvent {
                 index,
                 row,
-                earlier_id,
+                earlier_id: earlier_id.filter(|_| extra.is_none()),
+                sent: extra.and_then(|sent| jmap_cal_sync::created_name(&sent.to_string_lossy())),
             });
         }
         events
@@ -2856,7 +2941,25 @@ unsafe fn remove_uploaded_events(
                 continue;
             }
             drop(lock_new_event_saves(meta_backend));
-            let Some(id) = uploaded_event(meta_backend, &event.row)
+            let unanswered = take_unanswered(meta_backend, &event.row);
+            let uploaded = uploaded_event(meta_backend, &event.row);
+            // The server can have the event, but only the next refresh can find it.
+            if uploaded.is_none()
+                && let Some((uid, title)) = unanswered.or_else(|| event.sent.clone())
+            {
+                let deleted = DeletedCreate {
+                    uid,
+                    title,
+                    flags: opflags,
+                };
+                if deleted_creates::note(cache.as_ptr().cast(), deleted) {
+                    e_cal_meta_backend_schedule_refresh(meta_backend);
+                } else {
+                    tracing::warn!("could not note the deletion of a new event");
+                }
+                continue;
+            }
+            let Some(id) = uploaded
                 .filter(|copy| !copy.is_older)
                 .map(|copy| copy.id)
                 .filter(|id| event.earlier_id.as_ref() != Some(id) && !saved.contains(id))

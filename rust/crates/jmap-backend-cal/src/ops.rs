@@ -733,6 +733,34 @@ pub unsafe fn remove_component(
     }
 }
 
+/// What happened to a noted deletion of an event whose create had no answer.
+pub(crate) enum LateRemoval {
+    /// The server does not have the event.
+    Done,
+    /// The server refused for good, with this reason for the user.
+    Refused(String),
+    /// A later try can succeed.
+    Failed(SyncError),
+}
+
+/// Removes the event with the uid `uid`, if the server has it.
+pub(crate) fn remove_created(sync: &CalSync, uid: &str, removal: Removal) -> LateRemoval {
+    let removed = sync.holding(uid).and_then(|id| match (id, removal) {
+        (None, _) => Ok(()),
+        (Some(id), Removal::ThisCalendar(itip)) => sync.remove_component_with(&id, itip),
+        (Some(id), Removal::Cancelled) => sync.remove_cancelled(&id),
+    });
+    let Err(failure) = removed else {
+        return LateRemoval::Done;
+    };
+    tracing::debug!(uid, ?failure, "removing an event that has no row failed");
+    match refused_save(&failure) {
+        Some(RefusedSave::Deleted) => LateRemoval::Done,
+        Some(RefusedSave::Because(reason)) => LateRemoval::Refused(reason),
+        None => LateRemoval::Failed(failure),
+    }
+}
+
 /// Sends the user's answer in `icalendar` to its organizer.
 ///
 /// The server keeps the event only if `cached`. Else EDS stores nothing, so

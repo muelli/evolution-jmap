@@ -60,6 +60,8 @@ struct Refused {
     lose_create_answers: bool,
     /// Whether each `CalendarEvent/get` gets an answer about no event.
     unusable_reads: bool,
+    /// Whether the server gives HTTP 503 to each request.
+    down: bool,
     /// How long each create takes to reach the server.
     create_delay: Duration,
     /// How long each update takes to reach the server.
@@ -79,6 +81,14 @@ impl Refusal {
 
     fn be_unavailable(&self) {
         self.0.lock().unwrap().unavailable = true;
+    }
+
+    fn lose_create_answers(&self, on: bool) {
+        self.0.lock().unwrap().lose_create_answers = on;
+    }
+
+    fn be_down(&self, on: bool) {
+        self.0.lock().unwrap().down = on;
     }
 
     fn refuse_deletes(&self) {
@@ -103,6 +113,9 @@ impl Refuse for Refusal {
             thread::sleep(delay);
         }
         let mut refused = self.0.lock().unwrap();
+        if refused.down {
+            return Some((503, Vec::new()));
+        }
         if call[1]["destroy"].is_array() {
             let tells_guests = call[1]["sendSchedulingMessages"].clone();
             refused.deletions.push(tells_guests);
@@ -1615,4 +1628,220 @@ fn the_deletion_after_two_saves_keeps_only_an_event_that_the_server_had_before()
         assert_eq!(fixture.server_has(&["corrected"]), had_it_before);
         assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
     }
+}
+
+/// A new event that reached the server, but the answer of the server got lost.
+fn new_event_with_a_lost_answer() -> (Fixture, Id) {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.refusal.lose_create_answers(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.lose_create_answers(false);
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(
+        fixture.offline_state(&dinner),
+        E_OFFLINE_STATE_LOCALLY_CREATED
+    );
+    (fixture, dinner)
+}
+
+#[test]
+fn a_new_event_with_a_lost_answer_that_the_user_deletes_stays_deleted() {
+    for is_down in [false, true] {
+        let (fixture, dinner) = new_event_with_a_lost_answer();
+        fixture.refusal.be_down(is_down);
+
+        let deleted = fixture.delete(&dinner);
+
+        fixture.refusal.be_down(false);
+        fixture.upload_and_refresh();
+        assert_eq!(deleted, Ok(()), "down: {is_down}");
+        assert_eq!(fixture.events_on_the_server(), [""; 0], "down: {is_down}");
+        let cached = fixture.backend.cached_components();
+        assert!(cached.is_empty(), "down: {is_down}: {cached:?}");
+    }
+}
+
+#[test]
+fn a_new_event_that_the_user_deletes_while_its_answer_gets_lost_stays_deleted() {
+    let (fixture, dinner, _) = new_event_with_an_open_editor();
+    fixture.refusal.lose_create_answers(true);
+
+    let deleted = thread::scope(|scope| {
+        scope.spawn(|| fixture.upload_and_refresh());
+        thread::sleep(Duration::from_millis(200));
+        fixture.delete(&dinner)
+    });
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
+    let cached = fixture.backend.cached_components();
+    assert!(cached.is_empty(), "{cached:?}");
+}
+
+#[test]
+fn a_deleted_event_with_a_lost_answer_that_the_user_makes_again_stays() {
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+    fixture.refusal.be_down(true);
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    // The refresh that the deletion started fails.
+    fixture.upload_and_refresh();
+
+    fixture.create_offline();
+    fixture.refusal.be_down(false);
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn a_refused_late_deletion_shows_the_event_again_and_tells_the_user_one_time() {
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+    // The first notice is about the lost answer.
+    fixture.notices.lock().unwrap().clear();
+    fixture.refusal.refuse("forbidden", "locked");
+    fixture.refusal.refuse_deletes();
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(
+        fixture.notices(),
+        ["The server did not delete the event “Dinner”: locked"]
+    );
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+/// `UID` has a name of this computer, and `X-JMAP-UID` has the uid on the server.
+#[test]
+fn a_late_deletion_finds_the_event_by_its_uid_on_the_server_and_keeps_the_others() {
+    let fixture = Fixture::start();
+    let lunch = fixture.add_event("Lunch");
+    let dinner = fixture.create_offline();
+    let ical = with_line(
+        &fixture.cached(dinner.as_str()),
+        "X-JMAP-UID:dinner@example.com",
+    );
+    fixture.save_offline(&ical, None);
+    fixture.refusal.lose_create_answers(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.lose_create_answers(false);
+    assert!(fixture.server_has(&["dinner@example.com", "Dinner"]));
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert!(fixture.is_on_the_server(&lunch));
+}
+
+#[test]
+fn a_late_deletion_for_the_old_server_removes_no_event_from_the_new_server() {
+    let new = common::Fixture::start();
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+    let mut meeting =
+        CalendarEvent::simple(new.ours.clone(), "Dinner", "2026-12-30T10:00:00", "PT1H");
+    meeting.uid = Some("local-1".into());
+    new.client()
+        .event_create(&new.account_id, &meeting)
+        .unwrap();
+    let before = events_of(&new);
+    fixture.refusal.be_down(true);
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    fixture.change_server(&new.server, &new.ours);
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(events_of(&new), before);
+}
+
+#[test]
+fn a_deletion_after_a_lost_answer_starts_a_refresh_that_removes_the_event() {
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+
+    let is_gone = (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(50));
+        fixture.events_on_the_server().is_empty()
+    });
+    assert!(is_gone);
+}
+
+/// The process still knows the id of the first event.
+#[test]
+fn a_late_deletion_finds_the_second_event_with_the_same_uid() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    fixture.upload_and_refresh();
+    let id = fixture.backend.cached_components().into_keys().next();
+    let id = Id::new(id.expect("the event is in the cache").trim());
+    fixture
+        .client
+        .event_destroy(&fixture.server.account_id(), &id)
+        .unwrap();
+    fixture.upload_and_refresh();
+    fixture.create_offline();
+    fixture.refusal.lose_create_answers(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.lose_create_answers(false);
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
+    assert!(fixture.backend.cached_components().is_empty());
+}
+
+/// After a restart, only the row knows that a create went out.
+#[test]
+fn a_new_event_with_a_lost_answer_before_a_restart_stays_deleted() {
+    let sent_text = {
+        let (before, dinner) = new_event_with_a_lost_answer();
+        before.extra(dinner.as_str()).expect("the row has the text")
+    };
+    let fixture = Fixture::start();
+    let mut sent = CalendarEvent::simple(
+        fixture.calendar_id.clone(),
+        "Dinner",
+        "2026-12-30T10:00:00",
+        "PT1H",
+    );
+    sent.uid = Some("local-1".into());
+    fixture.create(&sent);
+    let dinner = fixture.create_offline();
+    let ical = fixture.cached(dinner.as_str());
+    fixture.save_offline(&ical, Some(&sent_text));
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
+    assert!(fixture.backend.cached_components().is_empty());
+}
+
+#[test]
+fn a_deleted_event_does_not_show_again_while_the_server_cannot_remove_it() {
+    let (fixture, dinner) = new_event_with_a_lost_answer();
+    fixture.refusal.refuse("serverUnavailable", "");
+    fixture.refusal.refuse_deletes();
+    fixture.refusal.be_unavailable();
+
+    assert_eq!(fixture.delete(&dinner), Ok(()));
+    fixture.upload_and_refresh();
+
+    let cached = fixture.backend.cached_components();
+    assert!(cached.is_empty(), "{cached:?}");
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.events_on_the_server(), [""; 0]);
 }

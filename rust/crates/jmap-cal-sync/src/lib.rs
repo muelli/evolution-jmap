@@ -213,6 +213,13 @@ pub fn is_cancellation(icalendar: &str) -> bool {
         })
 }
 
+/// The uid that a create of `icalendar` gives to the event, and the title of the event.
+pub fn created_name(icalendar: &str) -> Option<(String, String)> {
+    let event = ical_to_event(icalendar).ok()?;
+    let uid = event.uid.or_else(|| event.id.map(|id| id.to_string()))?;
+    Some((uid, event.title.unwrap_or_default()))
+}
+
 /// The top-level `METHOD` of `icalendar`.
 fn method(icalendar: &str) -> Option<String> {
     let calendar = jmap_ical::event::parse_ical(icalendar).ok()?;
@@ -1438,7 +1445,7 @@ impl CalSync {
     /// Only this calendar: this calendar does not edit an event in a different
     /// calendar. Thus the create continues, and the server decides.
     /// A `uid` that two events have names neither of them, so the create also continues.
-    fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
+    pub fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
         let filter = CalendarEventQueryFilter::in_calendar(self.calendar_id.clone()).uid(uid);
         let ids = self.client.event_query(&self.account_id, filter)?.ids;
         Ok(match ids.as_slice() {
