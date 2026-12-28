@@ -359,6 +359,9 @@ pub const VENDOR_LIST_SHOW_ADDRESSES: &str = "muelli.github.io:listShowAddresses
 pub const VENDOR_BARE_MEMBERS: &str = "muelli.github.io:bareMembers";
 
 /// Vendor property that stores display names and emails for contact-backed members.
+///
+/// The field `uid` of an entry is the `uid` of the member card. A vCard has it as the
+/// parameter `X-JMAP-UID`, because its member UID is only the server id of that card.
 pub const VENDOR_MEMBER_DETAILS: &str = "muelli.github.io:memberDetails";
 
 /// Vendor property that stores an Apple `X-ABLabel` an `Anniversary.kind` cannot
@@ -3244,10 +3247,21 @@ fn emit_group_entries(card: &ContactCard, entries: &mut Vec<VCardEntry>) {
             .and_then(Value::as_str)
             .filter(|s| is_drawable_group_token(s));
 
-        let mut params = vec![VCardParameter::new(
+        let mut params = Vec::new();
+        let card_uid = detail_obj
+            .and_then(|d| d.get("uid"))
+            .and_then(Value::as_str)
+            .filter(|s| is_drawable_group_token(s));
+        if let Some(card_uid) = card_uid {
+            params.push(VCardParameter::new(
+                VCardParameterName::Other(X_JMAP_UID.to_owned()),
+                param_value_text(card_uid),
+            ));
+        }
+        params.push(VCardParameter::new(
             VCardParameterName::Other(X_EVOLUTION_DEST_CONTACT_UID.to_owned()),
             param_value_text(member_uid),
-        )];
+        ));
         if let Some(name) = name {
             params.push(VCardParameter::new(
                 VCardParameterName::Other(X_EVOLUTION_DEST_NAME.to_owned()),
@@ -3363,7 +3377,8 @@ fn read_group_email_entry(
             };
         let name = dest_name.or(parsed_name);
         let email = dest_email.or_else(|| parsed_email.filter(|e| e != &uid));
-        if name.is_some() || email.is_some() {
+        let card_uid = entry_param(entry, X_JMAP_UID).filter(|s| is_drawable_group_token(s));
+        if name.is_some() || email.is_some() || card_uid.is_some() {
             let detail = member_details
                 .entry(uid)
                 .or_insert_with(|| Value::Object(Map::new()));
@@ -3373,6 +3388,9 @@ fn read_group_email_entry(
                 }
                 if let Some(e) = email {
                     obj.insert("email".to_owned(), Value::String(e));
+                }
+                if let Some(card_uid) = card_uid {
+                    obj.insert("uid".to_owned(), Value::String(card_uid));
                 }
             }
         }

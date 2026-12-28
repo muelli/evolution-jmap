@@ -36,8 +36,14 @@ pub(crate) fn is_other_person(card: &ContactCard, detail: &Value) -> bool {
 
 /// Whether the contact `vcard` is a different person than the list member `member`.
 pub fn is_other_than_member(vcard: &str, member: &NamedMember) -> bool {
-    let detail = json!({ "name": member.name, "email": member.address });
-    vcard_to_card(vcard).is_ok_and(|card| is_other_person(&card, &detail))
+    let Ok(card) = vcard_to_card(vcard) else {
+        return false;
+    };
+    if let (Some(known), Some(uid)) = (card_uid(&card), &member.card_uid) {
+        return known != uid;
+    }
+    let address = Some(&member.address).filter(|address| !address.is_empty());
+    is_other_person(&card, &json!({ "name": member.name, "email": address }))
 }
 
 /// Whether the vCards `a` and `b`, which have the same `UID`, are different contacts.

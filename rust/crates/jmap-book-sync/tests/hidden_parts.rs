@@ -161,13 +161,7 @@ fn a_removed_member_takes_its_details_with_it() {
     let fixture = Fixture::start();
     let (id, member_uid) = group_with_hidden_parts(&fixture);
 
-    let vcard = edit(
-        &fixture,
-        id.as_str(),
-        &["EMAIL;X-EVOLUTION-DEST-CONTACT-UID"],
-        "",
-        "",
-    );
+    let vcard = edit(&fixture, id.as_str(), &["EMAIL;X-JMAP-UID"], "", "");
     fixture
         .sync()
         .save_contact(&vcard, Some(id.as_str()))

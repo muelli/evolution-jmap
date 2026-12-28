@@ -347,7 +347,10 @@ pub unsafe fn replace_member_uids(contact: *mut EContact, new_uids: &BTreeMap<St
 pub struct ListMember {
     pub uid: String,
     pub name: Option<String>,
+    /// Empty for a member with no address.
     pub address: String,
+    /// The JSContact `uid` of the contact, if the list names it.
+    pub card_uid: Option<String>,
     /// Whether the server keeps the address in the list while it has no contact for it.
     pub address_is_kept: bool,
     /// Whether no different contact can have this uid.
@@ -361,6 +364,7 @@ impl ListMember {
             uid: self.uid.clone(),
             name: self.name.clone(),
             address: self.address.clone(),
+            card_uid: self.card_uid.clone(),
         }
     }
 }
@@ -371,7 +375,7 @@ pub fn can_be_server_id(uid: &str) -> bool {
     uid.len() <= 20 && uid.bytes().all(is_id_byte)
 }
 
-/// Each contact that the list `contact` names with an address.
+/// Each contact that the list `contact` names with an address or with its JSContact `uid`.
 ///
 /// # Safety
 ///
@@ -382,12 +386,13 @@ pub unsafe fn list_members(contact: *mut EContact) -> Vec<ListMember> {
     let members = vcard.map(|vcard| named_members(&vcard)).unwrap_or_default();
     members
         .into_iter()
-        .map(|NamedMember { uid, name, address }| ListMember {
-            is_unique: !can_be_server_id(&uid),
-            uid,
-            name,
-            address,
-            address_is_kept: true,
+        .map(|member| ListMember {
+            is_unique: !can_be_server_id(&member.uid),
+            uid: member.uid,
+            name: member.name,
+            address_is_kept: !member.address.is_empty(),
+            address: member.address,
+            card_uid: member.card_uid,
         })
         .collect()
 }
@@ -422,7 +427,8 @@ pub fn note_kept_addresses(vcard: &str, members: &mut [ListMember]) {
 /// The list `vcard` with the contacts `members` in place of their addresses.
 ///
 /// Leaves out a contact whose address is not in the list any more, because the user
-/// removed it. Gives `None` if nothing changes.
+/// removed it. Gives `None` if nothing changes. The server has no trace of a member with
+/// no address, so the list always gets that contact.
 pub fn name_members(vcard: &str, members: &[ListMember]) -> Option<String> {
     // SAFETY: the call gives one new reference or NULL.
     let list = unsafe { Owned::from_raw(contact_from_vcard(vcard)) }?;
@@ -437,8 +443,10 @@ pub fn name_members(vcard: &str, members: &[ListMember]) -> Option<String> {
                 let address = c_string(&member.address);
                 let attribute = e_vcard_attribute_new(ptr::null(), c"EMAIL".as_ptr());
                 add_member_uid(attribute, &uid);
-                let param = e_vcard_attribute_param_new(MEMBER_ADDRESS.as_ptr());
-                e_vcard_attribute_add_param_with_value(attribute, param, address.as_ptr());
+                if !member.address.is_empty() {
+                    let param = e_vcard_attribute_param_new(MEMBER_ADDRESS.as_ptr());
+                    e_vcard_attribute_add_param_with_value(attribute, param, address.as_ptr());
+                }
                 if let Some(name) = &member.name {
                     let param = e_vcard_attribute_param_new(MEMBER_NAME.as_ptr());
                     e_vcard_attribute_add_param_with_value(

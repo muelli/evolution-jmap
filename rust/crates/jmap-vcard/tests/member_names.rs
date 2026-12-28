@@ -110,3 +110,34 @@ fn a_member_name_with_a_comma_or_a_quote_mark_is_a_quoted_phrase() {
         "{vcard}"
     );
 }
+
+/// A server id can name a different contact in another account, but this `uid` cannot.
+#[test]
+fn the_uid_of_a_member_card_comes_back_from_the_vcard() {
+    for uid in ["urn:uuid:dora", "a \"b\"; c", "dora@example.com"] {
+        let mut group = jmap_proto::contacts::ContactCard::new().with_kind(jmap_vcard::GROUP_KIND);
+        group.members = Some([("C1".to_owned(), true)].into());
+        let details = serde_json::json!({ "C1": { "uid": uid } });
+        group.extra.insert(
+            jmap_vcard::VENDOR_MEMBER_DETAILS.to_owned(),
+            details.clone(),
+        );
+
+        let vcard = jmap_vcard::card_to_vcard(&group);
+        let read = jmap_vcard::vcard_to_card(&vcard).unwrap();
+
+        assert_eq!(read.members, group.members, "{vcard}");
+        let expected = details["C1"]["uid"].as_str().unwrap().replace('"', "'");
+        let found = read.extra[jmap_vcard::VENDOR_MEMBER_DETAILS]["C1"]["uid"].as_str();
+        assert_eq!(
+            found.map(|uid| uid.replace('"', "'")),
+            Some(expected),
+            "{vcard}"
+        );
+        assert!(
+            read.extra[jmap_vcard::VENDOR_MEMBER_DETAILS]["C1"]
+                .get("email")
+                .is_none()
+        );
+    }
+}

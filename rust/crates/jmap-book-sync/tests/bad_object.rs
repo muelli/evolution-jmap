@@ -481,7 +481,8 @@ fn replacing_a_member_by_a_card_with_the_same_uid_changes_no_member() {
         vcard: &group.vcard,
         on_conflict: OnConflict::Fail,
     };
-    let edited = group.vcard.replace(good.as_str(), twin.as_str());
+    let named = |id: &Id| format!("CONTACT-UID={id}:{id}");
+    let edited = group.vcard.replace(&named(&good), &named(&twin));
     assert_ne!(edited, group.vcard);
     sync.save_contact_since(Some(base), &edited, Some(&group.uid))
         .unwrap();

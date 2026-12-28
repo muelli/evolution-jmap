@@ -12,6 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+- The field `uid` of an entry in `muelli.github.io:memberDetails` is the parameter
+  `X-JMAP-UID` on the `EMAIL` line of that member, in both directions. A caller that
+  sends a parsed card to a server removes this field first.
+
 ### Fixed
 - `same_photo` takes two photos with equal bytes as the same photo when one of
   them has no media type, or when their image subtypes are known aliases (such

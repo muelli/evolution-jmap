@@ -1467,6 +1467,101 @@ fn an_import_from_another_account_keeps_a_person_with_the_address_of_another_one
     assert_eq!(fixture.cards_on_the_server().len(), 2);
 }
 
+impl Fixture {
+    /// The export of an account with a contact list that a different client made.
+    ///
+    /// Such a list has no name and no address of its members.
+    fn export_of_another_client() -> [String; 3] {
+        let fixture = Self::start();
+        let account_id = fixture.server.account_id();
+        let uid_of = |name: &str| format!("urn:uuid:{name}");
+        let [dora, eve] = ["Dora Dean", "Eve Evans"].map(|name| {
+            let mut card = ContactCard::simple(fixture.book_id.clone(), name, "a@example.com");
+            card.uid = Some(uid_of(&name[..3]));
+            fixture
+                .client
+                .contact_create(&account_id, &card)
+                .unwrap()
+                .id
+                .unwrap()
+        });
+        let mut list = ContactCard::simple(fixture.book_id.clone(), "Friends", "x@example.com");
+        list.emails = None;
+        list.uid = Some(uid_of("Friends"));
+        list.kind = Some("group".to_owned());
+        list.members = Some(["Dor", "Eve"].map(|name| (uid_of(name), true)).into());
+        let list = fixture.client.contact_create(&account_id, &list).unwrap();
+        fixture.upload_and_refresh();
+        [dora, eve, list.id.unwrap()].map(|id| fixture.cached(id.as_str()))
+    }
+
+    fn assert_dora_and_eve_are_in_the_list(&self, case: &str) {
+        let list = self.card_with("Friends");
+        let shown = self.cached(list["id"].as_str().unwrap());
+        let shown = shown.replace("\r\n ", "");
+        assert_eq!(self.list_sizes(), (2, 0), "{case}: {list:#}");
+        assert!(
+            list.get("muelli.github.io:memberDetails").is_none(),
+            "{case}: {list:#}"
+        );
+        for name in ["Dora Dean", "Eve Evans"] {
+            let person = self.card_with(&format!(r#""full":"{name}""#));
+            assert_eq!(
+                list["members"][person["uid"].as_str().unwrap()],
+                true,
+                "{case}, {name}"
+            );
+            let id = person["id"].as_str().unwrap();
+            // EDS writes the parameters in no fixed order.
+            let named = [':', ';'].map(|end| format!("DEST-CONTACT-UID={id}{end}"));
+            assert!(
+                named.iter().any(|line| shown.contains(line)),
+                "{case}, {name}: {shown}"
+            );
+        }
+    }
+}
+
+/// The ids of the members name different persons here, or nobody.
+#[test]
+fn an_imported_list_with_no_addresses_names_the_contacts_of_its_file() {
+    let file = Fixture::export_of_another_client();
+    for others in [0, 1, 2, 3] {
+        for offline in [false, true] {
+            for order in [[0, 1, 2], [2, 0, 1], [0, 2, 1]] {
+                let case = format!("others: {others}, offline: {offline}, order: {order:?}");
+                let fixture = Fixture::start();
+                for name in ["Alice Adams", "Bob Baker", "Carol Clark"]
+                    .iter()
+                    .take(others)
+                {
+                    fixture.add_contact(name);
+                }
+                fixture.upload_and_refresh();
+                if offline {
+                    fixture.set_online(false);
+                }
+
+                for index in order {
+                    let imported = fixture.backend.create_contact(&file[index]);
+                    imported.unwrap_or_else(|error| panic!("{case}, {index}: {error}"));
+                }
+                if offline {
+                    fixture.set_online(true);
+                    fixture.upload_and_refresh();
+                    fixture.upload_and_refresh();
+                } else {
+                    // The import itself queues the refresh that shows the members.
+                    fixture.run_queued_refreshes();
+                }
+
+                assert_eq!(fixture.cards_on_the_server().len(), others + 3, "{case}");
+                fixture.assert_dora_and_eve_are_in_the_list(&case);
+            }
+        }
+    }
+}
+
 /// The new id of the one member is the old id of the other one.
 #[test]
 fn members_that_swap_their_ids_stay_two_contacts() {
@@ -1493,6 +1588,61 @@ fn members_that_swap_their_ids_stay_two_contacts() {
     let (first, second) = (line("C2"), line("C1"));
     assert!(replaced.find(&first) < replaced.find(&second), "{replaced}");
     assert!(replaced.contains(&first), "{replaced}");
+}
+
+/// Alice and Bob have one address, and the same id in their accounts.
+#[test]
+fn an_imported_list_names_the_person_with_the_address_of_another_one() {
+    for list_first in [false, true] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        let id = alice.as_str();
+        let bob = exported(id, "Bob Adams", "a@example.com");
+        let bob = bob.replace("FN:", "X-JMAP-UID:urn:uuid:bob\r\nFN:");
+        let list = list_vcard("list-1", &[(id, "a@example.com")]);
+        let list = list.replace("EMAIL;", "EMAIL;X-JMAP-UID=\"urn:uuid:bob\";");
+        let mut file = [bob, list];
+        if list_first {
+            file.reverse();
+        }
+
+        for entry in &file {
+            fixture.backend.create_contact(entry).unwrap();
+        }
+        fixture.run_queued_refreshes();
+
+        let list = fixture.card_with("Friends");
+        assert_eq!(list["members"], json!({ "urn:uuid:bob": true }), "{list:#}");
+        assert_eq!(fixture.list_sizes(), (1, 0), "{list:#}");
+    }
+}
+
+/// A copy to a different address book of the same account keeps the ids.
+#[test]
+fn a_copied_list_with_no_addresses_keeps_its_contacts() {
+    let fixture = Fixture::start();
+    for contact in Fixture::export_of_another_client() {
+        fixture.backend.create_contact(&contact).unwrap();
+    }
+    fixture.run_queued_refreshes();
+    let id = fixture.card_with("Friends")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copy = fixture.cached(&id).replace("Friends", "Colleagues");
+    let copy = copy.replace(&format!("UID:{id}"), "UID:pas-id-1");
+
+    let (copied, _) = fixture.backend.create_contact(&copy).unwrap();
+
+    let members = |id: &str| {
+        let cards = fixture.cards_on_the_server();
+        let mut cards = cards
+            .iter()
+            .map(|card| serde_json::from_str::<Value>(card).unwrap());
+        cards.find(|card| card["id"] == id).unwrap()["members"].clone()
+    };
+    assert_eq!(members(&copied), members(&id));
 }
 
 /// The export is older than the new name and the new address of the contact.
@@ -2455,6 +2605,7 @@ fn a_member_that_names_a_contact_stays_as_it_is() {
         uid: id.to_owned(),
         name: None,
         address: "dora@example.com".to_owned(),
+        card_uid: None,
         address_is_kept: id != "C1",
         is_unique: false,
     };
