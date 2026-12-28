@@ -14,6 +14,7 @@
 //! Reconnections use exponential backoff until cancelled.
 //! Dropping a subscription cancels the loop and shuts down the active socket.
 
+use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -219,10 +220,21 @@ impl EventSourceSubscription {
                 drop_pending: Arc::clone(&drop_pending),
                 last_id_slot: Arc::clone(&last_event_id),
                 reconnect_count: Arc::clone(&reconnect_count),
+                stream_start: Cell::new(None),
                 roots,
                 on_item,
             };
-            thread::spawn(move || run(url, headers, cancel, thread_sender, ctx, timeouts))
+            thread::spawn(move || {
+                run(
+                    url,
+                    headers,
+                    cancel,
+                    thread_sender,
+                    ctx,
+                    timeouts,
+                    MAX_BACKOFF,
+                )
+            })
         };
         Self {
             receiver,
@@ -383,6 +395,8 @@ struct ConnectionContext {
     drop_pending: Arc<AtomicBool>,
     last_id_slot: Arc<Mutex<Option<String>>>,
     reconnect_count: Arc<AtomicU64>,
+    /// The time of the response head of the current attempt.
+    stream_start: Cell<Option<Instant>>,
     #[cfg_attr(not(feature = "rustls"), allow(dead_code))]
     roots: RootCertificates,
     on_item: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -410,6 +424,7 @@ fn run(
     sender: Sender<EventSourceItem>,
     ctx: ConnectionContext,
     timeouts: EventSourceTimeouts,
+    max_backoff: Duration,
 ) {
     let mut backoff = INITIAL_BACKOFF;
     let mut connection_attempts: u64 = 0;
@@ -417,13 +432,18 @@ fn run(
     let mut refused = None;
     while !cancel.is_cancelled() {
         let is_reconnect = connection_attempts > 0;
-        let started = Instant::now();
         let sent = headers.snapshot();
-        match connect_and_stream(&url, &sent, &cancel, &sender, &ctx, is_reconnect, timeouts) {
-            // Only a connection that lived for the longest backoff resets it.
-            Ok(()) if started.elapsed() >= MAX_BACKOFF => backoff = INITIAL_BACKOFF,
+        ctx.stream_start.set(None);
+        let result =
+            connect_and_stream(&url, &sent, &cancel, &sender, &ctx, is_reconnect, timeouts);
+        // Only a stream that lived for the longest backoff resets it. A dead stream ends with an error.
+        let lived = ctx.stream_start.get().map(|start| start.elapsed());
+        if lived.is_some_and(|lived| lived >= max_backoff) {
+            backoff = INITIAL_BACKOFF;
+        }
+        match result {
             Ok(()) => {
-                tracing::debug!(url = %crate::url::redact_url(&url), "eventsource stream ended at once")
+                tracing::debug!(url = %crate::url::redact_url(&url), ?lived, "eventsource stream ended")
             }
             Err(error) => {
                 tracing::debug!(%error, url = %crate::url::redact_url(&url), "eventsource connection ended");
@@ -446,7 +466,7 @@ fn run(
             break;
         }
         sleep_cancellable(crate::apply_jitter(backoff), &cancel);
-        backoff = crate::next_backoff(backoff, MAX_BACKOFF);
+        backoff = crate::next_backoff(backoff, max_backoff);
     }
 }
 
@@ -608,6 +628,7 @@ fn connect_and_stream(
     socket.set_write_timeout(Some(timeouts.connect))?;
     socket.set_read_timeout(Some(timeouts.stream_read))?;
 
+    ctx.stream_start.set(Some(Instant::now()));
     if is_reconnect {
         let count = ctx.reconnect_count.fetch_add(1, Ordering::SeqCst) + 1;
         let last_id = ctx
@@ -1305,6 +1326,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            stream_start: Cell::new(None),
             roots: RootCertificates::default(),
             on_item: None,
         };
@@ -1331,6 +1353,7 @@ mod tests {
             drop_pending: Arc::new(AtomicBool::new(false)),
             last_id_slot: Arc::new(Mutex::new(None)),
             reconnect_count: Arc::new(AtomicU64::new(0)),
+            stream_start: Cell::new(None),
             roots: RootCertificates::default(),
             on_item: None,
         };
@@ -1555,6 +1578,46 @@ mod tests {
             .recv_timeout(Duration::from_secs(20))
             .expect("the dead stream was not found");
         drop(subscription);
+    }
+
+    #[test]
+    fn a_long_stream_that_goes_silent_resets_the_backoff() {
+        let (url, connections) = serve_one_frame("event: ping\ndata: {\"interval\":1}\n\n");
+        let cancel = CancelFlag::default();
+        let ctx = ConnectionContext {
+            socket: Arc::new(Mutex::new(None)),
+            drop_pending: Arc::new(AtomicBool::new(false)),
+            last_id_slot: Arc::new(Mutex::new(None)),
+            reconnect_count: Arc::new(AtomicU64::new(0)),
+            stream_start: Cell::new(None),
+            roots: RootCertificates::default(),
+            on_item: None,
+        };
+        let (sender, _receiver) = mpsc::channel();
+        let reader = {
+            let (headers, cancel) = (SharedHeaders::new(Vec::new()), cancel.clone());
+            let timeouts = EventSourceTimeouts::default();
+            let max_backoff = Duration::from_secs(2);
+            thread::spawn(move || run(url, headers, cancel, sender, ctx, timeouts, max_backoff))
+        };
+        let accepted: Vec<_> = (0..5)
+            .map(|_| {
+                let stream = connections.recv_timeout(Duration::from_secs(20));
+                (stream.expect("a connection"), Instant::now())
+            })
+            .collect();
+        cancel.cancel();
+        drop(
+            accepted
+                .iter()
+                .map(|(s, _)| s.shutdown(Shutdown::Both))
+                .collect::<Vec<_>>(),
+        );
+        reader.join().expect("join");
+        // Each stream is silent for 2 s. The first backoff is 0.5 s, the longest is 2 s.
+        let gap = |n: usize| accepted[n].1 - accepted[n - 1].1;
+        let shortest = gap(3).min(gap(4));
+        assert!(shortest < Duration::from_millis(3300), "{shortest:?}");
     }
 
     #[test]

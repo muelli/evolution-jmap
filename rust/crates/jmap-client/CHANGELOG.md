@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An EventSource stream ends after two ping intervals with no data, if the server
   sends pings. Before, a dead stream ended after 5 minutes. The fallback of the
   WebSocket now asks for a ping each 30 seconds, not each 120 seconds.
+- An EventSource stream that lived for 30 seconds resets the reconnect backoff,
+  also when it ends with an error. Before, each dead stream made the next wait
+  longer, up to 30 seconds.
 - The WebSocket keepalive counts each part of an answer. Before, it closed a
   connection on which one large answer took longer than the ping timeout.
 - A request that the server refuses because of `maxConcurrentRequests` or
