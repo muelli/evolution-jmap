@@ -70,7 +70,7 @@ use jmap_mail::folder::folder_type;
 use jmap_mail::store::JmapStore;
 use jmap_mail::summary::clear_summary_state;
 use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
-use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
+use jmap_mock::{EmailSeed, EventSourceHold, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 
@@ -346,6 +346,13 @@ impl Fixture {
         self._account
             .connect(MailSync::new(client, self.server.account_id()));
         common::wait_for_calls(&self.server, "Email/changes", changes + 1);
+    }
+
+    /// Installs a new connection whose push stream opens after the release.
+    fn connect_without_push(&self) -> EventSourceHold {
+        let hold = self.server.hold_event_source();
+        self._account.connect(sync_against(&self.server));
+        hold
     }
 
     /// Adds a mailbox without a name. A listing of the account then fails.
@@ -801,6 +808,90 @@ fn a_refused_move_into_the_trash_fails_a_synchronisation() {
         "the server moved the message after all"
     );
     assert_eq!(fixture.rows(), 2, "the marked row stays for the next try");
+}
+
+/// No retry lands such a removal. The message shows again, and the folder
+/// synchronises again.
+#[test]
+fn a_move_into_the_trash_that_the_server_refuses_for_good_is_undone() {
+    let fixture = Fixture::with_trash();
+    fixture.mark_deleted(fixture.uid());
+    fixture.mark_deleted(fixture.second());
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.uid().clone(), "forbidden");
+
+    let answered = fixture.synchronize(false);
+
+    assert!(!answered.ok, "a refused move was reported as done");
+    let message = answered.message();
+    assert!(message.contains("forbidden"), "{message}");
+    assert_eq!(listed(fixture.inbox), [fixture.uid().as_str()]);
+    assert!(!is_deleted_in(fixture.inbox, fixture.uid()));
+    let writes = common::calls_of(&fixture.server, "Email/set");
+    fixture.synchronize(false).expect_ok();
+    assert_eq!(common::calls_of(&fixture.server, "Email/set"), writes);
+}
+
+#[test]
+fn a_destroy_that_the_server_refuses_for_good_is_undone() {
+    let fixture = Fixture::start();
+    fixture.mark_deleted(fixture.uid());
+    fixture
+        .server
+        .fail_next_email_set_destroy(fixture.uid().clone(), "forbidden");
+
+    let answered = fixture.expunge();
+
+    assert!(!answered.ok, "a refused destroy was reported as done");
+    assert!(!is_deleted_in(fixture.inbox, fixture.uid()));
+    fixture.expunge().expect_ok();
+    assert!(fixture.holds(fixture.uid()), "the user did not ask again");
+}
+
+#[test]
+fn a_removal_that_the_server_can_take_later_stays() {
+    let fixture = Fixture::with_trash();
+    fixture.mark_deleted(fixture.uid());
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.uid().clone(), "rateLimit");
+
+    let answered = fixture.synchronize(false);
+
+    assert!(!answered.ok, "a refused move was reported as done");
+    assert!(is_deleted_in(fixture.inbox, fixture.uid()));
+    fixture.synchronize(false).expect_ok();
+    assert_eq!(fixture.rows(), 1, "the retry moved the message");
+}
+
+/// A refresh reports no refusal, so it must not undo the removal silently.
+#[test]
+fn a_refresh_leaves_a_refused_empty_trash_to_the_synchronisation() {
+    let fixture = Fixture::with_trash();
+    let old = fixture.seed_into_trash("Old news");
+    let trash = fixture.open_trash();
+    assert!(fixture._account.jmap().drop_connection());
+    expunge_of(trash.0).expect_ok();
+    // A refresh of the new push stream would remove the message first.
+    let hold = fixture.connect_without_push();
+    let refuse = || {
+        fixture
+            .server
+            .fail_next_email_set_destroy(old.clone(), "forbidden");
+    };
+
+    refuse();
+    refresh(trash.0);
+    assert!(is_deleted_in(trash.0, &old), "undone with no report");
+
+    refuse();
+    let answered = synchronize_of(trash.0, false);
+    assert!(!answered.ok, "the user must know about the refusal");
+    assert!(!is_deleted_in(trash.0, &old));
+    synchronize_of(trash.0, false).expect_ok();
+    assert!(fixture.holds(&old));
+    hold.release();
 }
 
 #[test]
@@ -1771,11 +1862,7 @@ fn a_move_after_the_reconnect_keeps_the_flag_of_a_removed_message() {
     );
     expunge_of(trash.0).expect_ok();
     // A refresh of the new push stream would remove the message first.
-    let hold = fixture.server.hold_event_source();
-    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
-    fixture
-        ._account
-        .connect(MailSync::new(client, fixture.server.account_id()));
+    let hold = fixture.connect_without_push();
     let uids = StringArray::of(&[rescued.as_str()]);
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: two live folders of ours, a uid array that outlives the call,

@@ -181,7 +181,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the server refused a new flag or label of a message for good, the
   folder tried it again at each synchronisation, and each one failed. Now
   the message goes back to the flags and labels that the server has, and an
-  error tells you the reason one time.
+  error tells you the reason one time. A deleted message that the server
+  does not let you delete shows again in the same way.
 
 ## 0.8.2 (unreleased)
 

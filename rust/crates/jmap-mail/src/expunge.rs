@@ -45,6 +45,11 @@
 //! The walk tries every marked row and reports the first failure at the end. A
 //! failure for one message tells nothing about the next message.
 //!
+//! No retry lands a removal that the server refuses for good
+//! ([`StoreError::refuses_retry`]). The walk takes the mark off such a row, so
+//! the message shows again, and reports the refusal. A refresh reports nothing,
+//! so it leaves the row to the next walk.
+//!
 //! A message that another client destroyed is not a failure. Its row is removed.
 //! A server can also answer `notFound` for a message that it still lists. Thus
 //! the walk first forgets the state of the folder (`forget_saved_state`). The
@@ -372,6 +377,13 @@ pub(crate) unsafe fn expunge_folder(
                 }
             }
             Err(problem) => {
+                if walk != Walk::Requested
+                    && problem.refuses_retry()
+                    && let Ok(row) = CString::new(uid.as_str())
+                {
+                    // SAFETY: a live summary and a NUL-terminated uid.
+                    unsafe { undelete(summary, &row) };
+                }
                 failure.get_or_insert(problem);
             }
         };
@@ -527,12 +539,29 @@ unsafe fn take_back_changed(
             {
                 continue;
             }
-            if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
-                camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-            }
+            undelete(summary, uid);
         }
     }
     Ok(())
+}
+
+/// Takes the deleted mark, and with it the request, off the row for `uid`.
+///
+/// The mark of a row with a pending filing stays: it hides a queued move.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        if user_deletion(summary, uid.as_ptr()) != Some(true) {
+            return;
+        }
+        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
+            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+        }
+    }
 }
 
 /// Whether the row for `uid` holds a removal that waits for a connection.

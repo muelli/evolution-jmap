@@ -287,7 +287,7 @@ A move, a copy and a delete show in the message list right away. You do not need
 
 Most servers accept a queued change once you go back online. A few refusals are final: for example, you lost the right to change that folder, or the folder no longer exists.
 
-For a final refusal, Evolution undoes the change in the message list and reports the server's reason as a mail error, the same way it reports any other folder error. A move or a copy then shows the message back where it was before you moved or copied it. A flag or a label goes back to what the server has.
+For a final refusal, Evolution undoes the change in the message list and reports the server's reason as a mail error, the same way it reports any other folder error. A move or a copy then shows the message back where it was before you moved or copied it. A flag or a label goes back to what the server has. A deleted message shows again.
 
 A refusal that is not final, such as a full quota or a server that is briefly unreachable, keeps the change queued. Evolution tries again at the next sync.
 
