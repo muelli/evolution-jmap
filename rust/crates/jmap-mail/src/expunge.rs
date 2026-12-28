@@ -100,7 +100,7 @@ use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
     camel_folder_summary_get_deleted_count, camel_folder_summary_save,
-    camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_message_info_get_dirty, camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
@@ -307,7 +307,12 @@ pub(crate) unsafe fn expunge_folder(
     let mut waiting = false;
     let mut wait = |uid: &CStr, marked: bool| {
         // SAFETY: a live summary and a NUL-terminated uid.
-        waiting |= destroys && unsafe { send_later(summary, uid, marked) };
+        waiting |= unsafe {
+            match destroys {
+                true => send_later(summary, uid, marked),
+                false => is_unsaved(summary, uid),
+            }
+        };
     };
     let limit = store.changes_per_request();
     let mut work = work.into_iter();
@@ -600,6 +605,19 @@ unsafe fn send_later(summary: *mut CamelFolderSummary, uid: &CStr, marked: bool)
             );
         }
         request_removal(info.as_ptr())
+    }
+}
+
+/// Whether the summary database does not hold the present state of the row.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+unsafe fn is_unsaved(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .is_some_and(|info| camel_message_info_get_dirty(info.as_ptr()) != GFALSE)
     }
 }
 

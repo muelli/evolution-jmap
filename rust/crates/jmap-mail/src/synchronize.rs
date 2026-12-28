@@ -110,9 +110,10 @@
 //! writes the change. An online store with no connection reports
 //! `NOT_CONNECTED`, so that Camel connects again.
 //!
-//! The walk saves the summary when a row keeps its mark. Camel's store-changes
-//! timer calls this vfunc, but no Camel code saves the summary after it. Thus
-//! without this save, a crash before the next save loses the offline change.
+//! The walk saves the summary when a keyword change or a removal waits. Camel's
+//! store-changes timer calls this vfunc, but no Camel code saves the summary
+//! after it. Thus without this save, a crash loses the offline change. A queued
+//! filing is on disk already: the thaw after a transfer saves the summary.
 //!
 //! ## Stopping a synchronisation
 //!

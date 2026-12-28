@@ -16,6 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   notice, when it was too large for the server. Now it stays in the folder
   on this computer, and a warning tells you. You can copy it to a local
   folder or delete it. A move to another folder of the account gives an error.
+- When Evolution crashed while offline, a deleted message could come back,
+  for example the old version of a draft. Now the deletion stays.
 - When you saved a message into a folder while offline, and moved it to
   another folder before the reconnect, the message went into the Trash. Now
   it goes into the folder that you moved it to. A copy made while offline
