@@ -447,3 +447,123 @@ fn a_reminder_that_a_different_client_added_stays_when_the_user_changes_a_differ
         );
     }
 }
+
+fn tagged(fixture: &Fixture, tags: Value) -> (Id, String) {
+    let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+    fixture.patch(&id, json!({"keywords": tags}));
+    let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+    (id, loaded.icalendar)
+}
+
+fn tags(fixture: &Fixture, id: &Id) -> Vec<String> {
+    let tags = fixture.event(id).keywords.unwrap_or_default();
+    tags.into_keys().collect()
+}
+
+#[test]
+fn a_tag_that_a_different_client_added_stays_when_the_user_changes_the_tags() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        for (edited, expected) in [
+            ("CATEGORIES:work,home", vec!["a/b", "home", "work"]),
+            ("CATEGORIES:home", vec!["a/b", "home"]),
+            ("X-NONE:", vec!["a/b"]),
+        ] {
+            let fixture = Fixture::start();
+            let (id, loaded) = tagged(&fixture, json!({"work": true}));
+            let edited = loaded.replace("CATEGORIES:work", edited);
+            assert_ne!(edited, loaded);
+            fixture.patch(&id, json!({"keywords/a~1b": true}));
+
+            save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+            assert_eq!(tags(&fixture, &id), expected, "{on_conflict:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tag_that_a_different_client_removed_stays_removed_when_the_user_adds_one() {
+    let fixture = Fixture::start();
+    let (id, loaded) = tagged(&fixture, json!({"old": true, "work": true}));
+    fixture.patch(&id, json!({"keywords/old": null}));
+
+    let edited = loaded.replace("CATEGORIES:old,work", "CATEGORIES:old,work,home");
+    assert_ne!(edited, loaded);
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+    assert_eq!(tags(&fixture, &id), ["home", "work"]);
+}
+
+#[test]
+fn a_guest_that_a_different_client_added_stays_when_the_user_removes_each_guest() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = meeting(&fixture);
+        fixture.patch(&id, json!({"participants/g3": guest(CAROL)}));
+
+        let edited = without_guest(&without_guest(&loaded, ANN), BOB);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        assert_eq!(
+            statuses(&fixture, &id),
+            pairs(&[(CAROL, "needs-action")]),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_guests_of_two_clients_both_stay() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+        fixture.patch(&id, json!({"participants": {"g3": guest(CAROL)}}));
+
+        let edited = with_guest(&loaded.icalendar, DAVE);
+        save(&fixture, &id, &edited, &loaded.icalendar, on_conflict).unwrap();
+        assert_eq!(
+            statuses(&fixture, &id),
+            pairs(&[(CAROL, "needs-action"), (DAVE, "needs-action")]),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+/// The removal of the last entries is one `null` for the map. It is no
+/// conflict with an entry that a different client removed.
+#[test]
+fn both_sides_removing_different_entries_is_no_conflict() {
+    for on_conflict in [OnConflict::KeepServer, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let (id, loaded) = meeting(&fixture);
+        fixture.patch(&id, json!({"participants/g2": null}));
+
+        let edited = without_guest(&without_guest(&loaded, ANN), BOB);
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        assert_eq!(statuses(&fixture, &id), [], "{on_conflict:?}");
+    }
+}
+
+/// libical gives one tag with a comma back as two tags. The base copy is the
+/// text that this crate made, so it has one.
+#[test]
+fn a_part_of_a_tag_with_a_comma_can_be_removed() {
+    let fixture = Fixture::start();
+    let (id, loaded) = tagged(&fixture, json!({"red,blue": true, "work": true}));
+    let shown = loaded.replace("red\\,blue", "red,blue");
+    assert_ne!(shown, loaded);
+
+    let edited = shown.replace("red,blue", "red");
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+    assert_eq!(tags(&fixture, &id), ["red", "work"]);
+}

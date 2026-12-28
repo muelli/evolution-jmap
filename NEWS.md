@@ -216,6 +216,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The same could happen when you moved a message to a local folder or to a
   different account. Now the download runs again, and if the message still
   does not arrive complete, it stays where it is and you get an error.
+- When another program added a tag to a contact or an event, and you changed
+  its tags from an older copy, the new tag was lost. The same occurred to a
+  guest of a meeting when you removed all guests, or added the first one.
+  Now each tag and each guest that you did not change stays.
 
 ## 0.8.2 (unreleased)
 

@@ -65,30 +65,47 @@ pub trait ObjectKind {
         edited: &Self::Object,
         kept: &BTreeSet<String>,
     ) -> Map<String, Value> {
-        let touched = units::<Self>(&Self::diff_properties(base, edited), base);
-        let mut patch = Self::diff_properties(current, edited);
+        let mut patch = touched_entries::<Self>(base, current, edited);
         patch.retain(|path, value| {
             let unit = Self::unit(path, value, current);
             !kept.iter().any(|other| overlaps(other, &unit))
-                && touched.iter().any(|other| overlaps(other, &unit))
         });
         Self::complete(&mut patch, current, edited);
         patch
     }
     /// The units that the user and a different client both changed after
     /// `base`, to different values.
+    ///
+    /// This reads the entries before [`ObjectKind::complete`]. That can join them
+    /// into one entry, which also covers what only a different client changed.
     fn conflicts(
         base: &Self::Object,
         current: &Self::Object,
         edited: &Self::Object,
     ) -> BTreeSet<String> {
         let remote = units::<Self>(&Self::diff_properties(current, base), current);
-        Self::diff_since_except(base, current, edited, &BTreeSet::new())
+        touched_entries::<Self>(base, current, edited)
             .iter()
             .map(|(path, value)| Self::unit(path, value, current))
             .filter(|unit| remote.iter().any(|theirs| overlaps(theirs, unit)))
             .collect()
     }
+}
+
+/// The entries from `current` to `edited` for the units that differ between
+/// `base` and `edited`.
+fn touched_entries<K: ObjectKind + ?Sized>(
+    base: &K::Object,
+    current: &K::Object,
+    edited: &K::Object,
+) -> Map<String, Value> {
+    let touched = units::<K>(&K::diff_properties(base, edited), base);
+    let mut patch = K::diff_properties(current, edited);
+    patch.retain(|path, value| {
+        let unit = K::unit(path, value, current);
+        touched.iter().any(|other| overlaps(other, &unit))
+    });
+    patch
 }
 
 /// The units of the entries of `patch`, a patch against `object`.

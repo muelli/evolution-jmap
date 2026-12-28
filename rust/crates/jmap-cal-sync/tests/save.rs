@@ -3544,8 +3544,7 @@ fn tagged(fixture: &Fixture, keywords: serde_json::Value) -> (jmap_proto::Id, St
 
 #[test]
 fn tagging_an_event_reaches_the_server_as_keywords() {
-    // Evolution's "Categories…" button writes this. Unlike a place, the set shows whole,
-    // so the save replaces it whole, with no key to patch.
+    // Evolution's "Categories…" button writes this.
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
     let sync = fixture.sync();
@@ -3570,7 +3569,7 @@ fn tagging_an_event_reaches_the_server_as_keywords() {
 }
 
 #[test]
-fn adding_a_tag_to_a_tagged_event_sends_the_whole_set() {
+fn adding_a_tag_to_a_tagged_event_keeps_the_other_tag() {
     let fixture = Fixture::start();
     let (id, icalendar) = tagged(&fixture, json!({"offsite": true}));
     assert!(icalendar.contains("CATEGORIES:offsite"), "{icalendar}");
@@ -3632,11 +3631,8 @@ fn clearing_every_tag_removes_the_property() {
 #[test]
 fn a_tag_the_component_could_not_show_survives_the_set_being_rewritten() {
     // RFC 8984 §1.4.3 requires each value of a Set to be `true`. This server sent another
-    // value, so the tag never reached the CATEGORIES line. The save replaces the property
-    // whole. To write only the line deletes the unseen tag, and to write nothing drops
-    // the user's edit. So the save copies the tag into the set exactly as the server
-    // stated it. An unseen tag is not the user's to delete, and its odd value is the
-    // server's to keep.
+    // value, so the tag never reached the CATEGORIES line. An unseen tag is not the user's to
+    // delete, and its odd value is the server's to keep.
     let fixture = Fixture::start();
     let (id, icalendar) = tagged(&fixture, json!({"offsite": true, "odd": "yes"}));
     assert_eq!(

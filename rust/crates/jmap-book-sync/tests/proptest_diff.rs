@@ -10,7 +10,7 @@
 //! `diff(current, current)` is empty. This invariant covers the properties
 //! whose diff is the generic add/modify/remove shape of `diff_entries`, with no
 //! further merge or rekey rule. These are nicknames, notes, titles, links,
-//! calendars and the whole-set-replace `keywords`. It also covers
+//! calendars and the set `keywords`. It also covers
 //! `organizations`, whose entries are patched member by member and whose
 //! `units` list is merged by name (`merge_units`).
 //!

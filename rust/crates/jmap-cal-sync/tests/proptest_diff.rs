@@ -31,12 +31,12 @@
 //! `keywords` (`diff_keywords`): in `keywords_round_trip`, every tag on both
 //! sides is one that `maps_keyword` draws. These tags are plain alphanumeric,
 //! thus non-empty, trimmed and `\r`-free, and their value is
-//! `Value::Bool(true)`. Thus the `diff_keywords` carry-forward of a `current`
-//! tag that the `CATEGORIES` line cannot draw never occurs. The patch is a
+//! `Value::Bool(true)`. Thus no `current` tag is one that the `CATEGORIES`
+//! line cannot draw. The patch is a
 //! literal round trip with `edited.keywords`, and no third "expected" event is
 //! necessary. `keywords_carry_forward_tag_maps_keyword_refuses` gives `current`
 //! a tag with a non-bool value, which `maps_keyword` refuses for all tag names.
-//! `diff_keywords` carries that tag forward beside the `edited` tags that map.
+//! `diff_keywords` leaves that tag as it is beside the `edited` tags that map.
 //! This test uses the three-event "expected" shape of the book-sync tests for
 //! anniversaries, media and online services. Not covered: a tag with an empty
 //! or whitespace-only name, or with a `\r`.
@@ -93,7 +93,7 @@
 //! is `{"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": ...},
 //! "action": "display"}`. Relative to the end, the shape also has
 //! `"relativeTo": "end"`. Unlike the keyed maps, `diff_alerts` replaces the
-//! whole property (like `keywords`), and its only gate is `maps_alerts` on
+//! whole property, and its only gate is `maps_alerts` on
 //! `current`. The edited side needs no gate, because `read_alert` only makes
 //! shapes that `drawn_alert` accepts. With these shapes, every alert maps, so
 //! the patch is a literal round trip with `edited.alerts`.
@@ -179,7 +179,7 @@
 //! values of `recurrence_rule`, because an `EXDATE` or `RDATE` line is written
 //! with or without an `RRULE`. Thus the generator needs no recurrence rule,
 //! only a set of `LocalDateTime` ids in the `arb_start` format.
-//! `diff_overrides` replaces the whole property, like `keywords` and `alerts`.
+//! `diff_overrides` replaces the whole property.
 //! Thus the patch is a literal round trip with `edited.recurrence_overrides`,
 //! and no third "expected" event is necessary. `diff` does not compare
 //! `timeZones` (the `patch` module doc says that it is "added to", never

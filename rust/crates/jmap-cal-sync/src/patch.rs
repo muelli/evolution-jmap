@@ -39,10 +39,9 @@
 //!   space on the line. Thus the save patches only `links/<key>/href`. See
 //!   `diff_links`. The `URL` line has a field in Evolution's editor, so it also
 //!   adds and removes its entry. See `diff_web_page`.
-//! - **`keywords` is a set, and a set has no keys.** The save replaces the property
-//!   whole. A tag that the `CATEGORIES` line cannot carry was not shown, so the save
-//!   copies it into the new set. This keeps the rule "the user does not delete an
-//!   entry that was not shown". See `diff_keywords`.
+//! - **`keywords` is a set, and the tag is the key of its entry.** The save patches
+//!   `keywords/<tag>`. A tag that the `CATEGORIES` line cannot carry was not shown,
+//!   so the save does not touch it. See `diff_keywords`.
 //! - **`alerts` is a map that the save patches by key, and a second property
 //!   controls if clients read it.** A `VALARM` here cannot show each reminder,
 //!   for example one with a member that this mapping does not draw. When
@@ -96,7 +95,7 @@ use jmap_ical::event::{
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
-    maps_keyword, maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
     sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::without_unedited_text;
@@ -285,7 +284,7 @@ fn diff_from(
     diff_virtual_locations(&mut patch, current, baseline, edited);
     diff_links(&mut patch, current, baseline, edited);
     diff_web_page(&mut patch, current, baseline, edited);
-    diff_keywords(&mut patch, current, baseline, edited);
+    diff_keywords(&mut patch, baseline, edited);
     diff_alerts(&mut patch, current, baseline, edited);
     diff_recurrence(&mut patch, current, baseline, edited);
     diff_overrides(&mut patch, current, baseline, edited);
@@ -868,75 +867,39 @@ fn non_empty_map(map: Option<&BTreeMap<String, Value>>) -> Option<&BTreeMap<Stri
     map.filter(|m| !m.is_empty())
 }
 
-/// Replaces the tags of the event whole. This is the difference from
-/// [`diff_locations`].
+/// Patches the tags one at a time, so a tag that a different client added stays.
 ///
 /// A `CATEGORIES` line holds a list of TEXT values, and a JSCalendar keyword is a
-/// plain string. Thus the full set fits on the component, and no entry has data to
-/// keep. The baseline is what was shown, and the difference from it is the set
-/// that the user wants. To clear the field, the patch sends `"keywords": null`,
-/// which is RFC 8984 §4.2.9's default of no tags. An empty map is a different
-/// stored value.
+/// plain string. The keyword is the key of its entry: the patch sets
+/// `keywords/<tag>` to `true` or to `null`. When the save removes each tag, the
+/// patch sends `"keywords": null`, which is RFC 8984 §4.2.9's default of no tags
+/// (see [`complete`]).
 ///
-/// The function asks [`maps_keyword`] about the server's set. A tag that the
-/// `CATEGORIES` line cannot carry was not shown, so its absence from the edited
-/// component is not a removal. A keyed map leaves such an entry out of the patch,
-/// but a set has no key. Thus the save copies the tag into the new set. This is the
-/// same rule, and the edit around the tag still applies.
-///
-/// The copied tags come from the server's event, not from the baseline: the
-/// baseline is what was *shown*, and it does not hold these tags. The baseline
-/// still tells if the user changed something.
-///
-/// A copied tag keeps the value that the server stated, also a value that RFC 8984
-/// §1.4.3 does not accept. A rewrite here would be a change that the mapping
-/// invents. The set of the user wins when both name the same tag: the user typed
-/// the tag and wants it set.
+/// The baseline is what was shown. A tag that the `CATEGORIES` line cannot carry
+/// (see [`jmap_ical::maps_keyword`]) is not in it, so its absence from the edited component
+/// is not a removal. When the user adds the same tag, the user's value wins.
 ///
 /// The *edited* side needs no check. Each of its tags comes from a content line,
 /// and RFC 8984 accepts any string as a keyword.
 ///
 /// This applies to the series only. An instance that the user edits alone states
 /// its own set on its own component, and the override from [`diff_overrides`]
-/// carries it. There [`sends_recurrence_override`] asks [`maps_keyword`] about
+/// carries it. There [`sends_recurrence_override`] asks [`jmap_ical::maps_keyword`] about
 /// each tag. If an override holds a refused tag, the save does not touch
 /// `recurrenceOverrides` and does not copy the tag.
-fn diff_keywords(
-    patch: &mut Map<String, Value>,
-    current: &CalendarEvent,
-    baseline: &CalendarEvent,
-    edited: &CalendarEvent,
-) {
-    if non_empty_map(baseline.keywords.as_ref()) == non_empty_map(edited.keywords.as_ref()) {
-        return;
-    }
+fn diff_keywords(patch: &mut Map<String, Value>, baseline: &CalendarEvent, edited: &CalendarEvent) {
     let empty = BTreeMap::new();
-    let mut wanted: BTreeMap<String, Value> = current
-        .keywords
-        .as_ref()
-        .unwrap_or(&empty)
-        .iter()
-        .filter(|(tag, set)| !maps_keyword(tag, set))
-        .map(|(tag, set)| (tag.clone(), set.clone()))
-        .collect();
-    wanted.extend(
-        edited
-            .keywords
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(tag, _)| !tag.is_empty()),
-    );
-    patch.insert(
-        "keywords".to_owned(),
-        if wanted.is_empty() {
-            Value::Null
-        } else {
-            // Serialising a set from this crate's reader cannot fail: it holds
-            // strings and values that the server sent.
-            serde_json::to_value(wanted).unwrap_or(Value::Null)
-        },
-    );
+    let was = baseline.keywords.as_ref().unwrap_or(&empty);
+    let now = edited.keywords.as_ref().unwrap_or(&empty);
+    let path = |tag: &str| format!("{KEYWORDS}/{}", escaped(tag));
+    for tag in was.keys().filter(|tag| !now.contains_key(*tag)) {
+        patch.insert(path(tag), Value::Null);
+    }
+    for (tag, set) in now {
+        if !tag.is_empty() && was.get(tag) != Some(set) {
+            patch.insert(path(tag), set.clone());
+        }
+    }
 }
 
 /// Patches each shown reminder by its key, like [`diff_locations`].
@@ -1211,8 +1174,8 @@ fn diff_overrides(
 
 const OVERRIDES: &str = "recurrenceOverrides";
 
-/// Makes the patch of [`diff_mapped`] ready to send: one entry for the
-/// `recurrenceOverrides` of an event that has none, and the zone definitions.
+/// Makes the patch of [`diff_mapped`] ready to send: one entry for a keyed map
+/// that the event does not have, and the zone definitions.
 pub(crate) fn complete(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
@@ -1221,6 +1184,8 @@ pub(crate) fn complete(
     for (property, held) in [
         (OVERRIDES, &current.recurrence_overrides),
         (ALERTS, &current.alerts),
+        (KEYWORDS, &current.keywords),
+        (PARTICIPANTS, &current.participants),
     ] {
         match held {
             None => whole_map(patch, property),
@@ -1231,6 +1196,8 @@ pub(crate) fn complete(
 }
 
 const ALERTS: &str = "alerts";
+const KEYWORDS: &str = "keywords";
+const PARTICIPANTS: &str = "participants";
 
 /// Replaces the entries that remove each server entry of the map `property`
 /// with one `null` for the property, its default (an empty map).
@@ -1340,8 +1307,7 @@ fn overrides_to_send(
 /// `attendee` has a guest line, and its own answer is patched.
 ///
 /// When the roles change, the patch writes them whole. It keeps each server role
-/// that no `ROLE` parameter can state, as [`diff_keywords`] keeps a tag that the
-/// `CATEGORIES` line cannot carry.
+/// that no `ROLE` parameter can state.
 /// It also keeps the `owner` role of a second owner, which the component shows
 /// only as an `ATTENDEE` line.
 ///
@@ -1359,7 +1325,6 @@ fn diff_participants(
     let now = by_address(edited);
 
     let mut changes = Map::new();
-    let mut removed = BTreeSet::new();
     for (address, before) in &was {
         let Some(key) = servers_key(held, address) else {
             continue;
@@ -1370,7 +1335,6 @@ fn diff_participants(
         {
             Some((_, after)) => diff_participant(&mut changes, key, &held[key], before, after),
             None => {
-                removed.insert(key);
                 changes.insert(format!("participants/{}", escaped(key)), Value::Null);
             }
         }
@@ -1385,29 +1349,14 @@ fn diff_participants(
         .map(|(_, participant)| *participant)
         .collect();
 
-    if current.participants.is_none() {
-        // RFC 8620 §5.3 requires each path segment before the last to exist, so
-        // write the full property for the first guests.
-        if !added.is_empty() {
-            patch.insert(
-                "participants".to_owned(),
-                // Serialising a map from this crate's reader cannot fail.
-                serde_json::to_value(&edited.participants).unwrap_or(Value::Null),
-            );
-        }
-    } else if added.is_empty() && !removed.is_empty() && removed.len() == held.len() {
-        // All guests are gone, and the server held no other participant.
-        patch.insert("participants".to_owned(), Value::Null);
-    } else {
-        patch.extend(changes);
-        for participant in added {
-            let key = (1..)
-                .map(|n| format!("p{n}"))
-                .find(|key| !taken.contains(key))
-                .expect("an unbounded range always has a free key");
-            patch.insert(format!("participants/{key}"), participant.clone());
-            taken.insert(key);
-        }
+    patch.extend(changes);
+    for participant in added {
+        let key = (1..)
+            .map(|n| format!("p{n}"))
+            .find(|key| !taken.contains(key))
+            .expect("an unbounded range always has a free key");
+        patch.insert(format!("{PARTICIPANTS}/{key}"), participant.clone());
+        taken.insert(key);
     }
 
     let organizer = |event: &CalendarEvent| event.organizer_calendar_address.clone();
@@ -1524,8 +1473,8 @@ pub(crate) fn mark_delegated_answers(
 ///
 /// The key of a guest differs between the base copy and the server's event,
 /// so a guest is named by its address: `participants/<address>/<member>`. A guest
-/// with no address keeps its key. An entry of `locations`, `virtualLocations` or
-/// `links` keeps its path: the patch names it by the server's key. Every other
+/// with no address keeps its key. An entry of a different keyed map, for example
+/// `locations`, keeps its path: the patch names it by the server's key. Every other
 /// property is one unit.
 pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) -> String {
     let mut segments = path.splitn(3, '/');
@@ -1551,7 +1500,9 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
             }
             unit
         }
-        "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES => path.to_owned(),
+        "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES | KEYWORDS => {
+            path.to_owned()
+        }
         _ => property.to_owned(),
     }
 }

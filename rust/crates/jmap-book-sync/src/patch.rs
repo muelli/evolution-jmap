@@ -70,9 +70,9 @@
 //!   the user. An edit withdraws a relation from one entity and adds it to
 //!   another. Both changes patch the relation set, so an unstated relation
 //!   survives (see `diff_related_to`).
-//! - `keywords` is a set and goes back replaced whole, because a tag has no
-//!   key and no members. The save adds each tag that `CATEGORIES` could not
-//!   carry, so the save does not delete it (see `diff_keywords`).
+//! - `keywords` is a set, and the tag is the key of its entry. The save patches
+//!   `keywords/<tag>`. A tag that `CATEGORIES` could not carry was not shown, so
+//!   the save does not touch it (see `diff_keywords`).
 //! - `members` (a group card only) is keyed by the member's uid. The vCard
 //!   shows only a member already in the address book (see `states_member`),
 //!   so the save patches `members/<uid>` by that key and leaves a member the
@@ -149,6 +149,7 @@ pub(crate) fn diff_by_entry(current: &ContactCard, edited: &ContactCard) -> Map<
     let mut patch = diff(current, edited);
     split_whole_map(&mut patch, "emails", current.emails.as_ref());
     split_whole_map(&mut patch, "phones", current.phones.as_ref());
+    split_whole_map(&mut patch, "keywords", current.keywords.as_ref());
     patch
 }
 
@@ -178,7 +179,7 @@ fn split_whole_map<T>(
     }
 }
 
-/// Makes the entries of [`diff_by_entry`] for `emails` and `phones` a valid patch of `current`.
+/// Makes the entries of [`diff_by_entry`] for `emails`, `phones` and `keywords` a valid patch of `current`.
 ///
 /// RFC 8620 §5.3: the parent of a patch path must exist. A card with no entries
 /// gets the whole map. A patch that removes each entry removes the map.
@@ -198,6 +199,16 @@ pub(crate) fn complete_entries(
         "phones",
         current.phones.as_ref(),
         edited.phones.as_ref(),
+    );
+    join_keywords(patch, current, edited);
+}
+
+fn join_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
+    join_entries(
+        patch,
+        "keywords",
+        current.keywords.as_ref(),
+        edited.keywords.as_ref(),
     );
 }
 
@@ -727,54 +738,34 @@ fn merge_bare_members(current: Option<&Value>, edited: Option<&Value>) -> Option
     (!merged.is_empty()).then_some(Value::Array(merged))
 }
 
-/// Patches the tags. This is the only mapped property that goes back replaced
-/// whole and not entry by entry.
+/// Patches the tags one at a time, so a tag that a different client added stays.
 ///
-/// A `CATEGORIES` line holds the whole set, and a keyword is a bare string with
-/// no key and no members. A cleared field gives `"keywords": null`, which asks
-/// for the RFC 9553 §2.8.2 default of no tags. An empty map is a different
-/// value, and EDS also removes the attribute fully.
+/// A keyword is a bare string, and it is the key of its entry: the patch sets
+/// `keywords/<tag>` to `true` or to `null`. A cleared field gives
+/// `"keywords": null`, which asks for the RFC 9553 §2.8.2 default of no tags.
 ///
 /// [`states_keyword`] checks the server's set. The user did not see a tag that
-/// `CATEGORIES` could not carry, so its absence is not a removal. A set has no
-/// key to omit from the patch, so the save adds that tag to the written set.
-/// The rest of the edit still applies.
-///
-/// A carried tag keeps the server's value, also a value that RFC 9553 §1.4.3
-/// does not admit: a change to it is not the user's edit. Where both sides name
-/// the same tag, the user's set wins.
+/// `CATEGORIES` could not carry, so its absence is not a removal. When the user
+/// adds the same tag, the user's value wins.
 ///
 /// The edited side needs no check: each tag on it comes from a content line,
 /// and RFC 9553 admits any string as a keyword.
 fn diff_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
-    // Compare an empty server set as no tags, as the vCard shows it. Otherwise
-    // each save patches it to null.
-    let tags = |card: &ContactCard| {
-        card.keywords
-            .clone()
-            .filter(|keywords| !keywords.is_empty())
-            .unwrap_or_default()
-    };
-    let current = tags(current);
-    let mut wanted: BTreeMap<String, Value> = current
-        .iter()
-        .filter(|(tag, set)| !states_keyword(tag, set))
-        .map(|(tag, set)| (tag.clone(), set.clone()))
-        .collect();
-    wanted.extend(tags(edited));
-    if wanted == current {
-        return;
+    let empty = BTreeMap::new();
+    let held = current.keywords.as_ref().unwrap_or(&empty);
+    let wanted = edited.keywords.as_ref().unwrap_or(&empty);
+    let path = |tag: &str| format!("keywords/{}", escape(tag));
+    for (tag, set) in held {
+        if states_keyword(tag, set) && !wanted.contains_key(tag) {
+            patch.insert(path(tag), Value::Null);
+        }
     }
-    patch.insert(
-        "keywords".to_owned(),
-        if wanted.is_empty() {
-            Value::Null
-        } else {
-            // Serialisation cannot fail: the set holds strings and values from
-            // the reader and the server.
-            serde_json::to_value(wanted).unwrap_or(Value::Null)
-        },
-    );
+    for (tag, set) in wanted {
+        if held.get(tag) != Some(set) {
+            patch.insert(path(tag), set.clone());
+        }
+    }
+    join_keywords(patch, current, edited);
 }
 
 /// `name` with no file-as member. [`diff_file_as`] patches that member.
@@ -1085,13 +1076,13 @@ fn rekey_new_keys<T>(
 /// Returns the part of a card that the patch entry `path` changes, for the
 /// conflict check of a save with a base copy.
 ///
-/// An entry of `emails` or `phones` is its own unit, so that changes of two
+/// An entry of `emails`, `phones` or `keywords` is its own unit, so that changes of two
 /// different entries do not conflict. Every other property is one unit.
 pub(crate) fn conflict_unit(path: &str) -> String {
     let mut segments = path.splitn(3, '/');
     let property = segments.next().unwrap_or(path);
     match (property, segments.next()) {
-        ("emails" | "phones", Some(key)) => format!("{property}/{key}"),
+        ("emails" | "phones" | "keywords", Some(key)) => format!("{property}/{key}"),
         _ => property.to_owned(),
     }
 }

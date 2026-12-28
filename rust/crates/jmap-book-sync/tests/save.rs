@@ -2366,7 +2366,7 @@ fn an_organization_with_nothing_to_name_survives_a_save_it_was_never_part_of() {
 }
 
 #[test]
-fn filing_a_contact_under_a_category_sends_the_whole_set() {
+fn filing_a_contact_under_a_category_keeps_the_other_tag() {
     let fixture = Fixture::start();
     let id = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
     fixture.patch(&id, json!({"keywords": {"hiking": true}}));

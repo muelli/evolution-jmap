@@ -358,9 +358,8 @@ fn an_unrelated_edit_leaves_an_events_categories_unchanged() {
 
 /// Saves a `VEVENT` with one `CATEGORIES` tag, then saves an edit that adds a
 /// second tag to the same line. The reloaded `CATEGORIES` must have the two
-/// tags. On each change, `patch::diff_keywords` sends the full `keywords` map,
-/// never a per-tag patch. `diff_alerts` uses the same shape, and live tests
-/// confirm it. `adding_a_tag_to_a_tagged_event_sends_the_whole_set` in
+/// tags. `patch::diff_keywords` sends `keywords/<tag>` for the new tag only.
+/// `adding_a_tag_to_a_tagged_event_keeps_the_other_tag` in
 /// `tests/save.rs` proves this against `jmap-mockd`. This test checks the edit
 /// itself with a real Stalwart round trip. The test above checks only the
 /// guard.

@@ -9,7 +9,7 @@
 //! change the sibling members (`created`, `author`). This shape differs from
 //! the nested-object merge in `live_server_phone_reclassify.rs` (where the
 //! patched value, `phones/<key>/features`, is a JSON object) and the
-//! whole-property replace in `live_server_keywords.rs`.
+//! entries with no members in `live_server_keywords.rs`.
 //! `live_server_phone_reclassify.rs` never writes a plain scalar member at a
 //! nested path: it changes only the `TYPE` of a phone, never its `number`.
 //! `tests/save.rs` proves this patch against `jmap-mockd` in

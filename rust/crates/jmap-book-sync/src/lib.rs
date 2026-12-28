@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
-use jmap_object_sync::{ObjectKind, SyncTag, overlaps, revision_of};
+use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::contacts::{ContactCard, ContactCardQueryFilter, Name, name_component_kind};
 use jmap_proto::methods::SetRequest;
 use jmap_proto::session::{CAPABILITY_CONTACTS, CAPABILITY_CORE};
@@ -97,29 +97,6 @@ impl ObjectKind for Cards {
 
     fn unit(path: &str, _value: &Value, _card: &ContactCard) -> String {
         patch::conflict_unit(path)
-    }
-
-    /// The conflicts of the entries before [`ObjectKind::complete`] joins them.
-    ///
-    /// A joined `emails: null` covers each email, also one that only another client removed.
-    fn conflicts(
-        base: &ContactCard,
-        current: &ContactCard,
-        edited: &ContactCard,
-    ) -> BTreeSet<String> {
-        let units = |patch: Map<String, Value>| -> Vec<String> {
-            patch
-                .keys()
-                .map(|path| patch::conflict_unit(path))
-                .collect()
-        };
-        let remote = units(Self::diff_properties(current, base));
-        let touched = units(Self::diff_properties(base, edited));
-        units(Self::diff_properties(current, edited))
-            .into_iter()
-            .filter(|unit| touched.iter().any(|mine| overlaps(mine, unit)))
-            .filter(|unit| remote.iter().any(|theirs| overlaps(theirs, unit)))
-            .collect()
     }
 }
 
