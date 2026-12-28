@@ -635,6 +635,14 @@ impl WsTransportInner {
     ) -> Result<(), WsConnectFailure> {
         let reconnects = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            // Look under the lock: `on_close` takes it after it marks `conn` as closed.
+            if conn.is_closed() {
+                drop(guard);
+                self.record_failure(None);
+                return Err(WsConnectFailure::transient(Error::Transport(
+                    "the server closed the websocket at once".into(),
+                )));
+            }
             if guard.ever_connected {
                 guard.ws_reconnect_count += 1;
             } else {
@@ -661,12 +669,6 @@ impl WsTransportInner {
             }
             reconnects
         };
-        if conn.is_closed() {
-            self.record_failure(Some(conn_id));
-            return Err(WsConnectFailure::transient(Error::Transport(
-                "the server closed the websocket at once".into(),
-            )));
-        }
         tracing::debug!(conn_id, reconnects, "WebSocket API transport connected");
         Ok(())
     }
@@ -1611,8 +1613,13 @@ mod tests {
             state.active.take().expect("the WebSocket is open").conn
         };
         conn.close().expect("close");
+        let request = client
+            .ws_transport()
+            .and_then(|ws| ws.watch_reconnect(None))
+            .expect("the WebSocket is down");
 
         assert!(inner.install(99, &conn, 0, "ws://x/ws").is_err());
+        assert!(!request.reconnected(), "the HTTP request must go on");
         let state = inner.state.lock().unwrap();
         assert!(state.active.is_none());
         assert!(
