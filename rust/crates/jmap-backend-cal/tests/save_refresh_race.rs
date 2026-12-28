@@ -934,10 +934,13 @@ fn create_objects_without_a_concurrent_refresh_succeeds_without_reconcile() {
     let backend = LiveCalBackend::new(&server, &calendar_id);
     backend.refresh();
 
+    let requests = server.api_requests();
     let new_ical = "BEGIN:VEVENT\r\nUID:local-no-race@localhost\r\nSUMMARY:Solo Create\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
     let (created_uid, returned_ical) = backend
         .create_event(new_ical)
         .expect("create without race should succeed");
+    // The search for the UID, and the create with its read. A reconcile reads one more time.
+    assert_eq!(server.api_requests() - requests, 2);
     assert!(
         returned_ical
             .expect("new_components returned")
@@ -971,6 +974,7 @@ fn create_and_modify_on_server_error_return_early_without_reconciling() {
     // Remove the account on the server so CalendarEvent/set fails with accountNotFound.
     server.state().lock().unwrap().accounts.remove(&account_id);
 
+    let requests = server.api_requests();
     let create_err = backend
         .create_event(
             "BEGIN:VEVENT\r\nUID:readonly-create@localhost\r\nSUMMARY:Blocked\r\nDTSTART:20260120T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n",
@@ -982,6 +986,8 @@ fn create_and_modify_on_server_error_return_early_without_reconciling() {
         .modify_event(&cached_ical.replace("SUMMARY:Initial", "SUMMARY:Blocked Edit"))
         .expect_err("modify on missing account must fail");
     assert!(!modify_err.is_empty());
+    // One request for each save: its first one fails.
+    assert_eq!(server.api_requests() - requests, 2);
 }
 
 #[test]

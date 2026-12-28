@@ -210,14 +210,16 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      out before. A create or edit whose payload is not a real
      invitation (`METHOD` absent or `PUBLISH`, RFC 5546 1.4: a plain import or
      a backup restore) is not something the user answered, so it must not
-     silently mail a foreign organizer a reply either. Only a create or edit
-     from a real invitation (`METHOD` `REQUEST` or `REPLY`) schedules the
-     user's own answer to an organizer that is not the user.
+     silently mail a foreign organizer a reply either. A create or edit with
+     any other `METHOD`, for example `REQUEST`, schedules the user's own answer
+     to an organizer that is not the user.
 4. **Refusals are errors, not fallbacks.** When the server answers, Evolution
    already knows that the backend sends. A quiet retry without scheduling
    would leave the guests uninvited. The user would not know.
-   - `noSupportedScheduleMethods` fails the save. The message names the
-     address that the server cannot reach. The server did not apply the change
+   - `noSupportedScheduleMethods` fails the save. The message names each guest
+     and organizer whose address is not a `mailto:` address. If there is none,
+     the message asks the user to check the addresses, because the server does
+     not say which one it cannot reach. The server did not apply the change
      (section 5.9.2).
    - `invalidArguments` on a call that carried `sendSchedulingMessages` means
      that the server does not implement it. The save fails in the same way. The

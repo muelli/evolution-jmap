@@ -155,6 +155,47 @@ fn a_concurrent_edit_landing_between_the_fetch_and_the_write_is_not_silently_ove
     );
 }
 
+/// The other edit lands between the read and the write of the save, so the save tries again.
+#[test]
+fn a_save_that_goes_again_decides_a_conflict_with_the_newer_server_copy() {
+    for (on_conflict, title) in [
+        (OnConflict::KeepLocal, "Standup local"),
+        (OnConflict::KeepServer, "Standup (moved)"),
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = loaded(&fixture);
+        let gate = Arc::new(Gate::default());
+        let transport = DelayedDeliveryTransport::new(Arc::clone(&gate), "CalendarEvent/get");
+        let gated = Client::builder()
+            .transport(transport)
+            .connect(fixture.server.origin(), Credentials::none())
+            .unwrap();
+        let sync = fixture.sync_with(gated);
+        let edited = described(&loaded).replace("SUMMARY:Standup\r\n", "SUMMARY:Standup local\r\n");
+
+        thread::scope(|scope| {
+            let save = scope.spawn(|| {
+                let base = Base {
+                    icalendar: &loaded,
+                    on_conflict,
+                };
+                sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
+            });
+            gate.wait_for_start();
+            fixture.patch(&id, json!({"title": "Standup (moved)", "priority": 3}));
+            gate.release();
+            save.join()
+                .unwrap()
+                .expect("the second try saves the event");
+        });
+
+        let stored = fixture.event(&id);
+        assert_eq!(stored.title.as_deref(), Some(title));
+        assert_eq!(stored.description.as_deref(), Some("new"));
+        assert_eq!(stored.priority, Some(3));
+    }
+}
+
 #[test]
 fn a_base_that_does_not_parse_falls_back_to_the_server_copy() {
     let fixture = Fixture::start();

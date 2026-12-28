@@ -136,7 +136,8 @@ pub enum Itip {
     /// Ask the server to send nothing for this change.
     ///
     /// A remove of a meeting that this account organises still sends the
-    /// CANCEL: see [`CalSync::remove_component_with`].
+    /// CANCEL: see [`CalSync::remove_component_with`]. An edit that removes one
+    /// occurrence of such a meeting does the same.
     Suppress,
     /// The change comes from a received iTIP message or an import, not from the user.
     ///
