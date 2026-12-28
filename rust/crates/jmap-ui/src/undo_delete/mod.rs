@@ -8,6 +8,9 @@
 //! While the due time is in the future, [`shell_ext`] shows an info bar. Undo
 //! enables the source again, and then the registry sends nothing to the server.
 //! [`notice`] decides the text and the time.
+//!
+//! If the delete fails later, the registry stores the reason on the source
+//! (`jmap_config::delete_refused`), and the same view shows a warning once.
 
 pub mod notice;
 pub mod shell_ext;

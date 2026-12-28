@@ -32,6 +32,7 @@ fn deleted(kind: ChildKind, identity: &str) -> Deleted {
         display_name: "Team".to_owned(),
         enabled: false,
         due: Due::from_stamp(NOW as i64 + 30),
+        refused: None,
     }
 }
 
@@ -165,6 +166,7 @@ fn a_source_is_read_with_its_kind_identity_name_and_due_time() {
             display_name: "Team".to_owned(),
             enabled: false,
             due: Some(due),
+            refused: None,
         })
     );
 
@@ -209,4 +211,45 @@ fn an_undo_that_was_not_written_can_be_taken_back() {
     assert_eq!(source.read(), before);
     let notice = source.read().and_then(|deleted| deleted.notice(at(NOW)));
     assert_eq!(notice.map(|notice| notice.seconds), Some(30));
+}
+
+/// The user saw "is deleted", and the collection is back.
+#[test]
+fn a_refused_delete_gives_a_warning_with_the_reason_until_it_is_shown() {
+    for (extension, primary, secondary) in [
+        (
+            E_SOURCE_EXTENSION_CALENDAR,
+            "Calendar \"Team\" could not be deleted.",
+            "The calendar shows again. The reason: forbidden",
+        ),
+        (
+            E_SOURCE_EXTENSION_ADDRESS_BOOK,
+            "Address book \"Team\" could not be deleted.",
+            "The address book shows again. The reason: forbidden",
+        ),
+    ] {
+        let due = Due::from_stamp(NOW as i64 + 30).expect("a positive stamp");
+        let source = TestSource::new(Some(extension)).pending("id1", "Team", due);
+        let refusal = || source.read().expect("still a collection").refusal();
+        assert_eq!(refusal(), None, "nothing is refused yet");
+
+        // SAFETY: a live source.
+        unsafe {
+            undo(source.0.as_ptr());
+            jmap_config::delete_refused::write(source.0.as_ptr(), Some("forbidden"));
+        }
+        assert_eq!(refusal(), Some((primary.to_owned(), secondary.to_owned())));
+
+        // The view writes the source with the refusal. It must not write a
+        // delete that is pending again only in this process.
+        // SAFETY: as above.
+        unsafe { take_back_undo(source.0.as_ptr(), due) };
+        assert_eq!(refusal(), None, "a new delete is pending");
+        // SAFETY: as above.
+        unsafe { undo(source.0.as_ptr()) };
+
+        // SAFETY: as above.
+        unsafe { jmap_config::delete_refused::write(source.0.as_ptr(), None) };
+        assert_eq!(refusal(), None, "the user saw it");
+    }
 }

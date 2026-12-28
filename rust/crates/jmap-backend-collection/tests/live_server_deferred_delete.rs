@@ -194,8 +194,10 @@ impl PendingChild for RecipientChild {
         unsafe { jmap_config::pending_delete::write(self.side.source, None) };
     }
 
-    fn restore(&self) {
+    fn restore(&self, reason: &str) {
         self.side.undo();
+        // SAFETY: a live source.
+        unsafe { jmap_config::delete_refused::write(self.side.source, Some(reason)) };
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -447,5 +449,9 @@ fn a_refused_destroy_shows_the_shared_calendar_again() {
     );
     assert!(shared.side.enabled(), "the child is shown again");
     assert_eq!(shared.side.due(), None);
+    // SAFETY: a live source.
+    let reason = unsafe { jmap_config::delete_refused::read(shared.side.source) };
+    eprintln!("the reason for the user: {reason:?}");
+    assert!(reason.is_some(), "the user gets no reason");
     assert!(!removed.load(Ordering::SeqCst));
 }

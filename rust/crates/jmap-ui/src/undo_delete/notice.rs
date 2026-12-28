@@ -29,6 +29,8 @@ pub struct Deleted {
     pub display_name: String,
     pub enabled: bool,
     pub due: Option<Due>,
+    /// The reason why the last delete failed, if the user did not see it yet.
+    pub refused: Option<String>,
 }
 
 /// The text and the timer of one info bar.
@@ -72,8 +74,30 @@ impl Deleted {
                 display_name: take_string(e_source_dup_display_name(source)).unwrap_or_default(),
                 enabled: e_source_get_enabled(source) != GFALSE,
                 due: jmap_config::pending_delete::read(source),
+                refused: jmap_config::delete_refused::read(source),
             })
         }
+    }
+
+    /// The two texts of the warning about a delete that failed, or `None` if no
+    /// such delete waits for the user.
+    pub fn refusal(&self) -> Option<(String, String)> {
+        let reason = self.refused.as_deref().filter(|_| self.due.is_none())?;
+        let name = self.display_name.as_str();
+        Some(match self.kind {
+            ChildKind::Calendar => (
+                // TRANSLATORS: %1$s is the name of the calendar.
+                translate_with(c"Calendar \"%1$s\" could not be deleted.", &[name]),
+                // TRANSLATORS: %1$s is the reason, for example from the server.
+                translate_with(c"The calendar shows again. The reason: %1$s", &[reason]),
+            ),
+            ChildKind::AddressBook => (
+                // TRANSLATORS: %1$s is the name of the address book.
+                translate_with(c"Address book \"%1$s\" could not be deleted.", &[name]),
+                // TRANSLATORS: %1$s is the reason, for example from the server.
+                translate_with(c"The address book shows again. The reason: %1$s", &[reason]),
+            ),
+        })
     }
 
     /// The info bar for this state at `now`, or `None` if no info bar shows.

@@ -24,6 +24,7 @@ use glib_sys::GFALSE;
 use gobject_sys::{GTypeModule, g_object_new, g_object_unref, g_type_module_use};
 use jmap_backend_core::subclass::register_static;
 use jmap_backend_core::test_module;
+use jmap_config::delete_refused::EXTENSION_NAME as DELETE_REFUSED;
 use jmap_config::module::{load, unload};
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
@@ -124,6 +125,13 @@ fn the_module_load_registers_the_oauth2_extension_type() {
     assert!(
         !server_color.is_null(),
         "e_module_load did not register the [JMAP Server Color] extension type"
+    );
+
+    // SAFETY: as above. The module load also registers the delete-refused type.
+    let refused = unsafe { e_source_get_extension(source, DELETE_REFUSED.as_ptr()) };
+    assert!(
+        !refused.is_null(),
+        "e_module_load did not register the [JMAP Delete Refused] extension type"
     );
 
     // SAFETY: a live source this test created.

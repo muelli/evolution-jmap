@@ -64,6 +64,8 @@
 //!   writes it, and Evolution reads it to offer an undo.
 //! - [`pending_delete_server`] is the storage for the login that this delete is
 //!   for: the `[JMAP Pending Delete Server]` extension.
+//! - [`delete_refused`] is the storage for the reason why this delete failed: the
+//!   `[JMAP Delete Refused]` extension. Evolution shows it once.
 //! - [`server_name`] is the storage for the name that the server gave a child
 //!   at the last fan-out: the `[JMAP Server Name]` extension. A different
 //!   display name is the name of the user, and the fan-out keeps it.
@@ -151,6 +153,7 @@ pub mod backend;
 pub mod complete;
 pub mod config_lookup;
 pub mod defaults;
+pub mod delete_refused;
 pub mod lookup_result;
 pub mod mail;
 pub mod module;
@@ -171,6 +174,7 @@ pub mod wizard_ticks;
 // libraries. Thus a test that uses the Evolution types names them itself.
 #[cfg(feature = "testing")]
 jmap_backend_core::initialise_parents_before_main!(
+    delete_refused::Extension,
     oauth2::Extension,
     oauth2_service::Service,
     pending_delete::Extension,

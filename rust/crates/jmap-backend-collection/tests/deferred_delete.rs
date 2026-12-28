@@ -70,6 +70,11 @@ impl Source {
         unsafe { jmap_config::pending_delete::read(self.0) }
     }
 
+    fn refusal(&self) -> Option<String> {
+        // SAFETY: a live source.
+        unsafe { jmap_config::delete_refused::read(self.0) }
+    }
+
     /// Handles all that waits on the main thread of the source.
     fn iterate(&self) {
         // SAFETY: a live source. This thread owns its context.
@@ -131,6 +136,8 @@ struct Fake {
     destroy: Outcome,
     remove: Outcome,
     calls: Mutex<Vec<&'static str>>,
+    /// The reason that `restore` got.
+    reason: Mutex<String>,
     /// The number of reads of the due time, so a test knows that a check ran.
     due_reads: AtomicU32,
 }
@@ -145,6 +152,7 @@ impl Fake {
             destroy: Outcome::Ok,
             remove: Outcome::Ok,
             calls: Mutex::new(Vec::new()),
+            reason: Mutex::new(String::new()),
             due_reads: AtomicU32::new(0),
         }
     }
@@ -185,8 +193,9 @@ impl PendingChild for Fake {
         *self.due.lock().unwrap() = None;
     }
 
-    fn restore(&self) {
+    fn restore(&self, reason: &str) {
         self.calls.lock().unwrap().push("restore");
+        *self.reason.lock().unwrap() = reason.to_owned();
         *self.enabled.lock().unwrap() = true;
         *self.due.lock().unwrap() = None;
     }
@@ -276,6 +285,10 @@ fn a_refused_destroy_restores_the_child_and_removes_nothing() {
 
     assert_eq!(settle(&child, SystemTime::now()), Settled::Restored);
     assert_eq!(child.calls(), ["destroy_on_server", "restore"]);
+    assert!(
+        child.reason.lock().unwrap().contains("refused"),
+        "the user gets no reason"
+    );
     assert!(child.is_enabled());
     assert_eq!(child.due_now(), None);
 }
@@ -370,7 +383,7 @@ impl PendingChild for PanicsOnCheck {
         unreachable!("present panics first")
     }
 
-    fn restore(&self) {
+    fn restore(&self, _reason: &str) {
         unreachable!("present panics first")
     }
 
@@ -574,11 +587,17 @@ fn a_restore_survives_a_late_read_of_the_stored_source() {
 
         change_from_a_worker(&source, move || {
             // SAFETY: a live source.
-            unsafe { restore(at as *mut ESource) };
+            unsafe { restore(at as *mut ESource, "not permitted") };
         });
 
         assert!(source.enabled(), "the source stays hidden");
         assert_eq!(source.due(), None);
+        assert_eq!(source.refusal().as_deref(), Some("not permitted"));
+
+        // A new delete makes the old reason wrong.
+        // SAFETY: a live source.
+        unsafe { defer(source.0, "", SystemTime::now()) };
+        assert_eq!(source.refusal(), None);
         drop(source);
     });
 }
@@ -669,8 +688,8 @@ impl PendingChild for ClockMovesBack {
         self.child.clear_due();
     }
 
-    fn restore(&self) {
-        self.child.restore();
+    fn restore(&self, reason: &str) {
+        self.child.restore(reason);
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -722,8 +741,8 @@ impl PendingChild for Shared {
         self.0.clear_due();
     }
 
-    fn restore(&self) {
-        self.0.restore();
+    fn restore(&self, reason: &str) {
+        self.0.restore(reason);
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {
@@ -822,8 +841,8 @@ impl PendingChild for SlowThenOnline {
         self.child.clear_due();
     }
 
-    fn restore(&self) {
-        self.child.restore();
+    fn restore(&self, reason: &str) {
+        self.child.restore(reason);
     }
 
     fn destroy_on_server(&self) -> Result<(), DeleteError> {

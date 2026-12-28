@@ -142,3 +142,6 @@ waits for one minute. In this time, an info bar shows the **Undo** button.
 7. Delete a calendar, then quit Evolution before the minute ends. Start
    Evolution again. If the minute did not end, the info bar shows again with
    the time that is left.
+8. Delete a shared calendar. Before the minute ends, let the owner take your
+   delete right away. After the minute, the calendar comes back, and a warning
+   shows the reason one time.

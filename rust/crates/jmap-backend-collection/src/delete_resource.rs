@@ -122,7 +122,7 @@ pub enum DeleteError {
     Server(DeleteFailure),
     /// The account changed to a different server or user after the delete. The id
     /// of the collection can be the id of a different collection there. Only a
-    /// pending delete gives this error, and only the log shows it.
+    /// pending delete gives this error.
     OtherLogin,
     /// The server no longer has the collection, and EDS did not remove the source
     /// of the collection. Contains the reason from EDS.
@@ -176,9 +176,11 @@ impl fmt::Display for DeleteError {
                 &[collection_of(*kind).noun().as_str()],
             )),
             Self::Server(failure) => failure.fmt(f),
-            Self::OtherLogin => {
-                f.write_str("the account has a different server or user since the delete")
-            }
+            Self::OtherLogin => f.write_str(&translate(
+                // TRANSLATORS: the reason why a calendar or an address book was
+                // not deleted. The user changed the account after the delete.
+                c"the account has a different server or user since the delete",
+            )),
             // The msgid below is intentionally one long line. For a `\`
             // continuation, Rust removes the newline *and* the leading spaces of
             // the next line, but xgettext removes neither. Thus no translation

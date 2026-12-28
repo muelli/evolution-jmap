@@ -347,6 +347,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the server, the next upload could set the answer of a guest back to "no
   answer", and replace what another person had changed in the event since
   then. Now the next upload sends only what you changed.
+- When the server refused the delete of a calendar or an address book, it
+  came back to the list after one minute with no message. Now a warning
+  tells you the reason.
+- When you changed the colour of a calendar while offline, your colour could
+  in rare cases replace a newer one that another client had set. Now the
+  newer colour stays.
 
 ## 0.8.2 (unreleased)
 

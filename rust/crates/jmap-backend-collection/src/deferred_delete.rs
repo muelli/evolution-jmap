@@ -11,7 +11,8 @@
 //!
 //! A destroy that the server refuses restores the child. A hidden collection
 //! that stays on the server is the worst result, because the user cannot see
-//! or delete it again.
+//! or delete it again. The child also gets the reason, and Evolution shows it
+//! ([`jmap_config::delete_refused`]).
 //!
 //! A destroy that gets no answer, for example offline, keeps the delete pending.
 //! The backend calls [`retry`] after each login that succeeds.
@@ -68,17 +69,19 @@ where
     }
 }
 
-/// Enables `child` again and removes its due time.
+/// Enables `child` again, removes its due time and stores `reason` for the user.
 ///
 /// Do not call this with a lock that the main thread can wait for.
 ///
 /// # Safety
 ///
 /// `child` must be a valid `ESource`.
-pub unsafe fn restore(child: *mut ESource) {
+pub unsafe fn restore(child: *mut ESource, reason: &str) {
+    let reason = reason.to_owned();
     // SAFETY: a valid source by the contract of this function.
     unsafe {
-        change_in_one_step(child, |child| {
+        change_in_one_step(child, move |child| {
+            jmap_config::delete_refused::write(child, Some(&reason));
             // Enable first, for the reason in `defer`.
             e_source_set_enabled(child, GTRUE);
             jmap_config::pending_delete::write(child, None);
@@ -149,6 +152,7 @@ pub unsafe fn defer(child: *mut ESource, login: &str, now: SystemTime) -> Due {
     let due = Due::after_window(now);
     // SAFETY: a valid source by the contract of this function.
     unsafe {
+        jmap_config::delete_refused::write(child, None);
         jmap_config::pending_delete_server::write(child, login);
         jmap_config::pending_delete::write(child, Some(due));
         e_source_set_enabled(child, GFALSE);
@@ -170,7 +174,8 @@ pub trait PendingChild {
     /// thread takes, so it must not wait for that thread.
     fn clear_due(&self);
     /// Shows the source again: enables it and removes the due time, as [`restore`].
-    fn restore(&self);
+    /// `reason` tells the user why.
+    fn restore(&self, reason: &str);
     /// Destroys the collection on the server.
     fn destroy_on_server(&self) -> Result<(), DeleteError>;
     /// Removes the source from the registry. The `Err` is the reason from EDS.
@@ -243,7 +248,7 @@ fn destroy(child: &impl PendingChild) -> Settled {
                 "pending delete: the collection cannot be deleted, so the source is shown again: {failure}"
             ),
         );
-        child.restore();
+        child.restore(&failure.to_string());
         return Settled::Restored;
     }
     if let Err(reason) = child.remove() {
