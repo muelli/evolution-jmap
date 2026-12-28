@@ -52,8 +52,8 @@ msgid ""
 "The contact “%1$s” was deleted on the server, so your change to it was not "
 "saved"
 msgstr ""
-"Der Kontakt »%1$s« wurde auf dem Server gelöscht, daher wurde Ihre "
-"Änderung nicht gespeichert"
+"Der Kontakt »%1$s« wurde auf dem Server gelöscht, daher wurde Ihre Änderung "
+"nicht gespeichert"
 
 #. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
 #: rust/crates/jmap-backend-book/src/ops.rs:655
@@ -68,8 +68,8 @@ msgid ""
 "The server did not accept the contact “%1$s”, so your change is only on this "
 "computer: %2$s"
 msgstr ""
-"Der Server hat den Kontakt »%1$s« nicht angenommen, daher befindet sich "
-"Ihre Änderung nur auf diesem Computer: %2$s"
+"Der Server hat den Kontakt »%1$s« nicht angenommen, daher befindet sich Ihre "
+"Änderung nur auf diesem Computer: %2$s"
 
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
 #: rust/crates/jmap-backend-book/src/ops.rs:672
@@ -79,8 +79,8 @@ msgid ""
 "contact was not saved. Choose a smaller picture and save it again."
 msgstr ""
 "Der Server kann keinen Kontakt mit einem so großen Bild (%1$s) speichern, "
-"daher wurde der Kontakt nicht gespeichert. Wählen Sie ein kleineres Bild "
-"und speichern Sie den Kontakt erneut."
+"daher wurde der Kontakt nicht gespeichert. Wählen Sie ein kleineres Bild und "
+"speichern Sie den Kontakt erneut."
 
 #. TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
 #: rust/crates/jmap-backend-cal/src/ops.rs:779
@@ -95,8 +95,8 @@ msgid ""
 "The server did not accept the event “%1$s”, so your change is only on this "
 "computer: %2$s"
 msgstr ""
-"Der Server hat den Termin »%1$s« nicht angenommen, daher befindet sich "
-"Ihre Änderung nur auf diesem Computer: %2$s"
+"Der Server hat den Termin »%1$s« nicht angenommen, daher befindet sich Ihre "
+"Änderung nur auf diesem Computer: %2$s"
 
 #. TRANSLATORS: shown when the user changed an event offline, and the event is no longer on the server. %1$s is the title of the event.
 #: rust/crates/jmap-backend-cal/src/ops.rs:797
@@ -125,9 +125,9 @@ msgid ""
 "This event has %1$s participants. The server allows at most %2$s, so the "
 "event was not saved. Ask the server administrator to raise the limit."
 msgstr ""
-"Dieser Termin hat %1$s Teilnehmer. Der Server erlaubt höchstens %2$s, "
-"daher wurde der Termin nicht gespeichert. Bitten Sie die Serververwaltung, "
-"das Limit zu erhöhen."
+"Dieser Termin hat %1$s Teilnehmer. Der Server erlaubt höchstens %2$s, daher "
+"wurde der Termin nicht gespeichert. Bitten Sie die Serververwaltung, das "
+"Limit zu erhöhen."
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count.
 #: rust/crates/jmap-backend-cal/src/ops.rs:885
@@ -136,9 +136,9 @@ msgid ""
 "This event has %1$s participants, more than the server allows, so the event "
 "was not saved. Ask the server administrator to raise the limit."
 msgstr ""
-"Dieser Termin hat %1$s Teilnehmer, mehr als der Server erlaubt, daher "
-"wurde der Termin nicht gespeichert. Bitten Sie die Serververwaltung, das "
-"Limit zu erhöhen."
+"Dieser Termin hat %1$s Teilnehmer, mehr als der Server erlaubt, daher wurde "
+"der Termin nicht gespeichert. Bitten Sie die Serververwaltung, das Limit zu "
+"erhöhen."
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename, %2$s is the file size in bytes, and %3$s is the server limit in bytes.
 #: rust/crates/jmap-backend-cal/src/ops.rs:899
@@ -167,8 +167,8 @@ msgid ""
 "not saved. Check that each guest has a valid email address."
 msgstr ""
 "Der Server kann nicht allen Teilnehmern Besprechungseinladungen senden, "
-"daher wurde die Änderung nicht gespeichert. Prüfen Sie, ob jeder "
-"Teilnehmer eine gültige E-Mail-Adresse hat."
+"daher wurde die Änderung nicht gespeichert. Prüfen Sie, ob jeder Teilnehmer "
+"eine gültige E-Mail-Adresse hat."
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations. %1$s is a comma-separated list of guest addresses.
 #: rust/crates/jmap-backend-cal/src/ops.rs:920
@@ -188,8 +188,8 @@ msgid ""
 "save it, choose not to send the invitations."
 msgstr ""
 "Dieser Server kann keine Besprechungseinladungen senden, daher wurde die "
-"Änderung nicht gespeichert. Um sie zu speichern, wählen Sie, die "
-"Einladungen nicht zu senden."
+"Änderung nicht gespeichert. Um sie zu speichern, wählen Sie, die Einladungen "
+"nicht zu senden."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
 #: rust/crates/jmap-backend-cal/src/ops.rs:935
@@ -200,11 +200,10 @@ msgid ""
 "— so the event was not created. Stating the recurrence as a repeat count "
 "works instead."
 msgstr ""
-"Dieser Termin wiederholt sich bis %1$s, und die zugehörige Zeitzone %2$s "
-"ist in diesem Kalendereintrag nicht so definiert, dass dieser Zeitpunkt "
-"umgewandelt werden kann, sodass der Termin nicht erstellt wurde. Die "
-"Angabe der Wiederholung als Anzahl von Wiederholungen funktioniert "
-"stattdessen."
+"Dieser Termin wiederholt sich bis %1$s, und die zugehörige Zeitzone %2$s ist "
+"in diesem Kalendereintrag nicht so definiert, dass dieser Zeitpunkt "
+"umgewandelt werden kann, sodass der Termin nicht erstellt wurde. Die Angabe "
+"der Wiederholung als Anzahl von Wiederholungen funktioniert stattdessen."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
 #: rust/crates/jmap-backend-cal/src/ops.rs:940
@@ -275,8 +274,8 @@ msgid ""
 "a service this account's sign-in needs is not running, so no access token "
 "could be fetched: %1$s"
 msgstr ""
-"ein für die Anmeldung dieses Kontos erforderlicher Dienst läuft nicht, "
-"daher konnte kein Zugriffstoken abgerufen werden: %1$s"
+"ein für die Anmeldung dieses Kontos erforderlicher Dienst läuft nicht, daher "
+"konnte kein Zugriffstoken abgerufen werden: %1$s"
 
 #. TRANSLATORS: the OAuth 2.0 service of the account gave no access token before the time limit.
 #: rust/crates/jmap-backend-core/src/oauth2.rs:884
@@ -409,8 +408,8 @@ msgstr "auf dem JMAP-Server dieses Kontos ist kein %1$s zum Löschen vorhanden"
 msgid ""
 "this %1$s is no longer shared with this JMAP account, so it cannot be deleted"
 msgstr ""
-"%1$s wird nicht mehr für dieses JMAP-Konto freigegeben und kann daher "
-"nicht gelöscht werden"
+"%1$s wird nicht mehr für dieses JMAP-Konto freigegeben und kann daher nicht "
+"gelöscht werden"
 
 #. TRANSLATORS: the reason why a calendar or an address book was
 #. not deleted. The user changed the account after the delete.
@@ -531,8 +530,8 @@ msgid ""
 "this server offers no OAuth 2.0 client registration; an OAuth 2.0 account "
 "against it needs a client id from elsewhere"
 msgstr ""
-"dieser Server bietet keine OAuth-2.0-Client-Registrierung; ein "
-"OAuth-2.0-Konto dafür benötigt eine Client-ID von anderer Stelle"
+"dieser Server bietet keine OAuth-2.0-Client-Registrierung; ein OAuth-2.0-"
+"Konto dafür benötigt eine Client-ID von anderer Stelle"
 
 #. TRANSLATORS: this client's name, shown on the consent page a real identity provider renders.
 #: rust/crates/jmap-config/src/oauth2_setup.rs:199
@@ -568,10 +567,10 @@ msgid ""
 "cannot go to the server. If the folder “%2$s” does not show the message "
 "after the next refresh, the message is lost."
 msgstr ""
-"Der Inhalt der Nachricht »%1$s« befindet sich nicht mehr auf diesem "
-"Computer und kann daher nicht an den Server übertragen werden. Wenn der "
-"Ordner »%2$s« die Nachricht nach der nächsten Aktualisierung nicht "
-"anzeigt, ist sie verloren."
+"Der Inhalt der Nachricht »%1$s« befindet sich nicht mehr auf diesem Computer "
+"und kann daher nicht an den Server übertragen werden. Wenn der Ordner »%2$s« "
+"die Nachricht nach der nächsten Aktualisierung nicht anzeigt, ist sie "
+"verloren."
 
 #. TRANSLATORS: shown when the server did not recognise this
 #. connection as authenticated at all, rather than rejecting a
@@ -623,8 +622,8 @@ msgstr "Sie haben keine Berechtigung, Nachrichten aus %1$s zu verschieben"
 #: rust/crates/jmap-ui/src/send_later/submit.rs:89
 msgid "the server lists no identity for this account, so it cannot send mail"
 msgstr ""
-"der Server führt keine Identität für dieses Konto, daher kann es keine "
-"E-Mails versenden"
+"der Server führt keine Identität für dieses Konto, daher kann es keine E-"
+"Mails versenden"
 
 #: rust/crates/jmap-mail/src/connect.rs:302
 msgid "this account has no Drafts or Sent folder to send a message from"
@@ -640,7 +639,8 @@ msgid ""
 "the server refused all recipients, and the message was not sent:\n"
 "%1$s"
 msgstr ""
-"der Server hat alle Empfänger abgelehnt, und die Nachricht wurde nicht gesendet:\n"
+"der Server hat alle Empfänger abgelehnt, und die Nachricht wurde nicht "
+"gesendet:\n"
 "%1$s"
 
 #: rust/crates/jmap-mail/src/connect.rs:312
@@ -733,7 +733,8 @@ msgid ""
 "The message was sent, but the server refused these recipients:\n"
 "%1$s"
 msgstr ""
-"Die Nachricht wurde gesendet, aber der Server hat diese Empfänger abgelehnt:\n"
+"Die Nachricht wurde gesendet, aber der Server hat diese Empfänger "
+"abgelehnt:\n"
 "%1$s"
 
 #: rust/crates/jmap-ui/src/delegates/io.rs:330
@@ -748,8 +749,8 @@ msgid ""
 "could not check the whole directory for this address; use Find to pick the "
 "principal"
 msgstr ""
-"das gesamte Verzeichnis konnte nicht nach dieser Adresse durchsucht "
-"werden; verwenden Sie »Suchen«, um die Person auszuwählen"
+"das gesamte Verzeichnis konnte nicht nach dieser Adresse durchsucht werden; "
+"verwenden Sie »Suchen«, um die Person auszuwählen"
 
 #: rust/crates/jmap-ui/src/delegates/io.rs:424
 msgid "more than one principal has this address; use Find to pick one"
@@ -760,8 +761,8 @@ msgstr ""
 #: rust/crates/jmap-ui/src/delegates/io.rs:431
 msgid "no principal has this address; use Find to search by name"
 msgstr ""
-"keine Person hat diese Adresse; verwenden Sie »Suchen«, um nach dem Namen "
-"zu suchen"
+"keine Person hat diese Adresse; verwenden Sie »Suchen«, um nach dem Namen zu "
+"suchen"
 
 #: rust/crates/jmap-ui/src/delegates/io.rs:436
 msgid "the server did not send an id for this principal"
@@ -897,8 +898,8 @@ msgid ""
 "This server does not support directory search. Enter the delegate’s ID "
 "directly."
 msgstr ""
-"Dieser Server unterstützt keine Verzeichnissuche. Geben Sie die Kennung "
-"des Vertreters direkt ein."
+"Dieser Server unterstützt keine Verzeichnissuche. Geben Sie die Kennung des "
+"Vertreters direkt ein."
 
 #: rust/crates/jmap-ui/src/delegates/page.rs:339
 msgid "Delegates"
@@ -968,8 +969,7 @@ msgstr ""
 #: rust/crates/jmap-ui/src/dispatch.rs:36
 msgid "An internal error stopped the request. The log has the details."
 msgstr ""
-"Ein interner Fehler hat die Anfrage abgebrochen. Details stehen im "
-"Protokoll."
+"Ein interner Fehler hat die Anfrage abgebrochen. Details stehen im Protokoll."
 
 #: rust/crates/jmap-ui/src/external_photo/display_ext.rs:68
 msgid "Externally hosted image"
@@ -1046,8 +1046,8 @@ msgid ""
 "%1$s (the server may have no active filter script now; open this page again "
 "and activate one)"
 msgstr ""
-"%1$s (der Server hat jetzt möglicherweise kein aktives Filterskript; "
-"öffnen Sie diese Seite erneut und aktivieren Sie eines)"
+"%1$s (der Server hat jetzt möglicherweise kein aktives Filterskript; öffnen "
+"Sie diese Seite erneut und aktivieren Sie eines)"
 
 #: rust/crates/jmap-ui/src/filters/io.rs:222
 msgid ""
@@ -1065,8 +1065,8 @@ msgstr "Ihr Server bietet keine serverseitigen Filter an."
 #: rust/crates/jmap-ui/src/filters/page.rs:157
 msgid "You are offline. Filters cannot be read or changed until you reconnect."
 msgstr ""
-"Sie sind offline. Filter können erst gelesen oder geändert werden, wenn "
-"Sie wieder verbunden sind."
+"Sie sind offline. Filter können erst gelesen oder geändert werden, wenn Sie "
+"wieder verbunden sind."
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
 #: rust/crates/jmap-ui/src/filters/page.rs:159
@@ -1542,8 +1542,8 @@ msgstr "Fügen Sie mindestens eine Aktion hinzu."
 #: rust/crates/jmap-ui/src/filters/rules.rs:21
 msgid "The value cannot contain a newline, carriage return or NUL character."
 msgstr ""
-"Der Wert darf keinen Zeilenumbruch, keinen Wagenrücklauf und kein "
-"NUL-Zeichen enthalten."
+"Der Wert darf keinen Zeilenumbruch, keinen Wagenrücklauf und kein NUL-"
+"Zeichen enthalten."
 
 #: rust/crates/jmap-ui/src/filters/rules.rs:23
 msgid ""
@@ -1559,8 +1559,7 @@ msgstr "Die Größe muss eine ganze Zahl in Kilobyte bis höchstens 2097151 sein
 #: rust/crates/jmap-ui/src/filters/rules.rs:26
 msgid "'More than' and 'Less than' compare the message size only."
 msgstr ""
-"»ist größer als« und »ist kleiner als« vergleichen nur die "
-"Nachrichtengröße."
+"»ist größer als« und »ist kleiner als« vergleichen nur die Nachrichtengröße."
 
 #: rust/crates/jmap-ui/src/filters/rules.rs:27
 msgid "Enter a complete address, for example name@example.com."
@@ -1596,8 +1595,7 @@ msgstr ""
 #: rust/crates/jmap-ui/src/link.rs:62
 msgid "the server refused: this account is not allowed to do that"
 msgstr ""
-"der Server hat die Aktion verweigert: Dieses Konto ist dazu nicht "
-"berechtigt"
+"der Server hat die Aktion verweigert: Dieses Konto ist dazu nicht berechtigt"
 
 #. TRANSLATORS: %1$s is the network error the transport reported.
 #: rust/crates/jmap-ui/src/link.rs:69
@@ -1620,8 +1618,8 @@ msgid ""
 "were not sent there: check the account's host setting"
 msgstr ""
 "der Server unter %1$s hat zu %2$s, einem anderen Server, weitergeleitet, "
-"daher wurden die Anmeldedaten dorthin nicht gesendet: Prüfen Sie die "
-"Server-Einstellung des Kontos"
+"daher wurden die Anmeldedaten dorthin nicht gesendet: Prüfen Sie die Server-"
+"Einstellung des Kontos"
 
 #. TRANSLATORS: %1$s is the type of the refusal, an English keyword
 #. such as "forbiddenFrom". %2$s is the reason the mail server gave.
@@ -1717,10 +1715,10 @@ msgid ""
 "The message still says that it is from %1$s. Delivery failure reports go to "
 "the address of the chosen identity. The server can refuse the message."
 msgstr ""
-"Sie können versuchen, die Nachricht mit einer der Identitäten dieses "
-"Kontos zu senden. Als Absender steht in der Nachricht weiterhin %1$s. "
-"Unzustellbarkeitsmeldungen gehen an die Adresse der gewählten Identität. "
-"Der Server kann die Nachricht ablehnen."
+"Sie können versuchen, die Nachricht mit einer der Identitäten dieses Kontos "
+"zu senden. Als Absender steht in der Nachricht weiterhin %1$s. "
+"Unzustellbarkeitsmeldungen gehen an die Adresse der gewählten Identität. Der "
+"Server kann die Nachricht ablehnen."
 
 #: rust/crates/jmap-ui/src/send_identity/dialog.rs:50
 msgid "_Identity:"
@@ -1767,8 +1765,8 @@ msgid ""
 "The message could not be scheduled: %1$s (a copy may remain in the server’s "
 "Drafts folder)"
 msgstr ""
-"Die Nachricht konnte nicht zur zeitgesteuerten Zustellung eingeplant "
-"werden: %1$s (eine Kopie verbleibt eventuell im Entwurfsordner des Servers)"
+"Die Nachricht konnte nicht zur zeitgesteuerten Zustellung eingeplant werden: "
+"%1$s (eine Kopie verbleibt eventuell im Entwurfsordner des Servers)"
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:106
 #, c-format
@@ -1777,7 +1775,8 @@ msgid ""
 "recipients:\n"
 "%1$s"
 msgstr ""
-"Der Server sendet die Nachricht zum gewählten Zeitpunkt, hat aber diese Empfänger abgelehnt:\n"
+"Der Server sendet die Nachricht zum gewählten Zeitpunkt, hat aber diese "
+"Empfänger abgelehnt:\n"
 "%1$s"
 
 #: rust/crates/jmap-ui/src/send_later/extension.rs:107
@@ -2000,8 +1999,8 @@ msgid ""
 "This server does not support directory search. Enter the person’s ID "
 "directly."
 msgstr ""
-"Dieser Server unterstützt keine Verzeichnissuche. Geben Sie die Kennung "
-"der Person direkt ein."
+"Dieser Server unterstützt keine Verzeichnissuche. Geben Sie die Kennung der "
+"Person direkt ein."
 
 #: rust/crates/jmap-ui/src/sharing/page.rs:130
 #: rust/crates/jmap-ui/src/sharing/page.rs:137
@@ -2077,8 +2076,7 @@ msgstr "Der Ordner gehört zu keinem JMAP-Konto."
 #: rust/crates/jmap-ui/src/snooze/action.rs:62
 msgid "Checking whether the account’s server offers snooze…"
 msgstr ""
-"Es wird geprüft, ob der Server dieses Kontos die Schlummerfunktion "
-"anbietet …"
+"Es wird geprüft, ob der Server dieses Kontos die Schlummerfunktion anbietet …"
 
 #: rust/crates/jmap-ui/src/snooze/action.rs:63
 msgid "The account’s server does not offer snooze."
@@ -2093,8 +2091,8 @@ msgstr ""
 #: rust/crates/jmap-ui/src/snooze/action.rs:69
 msgid "The server hides the message until then and wakes it in the inbox."
 msgstr ""
-"Der Server blendet die Nachricht bis dahin aus und zeigt sie dann wieder "
-"im Eingang an."
+"Der Server blendet die Nachricht bis dahin aus und zeigt sie dann wieder im "
+"Eingang an."
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
 #: rust/crates/jmap-ui/src/snooze/action.rs:71
@@ -2162,8 +2160,8 @@ msgid ""
 "The calendar is deleted for all users who share it. To keep it, click Undo "
 "before this message closes."
 msgstr ""
-"Der Kalender ist für alle Benutzer gelöscht, für die er freigegeben ist. "
-"Um ihn zu behalten, klicken Sie auf »Rückgängig«, bevor sich diese Meldung "
+"Der Kalender ist für alle Benutzer gelöscht, für die er freigegeben ist. Um "
+"ihn zu behalten, klicken Sie auf »Rückgängig«, bevor sich diese Meldung "
 "schließt."
 
 #: rust/crates/jmap-ui/src/undo_delete/notice.rs:123
@@ -2227,9 +2225,9 @@ msgid ""
 "Another program changed the autoresponder after this page loaded it. Close "
 "the account editor, open it again and make the change again."
 msgstr ""
-"Ein anderes Programm hat die Abwesenheitsnotiz geändert, nachdem diese "
-"Seite sie geladen hat. Schließen Sie den Konteneditor, öffnen Sie ihn "
-"erneut und nehmen Sie die Änderung noch einmal vor."
+"Ein anderes Programm hat die Abwesenheitsnotiz geändert, nachdem diese Seite "
+"sie geladen hat. Schließen Sie den Konteneditor, öffnen Sie ihn erneut und "
+"nehmen Sie die Änderung noch einmal vor."
 
 #: rust/crates/jmap-ui/src/vacation/io.rs:58
 #, c-format
@@ -2242,8 +2240,8 @@ msgid ""
 "The autoresponder is off, but the filter script “%1$s” could not be "
 "activated again: %2$s"
 msgstr ""
-"Die Abwesenheitsnotiz ist ausgeschaltet, aber das Filterskript »%1$s« "
-"konnte nicht erneut aktiviert werden: %2$s"
+"Die Abwesenheitsnotiz ist ausgeschaltet, aber das Filterskript »%1$s« konnte "
+"nicht erneut aktiviert werden: %2$s"
 
 #: rust/crates/jmap-ui/src/vacation/page.rs:100
 msgid "This account’s server does not offer a vacation autoresponder."
@@ -2326,8 +2324,8 @@ msgid ""
 "terminal, and start Evolution again."
 msgstr ""
 "Um die Aktualisierung abzuschließen, beenden Sie Evolution, führen Sie "
-"»evolution --force-shutdown« in einem Terminal aus und starten Sie "
-"Evolution erneut."
+"»evolution --force-shutdown« in einem Terminal aus und starten Sie Evolution "
+"erneut."
 
 #: rust/crates/jmap-ui/src/version_mix/compare.rs:116
 msgid "The JMAP services run a different version"
