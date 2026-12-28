@@ -13,8 +13,8 @@
 //!   always the header addresses.
 //! - A sent message is no longer a draft, and it goes to the expected mailbox.
 
-use jmap_mail_sync::{EarlierSend, MessageSummary, Outgoing, SyncError};
-use jmap_mock::{MockServer, SubmissionUpdateFault};
+use jmap_mail_sync::{EarlierSend, Filing, MessageSummary, Outgoing, SyncError};
+use jmap_mock::{EmailSeed, MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 
@@ -456,4 +456,51 @@ fn the_next_try_removes_the_draft_mark_of_a_message_that_was_staged_in_sent() {
 
     let row = only(sync.messages(&sent).expect("lists").1);
     assert!(!row.flags.draft, "a sent message is marked as a draft");
+}
+
+/// The user can move a sent message before the next try, also when Sent is the
+/// staging mailbox. That try must not say that Sent has the message.
+#[test]
+fn a_moved_message_that_was_staged_in_sent_is_not_in_sent() {
+    let fixture = Fixture::start();
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let archive = fixture.seed_mailbox("Archive", Some("archive"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    let sync = fixture.sync();
+    let outgoing = Outgoing {
+        destination: None,
+        ..outgoing(identity, &sent, &sent)
+    };
+    let uid = sync.stage_outgoing_message(&outgoing).expect("staged");
+    sync.submit_staged_message(&uid, &outgoing).expect("sent");
+    sync.file_message(&uid, &Filing::moved(sent, archive))
+        .expect("moved");
+
+    assert!(!sync.file_submitted_message(&uid, &outgoing).expect("read"));
+}
+
+/// The search reads only the newest emails of this size.
+#[test]
+fn many_older_emails_of_the_same_size_do_not_hide_an_earlier_send() {
+    let fixture = Fixture::start();
+    let drafts = fixture.seed_mailbox("Drafts", Some("drafts"));
+    let sent = fixture.seed_mailbox("Sent", Some("sent"));
+    let identity = fixture.seed_identity("Alice", "alice@example.com");
+    fixture
+        .server
+        .with_account_mut(fixture.account_id.clone(), |account| {
+            for _ in 0..120 {
+                let from = ("Bob", "bob@example.com");
+                let mut seed = EmailSeed::new(sent.clone(), from, "x", "x", "2020-01-01T00:00:00Z");
+                seed.raw_source = Some(vec![b'x'; MESSAGE.len()]);
+                account.seed_email(seed);
+            }
+        });
+    let sync = fixture.sync();
+    let outgoing = outgoing(identity, &drafts, &sent);
+    let uid = sync.send_message(outgoing.clone()).expect("sent");
+
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+
+    assert_eq!(found, Some(EarlierSend::Submitted(uid)));
 }

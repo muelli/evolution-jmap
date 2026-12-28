@@ -50,7 +50,7 @@
 use std::env;
 use std::time::Duration;
 
-use jmap_mail_sync::{EarlierSend, FolderRole, MailSync, Outgoing};
+use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
@@ -381,7 +381,19 @@ fn an_unfinished_send_is_found_again_on_the_real_server() {
     outgoing.source = sent;
     sync.submit_staged_message(&uid, &outgoing).expect("sent");
     let found = sync.find_earlier_send(&outgoing).expect("found");
-    assert_eq!(found, Some(EarlierSend::Submitted(uid)));
+    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+
+    // The user deletes the sent message before the next try.
+    let (_, tree) = sync.folder_tree().expect("the folders");
+    let trash = tree.role(FolderRole::Trash).expect("a trash").id.clone();
+    let sent_mailbox = outgoing.destination.clone().expect("a Sent mailbox");
+    sync.file_message(&uid, &Filing::moved(sent_mailbox, trash.clone()))
+        .expect("moved");
+    let found = sync.find_earlier_send(&outgoing).expect("found");
+    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+    let filed = sync.file_submitted_message(&uid, &outgoing).expect("read");
+    assert!(!filed, "the deleted message counts as the copy in Sent");
+    sync.expunge_message(&uid, &trash).expect("removed");
 }
 
 /// The server sends the message and cannot move it, because the Sent mailbox is

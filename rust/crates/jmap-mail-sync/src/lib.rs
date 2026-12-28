@@ -1858,7 +1858,9 @@ impl MailSync {
         if message_id_of(source).is_none() && received_at.is_none() {
             return Ok(Vec::new());
         }
-        let Some(mut condition) = Self::same_size_in(mailbox, source) else {
+        let Some(mut condition) =
+            Self::same_size(EmailQueryFilter::in_mailbox(mailbox.clone()), source)
+        else {
             return Ok(Vec::new());
         };
         if let Some(seconds) = received_at {
@@ -1880,22 +1882,32 @@ impl MailSync {
     /// in the Outbox and sends it again. Call this before the import of a send,
     /// so the message does not go out two times and leaves no second draft.
     ///
-    /// A match is in the staging or destination mailbox and has the same size
-    /// and `Message-ID`. With no `Message-ID`, the answer is `None`.
+    /// A match has the same size and `Message-ID`. With no `Message-ID`, the
+    /// answer is `None`. A sent match can be in any mailbox: the user can move
+    /// or delete it before the next try. A draft must be in the staging mailbox.
     pub fn find_earlier_send(&self, outgoing: &Outgoing) -> Result<Option<EarlierSend>, SyncError> {
         let source = &outgoing.source;
         if message_id_of(source).is_none() {
             return Ok(None);
         }
-        let conditions: Vec<_> = std::iter::once(&outgoing.staging)
-            .chain(outgoing.destination.as_ref())
-            .filter_map(|mailbox| Self::same_size_in(mailbox, source))
-            .map(Filter::condition)
-            .collect();
-        if conditions.is_empty() {
+        let Some(filter) = Self::same_size(EmailQueryFilter::default(), source) else {
+            return Ok(None);
+        };
+        // Many emails can have this size. The one of an earlier try is new.
+        let newest = self.client.email_query(
+            &self.account_id,
+            filter,
+            Some(vec![Comparator::descending("receivedAt")]),
+            Some(EARLIER_SEND_CANDIDATES),
+            0,
+        )?;
+        if newest.ids.is_empty() {
             return Ok(None);
         }
-        let copies = self.copies_of(&self.account_id, Filter::or(conditions), source)?;
+        let found = self
+            .client
+            .email_get(&self.account_id, &newest.ids, Some(COPY_PROPERTIES))?;
+        let copies = copies_among(found, source);
         if copies.is_empty() {
             return Ok(None);
         }
@@ -1974,48 +1986,24 @@ impl MailSync {
         }
     }
 
-    /// A query condition for the emails in `mailbox` with the size of `source`.
-    fn same_size_in(mailbox: &Id, source: &[u8]) -> Option<EmailQueryFilter> {
+    /// `condition`, only for the emails with the size of `source`.
+    fn same_size(condition: EmailQueryFilter, source: &[u8]) -> Option<EmailQueryFilter> {
         let size = u64::try_from(source.len()).ok()?;
-        Some(
-            EmailQueryFilter::in_mailbox(mailbox.clone())
-                .min_size(size)
-                .max_size(size + 1),
-        )
+        Some(condition.min_size(size).max_size(size + 1))
     }
 
-    /// The ids of the emails that `filter` finds and that have the exact size
-    /// and the `Message-ID` of `source`, in the order of the server.
-    ///
-    /// Stalwart 1.2.1 does not match `Message-ID` with the `header` filter, so
-    /// this function compares `messageId` from `Email/get`.
+    /// The [`copies_among`] the emails that `filter` finds, in the order of the
+    /// server.
     fn copies_of(
         &self,
         account: &Id,
         filter: Filter<EmailQueryFilter>,
         source: &[u8],
     ) -> Result<Vec<Id>, SyncError> {
-        let size = source.len() as u64;
-        let message_id = message_id_of(source);
-        let found = self.client.email_query_then_get(
-            account,
-            filter,
-            None,
-            Some(&["id", "size", "messageId"]),
-        )?;
-        Ok(found
-            .into_iter()
-            .filter(|email| {
-                email.size == Some(size)
-                    && message_id.as_ref().is_none_or(|wanted| {
-                        email
-                            .message_id
-                            .as_ref()
-                            .is_some_and(|ids| ids.iter().any(|id| id == wanted))
-                    })
-            })
-            .filter_map(|email| email.id)
-            .collect())
+        let found =
+            self.client
+                .email_query_then_get(account, filter, None, Some(COPY_PROPERTIES))?;
+        Ok(copies_among(found, source))
     }
 
     /// Sends one message (the `send_to_sync` of a `CamelTransport`).
@@ -2120,11 +2108,16 @@ impl MailSync {
         let is_draft = email
             .keywords
             .is_some_and(|keywords| keywords.get(jmap_proto::mail::keyword::DRAFT) == Some(&true));
-        let is_filed = outgoing.destination.as_ref().is_none_or(|destination| {
-            email
-                .mailbox_ids
-                .is_some_and(|ids| ids.get(destination) == Some(&true))
-        });
+        let is_in = |mailbox: &Id| {
+            let ids = email.mailbox_ids.as_ref();
+            ids.is_some_and(|ids| ids.get(mailbox) == Some(&true))
+        };
+        let last = outgoing.destination.as_ref().unwrap_or(&outgoing.staging);
+        let is_filed = is_in(last);
+        if !is_filed && !is_in(&outgoing.staging) {
+            // The user moved or deleted the message. Leave it there.
+            return Ok(false);
+        }
         let patch = outgoing.accepted_patch();
         let (true, Some(patch)) = (is_draft || !is_filed, patch) else {
             return Ok(is_filed);
@@ -2784,6 +2777,36 @@ const MESSAGE_MEDIA_TYPE: &str = "message/rfc822";
 /// small, so all servers accept it. The cost is more round trips for a server
 /// that does not obey the RFC.
 const FALLBACK_OBJECTS_IN_GET: usize = 50;
+
+/// How many of the newest emails with the size of an outgoing message
+/// [`MailSync::find_earlier_send`] reads.
+const EARLIER_SEND_CANDIDATES: u64 = 100;
+
+/// The properties that [`copies_among`] compares.
+const COPY_PROPERTIES: &[&str] = &["id", "size", "messageId"];
+
+/// The ids of the emails in `found` that have the exact size and the
+/// `Message-ID` of `source`, in the same order.
+///
+/// Stalwart 1.2.1 does not match `Message-ID` with the `header` filter, so
+/// this function compares `messageId` from `Email/get`.
+fn copies_among(found: Vec<Email>, source: &[u8]) -> Vec<Id> {
+    let size = source.len() as u64;
+    let message_id = message_id_of(source);
+    found
+        .into_iter()
+        .filter(|email| {
+            email.size == Some(size)
+                && message_id.as_ref().is_none_or(|wanted| {
+                    email
+                        .message_id
+                        .as_ref()
+                        .is_some_and(|ids| ids.iter().any(|id| id == wanted))
+                })
+        })
+        .filter_map(|email| email.id)
+        .collect()
+}
 
 /// The `Message-ID` of an RFC 5322 message, without angle brackets.
 ///

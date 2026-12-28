@@ -247,3 +247,100 @@ fn a_sent_message_that_the_server_still_does_not_file_leaves_the_copy_to_evoluti
         "the sent message is still a draft"
     );
 }
+
+/// Moves the only message of Sent, or of Drafts, to a new mailbox.
+fn move_away(setup: &Setup, from: &Id, name: &str, mailbox_role: &str) -> Id {
+    let target = setup
+        .server
+        .with_account_mut(setup.account_id.clone(), |account| {
+            account.seed_mailbox(name, Some(mailbox_role))
+        });
+    let (_, listed) = setup.sync().messages(from).expect("the mailbox lists");
+    let client = Client::connect(setup.server.origin(), Credentials::none()).expect("connected");
+    let mailboxes = serde_json::json!({ "mailboxIds": { target.as_str(): true } });
+    client
+        .email_update(&setup.account_id, &listed[0].uid, mailboxes)
+        .expect("the message moves");
+    target
+}
+
+/// The Outbox still has the message. The user archives the copy in Sent before
+/// the next try.
+#[test]
+fn a_sent_message_that_the_user_archived_does_not_go_out_again() {
+    let setup = setup();
+    setup.send_and_lose_the_answer(MESSAGE);
+    let archive = move_away(&setup, &setup.sent, "Archive", role::ARCHIVE);
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+    assert!(
+        !sent.saved,
+        "no copy is in Sent, so Evolution must save one"
+    );
+    let (_, archived) = setup.sync().messages(&archive).expect("Archive lists");
+    assert_eq!(archived.len(), 1, "the send moved the archived message");
+}
+
+/// The server sent the message and did not file it. The user deletes the
+/// draft, because the send failed.
+#[test]
+fn a_sent_message_whose_draft_the_user_deleted_does_not_go_out_again() {
+    let setup = setup();
+    setup
+        .server
+        .state()
+        .lock()
+        .unwrap()
+        .fail_next_submission_update =
+        Some(SubmissionUpdateFault::NotUpdated("serverFail".to_owned()));
+    setup.send_and_lose_the_answer(MESSAGE);
+    let trash = move_away(&setup, &setup.drafts, "Trash", role::TRASH);
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the second send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message went out two times");
+    assert!(
+        !sent.saved,
+        "no copy is in Sent, so Evolution must save one"
+    );
+    let (_, deleted) = setup.sync().messages(&trash).expect("Trash lists");
+    assert_eq!(deleted.len(), 1, "the send took the message out of Trash");
+}
+
+/// A draft with the same bytes in another folder was not sent, so it stops no send.
+#[test]
+fn an_unsent_copy_in_another_folder_does_not_stop_the_send() {
+    let setup = setup();
+    let outgoing = Outgoing {
+        source: MESSAGE.to_vec(),
+        identity: setup.identity.clone(),
+        envelope: Some(envelope()),
+        staging: setup.drafts.clone(),
+        destination: Some(setup.sent.clone()),
+    };
+    setup
+        .sync()
+        .stage_outgoing_message(&outgoing)
+        .expect("staged");
+    move_away(&setup, &setup.drafts, "Archive", role::ARCHIVE);
+
+    let transport = JmapTransport::detached();
+    transport.install_connection(setup.sync());
+    let sent = transport
+        .send_message(MESSAGE.to_vec(), envelope())
+        .unwrap_or_else(|error| panic!("the send failed: {error:?}"));
+
+    assert_eq!(setup.submissions(), 1, "the message did not go out");
+    assert_eq!(setup.imports(), 2);
+    assert!(sent.saved);
+}

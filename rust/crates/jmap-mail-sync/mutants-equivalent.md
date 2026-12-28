@@ -39,7 +39,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   3 digits, `+123`, is no date (`what_is_not_a_date_is_not_read_as_one`).
 - `same_subtree`, `||` to `&&` before `!old.subscribed`: a subfolder that
   changes its role in a rename reshapes the list.
-- `same_size_in`, `max_size(size + 1)` to `max_size(size * 1)`. The old entry
+- `same_size`, `max_size(size + 1)` to `max_size(size * 1)`. The old entry
   here called it equivalent, but only because the mock kept an email of
   exactly `maxSize`. RFC 8621 4.4.1 says the size must be less than
   `maxSize`. The mock now does that, and the 3 `find_import_as` unit tests
