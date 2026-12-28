@@ -1340,6 +1340,7 @@ impl Client {
             let request = make_req(chunk);
             let arguments = self.single_call(using, method, &request)?;
             let response: Resp = serde_json::from_value(arguments)?;
+            // The first state stays: a `/changes` from it names each object that changed later.
             let (mut list, mut not_found, state, account_id) = extract(response);
             Self::keep_requested(&mut list, chunk, &id_of);
             Self::keep_requested(&mut not_found, chunk, |id| Some(id));
@@ -1354,9 +1355,6 @@ impl Client {
                 Some(combined) => {
                     combined.list.extend(list);
                     combined.not_found.extend(not_found);
-                    if let Some(state) = state {
-                        combined.state = state;
-                    }
                 }
             }
 
@@ -1371,6 +1369,7 @@ impl Client {
     ///
     /// Splits requests into chunks when identifiers exceed `maxSizeRequest` or `maxObjectsInGet`.
     /// When `ids` is empty, executes at least one call to read the current state.
+    /// The state of the result is that of the first chunk, so it is not newer than any object.
     pub fn get_chunked<T: DeserializeOwned + Default>(
         &self,
         using: &[&str],
@@ -2661,7 +2660,8 @@ mod tests {
             ]
         );
         assert_eq!(resp.not_found, [JmapId::new("id2")]);
-        assert_eq!(resp.state, JmapState::new("state_chunk2"));
+        // An object of the first chunk can change before the second one.
+        assert_eq!(resp.state, JmapState::new("state_chunk1"));
         assert_eq!(resp.account_id, JmapId::new("acc1"));
     }
 

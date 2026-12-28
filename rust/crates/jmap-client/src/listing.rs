@@ -87,7 +87,6 @@ impl Client {
             objects.list.extend(rest.list);
             objects.invalid.extend(rest.invalid);
             objects.not_found = rest.not_found;
-            objects.state = rest.state;
         }
         Ok(Listing {
             state,

@@ -549,3 +549,35 @@ fn a_request_has_no_more_messages_than_one_read_allows() {
 
     assert_eq!(sync.changes_per_request(), 2);
 }
+
+/// The answer to one `Email/get` can come in parts. Another client files the
+/// first message into a second mailbox before the second part. The destroy
+/// must use the state of the first part.
+#[test]
+fn a_message_filed_elsewhere_between_two_parts_of_the_read_stays_there() {
+    let fixture = Fixture::started_with(MockServer::builder().objects_in_get(1));
+    let inbox = fixture.seed_mailbox("Inbox", None);
+    let archive = fixture.seed_mailbox("Archive", None);
+    let uids = [fixture.seed_message(&inbox), fixture.seed_message(&inbox)];
+    let (account, message, into) = (fixture.account_id.clone(), uids[0].clone(), archive.clone());
+    let (sync, _) = fixture.sync_after_each_read(move |other, n| {
+        if n == 0 {
+            other
+                .email_update(
+                    &account,
+                    &message,
+                    json!({ format!("mailboxIds/{into}"): true }),
+                )
+                .unwrap();
+        }
+    });
+
+    sync.remove_messages_as(&fixture.account_id, &uids, &inbox, None, |_| true)
+        .expect("the messages to leave the inbox");
+
+    assert!(
+        fixture.holds(&uids[0]),
+        "the expunge destroyed the message in the other mailbox"
+    );
+    assert!(!fixture.holds(&uids[1]));
+}

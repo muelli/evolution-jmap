@@ -1532,7 +1532,7 @@ impl MailSync {
     /// starts with a new read.
     ///
     /// Give at most [`MailSync::changes_per_request`] messages. More need a
-    /// second read, and the state of that read does not protect the first one.
+    /// second read, and a change between the two reads costs a new try.
     pub fn remove_messages_as(
         &self,
         account: &Id,
