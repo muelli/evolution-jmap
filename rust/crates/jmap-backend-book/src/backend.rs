@@ -776,10 +776,10 @@ unsafe extern "C" fn save_contact_sync(
 ) -> gboolean {
     // SAFETY: as `connect_sync`. `cache` is a reference that this function owns.
     unsafe {
-        let mut known_members = BTreeSet::new();
+        let mut members = NamedMembers::default();
         let named = guard_bool("name_members_by_server_id", error, || {
             match name_members_by_server_id(meta_backend, contact, cancellable, error) {
-                Ok(ids) => known_members = ids,
+                Ok(named) => members = named,
                 Err(()) => return GFALSE,
             }
             GTRUE
@@ -787,6 +787,10 @@ unsafe extern "C" fn save_contact_sync(
         if named == GFALSE {
             return GFALSE;
         }
+        let NamedMembers {
+            known: known_members,
+            renamed,
+        } = members;
         let row = guard("cached_row", None, || {
             let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
             let uid = marshal::contact_uid(contact)?;
@@ -812,9 +816,11 @@ unsafe extern "C" fn save_contact_sync(
             Some((cache, uid, pending))
                 if overwrite_existing == GFALSE || *pending == Some(Pending::Created) =>
             {
+                let mut waits = members_to_wait_for(cache.as_ptr(), contact, &known_members);
+                waits.extend(renamed);
                 (
                     create_attempts::server_id(cache.as_ptr().cast(), uid).is_some(),
-                    members_to_wait_for(cache.as_ptr(), contact, &known_members),
+                    waits,
                 )
             }
             _ => (false, Vec::new()),
@@ -1056,7 +1062,7 @@ unsafe fn lock_creates<'a>(meta_backend: *mut EBookMetaBackend) -> Option<MutexG
 /// that the server does not have yet. The upload of that member then finds the card.
 /// A member that the server refuses keeps its uid.
 ///
-/// Gives the server ids that it put in. An `Err` has its reason in `error`.
+/// An `Err` has its reason in `error`.
 ///
 /// # Safety
 ///
@@ -1066,15 +1072,16 @@ unsafe fn name_members_by_server_id(
     contact: *mut EContact,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<BTreeSet<String>, ()> {
+) -> Result<NamedMembers, ()> {
     // SAFETY: the contract of this function. `cache` is a reference that this function owns.
     unsafe {
+        let mut named = NamedMembers::default();
         let uids = marshal::member_uids(contact);
         if uids.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(named);
         }
         let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
-            return Ok(BTreeSet::new());
+            return Ok(named);
         };
         let members = marshal::list_members(contact);
         let mut new_uids = BTreeMap::new();
@@ -1118,12 +1125,46 @@ unsafe fn name_members_by_server_id(
                 None
             };
             if let Some(id) = id {
-                new_uids.insert(uid, id);
+                named.known.insert(id.clone());
+                new_uids.insert(uid, Some(id));
+            }
+        }
+        for member in members {
+            let keeps_uid = !new_uids.contains_key(&member.uid);
+            if keeps_uid
+                && named.known.contains(&member.uid)
+                && !names_same_person(cache.as_ptr(), &member)
+            {
+                new_uids.insert(member.uid.clone(), member.card_uid.clone());
+                named.renamed.push(member);
             }
         }
         marshal::replace_member_uids(contact, &new_uids);
-        Ok(new_uids.into_values().collect())
+        Ok(named)
     }
+}
+
+/// The result of [`name_members_by_server_id`].
+#[derive(Default)]
+struct NamedMembers {
+    /// The server ids that it put in.
+    known: BTreeSet<String>,
+    /// The members, as they were, whose uid is now the server id of a different member.
+    ///
+    /// The list names such a member by its JSContact `uid`, or only by its address. Its
+    /// contact can still come from the same file.
+    renamed: Vec<ListMember>,
+}
+
+/// Whether the cache shows the person of the list member `member` under its uid.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+unsafe fn names_same_person(cache: *mut EBookCache, member: &ListMember) -> bool {
+    // SAFETY: the contract of this function.
+    let known = unsafe { create_attempts::content(cache, &member.uid) };
+    known.is_some_and(|known| !is_other_than_member(&known, &member.named()))
 }
 
 /// Whether the contact `id` in the cache is a different person than the list member `member`.
@@ -1482,9 +1523,9 @@ unsafe fn with_free_uid(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Opt
             (!is_other_than_member(&waits, &member.named())).then_some(new)
         };
         let members = members_to_wait_for(cache.as_ptr(), contact.as_ptr(), &BTreeSet::new());
-        let new_uids: BTreeMap<String, String> = members
+        let new_uids: BTreeMap<String, Option<String>> = members
             .into_iter()
-            .filter_map(|member| Some((member.uid.clone(), new_uid(&member)?)))
+            .filter_map(|member| Some((member.uid.clone(), Some(new_uid(&member)?))))
             .collect();
         marshal::replace_member_uids(contact.as_ptr(), &new_uids);
         let mut changed = !new_uids.is_empty();

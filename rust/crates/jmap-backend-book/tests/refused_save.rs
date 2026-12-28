@@ -1571,7 +1571,7 @@ fn members_that_swap_their_ids_stay_two_contacts() {
         &format!("{}{}END:VCARD", line("C1"), line("C2")),
     );
     let new_uids = [("C1", "C2"), ("C2", "C1"), ("C3", "C4")];
-    let new_uids = new_uids.map(|(old, new)| (old.to_owned(), new.to_owned()));
+    let new_uids = new_uids.map(|(old, new)| (old.to_owned(), Some(new.to_owned())));
     // SAFETY: this test owns the contact.
     let replaced = unsafe {
         let list = marshal::contact_from_vcard(&list);
@@ -1665,6 +1665,118 @@ fn an_old_export_of_a_contact_makes_no_second_card() {
 
     assert!(again.is_err(), "{again:?}");
     assert_eq!(fixture.cards_on_the_server().len(), 1);
+}
+
+/// Eve gets the id here that Dora has in the other account.
+#[test]
+fn an_imported_list_keeps_two_members_when_one_gets_the_id_of_the_other() {
+    let eve = exported("C5", "Eve Evans", "eve@example.com");
+    let dora = exported("C1", "Dora Dean", "dora@example.com");
+    for offline in [false, true] {
+        for eve_first in [false, true] {
+            for dora_is_last in [false, true] {
+                let mut members = [("C1", "dora@example.com"), ("C5", "eve@example.com")];
+                if eve_first {
+                    members.reverse();
+                }
+                let list = list_vcard("list-1", &members);
+                let case = format!("{offline}, {eve_first}, {dora_is_last}");
+                let fixture = Fixture::start();
+                fixture.upload_and_refresh();
+                if offline {
+                    fixture.set_online(false);
+                }
+                let mut file = [&eve, &dora, &list];
+                if dora_is_last {
+                    file.swap(1, 2);
+                }
+                for entry in file {
+                    fixture.backend.create_contact(entry).expect(&case);
+                }
+                if offline {
+                    fixture.set_online(true);
+                    fixture.upload_and_refresh();
+                    fixture.upload_and_refresh();
+                } else {
+                    fixture.run_queued_refreshes();
+                }
+
+                assert_eq!(fixture.list_sizes(), (2, 0), "{case}");
+                let list = fixture.card_with("Friends");
+                let shown = fixture.cached(list["id"].as_str().unwrap());
+                let shown = shown.replace("\r\n ", "");
+                for name in ["Dora Dean", "Eve Evans"] {
+                    let person = fixture.card_with(&format!(r#""full":"{name}""#));
+                    let uid = person["uid"].as_str().unwrap();
+                    assert_eq!(list["members"][uid], true, "{case}, {name}: {list:#}");
+                    let address = person["emails"]["e1"]["address"].as_str().unwrap();
+                    let id = person["id"].as_str().unwrap();
+                    let line = shown
+                        .lines()
+                        .find(|line| line.contains(address))
+                        .expect(&case);
+                    let uid = format!("X-EVOLUTION-DEST-CONTACT-UID={id}");
+                    assert!(line.contains(&uid), "{case}: {shown}");
+                }
+            }
+        }
+    }
+}
+
+/// The second person can be missing in the file.
+#[test]
+fn an_imported_list_keeps_the_address_of_a_member_with_the_id_of_another_one() {
+    let fixture = Fixture::start();
+    let eve = exported("C5", "Eve Evans", "eve@example.com");
+    fixture.backend.create_contact(&eve).unwrap();
+    let list = fixture.import_list(&[("C5", "eve@example.com"), ("C1", "dora@example.com")]);
+
+    assert_eq!(fixture.list_sizes(), (1, 1));
+    let shown = fixture.cached(list.as_str());
+    assert!(shown.contains("dora@example.com") && shown.contains("eve@example.com"));
+}
+
+/// Dora is here, but is not in the file. The list has the `uid` of her card.
+#[test]
+fn an_imported_list_finds_a_member_by_its_card_when_another_one_gets_its_id() {
+    for address in ["dora@example.com", ""] {
+        let fixture = Fixture::start();
+        let eve = exported("C5", "Eve Evans", "eve@example.com");
+        let (id, _) = fixture.backend.create_contact(&eve).unwrap();
+        let dora = exported("pas-id-1", "Dora Dean", "dora@example.com");
+        let dora = dora.replace("FN:", "X-JMAP-UID:urn:uuid:dora\r\nFN:");
+        fixture.backend.create_contact(&dora).unwrap();
+        let list = list_vcard("list-1", &[("C5", "eve@example.com")]);
+        let line = if address.is_empty() {
+            format!("EMAIL;X-JMAP-UID=\"urn:uuid:dora\";X-EVOLUTION-DEST-CONTACT-UID={id}:{id}")
+        } else {
+            format!(
+                "EMAIL;X-JMAP-UID=\"urn:uuid:dora\";X-EVOLUTION-DEST-CONTACT-UID={id};\
+                 X-EVOLUTION-DEST-EMAIL={address}:{address}"
+            )
+        };
+        let list = list.replace("END:VCARD", &format!("{line}\r\nEND:VCARD"));
+
+        fixture.backend.create_contact(&list).unwrap();
+
+        let list = fixture.card_with("Friends");
+        assert_eq!(fixture.list_sizes(), (2, 0), "{address}: {list:#}");
+        assert_eq!(
+            list["members"]["urn:uuid:dora"], true,
+            "{address}: {list:#}"
+        );
+    }
+}
+
+/// The second name is the server id that the contact has here.
+#[test]
+fn an_imported_list_that_names_a_contact_two_times_has_it_one_time() {
+    let fixture = Fixture::start();
+    let eve = exported("C5", "Eve Evans", "eve@example.com");
+    let (id, _) = fixture.backend.create_contact(&eve).unwrap();
+    fixture.import_list(&[("C5", "eve@example.com"), (&id, "eve@example.com")]);
+
+    assert_eq!(fixture.list_sizes(), (1, 0));
 }
 
 /// The importer of Evolution ignores the error, so a second import adds nothing.
