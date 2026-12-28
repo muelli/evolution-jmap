@@ -16,23 +16,24 @@ use std::sync::{Mutex, MutexGuard, RwLock};
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
-    E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
-    ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
-    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
-    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
-    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
-    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
-    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
-    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
-    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
-    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
-    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
-    e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
+    E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR,
+    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalCache, ECalCacheOfflineChange, ECalComponent, ECalComponentId,
+    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
+    EDataCal, ENamedParameters, EOfflineState, ESourceAuthentication, ESourceAuthenticationResult,
+    GTlsCertificateFlags, I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY,
+    I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY,
+    I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT,
+    I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source,
+    e_cache_contains, e_cache_error_quark, e_cache_get_filename, e_cache_lock, e_cache_unlock,
+    e_cal_backend_get_registry, e_cal_backend_notify_error, e_cal_backend_set_writable,
+    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
+    e_cal_cache_get_component_as_string, e_cal_cache_get_component_extra,
+    e_cal_cache_get_components_by_uid, e_cal_cache_get_components_by_uid_as_string,
+    e_cal_cache_get_offline_changes, e_cal_cache_get_offline_state,
+    e_cal_cache_offline_change_free, e_cal_cache_resolve_timezone_cb,
     e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
     e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
     e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
@@ -44,11 +45,12 @@ use eds_sys::{
     e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
     e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
     e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
-    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
-    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
-    i_cal_component_get_first_property, i_cal_component_get_method,
-    i_cal_component_get_next_component, i_cal_component_get_next_property,
+    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    i_cal_component_get_method, i_cal_component_get_next_component,
+    i_cal_component_get_next_property, i_cal_component_get_recurrenceid,
     i_cal_component_get_summary, i_cal_component_get_uid, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
@@ -2294,6 +2296,16 @@ impl Plan {
     fn key(&self) -> &str {
         self.named.as_deref().unwrap_or(&self.uid)
     }
+
+    /// Whether a program made the `UID` for a copy of the event that `named` names.
+    ///
+    /// Evolution does this for Paste, "Edit as New" and "Make this Occurrence Movable". It
+    /// keeps `X-JMAP-UID`, which it does not know.
+    fn has_new_uid(&self) -> bool {
+        self.named.as_ref().is_some_and(|named| *named != self.uid)
+            && self.uid.len() == 40
+            && self.uid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
 }
 
 /// Gives the events in `calobj` the `UID` under which the cache holds them, or a `UID` that names
@@ -2456,6 +2468,13 @@ unsafe fn target_of(
         if plan.kept || (plan.taken && plan.named.is_none()) {
             return Ok(Target::Named);
         }
+        // An occurrence of a pasted series comes after the series, with the same new `UID`.
+        if plan.has_new_uid()
+            && let Some(id) = shown_row(backend, &plan.uid, cancellable, error)?
+        {
+            set_jmap_uid(event.as_ptr(), &plan.uid);
+            return Ok(Target::Other(with_uid(&event, &id)));
+        }
         if let Some(id) = shown_row(backend, plan.key(), cancellable, error)? {
             return Ok(Target::Other(with_uid(&event, &id)));
         }
@@ -2471,6 +2490,59 @@ unsafe fn target_of(
         let row = deleted_row(backend, plan.key(), cancellable, error)?;
         let uid = row.unwrap_or_else(generated_uid);
         Ok(Target::New(with_uid(&event, &uid)))
+    }
+}
+
+/// The text `calobj` without `X-JMAP-UID`, if EDS splits the series at this occurrence.
+///
+/// EDS creates one part of the series from this text with a new `UID`. With `X-JMAP-UID`,
+/// the save finds the old series and replaces it. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_for_split(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    scope: ECalObjModType,
+) -> Option<CString> {
+    if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE && scope != E_CAL_OBJ_MOD_THIS_AND_PRIOR {
+        return None;
+    }
+    // SAFETY: all pointers are valid by contract; `Owned` frees each object. The callback
+    // gets the cache that it needs, which lives until the call returns.
+    unsafe {
+        let event = parsed_event(calobj)?;
+        let property =
+            i_cal_component_get_first_property(event.as_ptr(), I_CAL_RECURRENCEID_PROPERTY);
+        Owned::from_raw(property)?;
+        // From the first occurrence on, EDS changes the series and does not split it.
+        if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+            let uid = i_cal_component_get_uid(event.as_ptr());
+            let mut master = ptr::null_mut();
+            e_cal_cache_get_component(
+                cache.as_ptr(),
+                uid,
+                ptr::null(),
+                &mut master,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let master = Owned::from_raw(master)?;
+            let rid = Owned::from_raw(i_cal_component_get_recurrenceid(event.as_ptr()))?;
+            if e_cal_util_is_first_instance(
+                master.as_ptr(),
+                rid.as_ptr(),
+                Some(e_cal_cache_resolve_timezone_cb),
+                cache.as_ptr().cast(),
+            ) != GFALSE
+            {
+                return None;
+            }
+        }
+        remove_jmap_uids(event.as_ptr());
+        take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }
 
@@ -2496,6 +2568,16 @@ unsafe fn target_of_new(
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
         if plan.kept {
             return Ok(Target::Named);
+        }
+        if plan.has_new_uid() {
+            let keys = BTreeSet::from([plan.key().to_owned()]);
+            let is_here = !named_in_cache(backend, &keys, cancellable, error)?.is_empty()
+                || shown_row(backend, plan.key(), cancellable, error)?.is_some();
+            if is_here {
+                tracing::debug!("a pasted event is a new event");
+                set_jmap_uid(event.as_ptr(), &plan.uid);
+                return Ok(Target::New(with_uid(&event, &plan.uid)));
+            }
         }
         if plan.named.is_none() {
             set_jmap_uid(event.as_ptr(), &plan.uid);
@@ -3109,6 +3191,8 @@ unsafe extern "C" fn modify_objects_sync(
                     if scope.is_none() {
                         tracing::debug!("the change of a client is a new event");
                     }
+                    let split = scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
+                    let text = split.as_ref().map_or(text, |text| text.as_ptr());
                     let lists = SavedLists {
                         uids: &raw mut uids,
                         old: old_components,

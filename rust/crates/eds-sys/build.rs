@@ -381,6 +381,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // Read and set the `X-JMAP-UID` of an event in a received message, and give it a new `UID`.
     "e_cal_util_component_(dup|set)_x_property",
     "e_util_generate_uid",
+    // Tell if EDS splits a series at an occurrence, as `ecmb_modify_object_sync` does.
+    "e_cal_util_is_first_instance",
+    "e_cal_cache_resolve_timezone_cb",
     "e_cache_error_quark",
     // Not an EDS symbol, but each loadable EDS module must export it. The
     // signature in scope lets the compiler check the module trampoline.

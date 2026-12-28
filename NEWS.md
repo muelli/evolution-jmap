@@ -51,6 +51,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted an event while offline and then copied or moved the same event
   back from a calendar of another kind, such as CalDAV, the event disappeared
   after the reconnect. Now it stays.
+- A pasted event replaced the event that you copied, and Cut and Paste in one
+  calendar deleted the event. Now a pasted event is a new event. The same is true
+  for "Edit as New", for a copy with the mouse and for "Make this Occurrence
+  Movable", which replaced the whole series with one event.
+- When you changed "This and Future" occurrences of a series, the occurrences
+  before them disappeared. Now they stay.
 - When you copied an event while offline to a calendar that already had it, the
   calendar showed it two times. If you then deleted one of the two, both were
   gone after the reconnect. Now the copy changes the event that is there.

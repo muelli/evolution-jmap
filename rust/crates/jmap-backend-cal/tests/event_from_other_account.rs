@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
+    E_CAL_OBJ_MOD_THIS_AND_PRIOR, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
     E_OFFLINE_STATE_LOCALLY_CREATED, E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackendSync,
     ECalObjModType, ECalOperationFlags, e_backend_get_source, e_backend_set_online,
     e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
@@ -216,6 +217,20 @@ impl Fixture {
         let found = events.find(|(_, event)| event.uid.as_deref() == Some(uid));
         let (_, event) = found.expect("the event is on the server");
         event.recurrence_overrides.clone().unwrap_or_default()
+    }
+
+    /// The recurrence rule of the event `uid` on the server.
+    fn rule_of(&self, uid: &str) -> Option<serde_json::Value> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let mut events = account.calendar_events.iter();
+        let found = events.find(|(_, event)| event.uid.as_deref() == Some(uid));
+        let (_, event) = found.expect("the event is on the server");
+        serde_json::to_value(event)
+            .unwrap()
+            .get("recurrenceRule")
+            .cloned()
     }
 
     /// Goes online or offline, and waits until the backend knows it.
@@ -668,4 +683,173 @@ fn an_unclear_create_offline_changes_no_event_that_is_here() {
     for (id, text) in before {
         assert_eq!(after.get(&id), Some(&text));
     }
+}
+
+/// A `UID` as `e_util_generate_uid` makes it. Evolution gives one to each pasted event.
+const FRESH: &str = "0123456789abcdef0123456789abcdef01234567";
+const GYM: &str = "gym@example.com";
+
+/// Evolution keeps `X-JMAP-UID` in Paste, Ctrl-drag and "Edit as New".
+#[test]
+fn a_pasted_event_is_a_new_event() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(online);
+
+        fixture.save(&event(FRESH, TEAM, "Pasted"), None).unwrap();
+        assert_eq!(fixture.backend.cached_components().len(), 2);
+        fixture.set_online(true);
+
+        let expected = [(FRESH, "Pasted"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected, "online: {online}");
+        assert_eq!(fixture.backend.cached_components().len(), 2);
+
+        // After Cut, Evolution removes the old event when the new one is there.
+        fixture.set_online(online);
+        fixture.remove(JMAP_ID);
+        fixture.set_online(true);
+        assert_eq!(fixture.titles(), [(FRESH, "Pasted")].map(owned));
+    }
+}
+
+#[test]
+fn an_event_that_is_pasted_offline_and_cut_stays() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+    fixture.save(&event(FRESH, TEAM, "Pasted"), None).unwrap();
+    fixture.remove(JMAP_ID);
+
+    fixture.set_online(true);
+
+    assert_eq!(fixture.titles(), [(FRESH, "Pasted")].map(owned));
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+/// The original waits for its upload, and has no `X-JMAP-UID`.
+#[test]
+fn an_event_that_is_new_offline_can_be_pasted() {
+    let fixture = Fixture::with_team_event();
+    fixture.set_online(false);
+    let new = event(LUNCH, LUNCH, "Lunch").replace(&format!("X-JMAP-UID:{LUNCH}\r\n"), "");
+    fixture.save(&new, None).unwrap();
+
+    fixture.save(&event(FRESH, LUNCH, "Pasted"), None).unwrap();
+    fixture.set_online(true);
+
+    let expected = [(FRESH, "Pasted"), (LUNCH, "Lunch"), (TEAM, "Team")].map(owned);
+    assert_eq!(fixture.titles(), expected);
+}
+
+/// In a calendar that does not have the event, the copy keeps the uid of the event.
+#[test]
+fn a_copy_to_another_account_keeps_the_uid() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(online);
+        fixture.save(&event(FRESH, LUNCH, "Lunch"), None).unwrap();
+        fixture.set_online(true);
+
+        // An editor from before the upload still has the old `UID`.
+        fixture.modify(&event(FRESH, LUNCH, "Late lunch")).unwrap();
+
+        let expected = [(LUNCH, "Late lunch"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected, "online: {online}");
+    }
+}
+
+/// Evolution creates the series, then changes each occurrence that differs.
+#[test]
+fn a_pasted_series_keeps_its_changed_occurrences() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        let (master, _) = series("a", GYM);
+        fixture.save(&master, None).unwrap();
+        fixture.set_online(online);
+
+        let (master, moved) = series(FRESH, GYM);
+        fixture.save(&master, None).unwrap();
+        fixture.save(&moved, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        let rows = fixture.backend.cached_components();
+        let of_old = rows.iter().filter(|(_, text)| text.contains(GYM));
+        assert_eq!(of_old.count(), 1, "only the old series has its uid");
+        fixture.set_online(true);
+
+        let expected = [(FRESH, "Gym"), (GYM, "Gym"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected, "online: {online}");
+        assert_eq!(fixture.overrides(GYM).len(), 0);
+        assert_eq!(fixture.overrides(FRESH).len(), 1);
+    }
+}
+
+/// Evolution first removes the occurrence, then creates it with no rule.
+#[test]
+fn an_occurrence_that_is_made_movable_does_not_replace_its_series() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        let (master, _) = series("a", GYM);
+        fixture.save(&master, None).unwrap();
+        fixture.set_online(online);
+
+        fixture.save(&event(FRESH, GYM, "Single"), None).unwrap();
+        fixture.set_online(true);
+
+        let expected = [(FRESH, "Single"), (GYM, "Gym"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected, "online: {online}");
+        assert!(fixture.rule_of(GYM).is_some());
+        assert!(fixture.rule_of(FRESH).is_none());
+    }
+}
+
+/// EDS creates one part of the series as a new event.
+#[test]
+fn a_change_of_some_occurrences_keeps_the_others() {
+    for scope in [E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR] {
+        for online in [true, false] {
+            let fixture = Fixture::with_team_event();
+            let (master, _) = series("a", GYM);
+            fixture.save(&master, None).unwrap();
+            fixture.set_online(online);
+            let part = occurrence_with_rule("31");
+
+            fixture.save(&part, Some(scope)).unwrap();
+            fixture.set_online(true);
+
+            let titles = fixture.titles();
+            let names: Vec<_> = titles.iter().map(|(_, title)| title.as_str()).collect();
+            assert_eq!(titles.len(), 3, "online: {online}, {titles:?}");
+            assert!(names.contains(&"Gym") && names.contains(&"Later"));
+            assert!(titles.contains(&owned((GYM, "Gym"))), "{titles:?}");
+            assert_eq!(fixture.backend.cached_components().len(), 3);
+        }
+    }
+}
+
+/// From the first occurrence on, that is the whole series.
+#[test]
+fn a_change_of_all_occurrences_from_the_first_changes_the_series() {
+    for online in [true, false] {
+        let fixture = Fixture::with_team_event();
+        let (master, _) = series("a", GYM);
+        fixture.save(&master, None).unwrap();
+        fixture.set_online(online);
+        let all = occurrence_with_rule("30");
+
+        fixture
+            .save(&all, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+            .unwrap();
+        let row = fixture.backend.cached_component_ical("CE2");
+        assert!(row.contains(&format!("X-JMAP-UID:{GYM}")), "{row}");
+        fixture.set_online(true);
+
+        let expected = [(GYM, "Later"), (TEAM, "Team")].map(owned);
+        assert_eq!(fixture.titles(), expected, "online: {online}");
+    }
+}
+
+/// The occurrence of the series `GYM` on a day of December, as Evolution gives it.
+fn occurrence_with_rule(day: &str) -> String {
+    let rule = format!("RRULE:FREQ=DAILY;COUNT=5\r\nRECURRENCE-ID:202612{day}T130000Z\r\nSUMMARY");
+    event("CE2", GYM, "Later")
+        .replace("20261230T", &format!("202612{day}T"))
+        .replace("SUMMARY", &rule)
 }
