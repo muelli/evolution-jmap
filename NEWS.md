@@ -278,6 +278,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   hidden character that changes the text direction can show a program as a
   PDF. Evolution now shows the name without such characters. The name on the
   server stays the same.
+- A calendar colour that you changed offline was lost when you logged out
+  or restarted the computer before you were online again. The calendar got
+  its old colour back. Now the new colour stays, and goes to the server when you are
+  online. If the colour changed on the server in the meantime, that one wins.
 
 ## 0.8.2 (unreleased)
 

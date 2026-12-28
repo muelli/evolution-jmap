@@ -459,6 +459,42 @@ fn a_new_calendar_without_a_server_colour_gets_the_first_free_palette_colour() {
 }
 
 #[test]
+fn a_calendar_without_a_server_colour_keeps_its_first_local_colour_as_the_known_one() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let collection = Collection::default();
+    let populate = || {
+        // SAFETY: the collection satisfies the trait's contract.
+        let report = unsafe {
+            apply_fanout(
+                &collection,
+                &calendar_fanout(vec![resource("c1")]),
+                &connection(),
+                false,
+            )
+        };
+        collection.child(&report.children[0])
+    };
+    let child = populate();
+    // SAFETY: the collection holds the created child.
+    let picked = unsafe { calendar_color(child) };
+    assert!(picked.is_some());
+    // SAFETY: as above.
+    assert_eq!(unsafe { jmap_config::server_color::read(child) }, picked);
+
+    // SAFETY: as above. The user changes the colour, and the next fan-out runs.
+    unsafe {
+        let selectable = e_source_get_extension(child, E_SOURCE_EXTENSION_CALENDAR.as_ptr());
+        e_source_selectable_set_color(selectable.cast(), c"#33d17a".as_ptr());
+    }
+    let child = populate();
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(calendar_color(child).as_deref(), Some("#33d17a"));
+        assert_eq!(jmap_config::server_color::read(child), picked);
+    }
+}
+
+#[test]
 fn a_server_colour_wins_over_the_local_pick() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let collection = Collection::default();

@@ -233,7 +233,13 @@ unsafe fn write(source: *mut ESource, setting: &Setting) -> Result<(), Unwritabl
             unsafe {
                 let selectable: *mut ESourceSelectable =
                     extension(source, E_SOURCE_EXTENSION_CALENDAR);
-                e_source_selectable_set_color(selectable, value.as_ptr());
+                // A different colour is an edit that the server does not have
+                // yet, unless the server colour is new.
+                let server_color = value.to_string_lossy();
+                if jmap_config::server_color::read(source).as_deref() != Some(&*server_color) {
+                    e_source_selectable_set_color(selectable, value.as_ptr());
+                }
+                jmap_config::server_color::write(source, &server_color);
             }
         }
         (EXTENSION_SHARE_RIGHTS, "MayShare") => {

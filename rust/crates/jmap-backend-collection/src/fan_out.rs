@@ -432,6 +432,10 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
                 // SAFETY: `source` is alive, as the calls above already used it.
                 unsafe { crate::color::set_calendar_color(source.as_ptr(), color) };
             }
+            if needs_local_color(settings) {
+                // SAFETY: `source` is alive, as the calls above already used it.
+                unsafe { crate::color::remember_local_color(source.as_ptr()) };
+            }
             if is_new {
                 collection.publish(source.as_ptr());
             }

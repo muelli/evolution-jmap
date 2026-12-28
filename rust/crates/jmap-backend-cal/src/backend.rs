@@ -281,7 +281,8 @@ pub fn parent_class() -> Option<&'static ECalMetaBackendClass> {
 // ---------------------------------------------------------------------------
 // the vfunc slots
 
-/// Chains up, then takes the colour of the source as the baseline.
+/// Chains up, then sets the colour baseline: the colour of the last fan-out, or
+/// the colour of the source if none is stored.
 unsafe extern "C" fn constructed(object: *mut GObject) {
     // SAFETY: GObject gives a valid instance of this type, alive for the call.
     unsafe {
@@ -302,7 +303,8 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             };
             let source = e_backend_get_source(object.cast());
             if let Some(slot) = backend.last_known_color() {
-                *write(slot) = Some(marshal::selectable_color(source));
+                let stored = jmap_config::server_color::read(source);
+                *write(slot) = Some(stored.or_else(|| marshal::selectable_color(source)));
             }
         });
     }
@@ -383,7 +385,9 @@ unsafe extern "C" fn connect_sync(
                 |sync| push::authorization_headers(sync.client()),
             );
             // The user can change the colour while there is no connection.
-            reconcile_color(backend, marshal::selectable_color(source));
+            let color = marshal::selectable_color(source);
+            drop_replaced_color(backend, color.as_deref());
+            reconcile_color(backend, color);
             // Sets writable on the backend; EDS overwrites connected-writable from this value.
             e_cal_backend_set_writable(
                 meta_backend.cast(),
@@ -1182,6 +1186,24 @@ unsafe extern "C" fn source_changed(meta_backend: *mut ECalMetaBackend) {
 
 /// The most colour pushes that one `source_changed` call makes.
 const COLOR_ROUNDS: usize = 4;
+
+/// Gives up `current`, a colour from before this connection, if another client
+/// changed the server colour in the meantime. The next fan-out writes that one.
+fn drop_replaced_color(backend: &JmapCalBackend, current: Option<&str>) {
+    let (Some(session), Some(slot)) = (backend.session(), backend.last_known_color()) else {
+        return;
+    };
+    let guard = read(session);
+    let Some(sync) = guard.as_ref() else {
+        return;
+    };
+    let mut baseline = write(slot);
+    if let Some(known) = baseline.as_ref()
+        && ops::color_was_replaced(sync, current, known.as_deref())
+    {
+        *baseline = Some(current.map(str::to_owned));
+    }
+}
 
 /// Sends `current`, the colour of the source, to the server if it differs from the baseline.
 ///

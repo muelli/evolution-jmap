@@ -67,6 +67,8 @@
 //! - [`server_name`] is the storage for the name that the server gave a child
 //!   at the last fan-out: the `[JMAP Server Name]` extension. A different
 //!   display name is the name of the user, and the fan-out keeps it.
+//! - [`server_color`] is the storage for the colour that the server gave a
+//!   calendar at the last fan-out: the `[JMAP Server Color]` extension.
 //! - [`config_lookup`] is the `EConfigLookupWorker` behind the "Look Up
 //!   Account Details" step of the assistant.
 //! - [`source_config`] contains the two `ESourceConfigBackend` subclasses that
@@ -158,6 +160,7 @@ pub mod oauth2_setup;
 pub mod pending_delete;
 pub mod pending_delete_server;
 pub mod registry_version;
+pub mod server_color;
 pub mod server_name;
 pub mod share_rights;
 pub mod source_config;
@@ -172,5 +175,6 @@ jmap_backend_core::initialise_parents_before_main!(
     oauth2_service::Service,
     pending_delete::Extension,
     pending_delete_server::Extension,
+    server_color::Extension,
     server_name::Extension,
 );

@@ -897,6 +897,32 @@ pub enum ColorOutcome {
     Failed,
 }
 
+/// Whether the server has a colour that is neither `current` nor `baseline`.
+///
+/// Makes no request if `current` is the baseline. A failed read gives false.
+pub fn color_was_replaced(sync: &CalSync, current: Option<&str>, baseline: Option<&str>) -> bool {
+    let current = current.map(hex_color);
+    let baseline = baseline.map(hex_color);
+    if current == baseline {
+        return false;
+    }
+    let Ok(Some(server)) = sync.server_color() else {
+        return false;
+    };
+    let server = Some(hex_color(&server));
+    let replaced = server != current && server != baseline;
+    if replaced {
+        tracing::debug!(
+            account_id = sync.account_id().as_str(),
+            calendar_id = sync.calendar_id().as_str(),
+            ?current,
+            ?server,
+            "another client changed the calendar color; the local change is dropped"
+        );
+    }
+    replaced
+}
+
 /// Evaluates and pushes local calendar color edits for `source_changed`.
 pub fn on_source_changed(
     sync: &CalSync,

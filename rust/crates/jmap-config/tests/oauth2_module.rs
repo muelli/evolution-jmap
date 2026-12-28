@@ -28,6 +28,7 @@ use jmap_config::module::{load, unload};
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
 use jmap_config::registry_version::EXTENSION_NAME as REGISTRY_VERSION;
+use jmap_config::server_color::EXTENSION_NAME as SERVER_COLOR;
 use jmap_config::server_name::EXTENSION_NAME as SERVER_NAME;
 use jmap_config::share_rights::EXTENSION_NAME as SHARE_RIGHTS;
 
@@ -116,6 +117,13 @@ fn the_module_load_registers_the_oauth2_extension_type() {
     assert!(
         !server_name.is_null(),
         "e_module_load did not register the [JMAP Server Name] extension type"
+    );
+
+    // SAFETY: as above. The module load also registers the server-color type.
+    let server_color = unsafe { e_source_get_extension(source, SERVER_COLOR.as_ptr()) };
+    assert!(
+        !server_color.is_null(),
+        "e_module_load did not register the [JMAP Server Color] extension type"
     );
 
     // SAFETY: a live source this test created.

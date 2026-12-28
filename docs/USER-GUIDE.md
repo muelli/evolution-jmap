@@ -279,6 +279,7 @@ These actions work offline. Evolution queues each one and sends it to the server
 - Empty the trash: right-click the trash folder, then select `Empty Trash`. `File` > `Empty Trash` needs a connection. If another program changes a message in the trash before Evolution sends this, the message stays and shows again.
 - Save a draft.
 - Create, edit or delete a contact or a calendar event.
+- Change the color of a calendar. If the color also changed on the server, the calendar takes the color of the server.
 - Delete an address book or a calendar. If you then change the server or the user name of the account, Evolution shows it again and deletes nothing.
 
 A move, a copy and a delete show in the message list right away. You do not need to wait for the next sync to see them.
