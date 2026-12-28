@@ -276,13 +276,27 @@ impl BookSync {
         };
         // RFC 8620 §5.3 requires only the properties the server set, so
         // `stored` can hold only `id` (see `tests/terse_create.rs`).
-        // The read gives EDS the card as the server stored it.
+        // The read gives EDS the card as the server stored it. If that read
+        // fails, the card is already on the server, so return the sent card
+        // with its server id rather than reporting a failure.
         let id = stored
             .id
             .as_ref()
             .ok_or_else(|| SyncError::protocol("ContactCard/set created a card without an id"))?
             .to_string();
-        self.rendered(&id, read)
+        match self.rendered(&id, read) {
+            Ok(info) => Ok(info),
+            Err(error) => {
+                tracing::warn!(
+                    account_id,
+                    address_book_id,
+                    id,
+                    %error,
+                    "reading back created contact card failed; rendering sent card"
+                );
+                Ok(render_created_card(card, stored, &uids))
+            }
+        }
     }
 
     /// Renders `read`, the card that the request of a save read. Without one, loads the card.
@@ -591,6 +605,62 @@ impl BookSync {
         let card = jmap_object_sync::only_object::<Cards>(&id, response)?
             .ok_or_else(|| SyncError::NotFound(uid.to_owned()))?;
         Ok((card, state))
+    }
+}
+
+/// Renders a newly created card from what was sent and what `ContactCard/set`
+/// echoed, without any further server requests.
+///
+/// Used when `ContactCard/set` already created the card and returned its `id`,
+/// so the save does not report a failure when only the follow-up read fails.
+fn render_created_card(
+    mut sent: ContactCard,
+    stored: ContactCard,
+    uids: &MemberUids,
+) -> ContactInfo {
+    let id = stored
+        .id
+        .clone()
+        .expect("caller verified ContactCard/set returned an id");
+    sent.id = Some(id.clone());
+    if stored.uid.is_some() {
+        sent.uid = stored.uid;
+    }
+    if stored.prod_id.is_some() {
+        sent.prod_id = stored.prod_id;
+    }
+    if stored.created.is_some() {
+        sent.created = stored.created;
+    }
+    if stored.updated.is_some() {
+        sent.updated = stored.updated;
+    }
+    if stored.version.is_some() {
+        sent.version = stored.version;
+    }
+    let mut card = with_current_vendor_names(&sent).into_owned();
+    if states_group_kind(card.kind.as_deref()) {
+        let uid_to_id: BTreeMap<String, String> = uids
+            .by_key
+            .iter()
+            .map(|(server_id, uid)| (uid.clone(), server_id.clone()))
+            .collect();
+        if let Some(members) = card.members.take() {
+            let resolved: BTreeMap<String, bool> = members
+                .into_iter()
+                .filter_map(|(uid, active)| Some((uid_to_id.get(&uid)?.clone(), active)))
+                .collect();
+            card.members = (!resolved.is_empty()).then_some(resolved);
+        }
+        rekey_member_details(&mut card, &uid_to_id);
+    }
+    let card = default_file_as(&card);
+    // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
+    let vcard = card_to_vcard(&card).replace('\0', "\u{fffd}");
+    ContactInfo {
+        revision: revision_of(&vcard),
+        uid: id.to_string(),
+        vcard,
     }
 }
 

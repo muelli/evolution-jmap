@@ -870,8 +870,15 @@ fn an_edit_after_a_lost_answer_goes_to_the_card_that_the_server_made() {
         fixture.upload_and_refresh();
         *fault(&mut fixture.refusal.0.lock().unwrap()) = false;
 
-        let vcard = fixture.cached(dora).replace(BAD, "corrected");
-        fixture.save_offline(&vcard, None);
+        let (uid, _) = fixture
+            .backend
+            .cached_contacts()
+            .into_iter()
+            .next()
+            .expect("the cached contact");
+        let vcard = fixture.cached(&uid).replace(BAD, "corrected");
+        let extra = fixture.backend.cached_extra(&uid);
+        fixture.save_offline(&vcard, extra.as_deref());
         fixture.upload_and_refresh();
 
         assert!(fixture.only_dora().contains("corrected"));

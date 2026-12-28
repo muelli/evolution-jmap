@@ -263,6 +263,8 @@ pub unsafe fn load_contact(
 /// Loads the contact that a save just read, for `load_contact_sync`.
 ///
 /// `extra` is the one that the save returned. Its most recent version is the server copy.
+/// When `reload` is true (a refresh ran since the save), this tries the server first and
+/// falls back to the saved copy on any error other than `NotFound`.
 ///
 /// # Safety
 ///
@@ -271,6 +273,7 @@ pub unsafe fn load_saved_contact(
     sync: &BookSync,
     uid: *const gchar,
     extra: *const gchar,
+    reload: bool,
     out_contact: *mut *mut EContact,
     out_extra: *mut *mut gchar,
     error: *mut *mut GError,
@@ -284,21 +287,43 @@ pub unsafe fn load_saved_contact(
         // SAFETY: as this function's own contract.
         return unsafe { load_contact(sync, uid, extra, out_contact, out_extra, error) };
     };
-    let info = ContactInfo {
-        uid: id,
-        revision: edit_base::revision_of(&vcard),
-        vcard,
+    let info = if reload {
+        match sync.load_contact(&id) {
+            Ok(info) => Ok(info),
+            Err(failure @ SyncError::NotFound(_)) => Err(failure),
+            Err(failure) => {
+                tracing::warn!(
+                    uid = id.as_str(),
+                    ?failure,
+                    "reloading just-saved contact after concurrent refresh failed; using saved copy"
+                );
+                Ok(ContactInfo {
+                    uid: id,
+                    revision: edit_base::revision_of(&vcard),
+                    vcard,
+                })
+            }
+        }
+    } else {
+        Ok(ContactInfo {
+            uid: id,
+            revision: edit_base::revision_of(&vcard),
+            vcard,
+        })
     };
     // SAFETY: the out-parameters satisfy the contract by this function's own.
     unsafe {
-        give_contact(
-            sync,
-            &info,
-            previous.as_deref(),
-            out_contact,
-            out_extra,
-            error,
-        )
+        match info {
+            Ok(info) => give_contact(
+                sync,
+                &info,
+                previous.as_deref(),
+                out_contact,
+                out_extra,
+                error,
+            ),
+            Err(failure) => fail_bool(error, &failure, to_gerror),
+        }
     }
 }
 
