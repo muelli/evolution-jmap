@@ -92,6 +92,7 @@ use crate::authenticate::Login;
 use crate::child_source::{UnwritableSetting, apply};
 use crate::follow_push::{Watch, watch_of};
 use crate::removal::{NotRemoved, remove_obsolete};
+use crate::resource_id::resource_id_of;
 
 /// The five calls on a live collection that a fan-out needs.
 ///
@@ -303,8 +304,9 @@ pub unsafe fn apply_fanout<C: Collection + ?Sized>(
 
 /// [`apply_fanout`] for a listing made after `mark` (see
 /// [`Collection::local_change_mark`]). When a local create or delete of a
-/// collection runs, ran at `mark`, or started after `mark`, this removes no child: the listing
-/// can be older than that change. The next fan-out removes the obsolete ones.
+/// collection runs, ran at `mark`, or started after `mark`, this adds and removes no child: the
+/// listing can be older than that change, or name a collection that the create did not export yet.
+/// The next fan-out adds and removes them.
 ///
 /// # Safety
 ///
@@ -319,8 +321,23 @@ unsafe fn apply_fanout_since<C: Collection + ?Sized>(
     // List before the first creation. See the module documentation on the order.
     let existing = collection.existing_children();
 
+    // SAFETY: each pointer is NULL or a valid source that this scope holds.
+    let known: Vec<String> = existing
+        .iter()
+        .filter_map(|source| unsafe { resource_id_of(*source) })
+        .collect();
+    let local_change = || mark.is_some_and(|mark| collection.local_change_since(mark));
+
     let mut report = Populated::default();
     for child in fanout.children() {
+        // The create exports its own source. A second source would show the collection two times.
+        if !known.contains(&child.resource_id) && local_change() {
+            tracing::debug!(
+                resource_id = child.resource_id,
+                "a local change of a collection ran; this fan-out adds no child"
+            );
+            continue;
+        }
         // SAFETY: the contract of this function is the contract of `adopt`.
         match unsafe {
             adopt(
@@ -340,7 +357,7 @@ unsafe fn apply_fanout_since<C: Collection + ?Sized>(
         }
     }
 
-    if mark.is_some_and(|mark| collection.local_change_since(mark)) {
+    if local_change() {
         tracing::debug!("a local change of a collection ran; this fan-out removes no child");
     } else {
         // SAFETY: each pointer came from `existing_children`. Thus each one is

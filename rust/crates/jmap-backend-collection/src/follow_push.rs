@@ -26,7 +26,7 @@
 //! the create exports it. Thus [`Follow::fire`] waits while a [`LocalChange`]
 //! is alive. The push of the local change itself then gives one fan-out after
 //! the change, which finds nothing to do. A fan-out that listed the server
-//! before or during a local change removes no child (see [`Follow::local_change_since`]).
+//! before or during a local change adds and removes no child (see [`Follow::local_change_since`]).
 //!
 //! A delete from Evolution only disables the child and stores a due time. The
 //! destroy on the server comes later (see [`crate::deferred_delete`]). A

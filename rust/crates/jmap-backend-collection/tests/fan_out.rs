@@ -1172,6 +1172,43 @@ fn a_fan_out_removes_no_child_when_a_local_create_started_after_its_discovery() 
 }
 
 #[test]
+fn a_fan_out_adds_no_child_for_a_collection_that_a_local_create_did_not_export_yet() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_timeout(|| {
+        // The refresh timer can start a fan-out after the create made the
+        // collection on the server, and before it exported its own source.
+        let server = MockServer::builder().start();
+        let id = server.with_account_mut(server.account_id(), |account| {
+            account.seed_address_book("Personal", true)
+        });
+        let run = |create_while_listing: bool, existing: Vec<Source>| {
+            let collection = Collection {
+                existing,
+                create_while_listing,
+                ..Collection::default()
+            };
+            // SAFETY: the collection satisfies the trait's contract.
+            let report = unsafe { fan_out(&collection, &login(server.origin(), Parts::ALL)) }
+                .expect("the mock answers every listing the fan-out sends");
+            (report.children, collection.published_ids())
+        };
+        let resource_id = ChildKind::AddressBook.resource_id(&id);
+
+        let (_, published) = run(false, Vec::new());
+        assert_eq!(published, std::slice::from_ref(&resource_id));
+        let (written, published) = run(true, Vec::new());
+        assert_eq!((written, published), (Vec::new(), Vec::new()));
+        let known = vec![written_child(ChildKind::AddressBook, id.as_str())];
+        let (written, _) = run(true, known);
+        assert_eq!(
+            written,
+            [resource_id],
+            "a child that exists gets its changes"
+        );
+    });
+}
+
+#[test]
 fn the_children_a_collection_has_are_listed_before_any_new_one_is_created() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     with_timeout(|| {

@@ -41,6 +41,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the old server could go to a different message on the new server. An
   expunge could delete that message. Now such a change is dropped. A message
   that waits for its upload stays, and goes to the new server.
+- When you made a new calendar or address book, it could show two times in
+  the list, if the hourly refresh ran at the same moment. Now it shows once.
 - When you added or changed a contact offline and the server refused it,
   the upload stopped there each time, and your later changes did not go to
   the server. When the picture was too large, your change was lost. Now
