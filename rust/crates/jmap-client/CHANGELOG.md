@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If another client took the source out of its other mailbox, the client
   destroys the source. Before, the transfer failed after the import and the
   email was in the two accounts.
+- `Client::transfer_email_between_accounts` returns `Error::Transport` when the
+  download of the email ends before its `size`, and stores nothing. Before, it
+  stored the part that arrived, and `delete_original` then destroyed the source.
 
 ## [0.9.0] - 2026-12-22
 

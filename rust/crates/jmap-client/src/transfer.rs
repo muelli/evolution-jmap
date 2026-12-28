@@ -260,6 +260,16 @@ impl Client {
             .unwrap_or(MAX_BLOB_BYTES);
         let bytes =
             self.download_blob(from_account_id, source_blob_id, email_id.as_str(), ceiling)?;
+        // A response with no `Content-Length` can end early without an error.
+        // The caller then destroys the original, so a part is not enough.
+        let received = bytes.len() as u64;
+        if let Some(size) = source_size
+            && received < size
+        {
+            return Err(Error::Transport(format!(
+                "the download of a message ended after {received} of {size} bytes"
+            )));
+        }
         let uploaded = self.upload_blob(to_account_id, MESSAGE_MEDIA_TYPE, bytes)?;
         Ok(uploaded.blob_id)
     }

@@ -461,6 +461,53 @@ fn cross_account_blob_copy_sends_far_fewer_bytes_than_download_upload_fallback()
     );
 }
 
+/// Each download ends before the last bytes, as when the connection closes
+/// early and the response has no `Content-Length`.
+struct ShortDownloads(UreqTransport);
+
+impl Transport for ShortDownloads {
+    fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let download = request.url.contains("/download/");
+        let mut response = self.0.execute(request)?;
+        if download {
+            response.body.truncate(response.body.len() / 2);
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn cross_account_move_with_a_short_download_changes_nothing() {
+    let fixture = setup_two_accounts(
+        MockServer::builder().refuse_blob_copy("forbidden"),
+        "A text that must arrive complete",
+    );
+    let client = Client::builder()
+        .transport(ShortDownloads(UreqTransport::new(Duration::from_secs(10))))
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+
+    let moved = client.transfer_email_between_accounts(&CrossAccountEmailTransfer {
+        from_account_id: fixture.own_account.clone(),
+        to_account_id: fixture.shared_account.clone(),
+        email_id: fixture.email_id.clone(),
+        from_mailbox_id: Some(fixture.own_inbox.clone()),
+        to_mailbox_id: fixture.shared_inbox.clone(),
+        keywords: None,
+        received_at: None,
+        delete_original: true,
+    });
+
+    let count = |account: &Id| {
+        fixture
+            .server
+            .with_account(account.clone(), |account| account.emails.iter().count())
+    };
+    assert_eq!(count(&fixture.own_account), 1, "the original stays");
+    assert_eq!(count(&fixture.shared_account), 0, "no part of it is stored");
+    assert!(matches!(moved, Err(Error::Transport(_))), "{moved:?}");
+}
+
 #[test]
 fn cross_account_transfer_falls_back_when_blob_copy_is_refused() {
     for error_type in ["forbidden", "unknownMethod"] {

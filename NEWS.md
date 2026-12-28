@@ -210,6 +210,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folder of a different account, a second try could make a second copy
   there. Now the second try finds the first copy. A sign-in that ends
   during the move makes no second copy any more.
+- A move of a message to another account could keep only the first part of
+  the message, when the connection ended early during the move. Now the
+  message stays where it is, and you get an error.
 
 ## 0.8.2 (unreleased)
 
