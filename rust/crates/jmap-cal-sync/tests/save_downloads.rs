@@ -409,3 +409,34 @@ fn a_refresh_downloads_a_file_that_eds_does_not_show() {
     );
     assert_eq!(fault.downloads(), 1);
 }
+
+/// A save keeps the old copy of a file that does not download. That copy is not the new blob.
+#[test]
+fn a_replaced_file_that_a_save_could_not_download_is_downloaded_by_the_refresh() {
+    for title in ["Costs", "Budget"] {
+        let fixture = Fixture::start();
+        let (sync, fault) = sync(&fixture);
+        let text = new_event(&[attach("a.txt", HELLO)]);
+        let shown = sync.save_component(&text, None).unwrap();
+        let (tag, _) = sync.list_existing().unwrap();
+        let id = Id::from(shown.uid.as_str());
+        let links = fixture.event(&id).links.unwrap();
+        let key = links.keys().next().unwrap();
+        let blob = fixture
+            .server
+            .with_account_mut(fixture.account_id.clone(), |a| {
+                a.add_blob("text/plain", b"other".to_vec())
+            });
+        fixture.patch(&id, json!({format!("links/{key}/blobId"): blob.as_str()}));
+        fault.set(Some(503));
+        let saved = save(&sync, &shown, |line| {
+            Some(line.replace("SUMMARY:Budget", &format!("SUMMARY:{title}")))
+        });
+        assert_eq!(files(&saved), named(&[("a.txt", "hello")]));
+        fault.clear();
+
+        let now = refreshed(&sync, &tag, &saved);
+
+        assert_eq!(files(&now), named(&[("a.txt", "other")]), "{title}");
+    }
+}
