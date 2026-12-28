@@ -310,8 +310,35 @@ fn round_trips(current: &CalendarEvent, edited: &CalendarEvent) -> Result<(), Te
     apply_patch(&mut value, &patch);
     let applied: CalendarEvent =
         serde_json::from_value(value).expect("a patched CalendarEvent always parses");
-    prop_assert_eq!(&applied, edited, "patch was: {:?}", patch);
+    prop_assert_eq!(
+        with_sorted_rule(applied),
+        with_sorted_rule(edited.clone()),
+        "patch was: {:?}",
+        patch
+    );
     Ok(())
+}
+
+/// The lists of a rule are sets, so `diff` sends nothing for a new order.
+fn with_sorted_rule(mut event: CalendarEvent) -> CalendarEvent {
+    if let Some(rule) = &mut event.recurrence_rule {
+        rule.by_day
+            .iter_mut()
+            .for_each(|days| days.sort_by_key(|day| (day.day.clone(), day.nth_of_period)));
+        rule.by_month.iter_mut().for_each(|list| list.sort());
+        for list in [
+            &mut rule.by_month_day,
+            &mut rule.by_year_day,
+            &mut rule.by_week_no,
+            &mut rule.by_set_position,
+        ] {
+            list.iter_mut().for_each(|list| list.sort());
+        }
+        for list in [&mut rule.by_second, &mut rule.by_minute, &mut rule.by_hour] {
+            list.iter_mut().for_each(|list| list.sort());
+        }
+    }
+    event
 }
 
 fn arb_text() -> impl Strategy<Value = String> {
