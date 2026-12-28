@@ -1691,6 +1691,19 @@ pub fn safe_param_name(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Clean a time zone identifier for iCalendar emission so that `TZID`
+/// parameters (`DTSTART`, `EXDATE`, `RDATE`, `RECURRENCE-ID`) and `VTIMEZONE`
+/// `TZID` properties always spell the same name.
+///
+/// Strips control characters (`0x00..=0x1F`, `0x7F..=0x9F`) that RFC 5545
+/// forbids in parameter values and that `calcard` drops or escapes differently
+/// between parameters and text properties, then trims surrounding whitespace
+/// and trailing backslashes via [`safe_param_name`].
+fn clean_tzid(tzid: &str) -> Option<String> {
+    let without_controls: String = tzid.chars().filter(|c| !c.is_control()).collect();
+    safe_param_name(&without_controls).map(str::to_owned)
+}
+
 /// Returns `key` unchanged when it is safe to write on an `X-JMAP-KEY`
 /// parameter without trimming. Trimming an identifier could alias another key.
 fn safe_jmap_key(key: &str) -> Option<&str> {
@@ -2368,9 +2381,14 @@ fn event_calendar_with_attachments(
 
     let mut vevent = vevent_of_with_attachments(event, as_a_date, zone, None, attachments);
 
+    let cleaned_zone = zone.and_then(clean_tzid);
     for rule in event.recurrence_rule.iter() {
-        if let Some(entry) = rule_to_rrule(rule, Ends::In(Zoned::named(zone)), as_a_date)
-            .and_then(|v| rrule_entry(&v))
+        if let Some(entry) = rule_to_rrule(
+            rule,
+            Ends::In(Zoned::named(cleaned_zone.as_deref())),
+            as_a_date,
+        )
+        .and_then(|v| rrule_entry(&v))
         {
             vevent = vevent.with(entry);
         }
@@ -2485,16 +2503,16 @@ fn drawn_time_zones(
         )
         .flatten()
     {
-        if names_time_zone(tzid)
-            || is_utc(tzid)
-            || safe_param_name(tzid) != Some(tzid)
-            || !seen.insert(tzid)
-        {
+        let Some(cleaned) = clean_tzid(tzid) else {
+            continue;
+        };
+        if names_time_zone(&cleaned) || is_utc(&cleaned) || seen.contains(&cleaned) {
             continue;
         }
-        if let Some(vtimezone) =
-            definition_of(definitions, tzid).and_then(|definition| vtimezone_of(tzid, definition))
+        if let Some(vtimezone) = definition_of(definitions, tzid)
+            .and_then(|definition| vtimezone_of(&cleaned, definition))
         {
+            seen.insert(cleaned);
             drawn.push(vtimezone);
         }
     }
@@ -2530,7 +2548,7 @@ pub fn maps_time_zone(event: &CalendarEvent) -> bool {
 /// Returns whether `event` defines custom timezone `tzid` with valid VTIMEZONE components.
 pub fn defines_time_zone(event: &CalendarEvent, tzid: &str) -> bool {
     tzid.starts_with('/')
-        && safe_param_name(tzid) == Some(tzid)
+        && clean_tzid(tzid).as_deref() == Some(tzid)
         && event
             .time_zones
             .as_ref()
@@ -2543,7 +2561,8 @@ pub fn defines_time_zone(event: &CalendarEvent, tzid: &str) -> bool {
 ///
 /// Returns `None` if the definition contains unmappable observances or rules.
 pub fn vtimezone_of(tzid: &str, definition: &Value) -> Option<Component> {
-    let mut vtimezone = Component::new("VTIMEZONE").with(make_entry("TZID", tzid));
+    let tzid = clean_tzid(tzid)?;
+    let mut vtimezone = Component::new("VTIMEZONE").with(make_entry("TZID", &tzid));
     let mut observances = 0;
     for (name, member) in [("STANDARD", "standard"), ("DAYLIGHT", "daylight")] {
         let rules = match definition.get(member) {
@@ -3101,8 +3120,8 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
 pub fn dated(name: &str, values: &[String], as_a_date: bool, zone: Option<&str>) -> ICalendarEntry {
     let prop = ICalendarProperty::parse(name.as_bytes())
         .unwrap_or_else(|| ICalendarProperty::Other(name.to_ascii_uppercase()));
-    let zone = zone.and_then(safe_param_name);
-    match (as_a_date, zone) {
+    let zone = zone.and_then(clean_tzid);
+    match (as_a_date, zone.as_deref()) {
         // A DATE value, RFC 5545 §3.6.1's other form of an event. The parameter
         // is required: these properties are DATE-TIME by default, and libical
         // refuses the whole component over a value that is not one.
@@ -4206,6 +4225,16 @@ struct Zone<'a> {
     observances: Vec<&'a ICalendarComponent>,
 }
 
+/// Read the `TZID` of a `VTIMEZONE` component with the same control stripping
+/// and edge trimming that [`param_text`] applies to `TZID` parameters, so a
+/// `VTIMEZONE` matches its `DTSTART;TZID=` when an imported document carried
+/// control characters in both.
+fn vtimezone_tzid(vtimezone: &ICalendarComponent) -> Option<String> {
+    let raw = component_text(vtimezone, "TZID")?;
+    let cleaned = strip_param_controls(&raw).trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// Every `VTIMEZONE` the document carries, by the `TZID` that refers to it.
 fn stated_zones<'a>(components: &'a [ICalendarComponent]) -> Zones<'a> {
     let mut zones = BTreeMap::new();
@@ -4215,7 +4244,7 @@ fn stated_zones<'a>(components: &'a [ICalendarComponent]) -> Zones<'a> {
             .as_str()
             .eq_ignore_ascii_case("VTIMEZONE")
     }) {
-        let Some(tzid) = component_text(vtimezone, "TZID") else {
+        let Some(tzid) = vtimezone_tzid(vtimezone) else {
             continue;
         };
         // Keep the first VTIMEZONE for each TZID so stated_zones and
@@ -4283,7 +4312,7 @@ pub fn read_time_zones(
                     .as_str()
                     .eq_ignore_ascii_case("VTIMEZONE")
             })
-            .find(|vtimezone| component_text(vtimezone, "TZID").as_deref() == Some(tzid))
+            .find(|vtimezone| vtimezone_tzid(vtimezone).as_deref() == Some(tzid))
             .and_then(|vtimezone| read_definition(vtimezone, components))
         else {
             continue;
@@ -4398,7 +4427,7 @@ pub fn read_definition(
 ) -> Option<Value> {
     let mut zone = Map::new();
     zone.insert("@type".to_owned(), json!("TimeZone"));
-    zone.insert("tzId".to_owned(), json!(component_text(vtimezone, "TZID")?));
+    zone.insert("tzId".to_owned(), json!(vtimezone_tzid(vtimezone)?));
     let mut observances = 0;
     for (name, member) in [("STANDARD", "standard"), ("DAYLIGHT", "daylight")] {
         let rules = vtimezone

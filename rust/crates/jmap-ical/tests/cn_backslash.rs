@@ -293,9 +293,11 @@ fn export_tzid_ending_in_backslash_reaches_fixed_point() {
     assert!(!jmap_ical::defines_time_zone(&custom, "/custom\\"));
     assert!(!jmap_ical::maps_time_zone(&custom));
     let ics1 = event_to_ical(&custom);
+    let unfolded = unfold(&ics1);
     assert!(
-        !ics1.contains("BEGIN:VTIMEZONE"),
-        "orphaned VTIMEZONE must not be emitted:\n{ics1}"
+        unfolded.contains("TZID:/custom\r\n")
+            && unfolded.contains("DTSTART;TZID=/custom:20260115T130000\r\n"),
+        "VTIMEZONE and DTSTART TZID must both use the cleaned name:\n{unfolded}"
     );
     let parsed1 = ical_to_event(&ics1).unwrap();
     let ics2 = event_to_ical(&parsed1);

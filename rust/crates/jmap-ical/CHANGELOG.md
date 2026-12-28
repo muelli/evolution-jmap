@@ -40,6 +40,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   damaged an HTML description. libical writes this line without the escape.
 - `ical_to_event` read no feature from a `CONFERENCE` line with `FEATURE="AUDIO,VIDEO"`,
   which is how libical writes two features.
+- `event_to_ical` and `scheduling_ical` emitted a `VTIMEZONE` whose `TZID` did not
+  match its `DTSTART`, `EXDATE`, `RDATE`, or `RECURRENCE-ID` parameter when a custom
+  time zone name contained control characters or trailing backslashes. Both now use
+  the same cleaning, and `ical_to_event` applies the same control-character stripping
+  when matching `VTIMEZONE` `TZID` properties against parameters.
 
 ## [0.9.1] - 2026-12-23
 
