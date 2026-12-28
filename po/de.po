@@ -35,10 +35,10 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 16:20+0000\n"
+"POT-Creation-Date: 2026-12-28 23:27+0000\n"
 "PO-Revision-Date: 2026-12-28 19:20+0000\n"
-"Last-Translator: Antigravity <agy@example.com>\n"
-"Language-Team: German <gnome-de@gnome.org>\n"
+"Last-Translator: Tobias Mueller <muelli@cryptobitch.de>\n"
+"Language-Team: German\n"
 "Language: de\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -46,7 +46,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #. TRANSLATORS: shown when the user changed a contact offline, and the contact is no longer on the server. %1$s is the name of the contact.
-#: rust/crates/jmap-backend-book/src/ops.rs:646
+#: rust/crates/jmap-backend-book/src/ops.rs:677
 #, c-format
 msgid ""
 "The contact “%1$s” was deleted on the server, so your change to it was not "
@@ -56,13 +56,13 @@ msgstr ""
 "nicht gespeichert"
 
 #. TRANSLATORS: shown when a contact that the user deleted offline is back in the address book. %1$s is the name of the contact and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-book/src/ops.rs:655
+#: rust/crates/jmap-backend-book/src/ops.rs:709
 #, c-format
 msgid "The server did not delete the contact “%1$s”: %2$s"
 msgstr "Der Server hat den Kontakt »%1$s« nicht gelöscht: %2$s"
 
 #. TRANSLATORS: shown when the server refuses a contact that the user added or changed offline. %1$s is the name of the contact and %2$s is the reason.
-#: rust/crates/jmap-backend-book/src/ops.rs:664
+#: rust/crates/jmap-backend-book/src/ops.rs:718
 #, c-format
 msgid ""
 "The server did not accept the contact “%1$s”, so your change is only on this "
@@ -72,7 +72,7 @@ msgstr ""
 "Änderung nur auf diesem Computer: %2$s"
 
 #. TRANSLATORS: shown when a contact could not be saved because of its picture. %1$s is the picture's size, such as "1.2 MB".
-#: rust/crates/jmap-backend-book/src/ops.rs:672
+#: rust/crates/jmap-backend-book/src/ops.rs:726
 #, c-format
 msgid ""
 "The server cannot store a contact with a picture this large (%1$s), so the "
@@ -83,13 +83,13 @@ msgstr ""
 "speichern Sie den Kontakt erneut."
 
 #. TRANSLATORS: shown when an event that the user deleted offline is back in the calendar. %1$s is the title of the event and %2$s is the reason from the server.
-#: rust/crates/jmap-backend-cal/src/ops.rs:779
+#: rust/crates/jmap-backend-cal/src/ops.rs:858
 #, c-format
 msgid "The server did not delete the event “%1$s”: %2$s"
 msgstr "Der Server hat den Termin »%1$s« nicht gelöscht: %2$s"
 
 #. TRANSLATORS: shown when the server refuses an event that the user added or changed offline. %1$s is the title of the event and %2$s is the reason.
-#: rust/crates/jmap-backend-cal/src/ops.rs:788
+#: rust/crates/jmap-backend-cal/src/ops.rs:867
 #, c-format
 msgid ""
 "The server did not accept the event “%1$s”, so your change is only on this "
@@ -99,7 +99,7 @@ msgstr ""
 "Änderung nur auf diesem Computer: %2$s"
 
 #. TRANSLATORS: shown when the user changed an event offline, and the event is no longer on the server. %1$s is the title of the event.
-#: rust/crates/jmap-backend-cal/src/ops.rs:797
+#: rust/crates/jmap-backend-cal/src/ops.rs:876
 #, c-format
 msgid ""
 "The event “%1$s” was deleted on the server, so your change to it was not "
@@ -108,8 +108,19 @@ msgstr ""
 "Der Termin »%1$s« wurde auf dem Server gelöscht, daher wurde Ihre Änderung "
 "nicht gespeichert"
 
+#. TRANSLATORS: shown when the user copies or moves a repeating event to a calendar of another account, and that calendar has a different event with the same internal identifier.
+#: rust/crates/jmap-backend-cal/src/ops.rs:956
+msgid ""
+"This repeating event was not saved, because a different event in this "
+"calendar uses the same identifier. To have it in this calendar, create it "
+"there as a new event."
+msgstr ""
+"Dieser wiederkehrende Termin wurde nicht gespeichert, weil ein anderer Termin "
+"in diesem Kalender dieselbe Kennung verwendet. Um ihn in diesem Kalender zu "
+"haben, legen Sie ihn dort als neuen Termin an."
+
 #. TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:866
+#: rust/crates/jmap-backend-cal/src/ops.rs:964
 msgid ""
 "You organize this meeting. A received invitation or an import cannot change "
 "its guests or its organizer, or delete it."
@@ -119,7 +130,7 @@ msgstr ""
 "Besprechung löschen."
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count, %2$s is the server's limit.
-#: rust/crates/jmap-backend-cal/src/ops.rs:879
+#: rust/crates/jmap-backend-cal/src/ops.rs:977
 #, c-format
 msgid ""
 "This event has %1$s participants. The server allows at most %2$s, so the "
@@ -130,7 +141,7 @@ msgstr ""
 "Limit zu erhöhen."
 
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count.
-#: rust/crates/jmap-backend-cal/src/ops.rs:885
+#: rust/crates/jmap-backend-cal/src/ops.rs:983
 #, c-format
 msgid ""
 "This event has %1$s participants, more than the server allows, so the event "
@@ -141,7 +152,7 @@ msgstr ""
 "erhöhen."
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename, %2$s is the file size in bytes, and %3$s is the server limit in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:899
+#: rust/crates/jmap-backend-cal/src/ops.rs:997
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit (%3$s "
@@ -151,7 +162,7 @@ msgstr ""
 "(%3$s Bytes), daher wurde der Termin nicht gespeichert."
 
 #. TRANSLATORS: shown when a file attached to a calendar event exceeds the server upload limit. %1$s is the filename and %2$s is the file size in bytes.
-#: rust/crates/jmap-backend-cal/src/ops.rs:905
+#: rust/crates/jmap-backend-cal/src/ops.rs:1003
 #, c-format
 msgid ""
 "The attachment \"%1$s\" (%2$s bytes) exceeds the server upload limit, so the "
@@ -161,7 +172,7 @@ msgstr ""
 "daher wurde der Termin nicht gespeichert."
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:916
+#: rust/crates/jmap-backend-cal/src/ops.rs:1014
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
 "not saved. Check that each guest has a valid email address."
@@ -171,7 +182,7 @@ msgstr ""
 "eine gültige E-Mail-Adresse hat."
 
 #. TRANSLATORS: shown when the server refused to send a meeting's invitations. %1$s is a comma-separated list of guest addresses.
-#: rust/crates/jmap-backend-cal/src/ops.rs:920
+#: rust/crates/jmap-backend-cal/src/ops.rs:1018
 #, c-format
 msgid ""
 "The server cannot send meeting invitations to every guest, so the change was "
@@ -182,7 +193,7 @@ msgstr ""
 "erreichen: %1$s."
 
 #. TRANSLATORS: shown when the server does not send meeting invitations.
-#: rust/crates/jmap-backend-cal/src/ops.rs:925
+#: rust/crates/jmap-backend-cal/src/ops.rs:1023
 msgid ""
 "This server cannot send meeting invitations, so the change was not saved. To "
 "save it, choose not to send the invitations."
@@ -192,7 +203,7 @@ msgstr ""
 "benachrichtigen«."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:935
+#: rust/crates/jmap-backend-cal/src/ops.rs:1033
 #, c-format
 msgid ""
 "This event repeats until %1$s, and the time zone it is in, %2$s, is not "
@@ -206,7 +217,7 @@ msgstr ""
 "stattdessen eine Anzahl von Wiederholungen an."
 
 #. TRANSLATORS: shown when a new recurring appointment could not be saved.
-#: rust/crates/jmap-backend-cal/src/ops.rs:940
+#: rust/crates/jmap-backend-cal/src/ops.rs:1038
 msgid ""
 "This event repeats in a way that cannot be stored on the server, so it was "
 "not created. Stating the recurrence as a repeat count is the spelling that "
@@ -260,9 +271,9 @@ msgstr "das Backend für %1$s hat kein Konto, mit dem es sich verbinden kann"
 #: rust/crates/jmap-backend-core/src/oauth2.rs:736
 #: rust/crates/jmap-backend-core/src/oauth2.rs:917
 #: rust/crates/jmap-ui/src/link.rs:587 rust/crates/jmap-ui/src/link.rs:592
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1083
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1086
-#: rust/crates/jmap-ui/src/send_later/extension.rs:1108
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1084
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1087
+#: rust/crates/jmap-ui/src/send_later/extension.rs:1109
 msgid "no further detail was given"
 msgstr "keine weiteren Details angegeben"
 
@@ -939,8 +950,8 @@ msgstr "Bearbeiter"
 #: rust/crates/jmap-ui/src/filters/page.rs:3307
 #: rust/crates/jmap-ui/src/filters/rule_dialog.rs:459
 #: rust/crates/jmap-ui/src/person_picker.rs:187
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:155
-#: rust/crates/jmap-ui/src/send_later/extension.rs:766
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:158
+#: rust/crates/jmap-ui/src/send_later/extension.rs:767
 #: rust/crates/jmap-ui/src/sharing/page.rs:568
 msgid "_Cancel"
 msgstr "A_bbrechen"
@@ -1696,21 +1707,21 @@ msgstr "Über »Suchen« ausgewählt: %1$s"
 
 #. TRANSLATORS: an identity is an address that the mail server lets the account
 #. send from.
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:42
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:43
 msgid "Choose an Identity"
 msgstr "Identität auswählen"
 
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:43
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:44
 msgid "Checking which addresses this account can send from…"
 msgstr "Es wird geprüft, von welchen Adressen dieses Konto senden kann …"
 
 #. TRANSLATORS: %1$s is the email address in the From line of the message.
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:45
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:46
 #, c-format
 msgid "The server lists no identity for %1$s."
 msgstr "Der Server führt keine Identität für %1$s."
 
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:48
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:49
 #, c-format
 msgid ""
 "You can try to send the message with one of the identities of this account. "
@@ -1722,46 +1733,46 @@ msgstr ""
 "Unzustellbarkeitsmeldungen gehen an die Adresse der gewählten Identität. Der "
 "Server kann die Nachricht ablehnen."
 
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:50
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:51
 msgid "_Identity:"
 msgstr "_Identität:"
 
-#: rust/crates/jmap-ui/src/send_identity/dialog.rs:51
+#: rust/crates/jmap-ui/src/send_identity/dialog.rs:52
 msgid "_Try to Send"
 msgstr "_Senden versuchen"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:93
+#: rust/crates/jmap-ui/src/send_later/extension.rs:94
 msgid "Checking whether the sending account offers scheduled send…"
 msgstr "Es wird geprüft, ob das Absendekonto zeitgesteuertes Senden anbietet …"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:94
+#: rust/crates/jmap-ui/src/send_later/extension.rs:95
 msgid "The selected sending account is not a JMAP account."
 msgstr "Das ausgewählte Absendekonto ist kein JMAP-Konto."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:95
+#: rust/crates/jmap-ui/src/send_later/extension.rs:96
 msgid "The account’s server does not offer scheduled send."
 msgstr "Der Server dieses Kontos bietet kein zeitgesteuertes Senden an."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:96
+#: rust/crates/jmap-ui/src/send_later/extension.rs:97
 msgid "You are offline. A message cannot be scheduled until you reconnect."
 msgstr ""
 "Sie sind offline. Eine Nachricht kann erst eingeplant werden, wenn Sie "
 "wieder verbunden sind."
 
 #. TRANSLATORS: %1$s is the reason the mail server gave.
-#: rust/crates/jmap-ui/src/send_later/extension.rs:98
+#: rust/crates/jmap-ui/src/send_later/extension.rs:99
 #: rust/crates/jmap-ui/src/snooze/action.rs:67
 #, c-format
 msgid "The account’s server could not be asked: %1$s"
 msgstr "Der Server dieses Kontos konnte nicht angefragt werden: %1$s"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:99
+#: rust/crates/jmap-ui/src/send_later/extension.rs:100
 msgid "The server holds the message and sends it at the chosen time."
 msgstr ""
 "Der Server behält die Nachricht zurück und sendet sie zum gewählten "
 "Zeitpunkt."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:102
+#: rust/crates/jmap-ui/src/send_later/extension.rs:103
 #, c-format
 msgid ""
 "The message could not be scheduled: %1$s (a copy may remain in the server’s "
@@ -1770,7 +1781,7 @@ msgstr ""
 "Die Nachricht konnte nicht eingeplant werden: %1$s (eine Kopie verbleibt "
 "eventuell im Entwurfsordner des Servers)"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:106
+#: rust/crates/jmap-ui/src/send_later/extension.rs:107
 #, c-format
 msgid ""
 "The server sends the message at the chosen time, but it refused these "
@@ -1781,56 +1792,56 @@ msgstr ""
 "Empfänger abgelehnt:\n"
 "%1$s"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:107
+#: rust/crates/jmap-ui/src/send_later/extension.rs:108
 msgid "The message names no recipients."
 msgstr "Die Nachricht nennt keine Empfänger."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:108
+#: rust/crates/jmap-ui/src/send_later/extension.rs:109
 msgid "The message has no From address."
 msgstr "Die Nachricht hat keine Absenderadresse."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:109
+#: rust/crates/jmap-ui/src/send_later/extension.rs:110
 msgid "The chosen time is further ahead than the server accepts."
 msgstr ""
 "Der gewählte Zeitpunkt liegt weiter in der Zukunft, als der Server "
 "akzeptiert."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:110
+#: rust/crates/jmap-ui/src/send_later/extension.rs:111
 #: rust/crates/jmap-ui/src/snooze/action.rs:72
 msgid "The local calendar could not name the chosen time."
 msgstr "Der lokale Kalender konnte den gewählten Zeitpunkt nicht bestimmen."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:111
+#: rust/crates/jmap-ui/src/send_later/extension.rs:112
 msgid "That time has already passed. Choose one in the future."
 msgstr ""
 "Dieser Zeitpunkt liegt bereits in der Vergangenheit. Wählen Sie einen "
 "Zeitpunkt in der Zukunft."
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:112
+#: rust/crates/jmap-ui/src/send_later/extension.rs:113
 msgid "Send time"
 msgstr "Sendezeitpunkt"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:113
+#: rust/crates/jmap-ui/src/send_later/extension.rs:114
 msgid "Scheduling the message…"
 msgstr "Nachricht wird eingeplant …"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:299
+#: rust/crates/jmap-ui/src/send_later/extension.rs:300
 msgid "Send _Later"
 msgstr "_Später senden"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:318
+#: rust/crates/jmap-ui/src/send_later/extension.rs:319
 msgid "_Custom Time…"
 msgstr "_Benutzerdefinierte Zeit …"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:320
+#: rust/crates/jmap-ui/src/send_later/extension.rs:321
 msgid "…"
 msgstr "…"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:762
+#: rust/crates/jmap-ui/src/send_later/extension.rs:763
 msgid "Send Later"
 msgstr "Später senden"
 
-#: rust/crates/jmap-ui/src/send_later/extension.rs:771
+#: rust/crates/jmap-ui/src/send_later/extension.rs:772
 msgid "_Send Later"
 msgstr "_Später senden"
 

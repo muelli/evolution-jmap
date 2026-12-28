@@ -7,6 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+- The German translation is complete again.
 - After the computer woke up from a suspend, the first save could wait for 30
   seconds and then fail, because the old connection to the server was dead.
   Now the save uses a new connection at once.
