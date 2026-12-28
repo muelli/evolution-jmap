@@ -2387,13 +2387,7 @@ unsafe fn with_own_uids(
                         continue;
                     }
                     if plan.named.is_none() {
-                        remove_jmap_uids(event);
-                        let value = cstring_lossy(&plan.uid);
-                        e_cal_util_component_set_x_property(
-                            event,
-                            X_JMAP_UID.as_ptr(),
-                            value.as_ptr(),
-                        );
+                        set_jmap_uid(event, &plan.uid);
                     }
                     let own = match held(plan) {
                         Some(id) => cstring_lossy(id),
@@ -2474,7 +2468,8 @@ unsafe fn target_of(
         }
         // With no series here, EDS then finds no event for an occurrence.
         Ok(if plan.master {
-            let uid = free_uid(backend, &plan, cancellable, error)?;
+            let row = deleted_row(backend, plan.key(), cancellable, error)?;
+            let uid = row.unwrap_or_else(generated_uid);
             Target::New(with_uid(&event, &uid))
         } else {
             Target::Other(with_uid(&event, &generated_uid()))
@@ -2482,7 +2477,8 @@ unsafe fn target_of(
     }
 }
 
-/// The text of the new event `calobj` with a new `UID`, if its `UID` is an id of another account.
+/// The text of the new event `calobj` with a new `UID`, if its `UID` is an id of another account
+/// or if the event has a [`deleted_row`].
 ///
 /// EDS replaces a row that waits for its upload when the server gives its `UID` to another
 /// event as the id. `None` means "no change".
@@ -2502,34 +2498,41 @@ unsafe fn with_free_uid(
             return Ok(None);
         };
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
-        let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
-        if !is_id || plan.kept {
+        if plan.kept {
             return Ok(None);
         }
-        let uid = free_uid(backend, &plan, cancellable, error)?;
+        let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
+        let uid = match deleted_row(backend, plan.key(), cancellable, error)? {
+            Some(row) => row,
+            None if is_id => generated_uid(),
+            None => return Ok(None),
+        };
+        if plan.named.is_none() {
+            set_jmap_uid(event.as_ptr(), &plan.uid);
+        }
         Ok(Some(with_uid(&event, &uid)))
     }
 }
 
-/// The `UID` for the new event of `plan`.
+/// The `UID` of the row of the event with the uid `key`, if the user deleted this event and
+/// the deletion waits for its upload.
 ///
-/// If the user deleted this event and the deletion waits for its upload, that is the `UID` of
-/// its row. EDS then changes the event. Else the upload finds the event of the new row on the
-/// server by its uid, and then destroys it for the deletion.
+/// A new event with this uid must take the row, and EDS then changes the event. Else the
+/// upload finds the new event on the server by its uid, and then destroys it for the deletion.
 ///
 /// # Safety
 ///
 /// As for [`with_own_uids`].
-unsafe fn free_uid(
+unsafe fn deleted_row(
     backend: *mut ECalMetaBackend,
-    plan: &Plan,
+    key: &str,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<String, Failed> {
+) -> Result<Option<String>, Failed> {
     // SAFETY: all pointers are valid by contract; the list and its changes are freed once.
     unsafe {
         let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
-            return Ok(generated_uid());
+            return Ok(None);
         };
         let mut failure: *mut GError = ptr::null_mut();
         let changes = e_cal_cache_get_offline_changes(cache.as_ptr(), cancellable, &mut failure);
@@ -2542,11 +2545,11 @@ unsafe fn free_uid(
             .filter(|change| change.state == E_OFFLINE_STATE_LOCALLY_DELETED)
             .find(|change| {
                 parsed_event(change.object)
-                    .is_some_and(|event| jmap_uid(event.as_ptr()).as_deref() == Some(plan.key()))
+                    .is_some_and(|event| jmap_uid(event.as_ptr()).as_deref() == Some(key))
             })
             .and_then(|change| read_string(change.uid));
         g_slist_free_full(changes, Some(e_cal_cache_offline_change_free));
-        Ok(deleted.unwrap_or_else(generated_uid))
+        Ok(deleted)
     }
 }
 
@@ -2778,6 +2781,20 @@ unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
         ))
     };
     value.map(|value| jmap_cal_sync::unescaped_text(&value))
+}
+
+/// Makes `uid` the only `X-JMAP-UID` of `event`.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn set_jmap_uid(event: *mut ICalComponent, uid: &str) {
+    let value = cstring_lossy(uid);
+    // SAFETY: `event` is valid by contract, and the strings are NUL-terminated.
+    unsafe {
+        remove_jmap_uids(event);
+        e_cal_util_component_set_x_property(event, X_JMAP_UID.as_ptr(), value.as_ptr());
+    }
 }
 
 /// Removes each `X-JMAP-UID` of `event`. The save reads the name in any case.

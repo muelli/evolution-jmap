@@ -560,3 +560,24 @@ fn an_event_that_is_copied_twice_offline_is_one_event() {
     assert_eq!(fixture.titles(), expected);
     assert_eq!(fixture.backend.cached_components().len(), 2);
 }
+
+/// A different calendar, such as one of CalDAV, names the event by its uid.
+#[test]
+fn a_deleted_event_that_comes_back_from_another_calendar_offline_stays() {
+    for is_on_the_server in [true, false] {
+        let fixture = Fixture::with_team_event();
+        fixture.set_online(false);
+        fixture.remove(JMAP_ID);
+        let named = format!("X-JMAP-UID:{TEAM}\r\n");
+        let text = event(TEAM, TEAM, "Back").replace(&named, "");
+        fixture.save(&text, None).unwrap();
+        if !is_on_the_server {
+            fixture.destroy_on_the_server();
+        }
+
+        fixture.set_online(true);
+
+        assert_eq!(fixture.titles(), [(TEAM, "Back")].map(owned));
+        assert_eq!(fixture.backend.cached_components().len(), 1);
+    }
+}

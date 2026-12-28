@@ -47,6 +47,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could replace a different event there, because the two accounts can use the
   same id for different events. Now it is a new event. A series that you move
   keeps its changed occurrences.
+- When you deleted an event while offline and then copied or moved the same event
+  back from a calendar of another kind, such as CalDAV, the event disappeared
+  after the reconnect. Now it stays.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this
