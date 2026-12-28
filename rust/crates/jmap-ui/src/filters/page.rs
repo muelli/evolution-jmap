@@ -1636,7 +1636,7 @@ unsafe fn run_pending_validation(
     };
     // SAFETY: every widget is a live child of the page, and no borrow of
     // `cell` is held across these calls.
-    let problem = unsafe {
+    let blocked = unsafe {
         let text = get_text(buffer.cast());
         let mut start = GtkTextIter::default();
         let mut end = GtkTextIter::default();
@@ -1657,7 +1657,7 @@ unsafe fn run_pending_validation(
             }
             None => gtk_widget_set_tooltip_text(source_view.cast(), ptr::null()),
         }
-        problem
+        problem.is_some() && shown_text_is_edited(cell, &text)
     };
     // Item 180(e): the same debounce also drives completion while typing,
     // with no Ctrl+Space needed. `show_completion_for_word` refreshes the
@@ -1681,10 +1681,20 @@ unsafe fn run_pending_validation(
     // debounce is the chosen trigger over "leaving the script": it needs no
     // new signal connection and already fires on every pause in typing, so
     // a script left open and untouched still saves.
-    if problem.is_none() {
+    if !blocked {
         // SAFETY: `cell` is the state of the live page that `page` points to.
         unsafe { maybe_save_text(cell, page) };
     }
+}
+
+/// Whether `text`, the text of the editor, differs from the loaded text of
+/// the shown script. A problem in a script that the user did not edit must
+/// not stop the save of another script.
+fn shown_text_is_edited(cell: &RefCell<UiState>, text: &str) -> bool {
+    let ui = cell.borrow();
+    ui.showing
+        .and_then(|row| ui.form.entries().get(row))
+        .is_none_or(|entry| entry.text_differs(text))
 }
 
 /// Saves the script text at the earliest safe point (item 180(a)) instead of
@@ -1839,6 +1849,12 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
             }
             Err(reason) => {
                 tracing::trace!(script = name, "filters: script text write failed");
+                {
+                    // The connection can end during the save. Then the text
+                    // goes out after the reconnect.
+                    let mut ui = cell.borrow_mut();
+                    ui.save_waits |= ui.offline;
+                }
                 let text = translate_with(SAVE_TEXT_FAILED, &[&reason]);
                 // SAFETY: as above.
                 unsafe {
@@ -8615,6 +8631,115 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                     vec!["list"],
                     "a control other than the list is usable"
                 );
+            }
+        });
+    }
+
+    /// The text of the script "custom" on the server.
+    fn custom_on_server(server: &jmap_mock::MockServer) -> String {
+        // An empty plan writes nothing and returns the scripts.
+        let loaded = write_as_another_client(server, &plan_of(Vec::new(), Vec::new()));
+        let custom = loaded.scripts.iter().find(|s| s.script.name == "custom");
+        custom.expect("the script is on the server").text.clone()
+    }
+
+    /// Pumps the main loop until the page has no save to do.
+    fn pump_saves(cell: &RefCell<UiState>) {
+        crate::gtk_test_main::pump_until(|| {
+            let ui = cell.borrow();
+            ui.validate_timeout == 0 && !ui.saving_text && matches!(ui.form.plan(), Ok(None))
+        });
+    }
+
+    /// The user looks at another script while offline, and that script has a
+    /// problem of its own. The text that waits is still saved after the
+    /// reconnect. Needs a display; skips without one.
+    #[test]
+    fn a_waiting_text_is_saved_while_a_script_with_a_problem_is_shown() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                let other = io::ScriptWrite::Create {
+                    key: "other".to_owned(),
+                    name: "other".to_owned(),
+                    text: "keep;\n".to_owned(),
+                };
+                let mut loaded =
+                    write_as_another_client(&server, &plan_of(vec![other], Vec::new()));
+                for script in &mut loaded.scripts {
+                    if script.script.name == "other" {
+                        script.text = "if {\n".to_owned();
+                    }
+                }
+                cell.borrow_mut().form = FiltersForm::from_loaded(loaded);
+                refresh(cell);
+                select_script(cell, "custom");
+                type_stop(cell);
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                pump_until(|| cell.borrow().save_waits, Duration::from_secs(5));
+                select_script(cell, "other");
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_saves(cell);
+                let text = custom_on_server(&server);
+                gtk_widget_destroy(window);
+                assert_eq!(text, "keep;\nstop;\n");
+            }
+        });
+    }
+
+    /// The connection ends during the save of a text. The page saves the text
+    /// after the reconnect. Needs a display; skips without one.
+    #[test]
+    fn a_text_save_that_fails_offline_runs_again_after_the_reconnect() {
+        use crate::link::ShellOffline;
+
+        crate::gtk_test_main::run(|| {
+            // SAFETY: no arguments. GTK stays on this thread for the whole test.
+            if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                eprintln!("skipped: no display for GTK");
+                return;
+            }
+            let server = jmap_mock::MockServer::builder().start();
+            // SAFETY: as above.
+            unsafe {
+                let shell = ShellOffline::set(false);
+                let (window, page) = shown_page_with_one_script(&server);
+                let cell = state(page).expect("a loaded page has state");
+                server.fail_next_method_with_status("SieveScript/set", 503);
+                type_stop(cell);
+                pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
+
+                drop(shell);
+                let shell = ShellOffline::set(true);
+                apply_offline_change(page, true);
+                pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
+                let after_failure = custom_on_server(&server);
+
+                drop(shell);
+                let _shell = ShellOffline::set(false);
+                apply_offline_change(page, false);
+                pump_saves(cell);
+                let text = custom_on_server(&server);
+                gtk_widget_destroy(window);
+                assert_eq!(after_failure, "keep;\n", "the first save did not fail");
+                assert_eq!(text, "keep;\nstop;\n");
             }
         });
     }

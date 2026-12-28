@@ -83,6 +83,11 @@ impl ScriptEntry {
     pub fn changed(&self) -> bool {
         self.id.is_none() || self.name != self.original_name || self.text != self.original_text
     }
+
+    /// True if `text` differs from the text that the load found.
+    pub fn text_differs(&self, text: &str) -> bool {
+        self.original_text != text
+    }
 }
 
 /// Which buttons of the page are usable for the current selection.
