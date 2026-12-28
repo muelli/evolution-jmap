@@ -39,6 +39,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   changed its time zone in the meantime, the event got a time that nobody
   chose. Now it gets the time and the zone that were saved, also for one date
   of a series.
+- When another device changed the time zone of a series and you then moved the
+  series, a date that the other device had moved could get a wrong time. Now
+  such a date keeps its time. When one of you made an event last all day in
+  the meantime, the event no longer gets a length of 24 hours by mistake.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

@@ -367,3 +367,64 @@ fn a_new_start_replaces_the_all_day_flag_of_another_client() {
     assert_eq!(stored.start.as_deref(), Some("2026-01-15T12:00:00"));
     assert_ne!(stored.show_without_time, Some(true));
 }
+
+/// A day is the length of an all-day event, and an hour is the length of one with a time.
+#[test]
+fn the_length_comes_from_the_side_that_gives_the_all_day_flag() {
+    let all_day = json!({
+        "start": "2026-01-16T00:00:00",
+        "timeZone": null,
+        "duration": "P1D",
+        "showWithoutTime": true,
+    });
+    let just_all_day =
+        json!({"showWithoutTime": true, "start": "2026-01-16T00:00:00", "timeZone": null});
+    let later = json!({"start": "2026-01-15T14:00:00"});
+    let new_start = |shown: &str| shown.replace("20260115T090000", "20260115T120000");
+    let new_flag = |shown: &str| {
+        shown
+            .replace("DTSTART:20260115T090000Z", "DTSTART;VALUE=DATE:20260115")
+            .replace("DURATION:PT1H", "DURATION:P1D")
+    };
+    let new_length = |shown: &str| shown.replace("DURATION:PT1H", "DURATION:PT2H");
+    for (theirs, edit, policy, duration, flag) in [
+        (
+            &all_day,
+            &new_start as &dyn Fn(&str) -> String,
+            OnConflict::KeepLocal,
+            "PT1H",
+            false,
+        ),
+        (&all_day, &new_start, OnConflict::KeepServer, "P1D", true),
+        (&later, &new_flag, OnConflict::KeepLocal, "P1D", true),
+        (&later, &new_flag, OnConflict::KeepServer, "PT1H", false),
+        // The user did not touch the flag, so the length that they gave is not lost.
+        (
+            &just_all_day,
+            &new_length,
+            OnConflict::KeepLocal,
+            "PT2H",
+            true,
+        ),
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = loaded(&fixture);
+        fixture.patch(&id, theirs.clone());
+        let edited = edit(&loaded);
+        assert_ne!(edited, loaded);
+
+        save(&fixture, &id, &edited, &loaded, policy).unwrap();
+
+        let stored = fixture.event(&id);
+        assert_eq!(
+            stored.duration.as_deref(),
+            Some(duration),
+            "{theirs} {policy:?}"
+        );
+        assert_eq!(
+            stored.show_without_time == Some(true),
+            flag,
+            "{theirs} {policy:?}"
+        );
+    }
+}

@@ -1744,3 +1744,143 @@ fn a_new_start_in_the_new_zone_of_the_series_states_no_zone() {
     );
     assert_eq!(after, json!({"start": "2026-01-20T12:00:00"}));
 }
+
+/// A date that the save does not move keeps its time when the series gets an older zone back.
+#[test]
+fn a_restored_zone_of_the_series_does_not_move_the_other_occurrences() {
+    const UNSEEN: &str = "2026-01-22T09:00:00";
+    let start = |start: &str| json!({"start": start});
+    let received = Itip::Received { reply: false };
+    for (itip, answer) in [
+        (Itip::Suppress, false),
+        (Itip::Suppress, true),
+        (received, false),
+        (received, true),
+    ] {
+        let with_answer = |mut value: Value| {
+            if answer {
+                value[DECLINED] = json!("declined");
+            }
+            value
+        };
+        let fixture = Fixture::start();
+        let own = with_answer(start("2026-01-20T11:00:00"));
+        let id = seed_shown_in_part(&fixture, own);
+        let berlin = json!({
+            "organizerCalendarAddress": "mailto:dave@example.com",
+            "timeZone": "Europe/Berlin",
+        });
+        fixture.patch(&id, berlin);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let theirs = json!({
+            "timeZone": "America/New_York",
+            "start": "2026-01-15T03:00:00",
+            format!("recurrenceOverrides/{MOVED}"): with_answer(start("2026-01-20T05:00:00")),
+            format!("recurrenceOverrides/{UNSEEN}"): start("2026-01-22T05:00:00"),
+        });
+        fixture.patch(&id, theirs);
+        let edited = in_the_series(&shown, ":20260115T090000", ":20260115T100000");
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        };
+
+        sync.save_component_since(Some(base), &edited, Some(id.as_str()), itip)
+            .unwrap();
+
+        let stored = fixture.event(&id);
+        assert_eq!(stored.time_zone.as_deref(), Some("Europe/Berlin"));
+        assert_eq!(stored.start.as_deref(), Some("2026-01-15T10:00:00"));
+        let in_new_york = |start: &str| json!({"start": start, "timeZone": "America/New_York"});
+        let overrides = stored.recurrence_overrides.expect("overrides");
+        assert_eq!(
+            overrides[MOVED],
+            with_answer(in_new_york("2026-01-20T05:00:00")),
+            "{itip:?}"
+        );
+        assert_eq!(
+            overrides[UNSEEN],
+            in_new_york("2026-01-22T05:00:00"),
+            "{itip:?}"
+        );
+    }
+}
+
+/// The message states 11:00 in the new zone, so the old zone does not go to the occurrence.
+#[test]
+fn a_received_zone_applies_to_an_occurrence_that_the_message_states_in_it() {
+    for with_base in [true, false] {
+        let fixture = Fixture::start();
+        let own = json!({"start": "2026-01-20T11:00:00"});
+        let id = seed_shown_in_part(&fixture, own.clone());
+        let berlin = json!({
+            "organizerCalendarAddress": "mailto:dave@example.com",
+            "timeZone": "Europe/Berlin",
+        });
+        fixture.patch(&id, berlin);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = with_base.then_some(Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepLocal,
+        });
+        let edited = shown.replace("Europe/Berlin", "America/New_York");
+        let received = Itip::Received { reply: false };
+
+        sync.save_component_since(base, &edited, Some(id.as_str()), received)
+            .unwrap();
+
+        let zone = fixture.event(&id).time_zone;
+        assert_eq!(zone.as_deref(), Some("America/New_York"));
+        assert_eq!(occurrence(&fixture, &id), own, "with a base: {with_base}");
+    }
+}
+
+/// The text of the user has no definition of the zone, but the server has one.
+#[test]
+fn a_date_in_a_custom_zone_of_the_server_does_not_stop_the_edit_of_another_date() {
+    const ZONE: &str = "/example.com/York";
+    const UNSEEN: &str = "2026-01-22T09:00:00";
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"start": "2026-01-20T11:00:00"}));
+    fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let definition = json!({
+        "@type": "TimeZone",
+        "tzId": ZONE,
+        "standard": [{
+            "@type": "TimeZoneRule",
+            "start": "1970-11-01T02:00:00",
+            "offsetFrom": "-0400",
+            "offsetTo": "-0500",
+        }],
+    });
+    let theirs = json!({
+        "timeZones": {ZONE: definition},
+        "timeZone": ZONE,
+        "start": "2026-01-15T03:00:00",
+        format!("recurrenceOverrides/{UNSEEN}"): {"start": "2026-01-22T05:00:00"},
+    });
+    fixture.patch(&id, theirs);
+    let edited = in_the_series(&shown, ":20260115T090000", ":20260115T100000");
+    let edited = in_the_occurrence(&edited, ":20260120T110000", ":20260120T120000");
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepLocal,
+    };
+
+    sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Suppress)
+        .unwrap();
+
+    assert_eq!(
+        occurrence(&fixture, &id),
+        json!({"start": "2026-01-20T12:00:00"})
+    );
+    let unseen = &fixture.event(&id).recurrence_overrides.unwrap()[UNSEEN];
+    assert_eq!(
+        unseen,
+        &json!({"start": "2026-01-22T05:00:00", "timeZone": ZONE})
+    );
+}

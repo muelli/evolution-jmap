@@ -234,46 +234,106 @@ pub(crate) fn keep_unedited_occurrences(
     edited_guests
 }
 
-/// Names the zone of each start that `patch` gives to an occurrence, when the series on the
-/// server has a different zone than the series in `edited`.
+/// Names the zone of the start of an occurrence, when `patch` leaves the series in a different one.
 ///
-/// A start with no zone of its own is a time in the zone of the series. Another client can
-/// change that zone after the user read the event.
-pub(crate) fn name_zones_of_new_starts(
+/// A start with no zone of its own is a time in the zone of the series, and that zone can change
+/// after the user read the event. A new start has the zone of the series in `edited`. A start
+/// that stays has the zone of the series on the server, unless the edit from `shown` states it.
+pub(crate) fn name_zones_of_starts(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
+    shown: Option<&CalendarEvent>,
     edited: &CalendarEvent,
 ) {
     let series_zone = match patch.get(TIME_ZONE) {
         Some(zone) => zone.clone(),
         None => json!(current.time_zone),
     };
-    let held = current.recurrence_overrides.as_ref();
+    let ids: BTreeSet<&String> = [current, edited]
+        .into_iter()
+        .flat_map(|event| event.recurrence_overrides.iter().flatten())
+        .map(|(id, _)| id)
+        .collect();
+    let whole = patch.contains_key(OVERRIDES);
     let mut named = false;
-    for (id, stated) in edited.recurrence_overrides.iter().flatten() {
-        let zone = match stated.get(TIME_ZONE) {
-            Some(zone) => zone.clone(),
-            None if maps_time_zone(edited) => json!(edited.time_zone),
-            None => continue,
-        };
+    for id in ids {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
-        let sent = match patch.contains_key(&entry) {
-            true => patch.get_mut(&entry),
-            false => patch.get_mut(OVERRIDES).and_then(|all| all.get_mut(id)),
+        let held = own_value(current, id);
+        let sent = match whole {
+            true => patch.get(OVERRIDES).and_then(|all| all.get(id)),
+            false => patch.get(&entry).or(held),
         };
-        let Some(sent) = sent.and_then(Value::as_object_mut) else {
+        let Some(mut fields) = sent.and_then(Value::as_object).cloned() else {
             continue;
         };
-        let start = sent.get(START);
-        let held_start = held.and_then(|held| held.get(id)?.get(START));
-        let new_start = start.is_some() && start != held_start;
-        if new_start && zone.is_string() && sent.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
-            sent.insert(TIME_ZONE.to_owned(), zone);
+        let Some(start) = fields.get(START).filter(|_| !fields.contains_key(EXCLUDED)) else {
+            continue;
+        };
+        let zone = if held.and_then(|held| held.get(START)) != Some(start) {
+            match own_value(edited, id).and_then(|own| own.get(TIME_ZONE)) {
+                Some(zone) => zone.clone(),
+                None if maps_time_zone(edited) => json!(edited.time_zone),
+                None => continue,
+            }
+        } else if fields.contains_key(TIME_ZONE)
+            || shown.is_some_and(|shown| states_start(id, start, shown, edited))
+        {
+            continue;
+        } else {
+            json!(current.time_zone)
+        };
+        if zone.is_string() && fields.get(TIME_ZONE).unwrap_or(&series_zone) != &zone {
+            fields.insert(TIME_ZONE.to_owned(), zone);
             named = true;
+            match patch.get_mut(OVERRIDES).and_then(Value::as_object_mut) {
+                Some(all) => all.insert(id.clone(), Value::Object(fields)),
+                None => patch.insert(entry, Value::Object(fields)),
+            };
         }
     }
     if named {
         diff_time_zones(patch, current, edited);
+    }
+}
+
+/// The override `id` of `event`.
+fn own_value<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
+    event.recurrence_overrides.as_ref()?.get(id)
+}
+
+/// Whether the edit from `shown` to `edited` gives the occurrence `id` the time `start`, for
+/// example the same time in a new zone.
+fn states_start(id: &str, start: &Value, shown: &CalendarEvent, edited: &CalendarEvent) -> bool {
+    let time = |event: &CalendarEvent| {
+        // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+        let series = serde_json::to_value(event).unwrap_or(Value::Null);
+        let own = own_value(event, id).and_then(Value::as_object);
+        let own = own.cloned().unwrap_or_default();
+        [START, TIME_ZONE].map(|name| occurrence_value(id, &own, &series, name))
+    };
+    let now = time(edited);
+    now[0] == *start && now != time(shown)
+}
+
+/// Takes the length of the event from the side that gives the all-day flag, when the server
+/// and `edited` differ in that flag.
+///
+/// A length of one day belongs to an all-day event. With a time of day, it is 24 hours.
+pub(crate) fn keep_length_with_all_day_flag(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    base: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    if patch.contains_key(ALL_DAY) {
+        if current.duration != edited.duration {
+            set(patch, DURATION, edited.duration.as_deref());
+        }
+    } else if base.show_without_time != edited.show_without_time
+        && current.show_without_time != edited.show_without_time
+    {
+        // The conflict kept the flag of the server.
+        patch.remove(DURATION);
     }
 }
 
@@ -286,6 +346,7 @@ fn occurrence_value(id: &str, own: &Map<String, Value>, series: &Value, name: &s
     own.get(name).cloned().unwrap_or_else(inherited)
 }
 
+const ALL_DAY: &str = "showWithoutTime";
 const DURATION: &str = "duration";
 const EXCLUDED: &str = "excluded";
 const START: &str = "start";
@@ -570,14 +631,15 @@ pub(crate) fn diff_time_zones(
                 None => custom_zone(Some(value)).into_iter().collect(),
             })
             .collect();
-        // The document defines each identifier that it lets into the patch, so
+        // The document or the server defines each identifier in the patch, so
         // these lookups succeed. If one fails, remove the property from the
         // patch, as for a zone that the document cannot name. A reference to no
         // definition can cause the server to refuse the full `CalendarEvent/set`.
-        if named
-            .iter()
-            .any(|tzid| time_zone_definition(edited, tzid).is_none())
-        {
+        if named.iter().any(|tzid| {
+            [edited, current]
+                .iter()
+                .all(|event| time_zone_definition(event, tzid).is_none())
+        }) {
             for path in paths {
                 patch.remove(&path);
             }
@@ -2346,7 +2408,7 @@ pub(crate) fn conflict_unit(path: &str, value: &Value, event: &CalendarEvent) ->
         "locations" | "virtualLocations" | "links" | ALERTS | OVERRIDES | KEYWORDS => {
             path.to_owned()
         }
-        TIME_ZONE | "showWithoutTime" => START.to_owned(),
+        TIME_ZONE | ALL_DAY => START.to_owned(),
         _ => property.to_owned(),
     }
 }
