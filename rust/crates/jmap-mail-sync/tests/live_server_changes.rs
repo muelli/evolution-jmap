@@ -30,7 +30,7 @@
 //! unset, and panics when only `JMAP_LIVE_SERVER_RECIPIENT_PASSWORD` is unset.
 
 use jmap_client::Client;
-use jmap_mail_sync::{KeywordChange, Keywords, MailSync, MessageFlags, MessageUpdate};
+use jmap_mail_sync::{KeywordChange, Keywords, MailCheck, MailSync, MessageFlags, MessageUpdate};
 use jmap_proto::mail::role;
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
@@ -278,4 +278,54 @@ fn messages_since_relists_the_mailbox_for_another_accounts_state() {
             panic!("expected the mailbox relisted for another account's state, got: {other:?}")
         }
     }
+}
+
+/// Another client adds a message to one of two folders. The folders of one mail
+/// check get the same delta as two folders that each ask the server.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn the_folders_of_one_mail_check_get_the_delta_of_the_real_server() {
+    let (Some(client), Some(writer)) = (connect_for_write(), connect_for_write()) else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_MAIL)
+        .expect("the write-test account needs the mail capability");
+    let sync = MailSync::new(client, account_id.clone());
+    let writer = MailSync::new(writer, account_id.clone());
+    let suffix = unique_suffix();
+    let create = |name: &str| {
+        let name = format!("agent-mailcheck-{name}-{suffix}");
+        writer.create_folder(None, &name).expect("Mailbox/set").id
+    };
+    let folders = [create("a"), create("b")];
+    let (since, _) = sync.messages(&folders[0]).expect("a listing");
+    let message = format!("From: a@example.invalid\r\nSubject: {suffix}\r\n\r\nBody.\r\n");
+    let uid = writer
+        .import_message(&folders[1], message.into(), &Keywords::default(), None)
+        .expect("Email/import");
+
+    let check = MailCheck::new();
+    let ask = |mailbox, check| {
+        sync.messages_since_into(&account_id, mailbox, &since, 0, check, |summary| summary)
+            .expect("a refresh")
+    };
+    let shared = folders.each_ref().map(|folder| ask(folder, Some(&check)));
+    let alone = folders.each_ref().map(|folder| ask(folder, None));
+    writer
+        .expunge_message(&uid, &folders[1])
+        .expect("Email/set destroy");
+    for folder in &folders {
+        writer.delete_folder(folder).expect("Mailbox/set destroy");
+    }
+
+    let [(state, present, absent), (other_state, other_present, _)] = shared.map(changed);
+    assert_eq!(state, other_state);
+    assert!(present.is_empty() && absent.contains(&uid));
+    assert_eq!(other_present.len(), 1);
+    assert_eq!(other_present[0].uid, uid);
+    let [(_, present, _), (_, other_alone, _)] = alone.map(changed);
+    assert!(present.is_empty());
+    assert_eq!(other_present, other_alone);
 }

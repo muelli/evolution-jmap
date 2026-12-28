@@ -118,6 +118,7 @@ use eds_sys::{
     camel_store_folder_info_stale, camel_store_folder_renamed,
     camel_subscribable_folder_subscribed, camel_subscribable_folder_unsubscribed,
 };
+use gio_sys::g_cancellable_new;
 use glib_sys::g_ptr_array_free;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error};
 use gobject_sys::GObject;
@@ -506,9 +507,8 @@ pub unsafe fn run_pass(store: *mut CamelStore, work: Work) {
 /// before it refreshes a folder, and that undoes a disconnect of the user. The
 /// next connect refreshes the folders.
 ///
-/// This function gives no `GCancellable`. It has none, because a server push
-/// starts it, not an operation that the user can cancel.
-/// `camel_folder_refresh_info_sync` accepts NULL for this case.
+/// Nobody cancels the `GCancellable` of the pass. It tells the refresh that the
+/// folders belong to one pass, so one request serves all of them.
 ///
 /// # Safety
 ///
@@ -528,6 +528,9 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
         count,
         "refreshing the mail store's open folders after a push"
     );
+    // SAFETY: the constructor has no precondition, and gives one reference.
+    let pass = unsafe { Owned::from_raw(g_cancellable_new()) };
+    let cancellable = pass.as_ref().map_or(ptr::null_mut(), Owned::as_ptr);
     for index in 0..count {
         // SAFETY: `index` is less than the length of the array. Each element
         // of this array is a `CamelFolder *` (`transfer full`). The reference
@@ -543,11 +546,10 @@ pub unsafe fn refresh_open_folders(store: *mut CamelStore) {
             continue;
         }
         let mut error: *mut GError = ptr::null_mut();
-        // SAFETY: a live folder from the array, no cancellable (see above),
+        // SAFETY: a live folder from the array, the cancellable of the pass,
         // and a valid location for an error.
-        let refreshed = unsafe {
-            camel_folder_refresh_info_sync(folder.as_ptr(), ptr::null_mut(), &raw mut error)
-        };
+        let refreshed =
+            unsafe { camel_folder_refresh_info_sync(folder.as_ptr(), cancellable, &raw mut error) };
         if refreshed == GFALSE {
             // SAFETY: `error` is NULL or a `GError` that this call now owns.
             // Its `message` is a NUL-terminated string that it owns.

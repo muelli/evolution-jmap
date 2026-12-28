@@ -23,6 +23,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   times as fast on a server that reports its changes at once.
 - When you disabled a mail account while new mail came in, the account could
   connect to the server again by itself. Now it stays disconnected.
+- "Send / Receive" and new mail on the server are faster in an account with
+  many folders. Evolution asked the server what changed one time for each
+  folder. Now it asks one time for all of them.
 - With Evolution 3.62, the delete of a calendar or an address book could be
   dropped with no message. The calendar stayed in the list and on the
   server. Now the delete takes place.

@@ -53,7 +53,7 @@ use jmap_backend_core::subclass::{InterfaceDecl, ObjectSubclass, register_static
 use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
     Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
-    ListingUpdate, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
+    ListingUpdate, MailCheck, MailSync, MessageSummary, MessageUpdate, SharedStates, SyncError,
     folder_tree_from_json, folder_tree_to_json,
 };
 use jmap_proto::error::request;
@@ -1141,7 +1141,7 @@ impl JmapStore {
         since: &State,
         held: usize,
     ) -> Result<MessageUpdate, StoreError> {
-        self.messages_since_into(mailbox, owner, since, held, |summary| summary)
+        self.messages_since_into(mailbox, owner, since, held, None, |summary| summary)
     }
 
     /// The older messages that changed since `since` (see `MailSync::updated_since`).
@@ -1162,6 +1162,7 @@ impl JmapStore {
         owner: Option<&Id>,
         since: &State,
         held: usize,
+        check: Option<&MailCheck>,
         mut convert: impl FnMut(MessageSummary) -> T,
     ) -> Result<MessageUpdate<T>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
@@ -1172,7 +1173,7 @@ impl JmapStore {
             "fetching message changes"
         );
         match self.retried(&sync, || {
-            sync.messages_since_into(&account, mailbox, since, held, &mut convert)
+            sync.messages_since_into(&account, mailbox, since, held, check, &mut convert)
         }) {
             Ok(update) => {
                 tracing::debug!(
