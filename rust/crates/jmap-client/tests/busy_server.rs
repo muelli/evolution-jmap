@@ -254,4 +254,9 @@ fn a_server_that_stays_busy_delays_a_loop_of_downloads_only_once() {
     transport.refuse(0);
     let bytes = client.download_blob(&account, &blob, "a.txt", 100);
     assert_eq!(bytes.expect("the server is free again"), b"hello");
+
+    // The answer ends the pause, so one refusal does not fail a request.
+    transport.refuse(1);
+    let bytes = client.download_blob(&account, &blob, "a.txt", 100);
+    assert_eq!(bytes.expect("a short wait is enough"), b"hello");
 }

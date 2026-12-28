@@ -839,6 +839,7 @@ impl Client {
                             %methods,
                             "JMAP API request completed"
                         );
+                        self.server_answered();
                         Ok(parsed)
                     }
                     #[cfg(feature = "websocket")]
@@ -1571,7 +1572,10 @@ impl Client {
                 blob_bytes,
             ) {
                 Err(error) => self.wait_while_busy(&mut busy, error)?,
-                response => return response,
+                Ok(response) => {
+                    self.server_answered();
+                    return Ok(response);
+                }
             }
         }
     }
@@ -1587,6 +1591,14 @@ impl Client {
         };
         tracing::debug!(?wait, "the server is busy with other requests of the user");
         self.sleep_with_cancel(wait)
+    }
+
+    /// Ends the pause after a request that used all its waits.
+    fn server_answered(&self) {
+        *self
+            .busy_gave_up_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     #[allow(clippy::too_many_arguments)]

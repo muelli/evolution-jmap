@@ -20,7 +20,8 @@ use crate::transport::CancelFlag;
 const BUSY_ATTEMPTS: u32 = 8;
 
 /// After one request used all its waits, a new request does not wait for this
-/// time. Else each request of a loop waits 5 s while the server stays busy.
+/// time. Else each request of a loop waits 5 s while the server stays busy. The
+/// next answer of the server ends the pause.
 const BUSY_PAUSE: Duration = Duration::from_secs(10);
 
 /// The waits of one request for a server that is busy with other requests of
