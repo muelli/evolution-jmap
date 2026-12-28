@@ -939,6 +939,7 @@ dependencies = [
  "jmap-mock",
  "jmap-proto",
  "libc",
+ "proptest",
  "serde_json",
  "tracing",
 ]

@@ -43,5 +43,6 @@ jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # Error variant inspection and timezone resolution test assertions.
 jmap-ical = { workspace = true }
+proptest = { workspace = true }
 # JSON test values for timeZones definitions.
 serde_json = { workspace = true }
