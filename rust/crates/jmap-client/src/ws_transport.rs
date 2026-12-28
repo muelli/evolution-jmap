@@ -608,35 +608,7 @@ impl WsTransportInner {
                 continue;
             }
 
-            let reconnects = {
-                let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if guard.ever_connected {
-                    guard.ws_reconnect_count += 1;
-                } else {
-                    guard.ever_connected = true;
-                }
-                let reconnects = guard.ws_reconnect_count;
-                if std::mem::take(&mut guard.upgrade_fallback_logged) {
-                    tracing::info!(
-                        url = %crate::url::redact_url(&ws_url),
-                        "WebSocket works again; requests leave HTTP"
-                    );
-                }
-                guard.next_retry_at = None;
-                guard.in_fallback = false;
-                guard.active = Some(ActiveConn {
-                    id: conn_id,
-                    conn: Arc::clone(&conn),
-                    auth_version: connect_ver,
-                    push_enabled: false,
-                    connected_at: Instant::now(),
-                });
-                for (_, flag) in guard.reconnect_waiters.drain(..) {
-                    flag.cancel();
-                }
-                reconnects
-            };
-            tracing::debug!(conn_id, reconnects, "WebSocket API transport connected");
+            self.install(conn_id, &conn, connect_ver, &ws_url)?;
 
             // If push is already active on this transport, enable push immediately
             // on the newly connected socket so no events are missed.
@@ -648,6 +620,55 @@ impl WsTransportInner {
         Err(WsConnectFailure::transient(Error::Transport(
             "credentials rotated during handshake".into(),
         )))
+    }
+
+    /// Makes `conn` the active connection.
+    ///
+    /// A server or a proxy can close `conn` before this call. Its `on_close` then found no
+    /// active connection and scheduled no retry, so this call schedules it.
+    fn install(
+        &self,
+        conn_id: u64,
+        conn: &Arc<WebSocketConnection>,
+        auth_version: u64,
+        ws_url: &str,
+    ) -> Result<(), WsConnectFailure> {
+        let reconnects = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.ever_connected {
+                guard.ws_reconnect_count += 1;
+            } else {
+                guard.ever_connected = true;
+            }
+            let reconnects = guard.ws_reconnect_count;
+            if std::mem::take(&mut guard.upgrade_fallback_logged) {
+                tracing::info!(
+                    url = %crate::url::redact_url(ws_url),
+                    "WebSocket works again; requests leave HTTP"
+                );
+            }
+            guard.next_retry_at = None;
+            guard.in_fallback = false;
+            guard.active = Some(ActiveConn {
+                id: conn_id,
+                conn: Arc::clone(conn),
+                auth_version,
+                push_enabled: false,
+                connected_at: Instant::now(),
+            });
+            for (_, flag) in guard.reconnect_waiters.drain(..) {
+                flag.cancel();
+            }
+            reconnects
+        };
+        if conn.is_closed() {
+            self.record_failure(Some(conn_id));
+            return Err(WsConnectFailure::transient(Error::Transport(
+                "the server closed the websocket at once".into(),
+            )));
+        }
+        tracing::debug!(conn_id, reconnects, "WebSocket API transport connected");
+        Ok(())
     }
 
     fn enable_push_if_needed(&self, conn_id: u64, conn: &WebSocketConnection) -> bool {
@@ -1575,6 +1596,28 @@ mod tests {
             server.api_requests(),
             0,
             "a write that was sent does not repeat"
+        );
+    }
+
+    #[test]
+    fn a_socket_that_closes_before_its_first_use_waits_for_the_next_connection() {
+        let server = jmap_mock::MockServer::builder().with_websocket().start();
+        let client =
+            crate::Client::connect(server.origin(), crate::Credentials::none()).expect("connect");
+        client.echo(json!({})).expect("the WebSocket opens");
+        let inner = &client.ws_transport().expect("a WebSocket client").inner;
+        let conn = {
+            let mut state = inner.state.lock().unwrap();
+            state.active.take().expect("the WebSocket is open").conn
+        };
+        conn.close().expect("close");
+
+        assert!(inner.install(99, &conn, 0, "ws://x/ws").is_err());
+        let state = inner.state.lock().unwrap();
+        assert!(state.active.is_none());
+        assert!(
+            state.next_retry_at.is_some_and(|at| at > Instant::now()),
+            "the next connection must wait"
         );
     }
 

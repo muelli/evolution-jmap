@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- If the first address of a host never answers, the WebSocket and the event source
+  now leave time for its other addresses.
+- A WebSocket that the server closes at once now waits before the next connection,
+  also when it closes before its first use.
 - A request after a suspend of more than 30 seconds does not use the old
   WebSocket. Before, it waited for the request timeout, and a write failed.
 - A request after a suspend does not use an idle HTTP connection from before it,
