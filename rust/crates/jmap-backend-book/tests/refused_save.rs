@@ -1230,9 +1230,18 @@ fn a_push_refresh_replaces_a_refused_edit_when_the_server_copy_changed() {
 ///
 /// Zoe, Yann and Xena on the new server have the same ids and the same state.
 fn with_changed_server(new: &MockServer) -> (Fixture, [Id; 3]) {
+    with_changed_server_after(new, |_, _| {})
+}
+
+/// As [`with_changed_server`], with `on_the_old_server` before the change.
+fn with_changed_server_after(
+    new: &MockServer,
+    on_the_old_server: impl FnOnce(&Fixture, &[Id; 3]),
+) -> (Fixture, [Id; 3]) {
     let fixture = Fixture::start();
     let old_ids = ["Alice Adams", "Bob Brown", "Carol Clark"].map(|name| fixture.add_contact(name));
     fixture.upload_and_refresh();
+    on_the_old_server(&fixture, &old_ids);
     let book_id = new.with_account_mut(new.account_id(), |account| {
         account.seed_address_book("Personal", true)
     });
@@ -1304,4 +1313,57 @@ fn a_save_before_the_first_refresh_from_the_new_server_gives_an_error() {
 
     assert!(saved.is_err(), "{saved:?}");
     assert_eq!(cards_of(&new), before);
+}
+
+#[test]
+fn an_edit_after_a_failed_listing_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, bob, _]) = with_changed_server(&new);
+    let before = cards_of(&new);
+    // The cache commits also a refresh that fails.
+    new.fail_next_method_with_status("ContactCard/get", 500);
+    let refreshed = fixture.backend.refresh_with(ptr::null_mut());
+    assert!(refreshed.is_err(), "{refreshed:?}");
+    assert!(fixture.cached(alice.as_str()).contains("Alice"));
+
+    fixture.edit_offline(&alice, "NOTE:for the old server");
+    fixture.delete_offline(&bob);
+    fixture.upload_and_refresh();
+
+    assert_eq!(cards_of(&new), before);
+    assert!(fixture.cached(alice.as_str()).contains("Zoe"));
+    assert!(fixture.cached(bob.as_str()).contains("Yann"));
+}
+
+#[test]
+fn a_refused_edit_for_the_old_server_changes_no_contact_on_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server_after(&new, |fixture, [alice, ..]| {
+        fixture.edit_offline(alice, &format!("NOTE:{BAD}"));
+        fixture.refusal.refuse("invalidProperties", "");
+        fixture.upload_and_refresh();
+        assert_the_edit_of_alice_waits(fixture, alice);
+    });
+    let before = cards_of(&new);
+
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(cards_of(&new), before);
+    assert!(fixture.cached(alice.as_str()).contains("Zoe"));
+}
+
+#[test]
+fn an_edit_after_the_first_listing_goes_to_the_new_server() {
+    let new = MockServer::builder().start();
+    let (fixture, [alice, ..]) = with_changed_server(&new);
+    fixture.upload_and_refresh();
+
+    fixture.edit_offline(&alice, "NOTE:for the new server");
+    fixture.upload_and_refresh();
+
+    let cards = cards_of(&new);
+    let has_the_edit = |card: &String| card.contains("Zoe") && card.contains("for the new server");
+    assert!(cards.iter().any(has_the_edit), "{cards:#?}");
+    assert_eq!(fixture.notices(), [""; 0]);
 }

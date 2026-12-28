@@ -949,9 +949,18 @@ fn an_offline_event_whose_create_got_no_usable_answer_is_made_only_once() {
 ///
 /// Three other events on the new server have the same ids and the same state.
 fn with_changed_server(new: &common::Fixture) -> (Fixture, [Id; 3]) {
+    with_changed_server_after(new, |_, _| {})
+}
+
+/// As [`with_changed_server`], with `on_the_old_server` before the change.
+fn with_changed_server_after(
+    new: &common::Fixture,
+    on_the_old_server: impl FnOnce(&Fixture, &[Id; 3]),
+) -> (Fixture, [Id; 3]) {
     let fixture = Fixture::start();
     let old_ids = ["Standup", "Lunch", "Review"].map(|title| fixture.add_event(title));
     fixture.upload_and_refresh();
+    on_the_old_server(&fixture, &old_ids);
     let new_ids =
         ["Zoo", "Yoga", "Xmas"].map(|title| new.seed_default(title, "2026-12-29T10:00:00"));
     assert_eq!(old_ids, new_ids, "the servers must give equal ids");
@@ -1011,4 +1020,59 @@ fn a_save_before_the_first_refresh_from_the_new_server_gives_an_error() {
 
     assert!(saved.is_err(), "{saved:?}");
     assert_eq!(events_of(&new), before);
+}
+
+#[test]
+fn an_edit_after_a_failed_listing_changes_no_event_on_the_new_server() {
+    let new = common::Fixture::start();
+    let (fixture, [standup, lunch, _]) = with_changed_server(&new);
+    let before = events_of(&new);
+    // The cache commits also a refresh that fails.
+    new.server
+        .fail_next_method_with_status("CalendarEvent/get", 500);
+    let refreshed = fixture.backend.refresh_with(ptr::null_mut());
+    assert!(refreshed.is_err(), "{refreshed:?}");
+    assert!(fixture.cached(standup.as_str()).contains("Standup"));
+
+    fixture.edit_offline(&standup, "DESCRIPTION:for the old server");
+    fixture.delete_offline(&lunch);
+    fixture.upload_and_refresh();
+
+    assert_eq!(events_of(&new), before);
+    assert!(fixture.cached(standup.as_str()).contains("Zoo"));
+    assert!(fixture.cached(lunch.as_str()).contains("Yoga"));
+}
+
+#[test]
+fn a_refused_edit_for_the_old_server_changes_no_event_on_the_new_server() {
+    let new = common::Fixture::start();
+    let (fixture, [standup, ..]) = with_changed_server_after(&new, |fixture, [standup, ..]| {
+        fixture.edit_offline(standup, &format!("DESCRIPTION:{BAD}"));
+        fixture.refusal.refuse("invalidProperties", "");
+        fixture.upload_and_refresh();
+        assert_the_edit_waits(fixture, standup);
+    });
+    let before = events_of(&new);
+
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_eq!(events_of(&new), before);
+    assert!(fixture.cached(standup.as_str()).contains("Zoo"));
+}
+
+#[test]
+fn an_edit_after_the_first_listing_goes_to_the_new_server() {
+    let new = common::Fixture::start();
+    let (fixture, [standup, ..]) = with_changed_server(&new);
+    fixture.upload_and_refresh();
+
+    fixture.edit_offline(&standup, "DESCRIPTION:for the new server");
+    fixture.upload_and_refresh();
+
+    let events = events_of(&new);
+    let has_the_edit =
+        |event: &String| event.contains("Zoo") && event.contains("for the new server");
+    assert!(events.iter().any(has_the_edit), "{events:#?}");
+    assert_eq!(fixture.notices(), [""; 0]);
 }

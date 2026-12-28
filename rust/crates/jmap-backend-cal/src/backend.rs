@@ -33,18 +33,19 @@ use eds_sys::{
     e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_id,
     e_cal_component_get_uid, e_cal_component_has_attachments, e_cal_component_id_free,
     e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_is_instance,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
-    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
-    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
-    e_cal_util_component_set_x_property, e_cal_util_set_alarm_acknowledged, e_client_error_create,
-    e_source_authentication_dup_user, e_source_authentication_get_type,
-    e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
-    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
-    i_cal_component_get_method, i_cal_component_get_next_component,
-    i_cal_component_get_next_property, i_cal_component_get_summary, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_new_vcalendar,
+    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
+    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
+    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_source_authentication_dup_user,
+    e_source_authentication_get_type, e_util_free_nullable_object_slist, e_util_generate_uid,
+    i_cal_component_as_ical_string, i_cal_component_clone, i_cal_component_get_first_component,
+    i_cal_component_get_first_property, i_cal_component_get_method,
+    i_cal_component_get_next_component, i_cal_component_get_next_property,
+    i_cal_component_get_summary, i_cal_component_get_uid, i_cal_component_isa,
+    i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
 };
@@ -476,7 +477,7 @@ unsafe fn settle_origin(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> R
                 return Rows::OfThisServer;
             };
             let cache = cache.as_ptr().cast();
-            let known = origin::recorded(cache);
+            let known = origin_of_rows(meta_backend);
             let other = origin::is_other(known.as_deref(), &now);
             if other && !refused_uploads::not_sent(cache).is_empty() {
                 return Rows::Wait;
@@ -485,10 +486,9 @@ unsafe fn settle_origin(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> R
                 tracing::info!(
                     "the account has a different server now, so the cache is listed again"
                 );
-                // Before the note: a failure after this lists again.
                 e_cal_meta_backend_set_sync_tag(meta_backend, ptr::null());
-            }
-            if other || known.is_none() {
+                origin::expect(cache, &now);
+            } else {
                 origin::record(cache, &now);
             }
             if other {
@@ -510,7 +510,10 @@ unsafe fn origin_of_rows(meta_backend: *mut ECalMetaBackend) -> Option<String> {
         // SAFETY: the contract of this function. The cache is a reference that this function owns.
         unsafe {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
-            origin::recorded(cache.as_ptr().cast())
+            origin::of_rows(cache.as_ptr().cast(), || {
+                take_string(e_cal_meta_backend_dup_sync_tag(meta_backend))
+                    .is_some_and(|tag| !tag.is_empty())
+            })
         }
     })
 }

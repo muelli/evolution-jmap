@@ -61,7 +61,7 @@ use eds_sys::{
     e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
-    e_book_cache_remove_contact, e_book_meta_backend_get_type,
+    e_book_cache_remove_contact, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_get_type,
     e_book_meta_backend_inline_local_photos_sync, e_book_meta_backend_ref_cache,
     e_book_meta_backend_refresh_sync, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
     e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
@@ -453,7 +453,7 @@ unsafe fn settle_origin(meta_backend: *mut EBookMetaBackend, sync: &BookSync) ->
                 return Rows::OfThisServer;
             };
             let cache = cache.as_ptr().cast();
-            let known = origin::recorded(cache);
+            let known = origin_of_rows(meta_backend);
             let other = origin::is_other(known.as_deref(), &now);
             if other && !refused_uploads::not_sent(cache).is_empty() {
                 return Rows::Wait;
@@ -462,10 +462,9 @@ unsafe fn settle_origin(meta_backend: *mut EBookMetaBackend, sync: &BookSync) ->
                 tracing::info!(
                     "the account has a different server now, so the cache is listed again"
                 );
-                // Before the note: a failure after this lists again.
                 e_book_meta_backend_set_sync_tag(meta_backend, ptr::null());
-            }
-            if other || known.is_none() {
+                origin::expect(cache, &now);
+            } else {
                 origin::record(cache, &now);
             }
             if other {
@@ -487,7 +486,10 @@ unsafe fn origin_of_rows(meta_backend: *mut EBookMetaBackend) -> Option<String> 
         // SAFETY: the contract of this function. The cache is a reference that this function owns.
         unsafe {
             let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
-            origin::recorded(cache.as_ptr().cast())
+            origin::of_rows(cache.as_ptr().cast(), || {
+                take_string(e_book_meta_backend_dup_sync_tag(meta_backend))
+                    .is_some_and(|tag| !tag.is_empty())
+            })
         }
     })
 }
