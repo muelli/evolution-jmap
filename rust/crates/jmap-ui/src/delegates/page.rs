@@ -63,6 +63,7 @@ use jmap_proto::Id;
 use crate::delegates::io::{self, Loaded};
 use crate::delegation::{
     AddressBookDelegationLevel, CalendarDelegationLevel, Delegate, MailDelegationLevel,
+    WRITTEN_RELOAD_FAILED, WriteError,
 };
 use crate::dispatch;
 use crate::hold::Hold;
@@ -256,6 +257,11 @@ pub(crate) struct UiState {
     /// back, the same division [`crate::filters::page`]'s own form keeps
     /// between the widgets and the data they show.
     delegates: Vec<Delegate>,
+    /// The kinds of a Change that did not end with a new list: calendars,
+    /// address books, mail. The next Change of the person writes them also
+    /// when the user keeps the shown level, because the row shows the highest
+    /// level of a kind, and a part of its collections can have a different one.
+    unfinished: BTreeMap<Id, [bool; 3]>,
     /// The best-effort name/email labels [`fill_list`] drew the rows from
     /// (item 179(f)), kept so [`act_change`] can show the same text in the
     /// Change dialog's read-only principal field instead of the raw id.
@@ -502,6 +508,7 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
                 change,
                 delegates: Vec::new(),
                 labels: BTreeMap::new(),
+                unfinished: BTreeMap::new(),
                 offline: false,
                 load: LoadWait::default(),
                 busy: false,
@@ -664,7 +671,7 @@ unsafe extern "C" fn on_revoke(_button: *mut GObject, page: gpointer) {
         unsafe { begin_write(cell) };
         tracing::trace!(action = "revoke", "delegates: action started");
         let work = move || io::revoke(&link, &principal_id);
-        let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: `with_strong` gives the live page.
             unsafe { apply_write_outcome(page, outcome, REVOKE_FAILED, "revoke") };
         };
@@ -1040,7 +1047,7 @@ unsafe fn act_add(page: *mut GObject) {
                 result.mail,
             )
         };
-        let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: `with_strong` gives the live page.
             unsafe { apply_write_outcome(page, outcome, GRANT_FAILED, "grant") };
         };
@@ -1051,7 +1058,8 @@ unsafe fn act_add(page: *mut GObject) {
 
 /// Applies the result of [`on_revoke`]'s, [`on_add`]'s or [`act_change`]'s
 /// round trip: the fresh list on success, or `failed` (with the server's
-/// reason) on the status label otherwise. Either way the write is over, and
+/// reason) on the status label otherwise, with the list after the part that
+/// the server took. Either way the write is over, and
 /// [`update_sensitivity`] decides what is usable again. `action` is `"grant"`,
 /// `"revoke"` or `"change"`, for the item 182(c) trace line only; it never
 /// carries the principal id or the server's reason text.
@@ -1061,7 +1069,7 @@ unsafe fn act_add(page: *mut GObject) {
 /// `page` must be the live page of the write.
 unsafe fn apply_write_outcome(
     page: *mut GObject,
-    outcome: Result<Loaded, String>,
+    outcome: Result<Loaded, WriteError<Loaded>>,
     failed: &CStr,
     action: &'static str,
 ) {
@@ -1076,12 +1084,28 @@ unsafe fn apply_write_outcome(
             // SAFETY: no borrow of `cell` is held across this call.
             unsafe { fill_list(cell, &loaded) };
         }
-        Err(message) => {
-            tracing::trace!(action, "delegates: action failed");
-            let text = translate_with(failed, &[&message]);
+        Err(error) => {
+            let (text, kind, loaded) = match error {
+                WriteError::Refused { reason, loaded } => {
+                    tracing::trace!(action, "delegates: action failed");
+                    let text = translate_with(failed, &[&reason]);
+                    (text, StatusKind::Error, loaded)
+                }
+                WriteError::ReloadFailed(reason) => {
+                    tracing::trace!(action, "delegates: action written, reload failed");
+                    let text = translate_with(WRITTEN_RELOAD_FAILED, &[&reason]);
+                    (text, StatusKind::Warning, None)
+                }
+            };
             let status = cell.borrow().status;
-            // SAFETY: the bar is a live child of the page.
-            unsafe { status.set(&text, StatusKind::Error) };
+            // SAFETY: the bar is a live child of the page, and no borrow of
+            // `cell` is held.
+            unsafe {
+                if let Some(loaded) = loaded {
+                    fill_list(cell, &loaded);
+                }
+                status.set(&text, kind);
+            }
         }
     }
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
@@ -1194,18 +1218,36 @@ unsafe fn act_change(page: *mut GObject) {
     // SAFETY: the widgets are live, and no borrow of `cell` is held.
     unsafe { begin_write(cell) };
     tracing::trace!(action = "change", "delegates: action started");
-    // Write only the kinds that the user changed. The levels of the dialog
+    // Write only the kinds that the user changed, and the kinds of a Change
+    // that failed. The levels of the dialog
     // come from the last load, and another page can have changed the others.
+    let unfinished = cell.borrow().unfinished.get(&principal_id).copied();
+    let [old_calendar, old_book, old_mail] = unfinished.unwrap_or_default();
+    let kinds = [
+        old_calendar || result.calendar != calendar,
+        old_book || result.book != book,
+        old_mail || result.mail != mail,
+    ];
+    let person = principal_id.clone();
     let work = move || {
         io::change(
             &link,
             &principal_id,
-            Some(result.calendar).filter(|level| *level != calendar),
-            Some(result.book).filter(|level| *level != book),
-            Some(result.mail).filter(|level| *level != mail),
+            kinds[0].then_some(result.calendar),
+            kinds[1].then_some(result.book),
+            kinds[2].then_some(result.mail),
         )
     };
-    let finish = |page: *mut GObject, outcome: Result<Loaded, String>| {
+    let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
+        // SAFETY: `with_strong` gives the live page. The reference ends with this block.
+        if let Some(cell) = unsafe { state(page) } {
+            let unfinished = &mut cell.borrow_mut().unfinished;
+            if outcome.is_ok() {
+                unfinished.remove(&person);
+            } else {
+                unfinished.insert(person, kinds);
+            }
+        }
         // SAFETY: `with_strong` gives the live page.
         unsafe { apply_write_outcome(page, outcome, CHANGE_FAILED, "change") };
     };
@@ -2321,7 +2363,12 @@ mod tests {
                 build_widgets(page.cast());
 
                 let (_, captured) = capture(|| {
-                    apply_write_outcome(page.cast(), Err("boom".to_string()), GRANT_FAILED, "grant")
+                    apply_write_outcome(
+                        page.cast(),
+                        Err("boom".to_string().into()),
+                        GRANT_FAILED,
+                        "grant",
+                    )
                 });
                 assert!(
                     has(
@@ -2340,7 +2387,7 @@ mod tests {
                 let (_, captured) = capture(|| {
                     apply_write_outcome(
                         page.cast(),
-                        Err("boom".to_string()),
+                        Err("boom".to_string().into()),
                         REVOKE_FAILED,
                         "revoke",
                     )
@@ -2382,7 +2429,9 @@ mod tests {
 
                 apply_write_outcome(
                     page.cast(),
-                    Err("No user with the id carol@example.com on this server".to_owned()),
+                    Err("No user with the id carol@example.com on this server"
+                        .to_owned()
+                        .into()),
                     GRANT_FAILED,
                     "grant",
                 );
@@ -2755,6 +2804,7 @@ mod tests {
     /// destroys every window on quit: the probes below record the order.
     mod modal {
         use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use glib_sys::{G_SOURCE_REMOVE, GList, g_idle_add, g_list_free};
         use gobject_sys::g_object_set_data_full;
@@ -3212,6 +3262,143 @@ mod tests {
                         "the Change removed the address book share"
                     );
                 }
+            });
+        }
+
+        /// Answers the Change dialog with the calendar access at index `data`,
+        /// the other two kinds as they are.
+        unsafe extern "C" fn change_calendar_to_then_answer_ok(
+            data: gpointer,
+        ) -> glib_sys::gboolean {
+            // SAFETY: the dialog is live inside its nested loop. The list is
+            // freed below.
+            unsafe {
+                let list = gtk_window_list_toplevels();
+                let mut node = list;
+                while !node.is_null() {
+                    let window: *mut GObject = (*node).data.cast();
+                    if let Some(&(_, calendar, ..)) = ADD_FIELDS.get(window) {
+                        gtk_combo_box_set_active(calendar.cast(), data.addr() as c_int);
+                        gtk_dialog_response(window.cast(), GTK_RESPONSE_OK);
+                    }
+                    node = (*node).next;
+                }
+                g_list_free(list);
+            }
+            G_SOURCE_REMOVE
+        }
+
+        /// The number of `Calendar/set` calls that the test link saw.
+        static CALENDAR_SETS: AtomicUsize = AtomicUsize::new(0);
+
+        /// Refuses the fourth `Calendar/set`: the second calendar of the Change.
+        fn refuse_the_fourth_calendar_set(call: &mut serde_json::Value) {
+            if call[0] == "Calendar/set" && CALENDAR_SETS.fetch_add(1, Ordering::SeqCst) == 3 {
+                call[0] = "Refused/set".into();
+            }
+        }
+
+        /// The server takes a new level for the first of two calendars and
+        /// refuses the second. The list then shows the new level, and a second
+        /// Change with that level still writes both calendars.
+        #[test]
+        fn a_change_that_stopped_in_the_middle_shows_it_and_can_be_repeated() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                let server = jmap_mock::MockServer::builder().start();
+                let account_id = server.account_id();
+                let bob_id = server.with_account_mut(account_id.clone(), |a| {
+                    a.seed_calendar("Work", false);
+                    a.seed_calendar("Home", false);
+                    a.seed_principal(jmap_proto::principals::Principal::new("Bob"))
+                });
+                let link = Arc::new(io::tests::rewritten_link_to(
+                    &server,
+                    refuse_the_fourth_calendar_set,
+                    |_| (),
+                ));
+                let loaded = io::add(
+                    &link,
+                    &bob_id,
+                    CalendarDelegationLevel::FreeBusyOnly,
+                    AddressBookDelegationLevel::None,
+                    MailDelegationLevel::None,
+                )
+                .unwrap();
+                let reviewer = combo_index_of(&CALENDAR_LEVELS, CalendarDelegationLevel::Reviewer);
+                // SAFETY: GTK is initialized on this thread. The page is live
+                // until the destroy below.
+                unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = LoadOutcome::Loaded((Arc::clone(&link), loaded));
+                    apply_outcome(page.cast(), outcome);
+                    let cell = state(page.cast()).unwrap();
+                    let change = || {
+                        let view = cell.borrow().view;
+                        let path = evo_sys::gtk_tree_path_new_from_indicesv([0].as_mut_ptr(), 1);
+                        let no_column = ptr::null_mut();
+                        evo_sys::gtk_tree_view_set_cursor(view.cast(), path, no_column, GFALSE);
+                        evo_sys::gtk_tree_path_free(path);
+                        let data = ptr::without_provenance_mut(reviewer as usize);
+                        g_idle_add(Some(change_calendar_to_then_answer_ok), data);
+                        act_change(page.cast());
+                        assert!(crate::gtk_test_main::pump_until(|| !cell.borrow().busy));
+                        let label = cell.borrow().status.label();
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default()
+                    };
+                    let status = change();
+                    assert!(status.contains("could not be changed"), "{status:?}");
+                    assert_eq!(
+                        cell.borrow().delegates[0].calendar_level,
+                        CalendarDelegationLevel::Reviewer,
+                        "the list hides the calendar that the person can read now"
+                    );
+                    assert_eq!(change(), "", "the second Change failed");
+                    gtk_widget_destroy(page);
+                }
+                let calendars = link.call(|client| client.calendars(&account_id)).unwrap();
+                for calendar in calendars {
+                    let rights = &calendar.share_with.as_ref().unwrap()[&bob_id];
+                    assert_eq!(
+                        CalendarDelegationLevel::from_rights(rights),
+                        CalendarDelegationLevel::Reviewer,
+                        "{} kept the old level",
+                        calendar.name
+                    );
+                }
+            });
+        }
+
+        /// A write whose list cannot be read again is not a failed write.
+        #[test]
+        fn a_saved_change_with_no_new_list_says_so() {
+            crate::gtk_test_main::run(|| {
+                // SAFETY: no arguments. GTK stays on this thread for the whole test.
+                if unsafe { gtk_init_check(ptr::null_mut(), ptr::null_mut()) } == GFALSE {
+                    eprintln!("skipped: no display for GTK");
+                    return;
+                }
+                // SAFETY: a plain `GtkScrolledWindow` stands in for the page.
+                let text = unsafe {
+                    let page = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+                    build_widgets(page.cast());
+                    let outcome = Err(WriteError::ReloadFailed("boom".to_owned()));
+                    apply_write_outcome(page.cast(), outcome, CHANGE_FAILED, "change");
+                    let label = state(page.cast()).unwrap().borrow().status.label();
+                    let text =
+                        read_string(evo_sys::gtk_label_get_text(label.cast())).unwrap_or_default();
+                    gtk_widget_destroy(page);
+                    text
+                };
+                assert!(
+                    text.contains("is saved") && text.contains("boom"),
+                    "{text:?}"
+                );
             });
         }
 

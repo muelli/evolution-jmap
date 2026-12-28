@@ -21,7 +21,7 @@ use jmap_proto::session::{
 
 use crate::delegation::{
     self, AddressBookDelegationLevel, CalendarDelegationLevel, Delegate, MailDelegationLevel,
-    PrincipalSearch,
+    PrincipalSearch, WriteError,
 };
 use crate::link::{self, AccountLink};
 use crate::unicode::composed;
@@ -32,6 +32,7 @@ use crate::unicode::composed;
 /// capability is not an error; the page shows a status instead of a list. A
 /// principal id missing from `labels` (no principals capability, or the
 /// server could not resolve it) falls back to showing the raw id.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loaded {
     pub delegates: Vec<Delegate>,
     pub offered: bool,
@@ -121,7 +122,7 @@ pub fn grant(
     calendar_level: CalendarDelegationLevel,
     address_book_level: AddressBookDelegationLevel,
     mail_level: MailDelegationLevel,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     write_levels(
         link,
         principal_id,
@@ -139,7 +140,7 @@ pub fn change(
     calendar_level: Option<CalendarDelegationLevel>,
     address_book_level: Option<AddressBookDelegationLevel>,
     mail_level: Option<MailDelegationLevel>,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     write_levels(
         link,
         principal_id,
@@ -157,7 +158,7 @@ pub fn add(
     calendar_level: CalendarDelegationLevel,
     address_book_level: AddressBookDelegationLevel,
     mail_level: MailDelegationLevel,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     write_levels(
         link,
         principal_id,
@@ -168,13 +169,16 @@ pub fn add(
 }
 
 /// The body of [`grant`], [`change`] and [`add`]. A kind at `None` gets no write.
+///
+/// When the server refuses one collection, the collections before it are
+/// written. The error then has the list after these writes.
 fn write_levels(
     link: &AccountLink,
     principal_id: &Id,
     calendar_level: Option<CalendarDelegationLevel>,
     address_book_level: Option<AddressBookDelegationLevel>,
     mail_level: Option<MailDelegationLevel>,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, WriteError<Loaded>> {
     link.call(|client| {
         let session = client.session();
         let calendars_account = session
@@ -205,22 +209,22 @@ fn write_levels(
         if let (Some(account_id), Some(mail_level)) = (&mail_account, mail_level) {
             delegation::commit_mail_delegation(client, account_id, principal_id, mail_level)?;
         }
-        let offered =
-            calendars_account.is_some() || contacts_account.is_some() || mail_account.is_some();
-        let delegates = list(client, &calendars_account, &contacts_account, &mail_account)?;
-        let labels = resolve_labels(client, &delegates);
-        Ok(Loaded {
-            delegates,
-            offered,
-            labels,
-        })
+        Ok(())
     })
-    .map_err(|error| delegation::describe_share_error(&error, principal_id))
+    .map_err(|error| WriteError::Refused {
+        reason: delegation::describe_share_error(&error, principal_id),
+        // With no connection, a read only waits for a second timeout.
+        loaded: match error {
+            jmap_client::Error::Transport(_) | jmap_client::Error::Unreachable(_) => None,
+            _ => load(link).ok(),
+        },
+    })?;
+    load(link).map_err(WriteError::ReloadFailed)
 }
 
 /// Clears `principal_id`'s calendar, address book and mail access. [`grant`]
 /// with every level at `None`.
-pub fn revoke(link: &AccountLink, principal_id: &Id) -> Result<Loaded, String> {
+pub fn revoke(link: &AccountLink, principal_id: &Id) -> Result<Loaded, WriteError<Loaded>> {
     grant(
         link,
         principal_id,
@@ -460,10 +464,11 @@ pub(crate) mod tests {
     use jmap_proto::principals::Principal;
     use serde_json::{Value, json};
 
-    use super::{grant, load, resolve_principal, revoke, search};
+    use super::{add, grant, load, resolve_principal, revoke, search};
     use crate::delegation::{
         AddressBookDelegationLevel, CalendarDelegationLevel, MailDelegationLevel, PrincipalSearch,
-        commit_address_book_delegation, commit_calendar_delegation, commit_mail_delegation,
+        WriteError, commit_address_book_delegation, commit_calendar_delegation,
+        commit_mail_delegation,
     };
     use crate::link::AccountLink;
     use crate::session_cache::AccountFeatures;
@@ -834,6 +839,72 @@ pub(crate) mod tests {
             loaded.delegates[0].calendar_level,
             CalendarDelegationLevel::Editor
         );
+    }
+
+    /// The calendars take the new share, then the server refuses the address
+    /// books. The page needs the list with the calendar share.
+    #[test]
+    fn a_refused_kind_gives_the_list_after_the_kinds_before_it() {
+        let server = MockServer::builder().start();
+        let bob = server.with_account_mut(server.account_id(), |a| {
+            a.seed_calendar("Work", false);
+            a.seed_address_book("Personal", false);
+            a.seed_principal(Principal::new("Bob"))
+        });
+        let refuse = |call: &mut Value| {
+            if call[0] == "AddressBook/set" {
+                call[0] = "Refused/set".into();
+            }
+        };
+
+        let error = add(
+            &rewritten_link_to(&server, refuse, |_| ()),
+            &bob,
+            CalendarDelegationLevel::Reviewer,
+            AddressBookDelegationLevel::Reviewer,
+            MailDelegationLevel::None,
+        )
+        .err();
+
+        let Some(WriteError::Refused {
+            loaded: Some(loaded),
+            ..
+        }) = error
+        else {
+            panic!("the refusal has no list");
+        };
+        let found = &loaded.delegates[0];
+        assert_eq!(found.principal_id, bob);
+        assert_eq!(found.calendar_level, CalendarDelegationLevel::Reviewer);
+        assert_eq!(found.address_book_level, AddressBookDelegationLevel::None);
+    }
+
+    /// The share is on the server, so a failed read after it is no refusal.
+    #[test]
+    fn a_failed_read_after_a_grant_is_not_a_refusal() {
+        let server = MockServer::builder().start();
+        let bob = server.with_account_mut(server.account_id(), |a| {
+            a.seed_calendar("Work", false);
+            a.seed_principal(Principal::new("Bob"))
+        });
+        let refuse = |call: &mut Value| {
+            if call[0] == "AddressBook/get" {
+                call[0] = "Refused/get".into();
+            }
+        };
+
+        let error = add(
+            &rewritten_link_to(&server, refuse, |_| ()),
+            &bob,
+            CalendarDelegationLevel::Reviewer,
+            AddressBookDelegationLevel::None,
+            MailDelegationLevel::None,
+        )
+        .err();
+
+        assert!(matches!(error, Some(WriteError::ReloadFailed(_))));
+        let after = load(&link_to(&server)).unwrap();
+        assert_eq!(after.delegates[0].principal_id, bob);
     }
 
     #[test]

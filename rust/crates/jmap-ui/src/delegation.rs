@@ -14,8 +14,9 @@
 //! later claim.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CStr;
 
-use jmap_backend_core::i18n::{translate, translate_with};
+use jmap_backend_core::i18n::{N_, translate, translate_with};
 use jmap_client::{Client, Error};
 use jmap_collection_sync::resources::{visible_address, visible_text};
 use jmap_proto::Id;
@@ -29,6 +30,8 @@ use jmap_proto::session::{CAPABILITY_CORE, CAPABILITY_PRINCIPALS};
 use jmap_proto::text::escape_pointer_segment;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::dispatch::WorkerAnswer;
 
 /// Build the `shareWith` patch (RFC 8620 §5.3 PatchObject) that grants `rights`
 /// to `principal_id`, or removes the share when `rights` is `None`.
@@ -679,6 +682,36 @@ pub fn describe_share_error(error: &Error, principal_id: &Id) -> String {
         &[principal_id.as_str(), &detail],
     )
 }
+
+/// Why a write of shares and the read after it did not give a new list.
+/// `L` is the list of the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError<L> {
+    /// The server refused a write. Earlier writes of the same action stay, so
+    /// `loaded` is the list after them, if the page needs it.
+    Refused { reason: String, loaded: Option<L> },
+    /// Each write is done, but the read of the list failed.
+    ReloadFailed(String),
+}
+
+impl<L> From<String> for WriteError<L> {
+    fn from(reason: String) -> Self {
+        Self::Refused {
+            reason,
+            loaded: None,
+        }
+    }
+}
+
+impl<T, L> WorkerAnswer for Result<T, WriteError<L>> {
+    fn worker_panicked(message: String) -> Self {
+        Err(message.into())
+    }
+}
+
+// TRANSLATORS: %1$s is the reason the server gave.
+pub const WRITTEN_RELOAD_FAILED: &CStr =
+    N_(c"The change is saved, but the list could not be read again: %1$s");
 
 #[cfg(test)]
 mod tests {

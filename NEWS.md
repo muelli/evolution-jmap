@@ -303,6 +303,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you changed a filter script and clicked OK at once in the account
   editor, on a slow connection the save could fail with the message that the
   filters on the server had changed. Now the save works.
+- When the server refused a part of the access that you gave to a delegate,
+  the Delegates page did not show the part that the delegate had already. Now
+  the list shows it, and a second Change writes all of it.
+- On the Delegates and Sharing pages, a change that was saved looked like a
+  failure when the list could not be read after it. Now the message says that
+  the change is saved.
 
 ## 0.8.2 (unreleased)
 

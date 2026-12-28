@@ -47,6 +47,7 @@ use jmap_backend_core::trampoline::guard;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_proto::Id;
 
+use crate::delegation::{WRITTEN_RELOAD_FAILED, WriteError};
 use crate::dispatch;
 use crate::hold::Hold;
 #[cfg(test)]
@@ -675,7 +676,7 @@ unsafe fn ask_for_share(
 
 unsafe fn apply_write_outcome(
     page: *mut GObject,
-    outcome: Result<Loaded, String>,
+    outcome: Result<Loaded, WriteError<Loaded>>,
     preferred: CollectionKey,
     failed: &CStr,
     action: &'static str,
@@ -691,13 +692,24 @@ unsafe fn apply_write_outcome(
             // SAFETY: widgets are live; no borrow held.
             unsafe { fill_loaded(cell, &loaded, Some(&preferred)) };
         }
-        Err(message) => {
-            tracing::trace!(action, "sharing: action failed");
-            let text = translate_with(failed, &[&message]);
+        Err(error) => {
+            let (text, kind) = match error {
+                WriteError::Refused { reason, .. } => {
+                    tracing::trace!(action, "sharing: action failed");
+                    (translate_with(failed, &[&reason]), StatusKind::Error)
+                }
+                WriteError::ReloadFailed(reason) => {
+                    tracing::trace!(action, "sharing: action written, reload failed");
+                    (
+                        translate_with(WRITTEN_RELOAD_FAILED, &[&reason]),
+                        StatusKind::Warning,
+                    )
+                }
+            };
             let status = cell.borrow().status;
             // SAFETY: widgets are live.
             unsafe {
-                status.set(&text, StatusKind::Error);
+                status.set(&text, kind);
                 update_sensitivity(cell);
             }
         }
@@ -769,7 +781,7 @@ unsafe fn act_add(page: *mut GObject) {
             Some(id) => io::set_share(&link, key.kind, &key.id, id, result.access),
             None => io::add_share(&link, key.kind, &key.id, &result.person, result.access),
         };
-        let finish = move |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: page is live via dispatch::spawn_for.
             unsafe { apply_write_outcome(page, outcome, preferred, ADD_FAILED, "add") };
         };
@@ -876,7 +888,7 @@ unsafe fn act_change(page: *mut GObject) {
     tracing::trace!(action = "change", "sharing: action started");
     let preferred = key.clone();
     let work = move || io::set_share(&link, key.kind, &key.id, &principal_id, result.access);
-    let finish = move |page: *mut GObject, outcome: Result<Loaded, String>| {
+    let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
         // SAFETY: page is live via dispatch::spawn_for.
         unsafe { apply_write_outcome(page, outcome, preferred, CHANGE_FAILED, "change") };
     };
@@ -918,7 +930,7 @@ unsafe extern "C" fn on_remove(_button: *mut GObject, page: gpointer) {
         tracing::trace!(action = "remove", "sharing: action started");
         let preferred = key.clone();
         let work = move || io::remove_share(&link, key.kind, &key.id, &principal_id);
-        let finish = move |page: *mut GObject, outcome: Result<Loaded, String>| {
+        let finish = move |page: *mut GObject, outcome: Result<Loaded, WriteError<Loaded>>| {
             // SAFETY: page is live via dispatch::spawn_for.
             unsafe { apply_write_outcome(page, outcome, preferred, REMOVE_FAILED, "remove") };
         };
@@ -1202,7 +1214,9 @@ mod tests {
                 };
                 apply_write_outcome(
                     page,
-                    Err("No user with the id carol@example.com on this server".to_owned()),
+                    Err("No user with the id carol@example.com on this server"
+                        .to_owned()
+                        .into()),
                     preferred,
                     ADD_FAILED,
                     "add",
