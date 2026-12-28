@@ -284,6 +284,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   or restarted the computer before you were online again. The calendar got
   its old colour back. Now the new colour stays, and goes to the server when you are
   online. If the colour changed on the server in the meantime, that one wins.
+- When you moved an event whose description is formatted text (HTML), or changed
+  it in another way outside the editor, each semicolon in the description became
+  a comma on the server, for example in `&amp;`. Now the description stays.
 
 ## 0.8.2 (unreleased)
 
