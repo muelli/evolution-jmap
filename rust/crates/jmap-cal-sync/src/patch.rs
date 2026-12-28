@@ -98,7 +98,7 @@ use jmap_ical::{
     maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
     sends_recurrence_override, time_zone_definition,
 };
-use jmap_object_sync::without_unedited_text;
+use jmap_object_sync::{whole_set_for_star, without_unedited_text};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Map, Value, json};
 
@@ -1192,6 +1192,7 @@ pub(crate) fn complete(
             Some(held) => no_entries_left(patch, property, held),
         }
     }
+    whole_set_for_star(patch, KEYWORDS, current.keywords.as_ref());
     diff_time_zones(patch, current, edited);
 }
 
@@ -1644,6 +1645,23 @@ fn is_drawn(entry: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stalwart refuses the path `keywords/*`.
+    #[test]
+    fn a_tag_that_is_a_star_goes_out_in_the_whole_set() {
+        let event = |tags: Value| -> CalendarEvent {
+            serde_json::from_value(serde_json::json!({
+                "@type": "Event", "title": "T", "start": "2026-01-15T09:00:00", "keywords": tags
+            }))
+            .unwrap()
+        };
+        let patch = diff(
+            &event(serde_json::json!({"work": true, "old": true})),
+            &event(serde_json::json!({"work": true, "*": true})),
+        );
+        let whole = serde_json::json!({"keywords": {"work": true, "*": true}});
+        assert_eq!(Value::Object(patch), whole);
+    }
 
     #[test]
     fn libical_trims_each_value_after_the_first_colon_outside_quotes() {

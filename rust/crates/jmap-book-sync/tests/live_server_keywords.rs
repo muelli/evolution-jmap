@@ -129,6 +129,18 @@ fn adding_a_tag_beside_one_the_vcard_cannot_show_merges_on_the_real_server() {
          key of the tag that the vCard cannot show: {keywords:?}"
     );
 
+    // The path `keywords/*` is a wildcard for Stalwart, which refuses it.
+    let starred = updated
+        .vcard
+        .replace("CATEGORIES:hiking", "CATEGORIES:hiking,*");
+    sync.save_contact(&starred, Some(&saved.uid))
+        .expect("the server refused a tag that is a star");
+    let fetched = verify
+        .contact_get(&account_id, &[Id::from(saved.uid.clone())])
+        .expect("ContactCard/get failed against the real server");
+    let tags = fetched.list[0].keywords.clone().unwrap_or_default();
+    assert_eq!(tags.keys().collect::<Vec<_>>(), [" quiet", "*", "hiking"]);
+
     sync.remove_contact(&saved.uid)
         .expect("ContactCard/set destroy failed against the real server");
 }

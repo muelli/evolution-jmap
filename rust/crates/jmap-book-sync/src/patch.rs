@@ -95,7 +95,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_object_sync::without_unedited_text;
+use jmap_object_sync::{whole_set_for_star, without_unedited_text};
 use jmap_proto::contacts::{
     Address, AddressComponent, Anniversary, Calendar, ContactCard, ContactEmail, ContactPhone,
     CryptoKey, Link, Media, Name, Nickname, Note, OnlineService, OrgUnit, Organization, Relation,
@@ -129,6 +129,12 @@ const MAPPED_RELATIONS: &[(&str, RelationPredicate)] = &[
 /// Returns the patch from the server's card to the card that Evolution saved.
 /// The patch is empty when the edit changed nothing that the mapping shows.
 pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
+    let mut patch = diff_edits(current, edited);
+    whole_set_for_star(&mut patch, "keywords", current.keywords.as_ref());
+    patch
+}
+
+fn diff_edits(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
     let patch = diff_from(current, edited);
     if patch.is_empty() {
         return patch;
@@ -146,7 +152,7 @@ pub fn diff(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
 /// of each email does not remove an email that another client added.
 /// [`complete_entries`] joins the entries again where the patch needs it.
 pub(crate) fn diff_by_entry(current: &ContactCard, edited: &ContactCard) -> Map<String, Value> {
-    let mut patch = diff(current, edited);
+    let mut patch = diff_edits(current, edited);
     split_whole_map(&mut patch, "emails", current.emails.as_ref());
     split_whole_map(&mut patch, "phones", current.phones.as_ref());
     split_whole_map(&mut patch, "keywords", current.keywords.as_ref());
@@ -201,6 +207,7 @@ pub(crate) fn complete_entries(
         edited.phones.as_ref(),
     );
     join_keywords(patch, current, edited);
+    whole_set_for_star(patch, "keywords", current.keywords.as_ref());
 }
 
 fn join_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
@@ -2060,6 +2067,25 @@ fn json_of<T: serde::Serialize>(value: &T) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stalwart refuses the path `keywords/*`.
+    #[test]
+    fn a_tag_that_is_a_star_goes_out_in_the_whole_set() {
+        let card = |tags: Value| -> ContactCard {
+            serde_json::from_value(json!({"@type": "Card", "version": "1.0", "keywords": tags}))
+                .unwrap()
+        };
+        let current = card(json!({"work": true, "old": true}));
+        let edited = card(json!({"work": true, "*": true}));
+        let whole = json!({"keywords": {"work": true, "*": true}});
+        assert_eq!(Value::Object(diff(&current, &edited)), whole);
+
+        let mut patch = diff_by_entry(&current, &edited);
+        let entries = json!({"keywords/old": null, "keywords/*": true});
+        assert_eq!(Value::Object(patch.clone()), entries);
+        complete_entries(&mut patch, &current, &edited);
+        assert_eq!(Value::Object(patch), whole);
+    }
 
     #[test]
     fn free_key_keeps_the_wanted_key_when_nothing_holds_it() {

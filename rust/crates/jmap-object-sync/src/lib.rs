@@ -123,6 +123,40 @@ pub fn overlaps(a: &str, b: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Replaces the entries of the set `property` in `patch` with the whole set, when
+/// one of them is the entry `*`.
+///
+/// Stalwart reads the path segment `*` as a wildcard and refuses the patch. `held`
+/// is the set of the server.
+pub fn whole_set_for_star(
+    patch: &mut Map<String, Value>,
+    property: &str,
+    held: Option<&BTreeMap<String, Value>>,
+) {
+    let prefix = format!("{property}/");
+    if !patch.contains_key(&format!("{prefix}*")) {
+        return;
+    }
+    let mut set: Map<String, Value> = held.cloned().unwrap_or_default().into_iter().collect();
+    let paths: Vec<String> = patch
+        .keys()
+        .filter(|path| path.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for path in paths {
+        let key = path[prefix.len()..].replace("~1", "/").replace("~0", "~");
+        match patch.remove(&path) {
+            Some(Value::Null) | None => {
+                set.remove(&key);
+            }
+            Some(value) => {
+                set.insert(key, value);
+            }
+        }
+    }
+    patch.insert(property.to_owned(), Value::Object(set));
+}
+
 /// The top-level property that a patch path names.
 fn property(path: &str) -> &str {
     path.split('/').next().unwrap_or(path)
@@ -513,6 +547,23 @@ pub fn revision_of(rendered: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_star_in_a_set_sends_the_whole_set() {
+        let held = BTreeMap::from(["a/b", "old", "~1"].map(|key| (key.to_owned(), true.into())));
+        let entries = |value: Value| value.as_object().unwrap().clone();
+        let mut patch = entries(json!({
+            "keywords/*": true, "keywords/old": null, "keywords/~01": null, "keywords/c~1d": true,
+            "title": "x"
+        }));
+        whole_set_for_star(&mut patch, "keywords", Some(&held));
+        let whole = json!({"keywords": {"*": true, "a/b": true, "c/d": true}, "title": "x"});
+        assert_eq!(patch, entries(whole));
+
+        let mut patch = entries(json!({"keywords/old": null}));
+        whole_set_for_star(&mut patch, "keywords", Some(&held));
+        assert_eq!(patch, entries(json!({"keywords/old": null})));
+    }
 
     /// The EDS cache keeps revisions across restarts, so the published FNV-1a
     /// 64-bit test vectors pin the digest. A drift makes every cached object look changed.
