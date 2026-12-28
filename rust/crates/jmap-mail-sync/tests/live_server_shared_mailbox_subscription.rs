@@ -62,7 +62,16 @@ fn a_grantees_is_subscribed_change_leaves_the_owners_own_flag_alone() {
         )
         .ok()
         .and_then(|ids| ids.into_iter().next())
-        .expect("the owner cannot resolve the recipient's principal id by email");
+        .or_else(|| {
+            // Stalwart refuses directory queries by default. The session of
+            // the recipient also names the principal (RFC 9670 Section 2).
+            let recipient_account_id = recipient.primary_account(CAPABILITY_PRINCIPALS).ok()?;
+            recipient
+                .current_user_principal_id(&recipient_account_id)
+                .ok()
+                .flatten()
+        })
+        .expect("neither the owner nor the recipient can resolve the principal id");
 
     let suffix = unique_suffix();
     let mailbox = owner
