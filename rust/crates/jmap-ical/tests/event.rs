@@ -10457,10 +10457,6 @@ fn emitted_icalendar_lines_hold_strictly_to_75_octets_and_valid_utf8() {
             "physical line exceeds 75 octets (len = {}): {line:?}",
             line.len()
         );
-        assert!(
-            std::str::from_utf8(line.as_bytes()).is_ok(),
-            "invalid UTF-8 in emitted line: {line:?}"
-        );
     }
 
     // Round-trip must restore the exact same event
@@ -10488,10 +10484,6 @@ fn emitted_icalendar_lines_hold_strictly_to_75_octets_and_valid_utf8() {
             line.len() <= 75,
             "multibyte physical line exceeds 75 octets (len = {}): {line:?}",
             line.len()
-        );
-        assert!(
-            std::str::from_utf8(line.as_bytes()).is_ok(),
-            "invalid UTF-8 in multibyte line: {line:?}"
         );
     }
 
@@ -10530,10 +10522,6 @@ fn emitted_icalendar_lines_hold_strictly_to_75_octets_and_valid_utf8() {
             line.len() <= 75,
             "vfreebusy line exceeds 75 octets (len = {}): {line:?}",
             line.len()
-        );
-        assert!(
-            std::str::from_utf8(line.as_bytes()).is_ok(),
-            "invalid UTF-8 in vfreebusy line: {line:?}"
         );
     }
 }
@@ -12434,10 +12422,10 @@ fn alerts_audit_trigger_offset_variations_zero_duration_and_normalization() {
         ("P1W", "P1W", "start"),
         ("+P1W", "P1W", "start"),
         ("PT0S", "PT0S", "start"),
-        ("-PT0S", "-PT0S", "start"),
+        ("-PT0S", "PT0S", "start"),
         ("+PT0S", "PT0S", "start"),
         ("P0D", "PT0S", "start"),
-        ("-P0D", "-PT0S", "start"),
+        ("-P0D", "PT0S", "start"),
         ("PT0M", "PT0S", "start"),
         ("PT0H", "PT0S", "start"),
         ("PT10M", "PT10M", "end"),
@@ -31342,11 +31330,8 @@ fn differential_oracle_line_folding_and_escape_sequence_preservation() {
     let prefix = format!("SUMMARY:{}", "a".repeat(65));
     let multibyte_line = format!("{prefix}€€€€");
     let folded_mb = jmap_ical::event::fold_overlong_lines(multibyte_line);
-    for line in folded_mb.split("\r\n") {
-        assert!(line.len() <= jmap_ical::event::MAX_LINE_OCTETS);
-        // Valid UTF-8 string slicing guarantees no broken characters
-        assert!(std::str::from_utf8(line.as_bytes()).is_ok());
-    }
+    // The first € ends at octet 76, so the cut moves back to its start.
+    assert_eq!(folded_mb, format!("{prefix}\r\n €€€€"));
 
     // 5. Escape sequence preservation: odd backslash run steps back so escape pair stays together
     let esc_prefix = format!("X-TEST:{}", "x".repeat(67)); // 74 octets
@@ -44686,17 +44671,24 @@ fn differential_oracle_line_folding_octet_boundary_and_crlf_formatting() {
     // 3. Multi-byte UTF-8 characters are not split across fold boundaries
     let multibyte_str = "DESCRIPTION:".to_string() + &"🦀".repeat(25) + "\r\n";
     let folded_mb = jmap_ical::event::fold_overlong_lines(multibyte_str);
-    for line in folded_mb.split("\r\n") {
-        assert!(line.len() <= jmap_ical::event::MAX_LINE_OCTETS);
-        // Valid UTF-8 check
-        assert!(std::str::from_utf8(line.as_bytes()).is_ok());
-    }
+    // 12 octets and 15 characters of 4 octets are 72 octets. The rest is 40 octets.
+    assert_eq!(
+        folded_mb,
+        format!(
+            "DESCRIPTION:{}\r\n {}\r\n",
+            "🦀".repeat(15),
+            "🦀".repeat(10)
+        )
+    );
 
-    // 4. Odd backslash before cut does not split escape pair
-    let backslash_str =
-        "DESCRIPTION:".to_string() + &"X".repeat(60) + "\\n" + &"Y".repeat(30) + "\r\n";
-    let folded_bs = jmap_ical::event::fold_overlong_lines(backslash_str);
-    assert!(folded_bs.contains("\r\n "));
+    // 4. A cut never splits an escaped pair: the backslash is octet 75.
+    let start = "DESCRIPTION:".to_string() + &"X".repeat(62);
+    let folded_bs = jmap_ical::event::fold_overlong_lines(format!("{start}\\nY\r\n"));
+    assert_eq!(folded_bs, format!("{start}\r\n \\nY\r\n"));
+    // An even run of backslashes holds whole pairs, so the cut stays.
+    let pairs = "DESCRIPTION:".to_string() + &"X".repeat(61) + "\\\\";
+    let folded_pairs = jmap_ical::event::fold_overlong_lines(format!("{pairs}nY\r\n"));
+    assert_eq!(folded_pairs, format!("{pairs}\r\n nY\r\n"));
 }
 
 #[test]

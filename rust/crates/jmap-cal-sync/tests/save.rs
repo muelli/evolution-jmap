@@ -3612,6 +3612,69 @@ fn a_tag_set_that_did_not_change_is_not_sent_at_all() {
 }
 
 #[test]
+fn removing_a_tag_that_the_server_spells_with_more_spaces_removes_it() {
+    // Evolution shows " big  trip" as "big trip". The patch must name the key
+    // of the server, or the tag comes back at the next refresh.
+    let fixture = Fixture::start();
+    let (id, icalendar) = tagged(&fixture, json!({" big  trip": true, "offsite": true}));
+    let shown = "CATEGORIES: big  trip,offsite\r\n";
+    assert!(icalendar.contains(shown), "{icalendar}");
+
+    let edited = icalendar.replace(shown, "CATEGORIES:offsite,travel\r\n");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(
+        fixture.event(&id).keywords,
+        Some(
+            [
+                ("offsite".to_owned(), json!(true)),
+                ("travel".to_owned(), json!(true)),
+            ]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn removing_the_only_tag_with_more_spaces_removes_the_property() {
+    let fixture = Fixture::start();
+    let (id, icalendar) = tagged(&fixture, json!({"big trip ": true, " big trip": true}));
+    let line = icalendar
+        .split_inclusive("\r\n")
+        .find(|line| line.starts_with("CATEGORIES"))
+        .expect("a line with the tags");
+
+    let edited = icalendar.replace(line, "");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(fixture.event(&id).keywords, None);
+}
+
+#[test]
+fn a_kept_tag_stays_as_the_server_spells_it() {
+    let fixture = Fixture::start();
+    let (id, icalendar) = tagged(&fixture, json!({" big  trip": true, "offsite": true}));
+
+    let shown = "CATEGORIES: big  trip,offsite\r\n";
+    let edited = icalendar.replace(shown, "CATEGORIES:big trip\r\n");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    assert_eq!(
+        fixture.event(&id).keywords,
+        Some([(" big  trip".to_owned(), json!(true))].into())
+    );
+}
+
+#[test]
 fn clearing_every_tag_removes_the_property() {
     // A PatchObject removes a property to mean "the default", and RFC 8984 §4.2.9's
     // default is no keywords. An empty map is a different value to store and to return.
@@ -3965,6 +4028,31 @@ fn a_reminder_that_did_not_change_is_not_sent_at_all() {
     assert_eq!(
         stored.alerts,
         Some([("k1".to_owned(), quarter_of_an_hour_before())].into())
+    );
+}
+
+#[test]
+fn a_reminder_at_the_start_that_libical_writes_with_no_sign_is_not_sent() {
+    // libical reads `-PT0S` and writes `PT0S`. Both name the start of the event.
+    let mut at_the_start = quarter_of_an_hour_before();
+    at_the_start["trigger"]["offset"] = json!("-PT0S");
+    let fixture = Fixture::start();
+    let (id, icalendar) = reminded(&fixture, json!({"k1": at_the_start}));
+
+    let edited = icalendar
+        .replace("SUMMARY:Standup", "SUMMARY:Standup (short)")
+        .replace("TRIGGER:-PT0S", "TRIGGER:PT0S");
+    assert!(edited.contains("TRIGGER:PT0S"), "{edited}");
+    fixture
+        .sync()
+        .save_component(&edited, Some(id.as_str()))
+        .unwrap();
+
+    let stored = fixture.event(&id);
+    assert_eq!(stored.title.as_deref(), Some("Standup (short)"));
+    assert_eq!(
+        stored.alerts,
+        Some([("k1".to_owned(), at_the_start)].into())
     );
 }
 

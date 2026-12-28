@@ -725,6 +725,7 @@ pub fn place_name(location: &Value) -> Option<&str> {
 /// Whether a single keyword tag can be represented on a `CATEGORIES` line.
 ///
 /// Refuses non-boolean values, empty/whitespace-only tags, and tags containing CR.
+/// [`read_keywords`] reads an accepted tag back as [`normalize_keyword`] gives it.
 pub fn maps_keyword(tag: &str, set: &Value) -> bool {
     set == &Value::Bool(true) && !tag.trim().is_empty() && !tag.contains('\r')
 }
@@ -1800,11 +1801,14 @@ pub fn spelled(table: &[(&str, &'static str)], value: Option<&Value>) -> Option<
 /// written. What differs is the sign: RFC 5545 §3.8.6.3's `TRIGGER` is a
 /// *negative* duration for the usual case of a reminder *before* the event, which
 /// RFC 8984 §1.4.6's Duration has no room for and §1.4.7's SignedDuration is
-/// there for.
+/// there for. Zero has no sign, because libical writes `-PT0S` as `PT0S`.
 fn stated_offset(value: &str) -> Option<String> {
     match value.strip_prefix('-') {
         Some(magnitude) if !magnitude.starts_with('+') => {
-            stated_duration(magnitude).map(|duration| format!("-{duration}"))
+            stated_duration(magnitude).map(|duration| match duration.as_str() {
+                "PT0S" => duration,
+                _ => format!("-{duration}"),
+            })
         }
         Some(_) => None,
         None => stated_duration(value),

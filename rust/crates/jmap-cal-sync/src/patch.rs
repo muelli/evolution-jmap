@@ -92,11 +92,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
     drawn_alert, drawn_passthrough, draws_override_field, excluded, geo_uri_position,
-    known_privacy, override_fields, safe_param_name, uses_default_alerts,
+    known_privacy, normalize_keyword, override_fields, safe_param_name, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
-    maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    maps_keyword, maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
     occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{whole_set_for_star, without_unedited_text};
@@ -376,7 +376,7 @@ fn diff_from(
     diff_virtual_locations(&mut patch, current, baseline, edited);
     diff_links(&mut patch, current, baseline, edited);
     diff_web_page(&mut patch, current, baseline, edited);
-    diff_keywords(&mut patch, baseline, edited);
+    diff_keywords(&mut patch, current, baseline, edited);
     diff_alerts(&mut patch, current, baseline, edited);
     diff_recurrence(&mut patch, current, baseline, edited);
     diff_overrides(&mut patch, current, baseline, edited);
@@ -979,13 +979,29 @@ fn non_empty_map(map: Option<&BTreeMap<String, Value>>) -> Option<&BTreeMap<Stri
 /// carries it. There [`sends_recurrence_override`] asks [`jmap_ical::maps_keyword`] about
 /// each tag. If an override holds a refused tag, the save does not touch
 /// `recurrenceOverrides` and does not copy the tag.
-fn diff_keywords(patch: &mut Map<String, Value>, baseline: &CalendarEvent, edited: &CalendarEvent) {
+///
+/// The line shows a tag with its spaces normalised. A removal names each key of
+/// the server that shows as that tag.
+fn diff_keywords(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
     let empty = BTreeMap::new();
     let was = baseline.keywords.as_ref().unwrap_or(&empty);
     let now = edited.keywords.as_ref().unwrap_or(&empty);
     let path = |tag: &str| format!("{KEYWORDS}/{}", escaped(tag));
     for tag in was.keys().filter(|tag| !now.contains_key(*tag)) {
-        patch.insert(path(tag), Value::Null);
+        let shown_as = |(key, set): &(&String, &Value)| {
+            maps_keyword(key, set) && normalize_keyword(key) == *tag
+        };
+        let mut held = current.keywords.iter().flatten().filter(shown_as);
+        let first = held.next().map_or(tag, |(key, _)| key);
+        patch.insert(path(first), Value::Null);
+        for (key, _) in held {
+            patch.insert(path(key), Value::Null);
+        }
     }
     for (tag, set) in now {
         if !tag.is_empty() && was.get(tag) != Some(set) {
