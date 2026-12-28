@@ -23,6 +23,17 @@ use eds_sys::*;
 use std::ffi::{CStr, c_char, c_uint, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+static GTYPES: Mutex<()> = Mutex::new(());
+
+/// Lets one test at a time use the types of EDS. GLib deadlocks when a class
+/// initialiser needs a type that another thread registers at the same time.
+fn lock_gtypes() -> MutexGuard<'static, ()> {
+    GTYPES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 // ---------------------------------------------------------------------------
 // The registry and the base class, which are classed and thus have a size.
@@ -38,6 +49,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// so a subclass writes into the parent half immediately.
 #[test]
 fn the_oauth2_registry_and_base_extension_match_the_gtype_system() {
+    let _gtypes = lock_gtypes();
     for (name, gtype, instance, class) in [
         (
             "EExtension",
@@ -87,6 +99,7 @@ fn the_oauth2_registry_and_base_extension_match_the_gtype_system() {
 /// password.
 #[test]
 fn this_eds_was_built_with_oauth2_support() {
+    let _gtypes = lock_gtypes();
     // SAFETY: the call has no arguments and no state.
     assert_ne!(
         unsafe { e_oauth2_services_is_supported() },
@@ -137,6 +150,7 @@ fn eds_oauth2_dynamic_is_not_yet_available_on_this_eds() {}
 #[test]
 #[cfg(eds_oauth2_dynamic)]
 fn upstreams_dynamic_oauth2_pieces_answer_to_the_names_this_project_spells() {
+    let _gtypes = lock_gtypes();
     // SAFETY: the calls have no arguments, and each type registers itself on
     // the first call. `g_type_class_ref` returns the initialised class. The
     // test keeps the reference, because it reads the strings below from it.
@@ -173,6 +187,7 @@ fn upstreams_dynamic_oauth2_pieces_answer_to_the_names_this_project_spells() {
 /// the parent that the module loader needs.
 #[test]
 fn the_service_contract_is_an_interface_with_only_a_gobject_behind_it() {
+    let _gtypes = lock_gtypes();
     // SAFETY: these are type-system reads. The prerequisite array is
     // g_malloc'd, and the caller frees it.
     unsafe {
@@ -203,6 +218,7 @@ fn the_service_contract_is_an_interface_with_only_a_gobject_behind_it() {
 /// an override of it is optional.
 #[test]
 fn the_slots_eds_leaves_empty_are_the_ones_a_service_must_fill() {
+    let _gtypes = lock_gtypes();
     // SAFETY: the test holds a ref on the default vtable during the reads, and
     // then releases it.
     unsafe {
@@ -512,6 +528,7 @@ fn a_source() -> *mut ESource {
 /// extends this check to the whole struct.
 #[test]
 fn every_vtable_slot_dispatches_to_the_function_this_crate_wrote_into_it() {
+    let _gtypes = lock_gtypes();
     let service = probe_service();
     let source = a_source();
     REACHED.store(0, Ordering::SeqCst);
