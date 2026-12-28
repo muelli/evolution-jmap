@@ -50,7 +50,7 @@
 use std::env;
 use std::time::Duration;
 
-use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing, SyncError};
+use jmap_mail_sync::{EarlierSend, Filing, FolderRole, MailSync, Outgoing, Refusals, SyncError};
 use jmap_proto::mail::{Envelope, EnvelopeAddress};
 use jmap_proto::session::CAPABILITY_MAIL;
 use jmap_test_support::{connect_for_write, connect_recipient, unique_suffix};
@@ -381,7 +381,10 @@ fn an_unfinished_send_is_found_again_on_the_real_server() {
     outgoing.source = sent;
     sync.submit_staged_message(&uid, &outgoing).expect("sent");
     let found = sync.find_earlier_send(&outgoing).expect("found");
-    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+    assert_eq!(
+        found,
+        Some(EarlierSend::Submitted(uid.clone(), Refusals::default()))
+    );
 
     // A redirect can have the same `Message-ID` and size as the sent message.
     let sent = outgoing.source.clone();
@@ -396,7 +399,10 @@ fn an_unfinished_send_is_found_again_on_the_real_server() {
     sync.file_message(&uid, &Filing::moved(sent_mailbox, trash.clone()))
         .expect("moved");
     let found = sync.find_earlier_send(&outgoing).expect("found");
-    assert_eq!(found, Some(EarlierSend::Submitted(uid.clone())));
+    assert_eq!(
+        found,
+        Some(EarlierSend::Submitted(uid.clone(), Refusals::default()))
+    );
     let filed = sync.file_submitted_message(&uid, &outgoing).expect("read");
     assert!(!filed, "the deleted message counts as the copy in Sent");
     sync.expunge_message(&uid, &trash).expect("removed");

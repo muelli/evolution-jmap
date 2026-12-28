@@ -13,7 +13,7 @@
 //!   always the header addresses.
 //! - A sent message is no longer a draft, and it goes to the expected mailbox.
 
-use jmap_mail_sync::{EarlierSend, Filing, MessageSummary, Outgoing, SyncError};
+use jmap_mail_sync::{EarlierSend, Filing, MessageSummary, Outgoing, Refusals, SyncError};
 use jmap_mock::{EmailSeed, MockServer, SubmissionUpdateFault};
 use jmap_proto::Id;
 use jmap_proto::mail::{DeliveryStatus, Envelope, EnvelopeAddress};
@@ -311,7 +311,7 @@ fn find_earlier_send_finds_the_copy_a_previous_submission_sent() {
 
     assert_eq!(
         sync.find_earlier_send(&outgoing).unwrap(),
-        Some(EarlierSend::Submitted(uid)),
+        Some(EarlierSend::Submitted(uid, Refusals::default())),
         "the just-submitted copy is an earlier send of the same outgoing message"
     );
 }
@@ -510,7 +510,10 @@ fn many_older_emails_of_the_same_size_do_not_hide_an_earlier_send() {
 
     let found = sync.find_earlier_send(&outgoing).expect("found");
 
-    assert_eq!(found, Some(EarlierSend::Submitted(uid)));
+    assert_eq!(
+        found,
+        Some(EarlierSend::Submitted(uid, Refusals::default()))
+    );
 }
 
 /// The server leaves out the envelope, and its status does not name each recipient. Somebody
@@ -545,5 +548,9 @@ fn an_earlier_send_with_a_status_for_only_some_recipients_counts_as_sent() {
 
     let found = sync.find_earlier_send(&outgoing).expect("found");
 
-    assert_eq!(found, Some(EarlierSend::Submitted(uid)));
+    let Some(EarlierSend::Submitted(found, refused)) = found else {
+        panic!("the message would go out again: {found:?}");
+    };
+    assert_eq!(found, uid);
+    assert_eq!(refused.to_string(), "bob@example.com: 550 5.1.1 No mailbox");
 }

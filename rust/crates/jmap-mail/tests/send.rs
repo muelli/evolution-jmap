@@ -864,3 +864,32 @@ fn a_message_that_one_recipient_does_not_get_is_sent_with_a_warning() {
     assert!(alerts[0].contains(NO_MAILBOX), "{alerts:?}");
     assert!(!alerts[0].contains("carol@example.com"), "{alerts:?}");
 }
+
+/// Evolution sends again after a lost answer. That answer had the refusals, so
+/// the next try is the only one that can show them.
+#[test]
+fn the_next_try_after_a_lost_answer_names_the_refused_recipients() {
+    let context = signals::Context::push();
+    let fixture = Fixture::start();
+    fixture.seed_mailbox("Drafts", Some("drafts"));
+    fixture.seed_mailbox("Sent", Some("sent"));
+    fixture.seed_identity("Alice", "alice@example.com");
+    fixture.refuse(&["bbo@example.com"]);
+    let transport = fixture.transport();
+    let message = Message::parsed(MESSAGE);
+    let from = Addresses::of(&[("Alice", "alice@example.com")]);
+    let recipients = Addresses::of(&[("", "bbo@example.com"), ("", "carol@example.com")]);
+    // Nobody looks at the result of this send, as after a lost answer.
+    send(&transport, &message, &from, &recipients);
+    context.pump();
+    signals::watch_alerts(transport.service.cast());
+
+    let outcome = send(&transport, &message, &from, &recipients);
+
+    assert!(outcome.sent, "{:?}", outcome.message());
+    fixture.only_submission();
+    let alerts = signals::alerts(&context);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("bbo@example.com"), "{alerts:?}");
+    assert!(!alerts[0].contains("carol@example.com"), "{alerts:?}");
+}

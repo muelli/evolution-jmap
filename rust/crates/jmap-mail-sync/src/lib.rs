@@ -1997,8 +1997,8 @@ impl MailSync {
         if copies.is_empty() {
             return Ok(None);
         }
-        if let Some(submitted) = self.submitted_copy(outgoing, &copies)? {
-            return Ok(Some(EarlierSend::Submitted(submitted)));
+        if let Some((uid, refused)) = self.submitted_copy(outgoing, &copies)? {
+            return Ok(Some(EarlierSend::Submitted(uid, refused)));
         }
         Ok(self
             .staged_copy(outgoing, &copies)?
@@ -2007,12 +2007,16 @@ impl MailSync {
 
     /// The first of `copies` that is the message `outgoing` ([`is_same_message`])
     /// and has a submission that is not canceled (RFC 8621 Section 7.3) and that
-    /// the server did not refuse for each recipient.
+    /// the server did not refuse for each recipient. Gives the refused recipients too.
     ///
     /// The size and the `Message-ID` are not sufficient here: Evolution keeps
     /// the `Message-ID` in a redirect, and a second redirect would not go out.
     /// An error of the download is an error of the send, so no message is lost.
-    fn submitted_copy(&self, outgoing: &Outgoing, copies: &[Id]) -> Result<Option<Id>, SyncError> {
+    fn submitted_copy(
+        &self,
+        outgoing: &Outgoing,
+        copies: &[Id],
+    ) -> Result<Option<(Id, Refusals)>, SyncError> {
         let source = &outgoing.source;
         let envelope = outgoing.envelope.as_ref();
         let submissions = self.client.email_submission_query(
@@ -2025,20 +2029,22 @@ impl MailSync {
         let submissions = self
             .client
             .email_submission_get(&self.account_id, submissions)?;
-        let submitted: BTreeSet<Id> = submissions
+        let mut submitted: BTreeMap<Id, Refusals> = submissions
             .into_iter()
             .filter(|submission| submission.undo_status.as_deref() != Some("canceled"))
-            .filter(|submission| !Refusals::of(submission, envelope).is_everyone())
-            .map(|submission| submission.email_id)
-            .filter(|email| copies.contains(email))
+            .map(|submission| {
+                let refused = Refusals::of(&submission, envelope);
+                (submission.email_id, refused)
+            })
+            .filter(|(email, refused)| copies.contains(email) && !refused.is_everyone())
             .collect();
         if submitted.is_empty() {
             return Ok(None);
         }
-        let submitted = Vec::from_iter(submitted);
+        let uids = Vec::from_iter(submitted.keys().cloned());
         let found = self
             .client
-            .email_get(&self.account_id, &submitted, Some(&["id", "blobId"]))?;
+            .email_get(&self.account_id, &uids, Some(&["id", "blobId"]))?;
         for email in found {
             let (Some(id), Some(blob)) = (email.id, email.blob_id) else {
                 continue;
@@ -2048,7 +2054,8 @@ impl MailSync {
                 .client
                 .download_blob(&self.account_id, &blob, id.as_str(), limit)?;
             if is_same_message(&bytes, source) {
-                return Ok(Some(id));
+                let refused = submitted.remove(&id).unwrap_or_default();
+                return Ok(Some((id, refused)));
             }
         }
         Ok(None)

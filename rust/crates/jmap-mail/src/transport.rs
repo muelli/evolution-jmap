@@ -242,7 +242,7 @@ impl JmapTransport {
             SyncError::is_unauthorized,
             || self.refresh_credentials(sync),
         ) {
-            Ok(Some(EarlierSend::Submitted(uid))) => {
+            Ok(Some(EarlierSend::Submitted(uid, refused))) => {
                 tracing::info!(
                     uid = uid.as_str(),
                     "message was sent before; not sending again"
@@ -257,7 +257,7 @@ impl JmapTransport {
                 return Ok(Sent {
                     uid,
                     saved: mailboxes.saves_sent_copy && filed,
-                    refused: Refusals::default(),
+                    refused,
                 });
             }
             Ok(Some(EarlierSend::Staged(uid))) => Some(uid),

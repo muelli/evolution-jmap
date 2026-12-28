@@ -289,8 +289,8 @@ pub fn take_back(
 /// What an earlier send of the same message left in the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EarlierSend {
-    /// The server sent this email.
-    Submitted(Id),
+    /// The server sent this email, but not to the refused recipients.
+    Submitted(Id, Refusals),
     /// This draft has the same bytes, and the server did not send it.
     Staged(Id),
 }
