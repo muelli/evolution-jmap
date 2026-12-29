@@ -2054,16 +2054,17 @@ unsafe fn land_arrival_first(
 }
 
 /// Sends the queued copies of the message into other folders of this account,
-/// before a move into a different account removes the original.
+/// before a removal that can destroy the original: "Empty Trash", or a move
+/// into a different account.
 ///
 /// Each copy waits only on the row of its own folder. The server does not know
 /// it, and destroys an original that is in no other mailbox. A copy that does
-/// not land stops the move.
+/// not land stops the removal.
 ///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn land_other_arrivals(
+pub(crate) unsafe fn land_other_arrivals(
     walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     uid: &CStr,

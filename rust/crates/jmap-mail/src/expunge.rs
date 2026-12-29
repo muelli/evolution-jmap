@@ -40,6 +40,12 @@
 //! The user can undelete a row while the walk runs. The walk reads the mark
 //! again before each read and before each write.
 //!
+//! ## A queued copy in a different folder
+//!
+//! Offline, the user can move a message into the trash and copy it out again.
+//! Only the row in the other folder knows of that copy. So the walk sends such
+//! copies before it destroys a message, and a copy that does not land keeps it.
+//!
 //! ## Failures
 //!
 //! The walk tries every marked row and reports the first failure at the end. A
@@ -122,12 +128,13 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
+use crate::junk::JunkWalk;
 use crate::message_info::{pending_filing, removal_requested, removal_state, request_removal};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
 use crate::synchronize::one_change_can_cause;
-use crate::transfer::waits_for_upload;
+use crate::transfer::{land_other_arrivals, waits_for_upload};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -347,6 +354,10 @@ unsafe fn walk_rows(
         };
     };
     let limit = store.changes_per_request();
+    let mut copies = match walk {
+        Walk::Requested => JunkWalk::of_refresh(),
+        _ => JunkWalk::default(),
+    };
     let mut work = work.into_iter();
     if offline {
         // A connect after the question must not send a removal without it.
@@ -368,6 +379,22 @@ unsafe fn walk_rows(
             }
             // SAFETY: a live summary and a NUL-terminated uid.
             if !unsafe { waits_for_upload(summary, &uid) } {
+                let landed = match destroys && store.is_connected() {
+                    // SAFETY: `folder` is live by the contract above.
+                    true => unsafe { land_other_arrivals(&mut copies, folder, &uid) },
+                    false => Ok(()),
+                };
+                match landed {
+                    Ok(()) => {}
+                    Err(StoreError::Disconnected) => {
+                        wait(&uid, marked);
+                        continue;
+                    }
+                    Err(problem) => {
+                        failures.add(problem);
+                        continue;
+                    }
+                }
                 batch.push((Id::new(text), marked));
                 continue;
             }

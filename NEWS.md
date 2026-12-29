@@ -624,6 +624,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied a message to a folder while offline and then closed Evolution,
   the copy could be lost: a message that you saved offline, or that you had read
   or flagged offline before. Now it stays, also after a crash.
+- When you moved a message to the trash while offline, copied it from there to
+  another folder, and then emptied the trash after the reconnect, the message
+  could be gone from both folders. Now the copy stays.
 
 ## 0.8.2 (2026-12-28)
 

@@ -1558,6 +1558,77 @@ fn an_emptied_trash_keeps_a_message_whose_move_out_of_it_waits() {
     );
 }
 
+/// Offline, the user moves a message into the trash and copies it out again.
+/// Only the row of the copy knows of it. Then the inbox sends the move.
+/// Gives back the trash and the archive.
+fn copied_out_of_the_trash(fixture: &Fixture) -> [Opened; 2] {
+    let trash = fixture.open_trash();
+    let archive = Opened(open(&fixture._account, "Archive"));
+    assert!(fixture._account.jmap().drop_connection());
+    let uids = StringArray::of(&[fixture.uid().as_str()]);
+    for (from, to, moves) in [
+        (fixture.inbox, trash.0, GTRUE),
+        (trash.0, archive.0, GFALSE),
+    ] {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: two live folders of ours, a uid array that outlives the call,
+        // no out-parameter for the new uids, and a writable error that is NULL.
+        let queued = unsafe {
+            camel_folder_transfer_messages_to_sync(
+                from,
+                uids.as_ptr(),
+                to,
+                moves,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        Expunged::new(queued, error).expect_ok();
+    }
+    fixture.reconnect();
+    synchronize_of(fixture.inbox, false).expect_ok();
+    [trash, archive]
+}
+
+#[test]
+fn an_emptied_trash_keeps_a_message_whose_copy_out_of_it_waits() {
+    let fixture = Fixture::with_trash();
+    let [trash, archive] = copied_out_of_the_trash(&fixture);
+
+    expunge_of(trash.0).expect_ok();
+
+    assert!(
+        fixture.holds(fixture.uid()),
+        "Empty Trash destroyed a message whose copy out of the trash still waits"
+    );
+    assert_eq!(rows_of(trash.0), 0, "the trash is not empty");
+    synchronize_of(archive.0, false).expect_ok();
+    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+    assert_eq!(mailboxes.keys().collect::<Vec<_>>(), [&fixture.archive_id]);
+    assert_eq!(rows_of(archive.0), 1);
+}
+
+/// The server fails while the queued copy goes out. The message then stays in
+/// the trash too, and the next try lands the copy and empties the trash.
+#[test]
+fn an_emptied_trash_waits_when_a_copy_out_of_it_does_not_land() {
+    let fixture = Fixture::with_trash();
+    let [trash, archive] = copied_out_of_the_trash(&fixture);
+
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(!expunge_of(trash.0).ok, "a failed copy was not reported");
+    assert!(fixture.holds(fixture.uid()), "the message is destroyed");
+    assert_eq!(rows_of(trash.0), 1, "the row left the trash");
+
+    expunge_of(trash.0).expect_ok();
+    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+    assert_eq!(mailboxes.keys().collect::<Vec<_>>(), [&fixture.archive_id]);
+    assert_eq!([rows_of(trash.0), rows_of(archive.0)], [0, 1]);
+}
+
 #[test]
 fn a_trashed_message_also_filed_elsewhere_survives_an_emptied_trash() {
     // The destroy decision stays per message: a message in a second mailbox
