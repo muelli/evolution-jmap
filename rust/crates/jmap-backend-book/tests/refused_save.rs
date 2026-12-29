@@ -1485,6 +1485,26 @@ fn a_list_from_another_account_names_no_different_person() {
     }
 }
 
+/// A file names Vera by `C5`. Here she got an id that another contact has in the file.
+#[test]
+fn an_imported_list_names_no_contact_that_waits_for_its_deletion() {
+    for list in LIST_FIRST_OR_LAST {
+        let fixture = Fixture::start();
+        let vera = exported("C5", "Vera Newman", "vera@example.com");
+        let (id, _) = fixture.backend.create_contact(&vera).unwrap();
+        fixture.upload_and_refresh();
+        fixture.set_online(false);
+        fixture.delete(&[&id]).unwrap();
+        let members = [("C5", "vera@example.com"), (&*id, "dora@example.com")];
+        fixture.save_offline(&list_vcard(list, &members), None);
+
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.list_sizes(), (0, 2), "{list}");
+    }
+}
+
 /// The user adds a contact and a list, and then gives the contact a new name and address.
 #[test]
 fn a_new_list_keeps_an_offline_contact_that_changed_after_it() {

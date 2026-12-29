@@ -616,6 +616,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   were offline, the second one could get lost. This needed the same size and
   the same time of arrival. Now the text must also be the same before
   Evolution takes a message as already copied.
+- When you deleted a contact offline and then imported a contact list, the list
+  could name the deleted contact in place of another person, and that person was
+  missing. Now the list keeps the address of each person.
 
 ## 0.8.2 (2026-12-28)
 

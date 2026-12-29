@@ -498,6 +498,17 @@ pub unsafe fn content(cache: *mut EBookCache, uid: &str) -> Option<String> {
     }
 }
 
+/// Whether the address book shows the contact `uid`. A row that waits for its deletion
+/// does not count.
+///
+/// # Safety
+///
+/// As [`row`].
+pub unsafe fn is_shown(cache: *mut EBookCache, uid: &str) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe { content(cache, uid) }.is_some()
+}
+
 /// Replaces the note of `uid` with the server id `id`.
 ///
 /// A contact list of the same offline time names the contact by `uid`.

@@ -1143,7 +1143,7 @@ unsafe fn name_members_by_server_id(
                     return Err(());
                 };
                 created
-            } else if create_attempts::row(cache.as_ptr(), &uid) == Row::Gone {
+            } else if !create_attempts::is_shown(cache.as_ptr(), &uid) {
                 let imported = instance(meta_backend).and_then(|it| it.imported.get());
                 let is_right = |id: &String| {
                     // A file from another account can have used a short uid for a different contact.
@@ -1158,11 +1158,11 @@ unsafe fn name_members_by_server_id(
                         .and_then(|imported| imported.server_id(&uid))
                         .filter(is_right),
                 ];
-                // An id with no row is of a contact that was deleted.
+                // A contact that the address book does not show was deleted.
                 let id = ids
                     .into_iter()
                     .flatten()
-                    .find(|id| create_attempts::row(cache.as_ptr(), id) != Row::Gone);
+                    .find(|id| create_attempts::is_shown(cache.as_ptr(), id));
                 if id.is_none()
                     && let Some(imported) = imported
                 {
@@ -1246,8 +1246,7 @@ unsafe fn members_to_wait_for(
         // The uid of a contact in the cache is its server id, so the list has that contact.
         members.retain(|member| {
             !known_members.contains(&member.uid)
-                && (others.contains(&member.uid)
-                    || create_attempts::row(cache, &member.uid) == Row::Gone)
+                && (others.contains(&member.uid) || !create_attempts::is_shown(cache, &member.uid))
         });
         members
     }
