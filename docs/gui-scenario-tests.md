@@ -474,8 +474,9 @@ identity for the address of the first account (`alice@example.com`). It has
 no identity for the address of the second account (`mallory@example.com`).
 The scenario does these steps and checks:
 
-1. In the first account, write a message and do **File > Send Later > In One
-   Hour**. The server must have one `EmailSubmission` for the message, with
+1. In the first account, write a message and open **File > Send Later**. The
+   times must be in order, the earliest first. Click **In One Hour**.
+   The server must have one `EmailSubmission` for the message, with
    the identity of Alice, the undo status `pending` and a hold of one hour.
    The message must be in Sent and must not be a draft. The composer closes,
    and the Sent folder of the account shows the message.
@@ -483,9 +484,10 @@ The scenario does these steps and checks:
    that the server lists no identity for `mallory@example.com`, and offers
    the identity of Alice. Click **Cancel**. The server must have no new
    submission and no copy of the message. The composer stays open.
-3. Do the same again and click **Try to Send**. The server must hold the
-   message with the address of Alice as the envelope sender. The From header
-   must stay `mallory@example.com`.
+3. Do the same again with the second time of the menu, and click **Try to
+   Send**. The server must hold the message until that time, with the address
+   of Alice as the envelope sender. The From header must stay
+   `mallory@example.com`.
 
 The log must show no error of evolution-jmap.
 

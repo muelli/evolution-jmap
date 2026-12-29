@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: File > Send Later in the composer of a JMAP account.
 
-1. Alice schedules a message "In One Hour". The server holds it: one
+1. The menu shows its times from the earliest to the latest. Alice
+   schedules a message "In One Hour". The server holds it: one
    EmailSubmission with Alice's identity, the "pending" undo status and a
    sendAt one hour ahead. The message is in Sent, not a draft. The composer
    closes, and the Sent folder shows the message. While the upload runs,
@@ -11,8 +12,9 @@
    for. Send Later asks which identity to try, as Send does. After Cancel, the
    server has no submission and no message. The composer stays open, and its
    headers are not locked.
-3. The same again with the identity of Alice. The server holds the message
-   with Alice as the envelope sender and the From header of the user.
+3. The same again with the second time of the menu and the identity of Alice.
+   The server holds the message until that time, with Alice as the envelope
+   sender and the From header of the user.
 
 The mock offers FUTURERELEASE with a maxDelayedSend of one day. Both accounts
 use the same mock account, which has only the identity alice@example.com.
@@ -20,6 +22,7 @@ The mock holds each Email/import for IMPORT_DELAY_MS, so the upload is still
 in flight when the scenario reads the composer.
 """
 
+import datetime
 import time
 
 import send_identity
@@ -56,6 +59,8 @@ MOCK_NOW = "2026-01-01T00:00:00Z"
 # The client computes the hold from the local clock, so allow some seconds.
 SLACK = 60
 IMPORT_DELAY_MS = 4000
+DAY = datetime.timedelta(days=1)
+DAYS = ("Today", "Tomorrow")
 
 
 def setup():
@@ -85,6 +90,26 @@ def compose(account, subject):
     )
     say(f"composer {subject!r} ready, Send Later is sensitive")
     return subject
+
+
+def offered_times(title):
+    """Return (label, seconds from now) of each time in the Send Later menu, from the top."""
+    menu = find(window(title), "menu", "Send Later")
+    labels = [menu.getChildAtIndex(i).name for i in range(menu.childCount)]
+    now = datetime.datetime.now()
+    times = []
+    for label in labels:
+        day, comma, clock = label.partition(", ")
+        if not comma:
+            continue
+        if day in DAYS:
+            ahead = DAYS.index(day)
+        else:
+            ahead = next(n for n in range(2, 8) if f"{now + n * DAY:%A}" == day)
+        at = datetime.datetime.combine(now + ahead * DAY, datetime.time.fromisoformat(clock))
+        times.append((label, (at - now).total_seconds()))
+    say(f"the Send Later menu: {labels}")
+    return times
 
 
 def is_sensitive(node):
@@ -121,6 +146,9 @@ def run():
     # 1. Alice schedules a message.
     title = compose(ACCOUNT, SCHEDULED)
     screenshot("composer-before-send-later")
+    times = offered_times(title)
+    if len(times) != 5 or times != sorted(times, key=lambda item: item[1]):
+        raise ScenarioFailure(f"the times of the menu are not in order: {times}")
     to = wait_for(lambda: to_field(title), "the To field")
     if not is_sensitive(to):
         raise ScenarioFailure("the To field is locked before the click")
@@ -185,8 +213,9 @@ def run():
     say("server: no submission and no message; the composer stays open and unlocked")
     screenshot("composer-after-cancel")
 
-    # 3. The same message with the identity of Alice.
-    menu_item("File/Send Later/In One Hour", title)
+    # 3. The same message with the identity of Alice, at the second time.
+    label, expected = offered_times(title)[1]
+    menu_item(f"File/Send Later/{label}", title)
     send_identity.answer(
         send_identity.question("send-later-choose-again"), send_identity.SEND
     )
@@ -195,6 +224,10 @@ def run():
     )
     if submission.get("undoStatus") != "pending":
         raise ScenarioFailure(f"the server does not hold the message: {submission}")
+    hold = utc_seconds(submission["sendAt"]) - utc_seconds(MOCK_NOW)
+    if abs(hold - expected) > SLACK:
+        raise ScenarioFailure(f"the hold is {hold:.0f}s, not {expected:.0f}s as {label!r} says")
+    say(f"server: held for {hold:.0f}s, as {label!r} says")
     send_identity.expect_sent_as_mallory(server, UNLISTED, submission)
     wait_for(lambda: window(title) is None, "the composer closes")
     expect_no_errors()
