@@ -25,6 +25,7 @@ pub mod color;
 pub mod error;
 mod file_merge;
 pub mod freebusy;
+mod occurrence_files;
 pub mod patch;
 mod transfer;
 
@@ -33,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
-    creation_metadata, event_to_ical, event_to_ical_with_attachments, ical_to_event,
+    creation_metadata, event_to_ical, event_to_ical_with_all_attachments, ical_to_event,
     maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
@@ -50,6 +51,8 @@ pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use transfer::{Transfer, is_generated_uid};
+
+use occurrence_files::EventFiles;
 
 /// One event in the form that the meta backend uses: an identifier, a change
 /// token and the object.
@@ -762,10 +765,31 @@ impl CalSync {
             &[],
             &contents,
         )?;
-        self.shown_files.note(&event, &downloaded.files);
-        let (files, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
-        let info = ComponentInfo::render_with_files(&event, &files, kept)?;
-        Ok(LoadedComponent { info, retry_files })
+        self.render_downloaded(&event, downloaded, base_files, &contents, kept)
+    }
+
+    /// Renders `event` with the files `downloaded` of the series and the files of its occurrences.
+    fn render_downloaded(
+        &self,
+        event: &CalendarEvent,
+        downloaded: attachments::DownloadedAttachments,
+        base_files: &[jmap_ical::InlineAttachment],
+        contents: &attachments::FileContents,
+        kept: Kept<'_>,
+    ) -> Result<LoadedComponent, SyncError> {
+        let from = Some((&self.client, &self.account_id));
+        let own = occurrence_files::load(from, event, &downloaded, contents)?;
+        self.shown_files.note(event, &downloaded.files, &own.blobs);
+        let (series, retry_files) = attachments::keep_failed_from_base(downloaded, base_files);
+        let files = EventFiles {
+            series,
+            occurrences: own.files,
+        };
+        let info = ComponentInfo::render_with_files(event, &files, kept)?;
+        Ok(LoadedComponent {
+            info,
+            retry_files: retry_files || own.later.is_some(),
+        })
     }
 
     /// Renders `event`, with the lines of the component that `earlier` gives for its id.
@@ -788,18 +812,15 @@ impl CalSync {
         event: &CalendarEvent,
         earlier: Option<&str>,
     ) -> Result<LoadedComponent, SyncError> {
-        let (files, later) = attachments::download_attachments(
+        let contents = self.shown_files.contents(event, earlier);
+        let downloaded = attachments::download_attachments_detailed(
             &self.client,
             &self.account_id,
             event,
-            &self.shown_files,
-            earlier,
+            &[],
+            &contents,
         )?;
-        let info = ComponentInfo::render_with_files(event, &files, Kept::Earlier(earlier))?;
-        Ok(LoadedComponent {
-            info,
-            retry_files: later.is_some(),
-        })
+        self.render_downloaded(event, downloaded, &[], &contents, Kept::Earlier(earlier))
     }
 
     /// Stores an iCalendar object (`save_component_sync`).
@@ -889,18 +910,23 @@ impl CalSync {
         // The save reads the event again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
         let old = ical_to_event(base).ok()?;
+        let none = EventFiles::default();
         let shown = sent.iter().find_map(|text| {
             let sent = ical_to_event(text).ok()?;
             let event = jmap_object_sync::after_update::<Events>(&old, &current, &sent)?;
-            let info = ComponentInfo::render_with_files(&event, &[], Kept::Held(&sent)).ok()?;
+            let info = ComponentInfo::render_with_files(&event, &none, Kept::Held(&sent)).ok()?;
             Some(info.icalendar)
         });
         // The differences of two events do not name the files.
         let (client, account_id) = (&self.client, &self.account_id);
         let (files, is_changed) =
             attachments::files_after(client, account_id, &current, base, sent, &self.shown_files);
-        (is_changed || shown.is_some())
-            .then(|| attachments::with_files(shown.as_deref().unwrap_or(base), &files))
+        let text = attachments::with_files(shown.as_deref().unwrap_or(base), &files);
+        let contents = self.shown_files.contents(&current, Some(base));
+        let (text, is_own_changed) = occurrence_files::with_files_after(
+            client, account_id, &current, text, base, sent, &contents,
+        );
+        (is_changed || is_own_changed || shown.is_some()).then_some(text)
     }
 
     /// [`CalSync::save_component_since_status`] for a client that waits for the result.
@@ -1103,6 +1129,12 @@ impl CalSync {
                 icalendar,
                 &mut event,
             )?;
+            let of_occurrences = occurrence_files::upload_for_create(
+                &self.client,
+                &self.account_id,
+                icalendar,
+                &mut event,
+            )?;
             let account_id = self.account_id().to_string();
             let calendar_id = self.calendar_id().to_string();
             tracing::debug!(account_id, calendar_id, schedule, "creating calendar event");
@@ -1144,7 +1176,8 @@ impl CalSync {
                     SyncError::protocol("CalendarEvent/set created an event without an id")
                 })?
                 .to_string();
-            let contents = attachments::contents_of(&uploaded);
+            let mut contents = attachments::contents_of(&uploaded);
+            contents.add_blobs(of_occurrences.clone());
             return match self.load_saved(&id, read, Kept::Held(&event), &[], contents) {
                 Ok(loaded) => Ok(loaded),
                 Err(error) => {
@@ -1156,7 +1189,7 @@ impl CalSync {
                         "reading back created calendar event failed; rendering sent event"
                     );
                     // The files come from the text of the user.
-                    let info = render_created_event(event, stored, &uploaded)?;
+                    let info = render_created_event(event, stored, &uploaded, &of_occurrences)?;
                     Ok(LoadedComponent {
                         info,
                         retry_files: false,
@@ -1302,7 +1335,7 @@ impl CalSync {
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }
-        let files = attachments::patch_attachments_with_downloaded(
+        let mut files = attachments::patch_attachments_with_downloaded(
             &self.client,
             &self.account_id,
             uid,
@@ -1313,6 +1346,22 @@ impl CalSync {
             &self.shown_files,
             &mut patch,
         )?;
+        let shown_contents = self
+            .shown_files
+            .contents(&current, base.map(|base| base.icalendar));
+        let of_occurrences = occurrence_files::patch_files(
+            &self.client,
+            &self.account_id,
+            uid,
+            &current,
+            base,
+            icalendar,
+            matches!(itip, Itip::Received { .. }),
+            &shown_contents,
+            &mut patch,
+        )?;
+        files.contents.add_blobs(of_occurrences);
+        files.contents.add_blobs(shown_contents.clone());
         let identities = OwnIdentities::of(self);
         if patch::changes_a_participation_status(&patch) {
             let (own, acting) = identities.get()?;
@@ -1357,22 +1406,14 @@ impl CalSync {
             Itip::Send | Itip::Suppress => default_schedule,
         };
         if patch.is_empty() {
-            return match files.unchanged {
-                Some(downloaded) => {
-                    self.shown_files.note(&current, &downloaded.files);
-                    let (files, retry_files) =
-                        attachments::keep_failed_from_base(downloaded, &files.base);
-                    let info = ComponentInfo::render_with_files(&current, &files, kept)?;
-                    Ok(LoadedComponent { info, retry_files })
-                }
-                None => {
-                    let info = ComponentInfo::render_with_files(&current, &[], kept)?;
-                    Ok(LoadedComponent {
-                        info,
-                        retry_files: false,
-                    })
-                }
-            };
+            let downloaded = files.unchanged.unwrap_or_default();
+            return self.render_downloaded(
+                &current,
+                downloaded,
+                &files.base,
+                &shown_contents,
+                kept,
+            );
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -1943,6 +1984,7 @@ fn render_created_event(
     mut sent: CalendarEvent,
     stored: CalendarEvent,
     uploaded: &[attachments::UploadedAttachment],
+    of_occurrences: &attachments::FileContents,
 ) -> Result<ComponentInfo, SyncError> {
     let id = stored
         .id
@@ -1970,7 +2012,16 @@ fn render_created_event(
     if sent.organizer_calendar_address.is_none() && stored.organizer_calendar_address.is_some() {
         sent.organizer_calendar_address = stored.organizer_calendar_address;
     }
-    let files = attachments::resolved_from_uploaded(id.as_str(), uploaded);
+    let series = attachments::resolved_from_uploaded(id.as_str(), uploaded);
+    let series = attachments::DownloadedAttachments {
+        files: series,
+        ..Default::default()
+    };
+    let own = occurrence_files::load(None, &sent, &series, of_occurrences)?;
+    let files = EventFiles {
+        series: series.files,
+        occurrences: own.files,
+    };
     ComponentInfo::render_with_files(&sent, &files, Kept::Held(&sent))
 }
 
@@ -2039,13 +2090,15 @@ impl ComponentInfo {
     /// Renders `event` with the downloaded `files` and calculates its revision.
     fn render_with_files(
         event: &CalendarEvent,
-        files: &[jmap_ical::ResolvedAttachment],
+        files: &EventFiles,
         kept: Kept<'_>,
     ) -> Result<Self, SyncError> {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
         let render = |event: &CalendarEvent| {
             // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
-            let icalendar = event_to_ical_with_attachments(event, files).replace('\0', "\u{fffd}");
+            let icalendar =
+                event_to_ical_with_all_attachments(event, &files.series, &files.occurrences)
+                    .replace('\0', "\u{fffd}");
             tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),

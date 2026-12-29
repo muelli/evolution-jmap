@@ -367,10 +367,13 @@ RFC 8984 §4.2.7 keeps one `links` map. iCalendar splits it in three:
     new file as a JMAP blob and writes a `links` entry with `blobId`, `contentType`
     (from `FMTTYPE`, filename extension, or content sniffing), `size`, `title` (from
     `FILENAME` or `X-APPLE-FILENAME`, sanitized), and `rel: "enclosure"` (RFC 8984 §4.2.7).
-    `jmap-ical` also exports `read_occurrence_inline_attachments` and
-    `event_to_ical_with_all_attachments` for detached `RECURRENCE-ID` instances.
     An upload exceeding `maxSizeUpload` fails the save with an error instead of dropping
     the attachment silently.
+  - the files of a detached `RECURRENCE-ID` instance. An override gets `links/<key>` for each
+    file that the user adds to the occurrence, and `null` at that path for each file of the series
+    that the user removes from it. The occurrence keeps all other files of the series. If the series
+    has no links, the override has the whole `links` property, because a path needs a parent
+    (RFC 8984 §1.4.9). An occurrence whose override does not name `links` shows no file in EDS.
 - The mapping still drops un-inlined `file:` URIs (such as paths refused by EDS's local
   inline filter) and `data:` URIs on read so local paths are never sent to the server.
 - Save:

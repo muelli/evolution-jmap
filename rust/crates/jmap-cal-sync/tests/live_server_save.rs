@@ -39,6 +39,7 @@ mod common;
 
 use common::blob_faults::{BlobFault, blob_builder};
 use jmap_cal_sync::{Base, CalSync, Itip, OnConflict};
+use jmap_ical::{read_inline_attachments, read_occurrence_inline_attachments};
 use jmap_proto::Id;
 use jmap_proto::calendars::Calendar;
 use jmap_proto::session::CAPABILITY_CALENDARS;
@@ -2346,4 +2347,80 @@ fn a_cancelled_meeting_in_two_calendars_goes_from_the_real_server() {
     assert_eq!(calendars, 2);
     removed.expect("the cancellation");
     assert!(left.is_empty(), "a calendar kept the meeting: {left:?}");
+}
+
+/// Adds a file to one occurrence of a series with no file, then a file to the series, and
+/// removes the file of the occurrence again. A server can store an occurrence with its own
+/// form of `links`, so this looks only at the text that EDS gets.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn the_files_of_one_occurrence_reach_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar = client.calendars(&account_id).unwrap().into_iter().next();
+    let calendar_id = calendar
+        .and_then(|calendar| calendar.id)
+        .expect("the write-test account needs a default calendar");
+    let sync = CalSync::new(client, account_id, calendar_id);
+
+    let day = "2026-12-11T10:00:00";
+    let minutes = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=minutes.txt:b25l\r\n";
+    let agenda = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=agenda.txt:dHdv\r\n";
+    let text = |series: &str, occurrence: &str| {
+        let own = match occurrence {
+            "" => String::new(),
+            files => format!(
+                "BEGIN:VEVENT\r\nUID:x\r\nRECURRENCE-ID:20261211T100000Z\r\n\
+                 DTSTART:20261211T100000Z\r\nDURATION:PT1H\r\nSUMMARY:agent-files\r\n\
+                 {files}END:VEVENT\r\n"
+            ),
+        };
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:x\r\n\
+             DTSTART:20261210T100000Z\r\nDURATION:PT1H\r\nSUMMARY:agent-files\r\n\
+             RRULE:FREQ=DAILY;COUNT=5\r\n{series}END:VEVENT\r\n{own}END:VCALENDAR\r\n"
+        )
+        .replace("UID:x", "UID:agent-files")
+    };
+    let new = text("", "").replace("UID:agent-files", &format!("UID:agent-{}", unique_suffix()));
+    let id = sync.save_component(&new, None).unwrap().uid;
+    let files = |text: &str| {
+        let own = read_occurrence_inline_attachments(text, None).unwrap();
+        let own = own.get(day).cloned().unwrap_or_default();
+        let mut own: Vec<Vec<u8>> = own.into_iter().map(|file| file.data).collect();
+        own.sort_unstable();
+        own
+    };
+    let save = |base: &str, text: &str| {
+        let base = Base {
+            icalendar: base,
+            on_conflict: OnConflict::KeepLocal,
+        };
+        sync.save_component_since(Some(base), text, Some(&id), Itip::Send)
+            .unwrap();
+        sync.load_component(&id).unwrap().icalendar
+    };
+
+    let base = sync.load_component(&id).unwrap().icalendar;
+    let first = save(&base, &text("", minutes));
+    assert_eq!(files(&first), [b"one"], "{first}");
+    let second = save(&first, &text(agenda, minutes));
+    assert!(files(&second).contains(&b"one".to_vec()), "{second}");
+    assert_eq!(read_inline_attachments(&second).unwrap().len(), 1);
+    let shown_agenda = files(&second).contains(&b"two".to_vec());
+    let rest = if shown_agenda {
+        agenda
+    } else {
+        "PRIORITY:0\r\n"
+    };
+    let third = save(&second, &text(agenda, rest));
+    assert!(!files(&third).contains(&b"one".to_vec()), "{third}");
+    assert_eq!(read_inline_attachments(&third).unwrap().len(), 1);
+
+    sync.remove_component(&id).unwrap();
 }
