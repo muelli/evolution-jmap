@@ -1732,12 +1732,16 @@ unsafe extern "C" fn remove_component_sync(
                 ops::remove_component(sync, uid, removal, &mut refused, error)
             },
         );
-        if removed != GFALSE && !taken_back {
-            guard("forget_joined", (), || {
+        if removed != GFALSE {
+            guard("end_move", (), || {
                 let id = read_string(uid).unwrap_or_default();
-                if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) {
-                    waiting_moves::forget_joined(cache.as_ptr().cast(), &id);
-                }
+                with_calendar_of_rows(meta_backend, |cache, origin, _| {
+                    if !taken_back {
+                        waiting_moves::forget_joined(cache, &id);
+                    }
+                    // A note that stays would stop a later deletion by the user.
+                    waiting_moves::end_move(cache, origin, &id);
+                });
             });
         }
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.

@@ -1771,3 +1771,77 @@ fn an_event_that_moved_and_came_back_can_be_deleted_online() {
 
     assert_eq!(calendars.on_server(), []);
 }
+
+/// Another client moves the event back to the first calendar.
+fn back_in_the_first(calendars: &Calendars) {
+    let (client, server) = (&calendars.from.client, &calendars.from.server);
+    let patch = json!({"calendarIds": {"CAL1": true}});
+    client
+        .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+        .unwrap();
+}
+
+/// The move is over. The second calendar is closed, so its note is still there.
+#[test]
+fn an_event_that_moved_and_came_back_can_be_deleted_offline_beside_a_closed_calendar() {
+    let calendars = Calendars::with_event(json!({}));
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.to.set_online(false);
+    back_in_the_first(&calendars);
+    calendars.from.upload_and_refresh();
+    assert!(get(&calendars.from, ID).is_some());
+
+    calendars.from.set_online(false);
+    calendars.from.remove(ID);
+    calendars.from.set_online(true);
+    calendars.from.upload_and_refresh();
+
+    assert_eq!(calendars.on_server(), []);
+}
+
+/// As above, after a deletion that waited and then did nothing.
+#[test]
+fn an_event_that_was_taken_back_can_be_deleted_offline_beside_a_closed_calendar() {
+    let calendars = Calendars::with_event(json!({}));
+    calendars.move_and_take_back(true);
+    calendars.to.set_online(false);
+    calendars.from.set_online(true);
+    calendars.from.upload_and_refresh();
+    assert!(get(&calendars.from, ID).is_some());
+
+    calendars.from.set_online(false);
+    calendars.from.remove(ID);
+    calendars.from.set_online(true);
+    calendars.from.upload_and_refresh();
+
+    assert_eq!(calendars.on_server(), []);
+}
+
+/// Two calendars wait to delete the event. The end of one deletion keeps the note for the other.
+#[test]
+fn an_event_that_moves_from_two_calendars_and_is_taken_back_stays() {
+    let calendars = Calendars::with_event(json!({}));
+    let third = calendars.from.third_calendar();
+    let _files = cache_beside_the_others(&third);
+    let server = &calendars.from.server;
+    let id = jmap_proto::Id::from(ID);
+    third
+        .client
+        .event_update(&server.account_id(), &id, json!({"calendarIds/CAL3": true}))
+        .unwrap();
+    third.upload_and_refresh();
+    calendars.from.set_online(false);
+    third.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    move_event(&third, &calendars.to, ID).unwrap();
+
+    third.set_online(true);
+    third.upload_and_refresh();
+    let both = found(&[(TEAM, "Team", "CAL1+CAL2")]);
+    assert_eq!(calendars.on_server(), both);
+    back_in_the_first(&calendars);
+    calendars.from.set_online(true);
+    calendars.from.upload_and_refresh();
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+}

@@ -60,6 +60,11 @@ struct Notes {
 }
 
 impl Notes {
+    fn unless_empty(self) -> Option<Self> {
+        let is_empty = self.objects.is_empty() && self.deleted.is_empty() && self.joined.is_empty();
+        (!is_empty).then_some(self)
+    }
+
     /// The rows in which the object `id` waits.
     fn rows_of(&self, id: &str) -> impl Iterator<Item = &String> {
         let rows = self.objects.iter();
@@ -147,6 +152,31 @@ pub unsafe fn forget_joined(cache: *mut ECache, id: &str) {
             }
             notes
         });
+    }
+}
+
+/// Removes the notes of [`note_joined`] in the other collections, because the deletion of the
+/// object `id` from this one ended.
+///
+/// The notes stay while one more collection waits to delete the object.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn end_move(cache: *mut ECache, origin: &str, id: &str) {
+    // SAFETY: the contract of this function.
+    let Some(path) = (unsafe { path_of(cache) }) else {
+        return;
+    };
+    let _changes = lock(&CHANGES);
+    let others: Vec<_> = other_files(&path, origin).collect();
+    if others.iter().any(|(_, notes)| notes.deleted.contains(id)) {
+        return;
+    }
+    for (path, mut notes) in others {
+        if notes.joined.remove(id) {
+            replace(&path, notes.unless_empty().as_ref());
+        }
     }
 }
 
@@ -263,8 +293,13 @@ unsafe fn path_of(cache: *mut ECache) -> Option<PathBuf> {
     (!dir.as_os_str().is_empty()).then(|| dir.join(FILE))
 }
 
-/// The notes of the other collections. EDS has one directory for each cache, side by side.
+/// The notes of the other collections.
 fn others(path: &Path, origin: &str) -> impl Iterator<Item = Notes> {
+    other_files(path, origin).map(|(_, notes)| notes)
+}
+
+/// The files of the other collections. EDS has one directory for each cache, side by side.
+fn other_files(path: &Path, origin: &str) -> impl Iterator<Item = (PathBuf, Notes)> {
     let own = path.parent().map(Path::to_owned);
     let all = own.as_deref().and_then(Path::parent);
     let dirs = all.and_then(|all| fs::read_dir(all).ok());
@@ -272,8 +307,9 @@ fn others(path: &Path, origin: &str) -> impl Iterator<Item = Notes> {
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(move |dir| Some(dir) != own.as_ref())
-        .filter_map(|dir| read(&dir.join(FILE)))
-        .filter(move |notes| origin::same(&notes.origin, origin))
+        .map(|dir| dir.join(FILE))
+        .filter_map(|file| read(&file).map(|notes| (file, notes)))
+        .filter(move |(_, notes)| origin::same(&notes.origin, origin))
 }
 
 fn read(path: &Path) -> Option<Notes> {
@@ -334,14 +370,17 @@ unsafe fn update(cache: *mut ECache, change: impl FnOnce(Option<Notes>) -> Optio
         let waits = |id: &str| unsafe { offline_state(cache, id) };
         let deleted = &mut notes.deleted;
         deleted.retain(|id| waits(id) == E_OFFLINE_STATE_LOCALLY_DELETED);
-        let is_empty =
-            notes.objects.is_empty() && notes.deleted.is_empty() && notes.joined.is_empty();
-        (!is_empty).then_some(notes)
+        notes.unless_empty()
     });
     if after == before {
         return;
     }
-    if let Err(error) = write(&path, after.as_ref()) {
+    replace(&path, after.as_ref());
+}
+
+/// [`write`], with a warning if it fails.
+fn replace(path: &Path, notes: Option<&Notes>) {
+    if let Err(error) = write(path, notes) {
         tracing::warn!(%error, "could not note the objects that move offline");
     }
 }
