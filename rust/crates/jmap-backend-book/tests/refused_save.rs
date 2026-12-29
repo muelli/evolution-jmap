@@ -1610,6 +1610,38 @@ fn a_copy_from_another_address_book_shows_one_time_beside_its_new_list() {
     }
 }
 
+/// The user sees a contact and adds a copy of it, both offline. The answer to the create
+/// of the copy gets lost. The next try must not take the original for that copy.
+#[test]
+fn a_copy_with_a_lost_answer_does_not_undo_an_offline_edit_of_the_original() {
+    for edited in [false, true] {
+        let fixture = Fixture::start();
+        let dora = exported("other", "Dora Dean", "dora@example.com");
+        let (original, _) = fixture.backend.create_contact(&dora).unwrap();
+        fixture.upload_and_refresh();
+        let copy = fixture.backend.cached_contact_vcard(&original);
+        let copy = copy.replace(&format!("UID:{original}\r"), "UID:waiting-copy-of-dora\r");
+        fixture.set_online(false);
+        if edited {
+            fixture.edit_offline(&Id::from(original.as_str()), "NOTE:corrected");
+        }
+        fixture.backend.create_contact(&copy).unwrap();
+
+        fixture.refusal.lose_create_answers(true);
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        fixture.refusal.lose_create_answers(false);
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        let cards = fixture.cards_on_the_server();
+        let corrected = cards.iter().filter(|card| card.contains("corrected"));
+        assert_eq!(corrected.count(), usize::from(edited), "{cards:#?}");
+        assert_eq!(cards.len(), 2, "edited: {edited}: {cards:#?}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 2);
+    }
+}
+
 fn exported(uid: &str, name: &str, address: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{address}\r\nEND:VCARD\r\n"

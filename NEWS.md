@@ -709,6 +709,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   put the copy into a new list there, the contact could show two times after
   the reconnect, with a message that the server did not accept it. Now it shows
   one time.
+- When you copied a contact while offline, changed the original, and the
+  connection failed at the reconnect, your change could go with no message. Now
+  it stays.
 
 ## 0.8.2 (2026-12-28)
 

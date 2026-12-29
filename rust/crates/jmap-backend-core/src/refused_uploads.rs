@@ -192,6 +192,16 @@ pub unsafe fn deletions<C: FromIterator<String>>(cache: *mut ECache) -> C {
     unsafe { offline_changes(cache, |state| state == E_OFFLINE_STATE_LOCALLY_DELETED) }
 }
 
+/// The rows that the server has and whose offline change did not go to the server yet.
+///
+/// # Safety
+///
+/// As [`pending`].
+pub unsafe fn edits<C: FromIterator<String>>(cache: *mut ECache) -> C {
+    // SAFETY: the contract of this function.
+    unsafe { offline_changes(cache, |state| state == E_OFFLINE_STATE_LOCALLY_MODIFIED) }
+}
+
 /// The rows with an offline change to a state that `wanted` takes.
 ///
 /// # Safety

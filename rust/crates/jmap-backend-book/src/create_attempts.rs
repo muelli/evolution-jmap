@@ -317,7 +317,10 @@ pub unsafe fn start(cache: *mut EBookCache, uid: &str, vcard: Option<&str>) -> C
     };
     if again {
         // SAFETY: the contract of this function.
-        attempt.deleted = unsafe { refused_uploads::deletions(cache) };
+        unsafe {
+            attempt.deleted = refused_uploads::deletions(cache);
+            attempt.edited = refused_uploads::edits(cache);
+        }
     }
     if let Some(uid) = unanswered {
         attempt.uid = uid;

@@ -259,7 +259,8 @@ impl BookSync {
             false => Vec::new(),
         };
         for id in earlier {
-            if attempt.deleted.contains(&id) {
+            if attempt.deleted.contains(&id) || (uid != attempt.uid && attempt.edited.contains(&id))
+            {
                 continue;
             }
             // An imported contact can have the `uid` of an older card. Do not change such a card.
@@ -820,6 +821,9 @@ pub struct CreateAttempt {
     /// The server ids that the user deleted. Such a card goes away soon, so this contact
     /// needs one of its own.
     pub deleted: BTreeSet<String>,
+    /// The server ids that the user changed, with a change that waits. If this contact
+    /// takes such a card, EDS replaces the row and the change is lost.
+    pub edited: BTreeSet<String>,
 }
 
 impl CreateAttempt {
@@ -832,6 +836,7 @@ impl CreateAttempt {
             sent: Vec::new(),
             shown: BTreeSet::new(),
             deleted: BTreeSet::new(),
+            edited: BTreeSet::new(),
         }
     }
 }
