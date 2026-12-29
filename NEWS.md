@@ -35,6 +35,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the connection broke while a new event went to the server, and you then
   deleted the event, it could come back. Now it stays deleted, also when you
   deleted it offline or closed Evolution in between.
+- When the connection broke while a new event went to the server, Evolution could
+  show the event two times. If you then went offline, deleted one of the two and
+  changed the other one, both were gone after the reconnect. Now the event stays.
 - When you deleted a new contact while its upload ran, it came back, also on the
   server. Now it stays deleted.
 - When the connection broke while a new contact went to the server, and you then

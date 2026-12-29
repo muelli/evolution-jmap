@@ -30,6 +30,9 @@ struct Faults {
     answered: Arc<Mutex<Option<(String, Value)>>>,
     /// Requests that the server obeys, but whose answer does not arrive.
     unanswered: Arc<Mutex<Option<String>>>,
+    /// Whether each request after one of `unanswered` fails.
+    goes_down: Arc<Mutex<bool>>,
+    is_down: Arc<Mutex<bool>>,
     /// As `answered`, for the first of these requests only. The answer is a method error.
     answered_once: Arc<Mutex<Option<(String, Value)>>>,
     /// The bodies of all requests.
@@ -38,6 +41,9 @@ struct Faults {
 
 impl offline_upload::Refuse for Faults {
     fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        if *self.is_down.lock().unwrap() {
+            return Some((500, Vec::new()));
+        }
         let body = String::from_utf8_lossy(body).into_owned();
         let answered = self.answered.lock().unwrap();
         let answer = answered.as_ref().filter(|(text, _)| body.contains(text));
@@ -64,7 +70,9 @@ impl offline_upload::Refuse for Faults {
     fn loses_the_answer(&self, body: &[u8]) -> bool {
         let unanswered = self.unanswered.lock().unwrap();
         let body = String::from_utf8_lossy(body);
-        unanswered.as_ref().is_some_and(|text| body.contains(text))
+        let is_lost = unanswered.as_ref().is_some_and(|text| body.contains(text));
+        *self.is_down.lock().unwrap() |= is_lost && *self.goes_down.lock().unwrap();
+        is_lost
     }
 }
 
@@ -2116,6 +2124,74 @@ fn a_waiting_copy_that_moves_to_its_original_stays_a_second_event() {
         titles.sort();
         assert_eq!(titles, ["Board", "Team"]);
         assert_eq!(calendars.on_server().len(), 2);
+        assert_eq!(calendars.rows(), [2, 0]);
+    }
+}
+
+impl Calendars {
+    /// The first calendar is offline and has a new event and also its copy `CE2` from the
+    /// server, because the answer to the create got lost.
+    fn with_event_and_server_copy() -> Self {
+        let calendars = Self::with_event(json!({}));
+        calendars.set_online(false);
+        let (from, faults) = (&calendars.from, &calendars.from.refusal);
+        let rows = from.backend.cached_components();
+        let old = rows.values().next().unwrap();
+        let new = old.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+        from.save(&new, None).unwrap();
+        *faults.unanswered.lock().unwrap() = Some(r#""create":{"#.to_owned());
+        *faults.goes_down.lock().unwrap() = true;
+        from.set_online(true);
+        *faults.unanswered.lock().unwrap() = None;
+        *faults.is_down.lock().unwrap() = false;
+        from.backend.refresh();
+        calendars.set_online(false);
+        assert_eq!(from.backend.cached_components().len(), 3);
+        calendars
+    }
+}
+
+#[test]
+fn a_new_event_stays_when_the_user_deletes_its_server_copy() {
+    for edits_first in [true, false] {
+        let calendars = Calendars::with_event_and_server_copy();
+        let edit = || {
+            let rows = calendars.from.backend.cached_components();
+            let row = rows
+                .iter()
+                .find(|(key, _)| key.starts_with(FRESH))
+                .unwrap()
+                .1;
+            let edited = row.replace("SUMMARY:Team", "SUMMARY:Board");
+            calendars.from.modify_all(&edited).unwrap();
+        };
+        if edits_first {
+            edit();
+        }
+        calendars.from.remove("CE2");
+        if !edits_first {
+            edit();
+        }
+
+        calendars.go_online(true);
+
+        let expected = found(&[(FRESH, "Board", "CAL1"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{edits_first}");
+        assert_eq!(calendars.rows(), [2, 0]);
+    }
+}
+
+#[test]
+fn a_new_event_stays_when_its_server_copy_moves_away_and_back() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event_and_server_copy();
+        move_event(&calendars.from, &calendars.to, "CE2").unwrap();
+        move_event(&calendars.to, &calendars.from, &row_of(&calendars.to)).unwrap();
+
+        calendars.go_online(target_first);
+
+        let expected = found(&[(FRESH, "Team", "CAL1"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
         assert_eq!(calendars.rows(), [2, 0]);
     }
 }

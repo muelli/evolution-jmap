@@ -19,7 +19,7 @@ use eds_sys::{
     E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_OUT_OF_SYNC,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
     E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache,
     ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
     ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
@@ -1696,6 +1696,12 @@ unsafe extern "C" fn remove_component_sync(
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
+        if guard("is_kept_by_upload", false, || {
+            is_kept_by_upload(meta_backend, uid)
+        }) {
+            tracing::debug!("a new event took the row of this deletion, so nothing waits");
+            return GTRUE;
+        }
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
         let mut taken_back = false;
@@ -1755,6 +1761,33 @@ unsafe extern "C" fn remove_component_sync(
             return GTRUE;
         }
         removed
+    }
+}
+
+/// Whether an upload stored the event `uid` again after EDS listed its waiting deletion.
+///
+/// The user deleted the server copy of a new event whose create got no answer. The upload
+/// of the new event then finds that copy on the server.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend, and `uid` a valid string.
+unsafe fn is_kept_by_upload(meta_backend: *mut ECalMetaBackend, uid: *const gchar) -> bool {
+    // The deletion of a client starts from a row with this state.
+    if ClientSave::runs() {
+        return false;
+    }
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)).is_some_and(|cache| {
+            e_cal_cache_get_offline_state(
+                cache.as_ptr(),
+                uid,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ) == E_OFFLINE_STATE_SYNCED
+        })
     }
 }
 
@@ -3873,6 +3906,7 @@ unsafe fn remove_uploaded_events(
             let uid = cstring_lossy(&id);
             // The caller can have an error already, from an event after this one.
             let mut failure: *mut GError = ptr::null_mut();
+            let _client_save = ClientSave::start();
             let removed = e_cal_meta_backend_remove_component_sync(
                 meta_backend,
                 E_CONFLICT_RESOLUTION_KEEP_LOCAL,
