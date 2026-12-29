@@ -258,7 +258,7 @@ unsafe extern "C" fn synchronize_sync(
                     Err(problem) => failures.add(problem),
                 }
                 // The keyword walk skips such a row, but the user can change it.
-                kept |= landed.is_none() && is_unsaved_append(summary, &uid);
+                kept |= landed.is_none() && is_unsaved_in_queue(summary, &uid);
                 let landed_here = landed.is_some();
                 let uid = landed.unwrap_or(uid);
                 // `push_rows` had the rows with no junk mark, but not a new row.
@@ -847,17 +847,17 @@ unsafe fn filing_drops_keywords(summary: *mut CamelFolderSummary, uid: &CStr) ->
     }
 }
 
-/// Whether the row `uid` waits for its upload and has a change that is not on
-/// disk.
+/// Whether the row `uid` waits for its upload or for a filing, and has a change
+/// that is not on disk. The walk of [`crate::expunge`] does not save such a row.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn is_unsaved_append(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+unsafe fn is_unsaved_in_queue(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
-            pending_append(info.as_ptr()).is_some()
+            (pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some())
                 && camel_message_info_get_dirty(info.as_ptr()) != GFALSE
         })
     }

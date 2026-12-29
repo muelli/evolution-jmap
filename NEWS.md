@@ -92,6 +92,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied a message to a folder while offline and then moved the
   original to a shared account, the copy could be lost. Now it stays, also
   when you move the original after the connection came back.
+- When you deleted a message in a folder and then moved or copied it back there
+  from another folder, it could leave the folder again. Now it stays.
+- When you moved a message while offline and then deleted it in the new folder,
+  the message could come back after a crash. Now it stays deleted.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
 - When you saved an event with files, Evolution downloaded its files again, also

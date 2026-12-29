@@ -477,15 +477,19 @@ impl Fixture {
     /// Changes the message's flags the way Evolution's message list does,
     /// without saving them.
     fn mark_read(&self) {
-        let uid = CString::new(self.uid().as_str()).expect("a uid with no NUL");
+        self.mark(self.inbox, self.uid(), CAMEL_MESSAGE_SEEN);
+    }
+
+    fn mark(&self, folder: *mut CamelFolder, uid: &Id, flag: u32) {
+        let uid = CString::new(uid.as_str()).expect("a uid with no NUL");
         // SAFETY: a live folder with a summary, a NUL-terminated uid alive
         // across the call, and one reference to the row, released here.
         unsafe {
-            let summary = camel_folder_get_folder_summary(self.inbox);
+            let summary = camel_folder_get_folder_summary(folder);
             assert!(!summary.is_null(), "the folder has no summary");
             let info: *mut CamelMessageInfo = camel_folder_summary_get(summary, uid.as_ptr());
             assert!(!info.is_null(), "the refresh left no row for the message");
-            camel_message_info_set_flags(info, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+            camel_message_info_set_flags(info, flag, flag);
             g_object_unref(info.cast());
         }
     }
@@ -1742,6 +1746,71 @@ fn a_copy_of_an_unsent_message_survives_a_restart() {
                 (fixture.archive_id.clone(), true)
             ]),
             "the copy is lost (a normal end: {quits})"
+        );
+    }
+}
+
+/// Offline, the user moves a message and deletes it in its new folder. The process
+/// then ends with no save of the summary.
+#[test]
+fn a_message_deleted_after_an_offline_move_stays_deleted_after_a_crash() {
+    let fixture = Fixture::restartable();
+    assert!(fixture.account.jmap().drop_connection());
+    let moved = fixture.transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true);
+    moved.expect_ok();
+    fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_DELETED);
+    fixture.synchronize(fixture.archive).expect_ok();
+
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let archive = open(&restarted, "Archive");
+    let flags = fixture.flags_of(archive, fixture.uid());
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(archive.cast()) };
+
+    assert_ne!(flags & CAMEL_MESSAGE_DELETED, 0, "the deletion is lost");
+}
+
+/// The user deletes a message in a folder, and then puts it back there from another one.
+#[test]
+fn a_message_that_comes_back_to_a_folder_is_not_deleted_there() {
+    for (online, moves) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("online: {online}, moves: {moves}");
+        let fixture = Fixture::start();
+        let account_id = fixture.server.account_id();
+        fixture.server.with_account_mut(account_id, |account| {
+            account.create_mailbox("Trash", Some(role::TRASH), None);
+        });
+        fixture.list_folders();
+        let copy =
+            fixture.transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false);
+        copy.expect_ok();
+        fixture.refresh(fixture.archive);
+        if !online {
+            assert!(fixture.account.jmap().drop_connection());
+        }
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_DELETED);
+
+        let back =
+            fixture.transfer_straight(fixture.archive, fixture.inbox, &[fixture.uid()], moves);
+        back.expect_ok();
+
+        let flags = fixture.flags_of(fixture.inbox, fixture.uid());
+        assert_eq!(flags & CAMEL_MESSAGE_DELETED, 0, "{case}");
+        if !online {
+            fixture.reconnect();
+        }
+        for folder in [fixture.inbox, fixture.archive] {
+            fixture.synchronize(folder).expect_ok();
+        }
+        let mut expected = BTreeMap::from([(fixture.inbox_id.clone(), true)]);
+        if !moves {
+            expected.insert(fixture.archive_id.clone(), true);
+        }
+        assert_eq!(
+            fixture.mailboxes_on_server(fixture.uid()),
+            expected,
+            "{case}"
         );
     }
 }

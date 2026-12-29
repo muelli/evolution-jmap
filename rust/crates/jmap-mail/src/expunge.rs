@@ -620,22 +620,23 @@ unsafe fn take_back_changed(
     Ok(())
 }
 
-/// Takes the deleted mark, and with it the request, off the row for `uid`.
+/// Takes the deleted mark, and with it the request, off the row for `uid`. Returns
+/// whether the row had it.
 ///
 /// The mark of a row with a pending filing stays: it hides a queued move.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) {
+pub(crate) unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         if user_deletion(summary, uid.as_ptr()) != Some(true) {
-            return;
+            return false;
         }
-        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
-            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-        }
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
+            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0) != GFALSE
+        })
     }
 }
 
