@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::Duration;
 
 use eds_sys::{
@@ -28,7 +28,7 @@ use glib_sys::{
     GError, GFALSE, GSList, g_error_free, g_free, g_idle_add, g_slist_free, g_slist_free_full,
     g_slist_length, g_slist_prepend, gboolean, gchar, gpointer,
 };
-use gobject_sys::g_type_class_peek;
+use gobject_sys::g_type_class_ref;
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
@@ -131,6 +131,20 @@ unsafe extern "C" fn needs_no_reconnect(_backend: *mut ECalMetaBackend) -> gbool
     GFALSE
 }
 
+/// Puts [`needs_no_reconnect`] into the class. Call it before the first backend: the threads
+/// of a backend read the class with no lock.
+fn never_reconnect() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: the reference keeps the class loaded, and no backend exists yet.
+        unsafe {
+            let class = g_type_class_ref(register_static::<JmapCalBackend>());
+            let class = class.cast::<JmapCalBackendClass>();
+            (*class).parent_class.requires_reconnect = Some(needs_no_reconnect);
+        }
+    });
+}
+
 pub struct Fixture<R> {
     pub server: Arc<MockServer>,
     pub client: Client,
@@ -168,14 +182,9 @@ impl<R: Refuse> Fixture<R> {
         let calendar_id = server.with_account_mut(server.account_id(), |account| {
             account.seed_calendar(name, name == "Personal")
         });
+        never_reconnect();
         let backend = LiveCalBackend::new(&server, &calendar_id);
         backend.name_calendar(&calendar_id);
-        // SAFETY: a live backend, whose class stays loaded. Each fixture writes the same value.
-        unsafe {
-            let class = g_type_class_peek(register_static::<JmapCalBackend>());
-            let class = class.cast::<JmapCalBackendClass>();
-            (*class).parent_class.requires_reconnect = Some(needs_no_reconnect);
-        }
         let notices = Arc::new(Mutex::new(Vec::new()));
         // SAFETY: `backend.raw` is a live GObject; `NOTICES` is set once before
         // any refusal is configured and dropped when GObject finalizes `backend.raw`.
