@@ -4,11 +4,12 @@
 //! A queued filing lands through one folder while the other folder refreshes.
 //!
 //! The answer of the refresh is older than the filing. It must not undo the
-//! change of the filing in the other folder. The last test holds the answer of
-//! the filing instead.
+//! change of the filing in the other folder. Two tests hold the answer of the
+//! filing instead, and one test has a click in place of the filing.
 
 mod common;
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::Arc;
@@ -18,13 +19,16 @@ use common::array::StringArray;
 use common::race::{DelayedDeliveryTransport, Gate};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
-    camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_get,
-    camel_folder_synchronize_sync, camel_message_info_get_flags, camel_message_info_set_flags,
-    camel_store_get_folder_sync,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_NONE, CamelFolder,
+    CamelFolderClass, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
+    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_flags,
+    camel_message_info_set_flags, camel_store_get_folder_sync,
 };
-use glib_sys::{GFALSE, gboolean};
-use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use glib_sys::{GFALSE, gboolean, gpointer};
+use gobject_sys::{
+    GObject, GParamSpec, g_object_unref, g_signal_connect_data, g_signal_handler_disconnect,
+    g_type_class_ref, g_type_class_unref,
+};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
 use jmap_mail::summary::clear_summary_state;
@@ -227,6 +231,85 @@ impl Drop for Fixture {
             g_object_unref(self.inbox.cast());
             g_object_unref(self.archive.cast());
         }
+    }
+}
+
+/// What a test does in the middle of a click.
+type InTheClick<'a> = Cell<Option<Box<dyn FnOnce() + 'a>>>;
+
+/// Camel tells of a new flag before it marks the row as waiting for the server.
+unsafe extern "C" fn in_the_click(_: *mut GObject, _: *mut GParamSpec, data: gpointer) {
+    // SAFETY: the test connects this handler with an `InTheClick` that lives until
+    // the handler is disconnected.
+    if let Some(run) = unsafe { &*data.cast::<InTheClick>() }.take() {
+        run();
+    }
+}
+
+/// The answer of a refresh from before the click arrives while Camel still
+/// writes the click. The message list of Evolution takes no lock of the summary.
+#[test]
+fn a_click_that_meets_the_answer_of_a_refresh_reaches_the_server() {
+    for lists in [false, true] {
+        let fixture = Fixture::start();
+        // Another client stars the message, so that the answer names it.
+        let method = fixture.name_message_in_refresh(fixture.inbox, false);
+        if lists {
+            // SAFETY: the summary of a live folder.
+            unsafe { clear_summary_state(camel_folder_get_folder_summary(fixture.inbox)) };
+        }
+        let _push = fixture.server.hold_event_source();
+        let gate = Arc::new(Gate::default());
+        let client = Client::builder()
+            .transport(DelayedDeliveryTransport::new(gate.clone(), method))
+            .connect(fixture.server.origin(), Credentials::none())
+            .expect("connected");
+        fixture
+            .account
+            .connect(MailSync::new(client, fixture.server.account_id()));
+        let inbox = FolderPtr(fixture.inbox);
+        let refresh = std::thread::spawn(move || inbox.refresh());
+        gate.wait_for_start();
+
+        let uid = CString::new(fixture.uid.as_str()).unwrap();
+        let rest: InTheClick = Cell::new(Some(Box::new(|| {
+            gate.release();
+            refresh.join().expect("the refresh");
+        })));
+        // SAFETY: the owned reference of a live row, and `rest` outlives the
+        // handler. The transmute gives the erased type that GObject wants.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(fixture.inbox);
+            let row = camel_folder_summary_get(summary, uid.as_ptr());
+            assert!(!row.is_null(), "the folder has no row for the message");
+            let handler = g_signal_connect_data(
+                row.cast(),
+                c"notify::flags".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut GObject, *mut GParamSpec, gpointer),
+                    unsafe extern "C" fn(),
+                >(in_the_click)),
+                ptr::from_ref(&rest).cast_mut().cast(),
+                None,
+                0,
+            );
+            camel_message_info_set_flags(row, CAMEL_MESSAGE_SEEN, CAMEL_MESSAGE_SEEN);
+            g_signal_handler_disconnect(row.cast(), handler);
+            g_object_unref(row.cast());
+        }
+        assert!(rest.take().is_none(), "the answer did not meet the click");
+
+        // SAFETY: a live folder, and no error out-parameter.
+        let sent = unsafe {
+            camel_folder_synchronize_sync(fixture.inbox, GFALSE, ptr::null_mut(), ptr::null_mut())
+        };
+        assert_ne!(sent, GFALSE, "the click did not go out");
+        let account = fixture.server.account_id();
+        let keywords = fixture.server.with_account_mut(account, |account| {
+            account.emails.get(&fixture.uid).unwrap().keywords.clone()
+        });
+        let wanted = ["$flagged", "$seen"].map(|name| (name.to_owned(), true));
+        assert_eq!(keywords, Some(wanted.into()), "lists: {lists}");
     }
 }
 

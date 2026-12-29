@@ -35,14 +35,17 @@ use eds_sys::{
     camel_message_info_get_message_id, camel_message_info_get_preview,
     camel_message_info_get_references, camel_message_info_get_size, camel_message_info_get_subject,
     camel_message_info_get_to, camel_message_info_get_uid, camel_message_info_get_user_flag,
-    camel_message_info_load, camel_message_info_new_from_headers, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_save, camel_message_info_set_flags,
-    camel_message_info_set_folder_flagged, camel_message_info_set_user_flag,
+    camel_message_info_load, camel_message_info_new_from_headers, camel_message_info_save,
+    camel_message_info_set_flags, camel_message_info_set_folder_flagged,
+    camel_message_info_set_user_flag, camel_message_info_take_user_flags,
     camel_name_value_array_append, camel_name_value_array_free, camel_name_value_array_new,
     camel_named_flags_free, camel_named_flags_get, camel_named_flags_get_length,
+    camel_named_flags_new,
 };
 use glib_sys::{GFALSE, GTRUE, g_free, g_string_free, g_string_new, gchar};
-use gobject_sys::{g_object_unref, g_type_check_instance_is_a};
+use gobject_sys::{
+    GObject, GParamSpec, g_object_unref, g_signal_connect_data, g_type_check_instance_is_a,
+};
 use jmap_mail::message_info::{
     message_info_type, new_message_info, row_keywords, server_blob_id, server_keywords,
     server_thread_id, update_message_info,
@@ -1791,8 +1794,8 @@ unsafe impl Send for SharedRow {}
 
 /// A click between the read and the write of a listing stays on the row.
 ///
-/// The click holds the lock of the row, because Camel sets the flag and the
-/// mark in two steps.
+/// Camel sets the flag and the mark in two steps. The other thread can write the
+/// listing between them.
 #[test]
 fn a_click_while_a_listing_is_written_is_not_undone() {
     let mut lost = 0;
@@ -1809,13 +1812,11 @@ fn a_click_while_a_listing_is_written_is_not_undone() {
                 start.wait();
                 // SAFETY: the row lives until this thread ends.
                 unsafe {
-                    camel_message_info_property_lock(shared.0);
                     camel_message_info_set_flags(
                         shared.0,
                         CAMEL_MESSAGE_FLAGGED,
                         CAMEL_MESSAGE_FLAGGED,
                     );
-                    camel_message_info_property_unlock(shared.0);
                 }
                 done.wait();
             }
@@ -1841,4 +1842,126 @@ fn a_click_while_a_listing_is_written_is_not_undone() {
     // SAFETY: the reference that `info_of` gave.
     unsafe { g_object_unref(info.cast()) };
     assert_eq!(lost, 0, "of {clicks} clicks");
+}
+
+/// A listing without the change of the user. The handler writes it one time.
+struct ListingInTheClick {
+    listed: MessageSummary,
+    written: std::cell::Cell<bool>,
+}
+
+/// Camel tells of a new flag or label before it marks the row as waiting. The
+/// handler writes a listing at that moment, as a refresh on a second thread can.
+unsafe extern "C" fn write_listing(
+    info: *mut GObject,
+    _: *mut GParamSpec,
+    data: glib_sys::gpointer,
+) {
+    // SAFETY: the test connects this handler to a live row, with data that
+    // outlives the row.
+    unsafe {
+        let listing = &*data.cast::<ListingInTheClick>();
+        if !listing.written.replace(true) {
+            update_message_info(info.cast(), &listing.listed);
+        }
+    }
+}
+
+/// Runs `click` on a row and writes a listing with the keyword `$seen` in the
+/// middle of it. Returns what the row shows, and whether it waits.
+fn click_with_a_listing_inside(
+    signal: &CStr,
+    before: &MessageSummary,
+    click: impl FnOnce(*mut CamelMessageInfo),
+) -> (Keywords, bool) {
+    let info = info_of(before);
+    let mut listed = before.clone();
+    listed.flags.seen = true;
+    let listing = ListingInTheClick {
+        listed,
+        written: std::cell::Cell::new(false),
+    };
+    // SAFETY: the row is live until the unref, and `listing` outlives it. The
+    // transmute gives the handler the erased type that GObject wants.
+    unsafe {
+        g_signal_connect_data(
+            info.cast(),
+            signal.as_ptr(),
+            Some(std::mem::transmute::<
+                unsafe extern "C" fn(*mut GObject, *mut GParamSpec, glib_sys::gpointer),
+                unsafe extern "C" fn(),
+            >(write_listing)),
+            ptr::from_ref(&listing).cast_mut().cast(),
+            None,
+            0,
+        );
+        click(info);
+        assert!(listing.written.get(), "no listing came during the click");
+        let shown = row_keywords(info);
+        let waits = camel_message_info_get_folder_flagged(info) != GFALSE;
+        g_object_unref(info.cast());
+        (shown, waits)
+    }
+}
+
+#[test]
+fn a_listing_in_the_middle_of_a_star_keeps_the_star() {
+    let (shown, waits) = click_with_a_listing_inside(c"notify::flags", &row("M1"), |info| {
+        // SAFETY: a live row.
+        unsafe { camel_message_info_set_flags(info, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED) };
+    });
+    let wanted = MessageFlags {
+        seen: true,
+        flagged: true,
+        ..MessageFlags::default()
+    };
+    assert_eq!(shown, Keywords::new(&wanted, &[]));
+    assert!(waits, "nothing sends the star");
+}
+
+#[test]
+fn a_listing_in_the_middle_of_a_label_keeps_the_label() {
+    let signal = c"notify::user-flags";
+    let (shown, waits) = click_with_a_listing_inside(signal, &row("M1"), |info| {
+        // SAFETY: a live row and a static name.
+        unsafe { camel_message_info_set_user_flag(info, c"project".as_ptr(), GTRUE) };
+    });
+    let seen = MessageFlags {
+        seen: true,
+        ..MessageFlags::default()
+    };
+    assert_eq!(shown, Keywords::new(&seen, &["project".to_owned()]));
+    assert!(waits, "nothing sends the label");
+}
+
+#[test]
+fn a_listing_in_the_middle_of_a_removed_label_does_not_bring_it_back() {
+    let mut before = row("M1");
+    before.tags = vec!["project".to_owned()];
+    let signal = c"notify::user-flags";
+    let (shown, waits) = click_with_a_listing_inside(signal, &before, |info| {
+        // SAFETY: a live row. Camel takes the empty set.
+        unsafe { camel_message_info_take_user_flags(info, camel_named_flags_new()) };
+    });
+    let seen = MessageFlags {
+        seen: true,
+        ..MessageFlags::default()
+    };
+    assert_eq!(shown, Keywords::new(&seen, &[]));
+    assert!(waits, "nothing removes the label on the server");
+}
+
+#[test]
+fn a_click_that_changes_nothing_does_not_wait() {
+    let mut listed = row("M1");
+    listed.flags.flagged = true;
+    listed.tags = vec!["project".to_owned()];
+    let info = info_of(&listed);
+    // SAFETY: a live row and a static name.
+    unsafe {
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FLAGGED);
+        camel_message_info_set_user_flag(info, c"project".as_ptr(), GTRUE);
+        assert_eq!(camel_message_info_get_folder_flagged(info), GFALSE);
+        g_object_unref(info.cast());
+    }
 }

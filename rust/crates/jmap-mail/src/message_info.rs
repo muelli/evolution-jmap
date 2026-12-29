@@ -152,14 +152,15 @@ use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FOLDER_FLAGGED, CAMEL_MESSAGE_FORWARDED,
     CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
     CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo, CamelMessageInfoBase,
-    CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, camel_address_format,
-    camel_folder_summary_info_new_from_message, camel_internet_address_add,
+    CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, CamelNamedFlags,
+    camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
     camel_internet_address_new, camel_message_info_base_get_type,
     camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
-    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
-    camel_message_info_property_lock, camel_message_info_property_unlock,
-    camel_message_info_set_cc, camel_message_info_set_date_received,
-    camel_message_info_set_date_sent, camel_message_info_set_dirty, camel_message_info_set_flags,
+    camel_message_info_get_abort_notifications, camel_message_info_get_flags,
+    camel_message_info_get_folder_flagged, camel_message_info_property_lock,
+    camel_message_info_property_unlock, camel_message_info_set_cc,
+    camel_message_info_set_date_received, camel_message_info_set_date_sent,
+    camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_message_info_set_from,
     camel_message_info_set_message_id, camel_message_info_set_preview, camel_message_info_set_size,
     camel_message_info_set_subject, camel_message_info_set_to, camel_message_info_set_uid,
@@ -381,6 +382,8 @@ unsafe impl ObjectSubclass for JmapMessageInfo {
         class.save = Some(save);
         class.clone = Some(clone);
         class.set_flags = Some(set_flags);
+        class.set_user_flag = Some(set_user_flag);
+        class.take_user_flags = Some(take_user_flags);
     }
 
     unsafe fn instance_init(instance: *mut Self::Instance) {
@@ -1534,11 +1537,85 @@ unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32)
         // A second click can set the flags that the row has. `TRUE` puts the
         // row on the work list all the same.
         // SAFETY: `info` is a live row.
-        match click.is_some() && unsafe { set_junk_click(info, click) } {
+        let changed = match click.is_some() && unsafe { set_junk_click(info, click) } {
             true => GTRUE,
             false => changed,
+        };
+        if mask & CAMEL_MESSAGE_FOLDER_FLAGGED == 0 {
+            // SAFETY: a live row, and Camel holds its property lock.
+            unsafe { queue_with_change(info, changed) };
+        }
+        changed
+    })
+}
+
+/// `CamelMessageInfoClass.set_user_flag`: also marks the row as waiting, see
+/// [`queue_with_change`].
+///
+/// # Safety
+///
+/// Camel calls this with a live row of this type, and holds its property lock.
+/// `name` is a live string.
+unsafe extern "C" fn set_user_flag(
+    info: *mut CamelMessageInfo,
+    name: *const gchar,
+    state: gboolean,
+) -> gboolean {
+    guard_row("set_user_flag", info, GFALSE, || {
+        // SAFETY: a chain-up with the arguments from Camel.
+        unsafe {
+            let changed = parent_class()
+                .and_then(|class| class.set_user_flag)
+                .map_or(GFALSE, |set_user_flag| set_user_flag(info, name, state));
+            queue_with_change(info, changed);
+            changed
         }
     })
+}
+
+/// `CamelMessageInfoClass.take_user_flags`: also marks the row as waiting, see
+/// [`queue_with_change`].
+///
+/// # Safety
+///
+/// Camel calls this with a live row of this type, and holds its property lock.
+/// The parent takes the ownership of `flags`.
+unsafe extern "C" fn take_user_flags(
+    info: *mut CamelMessageInfo,
+    flags: *mut CamelNamedFlags,
+) -> gboolean {
+    guard_row("take_user_flags", info, GFALSE, || {
+        // SAFETY: a chain-up with the arguments from Camel.
+        unsafe {
+            let changed = parent_class()
+                .and_then(|class| class.take_user_flags)
+                .map_or(GFALSE, |take_user_flags| take_user_flags(info, flags));
+            queue_with_change(info, changed);
+            changed
+        }
+    })
+}
+
+/// Marks the row as waiting for the server under the same lock as the change.
+///
+/// Camel sets this mark itself, but only after it released the lock. A refresh
+/// between the two sees a change with no mark, and writes the listing over it.
+/// Camel sets no mark while it loads or clones a row, and neither does this.
+///
+/// # Safety
+///
+/// `info` must be a live row of this type, and its property lock must be held.
+unsafe fn queue_with_change(info: *mut CamelMessageInfo, changed: gboolean) {
+    // SAFETY: the contract above. The parent writes the word and tells nobody.
+    unsafe {
+        if changed == GFALSE || camel_message_info_get_abort_notifications(info) != GFALSE {
+            return;
+        }
+        if let Some(set_flags) = parent_class().and_then(|class| class.set_flags) {
+            let mark = CAMEL_MESSAGE_FOLDER_FLAGGED;
+            set_flags(info, mark, mark);
+        }
+    }
 }
 
 /// The class that the overrides of this module chain up to.

@@ -664,6 +664,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the message back. It was still deleted after the reconnect. Now it stays.
 - When Evolution ended without a normal close after it had sent a star or another
   mark, and you then removed that mark, it could stay on the server. Now it goes.
+- When you set a star or a label, or marked a message as read, at the moment when
+  Evolution refreshed the folder, the change could vanish. Now it stays.
 
 ## 0.8.2 (2026-12-28)
 
