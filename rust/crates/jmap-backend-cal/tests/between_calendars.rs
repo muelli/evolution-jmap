@@ -1845,3 +1845,112 @@ fn an_event_that_moves_from_two_calendars_and_is_taken_back_stays() {
 
     assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
 }
+
+/// Does what Paste of Evolution does with the texts of an event: it only gives a new `UID`.
+fn paste(texts: &[String], to: &Fixture) {
+    for (index, text) in texts.iter().enumerate() {
+        let text = text.replace(&format!("\nUID:{ID}\r"), &format!("\nUID:{FRESH}\r"));
+        let scope = (index > 0).then_some(E_CAL_OBJ_MOD_THIS);
+        to.save(&text, scope).unwrap();
+    }
+}
+
+fn texts_of(calendar: &Fixture) -> Vec<String> {
+    let rows = calendar.backend.cached_components();
+    rows.into_values().collect()
+}
+
+/// Pastes the event in the first calendar, whose deletion of the original waits.
+fn paste_back_and_edit(calendars: &Calendars) {
+    paste(&texts_of(&calendars.to), &calendars.from);
+    let copies = calendars.from.backend.cached_components();
+    let copy = copies.values().find(|text| !text.contains("RECURRENCE-ID"));
+    let edited = copy.unwrap().replace("SUMMARY:Team", "SUMMARY:Board");
+    calendars.from.modify_all(&edited).unwrap();
+}
+
+/// The second calendar is online, so it sent its half of the move already.
+#[test]
+fn a_copy_back_after_half_of_the_move_is_a_new_event() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        let calendars = Calendars::with_event(more);
+        calendars.from.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+
+        paste_back_and_edit(&calendars);
+        calendars.go_online(false);
+
+        let expected = found(&[(FRESH, "Board", "CAL1"), (TEAM, "Team", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected);
+        assert_eq!(calendars.rows(), [rows, rows]);
+    }
+}
+
+/// The user deletes the event in one of its two calendars, and copies it back from the other one.
+#[test]
+fn a_copy_from_the_other_calendar_of_a_deleted_event_is_a_new_event() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        for (online, target_first) in WAYS {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.change_on_the_server(json!({"calendarIds": {"CAL1": true, "CAL2": true}}));
+            calendars.go_online(true);
+            assert_eq!(calendars.rows(), [rows, rows]);
+            calendars.from.set_online(false);
+            calendars.to.set_online(online);
+            calendars.from.remove(ID);
+
+            paste_back_and_edit(&calendars);
+            calendars.go_online(target_first);
+
+            let context = format!("online: {online}, target first: {target_first}");
+            let expected = found(&[(FRESH, "Board", "CAL1"), (TEAM, "Team", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            assert_eq!(calendars.rows(), [rows, rows], "{context}");
+        }
+    }
+}
+
+/// The user cuts the event from both of its calendars and pastes it. It is still the same event.
+#[test]
+fn a_pasted_event_that_both_calendars_deleted_stays_the_same_event() {
+    for target_first in [true, false] {
+        // Another account shows a different event with the same id.
+        let _other = Calendars::with_event(json!({}));
+        let calendars = Calendars::with_event(json!({"example.com:room": "7"}));
+        calendars.change_on_the_server(json!({"calendarIds": {"CAL1": true, "CAL2": true}}));
+        calendars.go_online(true);
+        calendars.set_online(false);
+        let clipboard = texts_of(&calendars.to);
+        calendars.from.remove(ID);
+        calendars.to.remove(ID);
+
+        paste(&clipboard, &calendars.from);
+        calendars.go_online(target_first);
+
+        let expected = found(&[(TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.events()[0]["example.com:room"], "7");
+        assert_eq!(calendars.rows(), [1, 0], "{target_first}");
+    }
+}
+
+/// The user deletes the event in one of its two calendars, and then imports its file there. The
+/// file has the uid of the event, so it is the same event.
+#[test]
+fn an_import_of_a_deleted_event_brings_the_same_event_back() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.change_on_the_server(json!({"calendarIds": {"CAL1": true, "CAL2": true}}));
+        calendars.go_online(true);
+        calendars.from.set_online(false);
+        let file = texts_of(&calendars.to)[0].replace("\nUID:CE1\r", "\nUID:team@example.com\r");
+        calendars.from.remove(ID);
+
+        calendars.from.save(&file, None).unwrap();
+        calendars.go_online(target_first);
+
+        let expected = found(&[(TEAM, "Team", "CAL1+CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [1, 1], "{target_first}");
+    }
+}

@@ -2759,10 +2759,12 @@ unsafe fn target_of_new(
             return Ok(Target::Other(with_uid(&event, &id)));
         }
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
-        // A copy is a new event if its original waits in another calendar.
+        // A copy is a new event if its original waits in another calendar, or is there.
         let row = deleted_row(backend, plan.key(), cancellable, error)?.filter(|id| {
             let rows = waiting_rows(backend, id);
-            rows.is_empty() || rows.contains(&plan.uid)
+            let is_copy = !rows.is_empty()
+                || (plan.has_new_uid() && moved_base::is_shown_elsewhere(backend, id));
+            !is_copy || rows.contains(&plan.uid)
         });
         let uid = match row {
             Some(row) => row,

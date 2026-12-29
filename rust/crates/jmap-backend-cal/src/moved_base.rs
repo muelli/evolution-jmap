@@ -19,8 +19,12 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use eds_sys::{ECalMetaBackend, e_cal_meta_backend_ref_cache};
+use eds_sys::{
+    E_CACHE_EXCLUDE_DELETED, ECalMetaBackend, e_cache_contains, e_cal_meta_backend_ref_cache,
+};
+use glib_sys::GFALSE;
 use gobject_sys::GObject;
+use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
@@ -87,6 +91,33 @@ pub(crate) unsafe fn with_base(
     })?;
     let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &base);
     CString::new(text).ok()
+}
+
+/// Whether another calendar of the account, open in this process, shows the event `id`.
+///
+/// # Safety
+///
+/// `backend` must be a live `ECalMetaBackend`, whose own row `id` waits for its deletion.
+pub(crate) unsafe fn is_shown_elsewhere(backend: *mut ECalMetaBackend, id: &str) -> bool {
+    // SAFETY: the contract of this function.
+    let here = unsafe { origin_of_rows(backend) };
+    let row = cstring_lossy(id);
+    let calendars = lock(&CALENDARS).clone();
+    calendars.iter().any(|calendar| {
+        let shown = calendar.with_strong(|calendar| {
+            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive. This
+            // function owns the reference `cache`, and `row` is a valid string.
+            unsafe {
+                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar.cast()))?;
+                let origin = origin_of_rows(calendar.cast())?;
+                let is_shown =
+                    e_cache_contains(cache.as_ptr().cast(), row.as_ptr(), E_CACHE_EXCLUDE_DELETED)
+                        != GFALSE;
+                Some(is_shown && !origin::is_other(here.as_deref(), &origin))
+            }
+        });
+        shown.flatten() == Some(true)
+    })
 }
 
 /// The server version with the stamp `stamp` that `calendar` keeps for the row `row`.
