@@ -46,6 +46,10 @@ impl Failures {
         }
     }
 
+    pub(crate) fn any(&self) -> bool {
+        self.first.is_some()
+    }
+
     /// The first failure, for the error of the vfunc. The user gets the other
     /// reasons in an alert.
     ///

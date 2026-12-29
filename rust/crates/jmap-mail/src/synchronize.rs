@@ -112,7 +112,8 @@
 //! `NOT_CONNECTED`, so that Camel connects again.
 //!
 //! The walk saves the summary when a keyword change, a removal or a change of a
-//! message that waits for its upload is not on disk. Camel's
+//! message that waits for its upload is not on disk. [`crate::expunge`] also saves
+//! the summary after a failure, because each failed change waits too. Camel's
 //! store-changes timer calls this vfunc, but no Camel code saves the summary
 //! after it. Thus without this save, a crash loses the offline change. A queued
 //! filing is on disk already: the thaw after a transfer saves the summary.
@@ -289,9 +290,7 @@ unsafe extern "C" fn synchronize_sync(
             // Write a kept change to disk now. Otherwise a crash before the
             // next save loses a change that the user already sees.
             if kept {
-                let mut save_error: *mut GError = std::ptr::null_mut();
-                camel_folder_summary_save(summary, &mut save_error);
-                g_clear_error(&mut save_error);
+                save_rows(summary);
             }
 
             // This updates an open message list with a filing that just
@@ -316,6 +315,20 @@ unsafe extern "C" fn synchronize_sync(
                 None => GTRUE,
             }
         })
+    }
+}
+
+/// Writes the changed rows to disk. A failure is not reported: a later save tries again.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn save_rows(summary: *mut CamelFolderSummary) {
+    let mut error: *mut GError = std::ptr::null_mut();
+    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
+    unsafe {
+        camel_folder_summary_save(summary, &mut error);
+        g_clear_error(&mut error);
     }
 }
 
@@ -395,6 +408,7 @@ pub(crate) unsafe fn push_queued_keywords(
         let queued = queued_rows(summary);
         let rows = not_removed(summary, &queued);
         for Unwritten { problem, .. } in push_rows(folder, summary, &rows) {
+            kept = true;
             tracing::debug!(%problem, "a queued keyword change waits");
         }
         for uid in queued {
@@ -411,9 +425,7 @@ pub(crate) unsafe fn push_queued_keywords(
         drop(walk);
         settle_other_rows(folder, landed);
         if kept {
-            let mut save_error: *mut GError = std::ptr::null_mut();
-            camel_folder_summary_save(summary, &mut save_error);
-            g_clear_error(&mut save_error);
+            save_rows(summary);
         }
         if !changes.is_empty() {
             camel_folder_changed(folder, changes.as_ptr());

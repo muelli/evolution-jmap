@@ -634,6 +634,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When somebody deleted a mail folder with another program, a message that you
   had saved in it offline was lost with no message. Now it goes to the Inbox, and
   Evolution tells you so.
+- You set a star, marked a message as junk or deleted it, and the connection
+  failed at that moment. If Evolution then crashed, the change was lost. Now it
+  is on disk, and goes to the server later.
 
 ## 0.8.2 (2026-12-28)
 

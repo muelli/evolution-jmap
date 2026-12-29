@@ -17,11 +17,12 @@ use std::ptr;
 use std::sync::Arc;
 
 use eds_sys::{
-    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH,
-    CAMEL_STORE_FOLDER_NONE, CamelDataWrapper, CamelFolder, CamelFolderClass, CamelMessageInfo,
-    CamelStoreClass, camel_data_wrapper_construct_from_data_sync, camel_folder_get_folder_summary,
-    camel_folder_info_free, camel_folder_refresh_info_sync, camel_folder_summary_check_uid,
-    camel_folder_summary_get, camel_folder_synchronize_sync,
+    CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_SEEN,
+    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper, CamelFolder,
+    CamelFolderClass, CamelMessageInfo, CamelStoreClass,
+    camel_data_wrapper_construct_from_data_sync, camel_folder_expunge_sync,
+    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
+    camel_folder_summary_check_uid, camel_folder_summary_get, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
     camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
 };
@@ -134,6 +135,16 @@ fn synchronize(folder: *mut CamelFolder) -> bool {
     // SAFETY: live folder and writable error out-parameter.
     unsafe {
         let ok = camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), &mut error);
+        g_clear_error(&mut error);
+        ok != GFALSE
+    }
+}
+
+fn expunge(folder: *mut CamelFolder) -> bool {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: live folder and writable error out-parameter.
+    unsafe {
+        let ok = camel_folder_expunge_sync(folder, ptr::null_mut(), &mut error);
         g_clear_error(&mut error);
         ok != GFALSE
     }
@@ -299,11 +310,14 @@ impl Queued {
 
     /// Clicks the star of the row `uid`.
     fn star(&self, uid: &str, on: bool) {
-        let value = if on { CAMEL_MESSAGE_FLAGGED } else { 0 };
+        self.set_flag(uid, CAMEL_MESSAGE_FLAGGED, on);
+    }
+
+    fn set_flag(&self, uid: &str, flag: u32, on: bool) {
         // SAFETY: a live folder; the row reference is released here.
         unsafe {
             let info = self.row(uid);
-            camel_message_info_set_flags(info, CAMEL_MESSAGE_FLAGGED, value);
+            camel_message_info_set_flags(info, flag, if on { flag } else { 0 });
             g_object_unref(info.cast());
         }
     }
@@ -487,4 +501,58 @@ fn a_star_removed_after_a_crash_during_the_import_leaves_the_server() {
     assert!(synchronize(queued.folder));
 
     assert_eq!(queued.on_the_server().1, [""; 0]);
+}
+
+/// A message in Drafts that is uploaded and saved, on a server with a trash and a junk folder.
+fn uploaded() -> (Queued, String) {
+    let server = MockServer::builder().without_event_source().start();
+    server.with_account_mut(server.account_id(), |account| {
+        account.seed_mailbox("Trash", Some(role::TRASH));
+        account.seed_mailbox("Junk", Some(role::JUNK));
+    });
+    let queued = Queued::on(server);
+    assert!(synchronize(queued.folder) && refresh(queued.folder));
+    let (uid, _) = queued.on_the_server();
+    (queued, uid)
+}
+
+/// The store is online, but the request of the change fails. A refresh reports no such failure.
+#[test]
+fn a_mark_that_does_not_reach_the_server_survives_a_crash() {
+    for walk in [synchronize, refresh] {
+        for flag in [CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_JUNK] {
+            let (mut queued, uid) = uploaded();
+            queued.set_flag(&uid, flag, true);
+            queued.faults.on_next("Email/set", Fault::DropRequest);
+            walk(queued.folder);
+            assert_eq!(queued.on_the_server().1, [""; 0]);
+            assert_eq!(queued.mailboxes(), ["Drafts"]);
+
+            queued.crash();
+            assert!(queued.shows(flag), "{flag}");
+            assert!(synchronize(queued.folder));
+
+            if flag == CAMEL_MESSAGE_JUNK {
+                assert_eq!(queued.mailboxes(), ["Junk"]);
+            } else {
+                assert_eq!(queued.on_the_server().1, ["$flagged"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_deletion_that_does_not_reach_the_server_survives_a_crash() {
+    for walk in [synchronize, expunge] {
+        let (mut queued, uid) = uploaded();
+        queued.set_flag(&uid, CAMEL_MESSAGE_DELETED, true);
+        queued.faults.on_next("Email/set", Fault::DropRequest);
+        assert!(!walk(queued.folder));
+
+        queued.crash();
+        assert!(queued.shows(CAMEL_MESSAGE_DELETED));
+        assert!(synchronize(queued.folder));
+
+        assert_eq!(queued.mailboxes(), ["Trash"]);
+    }
 }

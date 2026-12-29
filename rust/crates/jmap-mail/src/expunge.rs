@@ -111,11 +111,11 @@ use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_get_deleted_count, camel_folder_summary_save,
-    camel_message_info_get_dirty, camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_folder_summary_get_deleted_count, camel_message_info_get_dirty,
+    camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
+use glib_sys::{GError, GFALSE, GTRUE, gboolean, gchar};
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::error::set_raw_gerror;
 use jmap_backend_core::marshal::read_string;
@@ -133,7 +133,7 @@ use crate::message_info::{pending_filing, removal_requested, removal_state, requ
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
-use crate::synchronize::one_change_can_cause;
+use crate::synchronize::{one_change_can_cause, save_rows};
 use crate::transfer::{land_other_arrivals, waits_for_upload};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
@@ -239,6 +239,14 @@ pub(crate) unsafe fn expunge_folder(folder: *mut CamelFolder, walk: Walk, failur
     // SAFETY: the contract above.
     if let Err(problem) = unsafe { walk_rows(folder, walk, failures) } {
         failures.add(problem);
+    }
+    // SAFETY: as above.
+    let summary = unsafe { camel_folder_get_folder_summary(folder) };
+    if failures.any() && !summary.is_null() {
+        // The failed change waits on its row, also a keyword change from before this walk. A
+        // crash before the next save would lose it.
+        // SAFETY: the live summary of the folder.
+        unsafe { save_rows(summary) };
     }
 }
 
@@ -491,12 +499,8 @@ unsafe fn walk_rows(
 
     // A crash before the next save would lose a removal that the user sees.
     if waiting {
-        let mut save_error: *mut GError = std::ptr::null_mut();
-        // SAFETY: a live summary, and an out-parameter that is NULL.
-        unsafe {
-            camel_folder_summary_save(summary, &mut save_error);
-            g_clear_error(&mut save_error);
-        }
+        // SAFETY: the live summary of the folder.
+        unsafe { save_rows(summary) };
     }
 
     // This updates an open message list. The summary rows supply only the next
