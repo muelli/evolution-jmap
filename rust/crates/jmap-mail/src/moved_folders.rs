@@ -373,76 +373,71 @@ struct Misplaced {
 /// This waits for a refresh of a folder that moves. Call it with no folder locked, and
 /// not while a folder opens on this thread.
 ///
+/// It locks one folder at a time: a rename in Evolution locks many, in an order of its
+/// own. After each wait it reads the tree again, because an older one has old names.
+///
 /// # Safety
 ///
 /// `store` must point at the live `CamelStore` that `instance` is.
 pub(crate) unsafe fn follow_names(store: *mut CamelStore, instance: &JmapStore) {
-    let (Some(slot), Some(tree)) = (instance.row_paths(), instance.cached_tree()) else {
+    let Some(slot) = instance.row_paths() else {
         return;
     };
-    // SAFETY: the contract above.
-    let (mut found, _) = unsafe { misplaced(store, &tree) };
-    if found.is_empty() {
-        return;
-    }
-    // Two threads take the locks in the same order.
-    found.sort_by_key(|moving| moving.folder.as_ptr());
-    let locks: Vec<_> = found
-        .iter()
-        // SAFETY: `found` holds the folders and lives longer than the locks.
-        .map(|moving| unsafe { FolderLock::acquire(moving.folder.as_ptr()) })
-        .collect();
-    // Another thread can have moved a folder before this one had the locks.
-    // SAFETY: the contract above.
-    let (mut moving, mut taken) = unsafe { misplaced(store, &tree) };
-    moving.retain(|moving| {
-        let same = |other: &Misplaced| other.folder.as_ptr() == moving.folder.as_ptr();
-        found.iter().any(same)
-    });
-
-    {
-        let paths = lock(slot);
-        let wanted = moving
-            .iter()
-            .filter_map(|moving| moving.to.clone())
-            .collect();
+    let mut settled: Option<Arc<FolderTree>> = None;
+    // Folders that did not get their path. They keep the old one.
+    let mut stuck: Vec<Owned<CamelFolder>> = Vec::new();
+    while let Some(tree) = instance.cached_tree() {
         // SAFETY: the contract above.
-        unsafe { settle(store, &tree, &paths.opening, wanted) };
-    }
-    while !moving.is_empty() {
+        let (mut moving, taken) = unsafe { misplaced(store, &tree) };
+        moving.retain(|next| {
+            let same = |other: &Owned<CamelFolder>| other.as_ptr() == next.folder.as_ptr();
+            !stuck.iter().any(same)
+        });
+        if moving.is_empty() {
+            return;
+        }
+        if !(settled.as_ref()).is_some_and(|settled| Arc::ptr_eq(settled, &tree)) {
+            for next in &moving {
+                // Wait for each refresh now, so that no folder waits long at a path of
+                // its own.
+                // SAFETY: `next` holds the folder.
+                drop(unsafe { FolderLock::acquire(next.folder.as_ptr()) });
+            }
+            let wanted = moving.iter().filter_map(|next| next.to.clone()).collect();
+            // SAFETY: the contract above.
+            unsafe { settle(store, &tree, &lock(slot).opening, wanted) };
+            settled = Some(tree);
+            continue;
+        }
+
         let free = moving
             .iter()
             .position(|next| next.to.as_ref().is_some_and(|to| !taken.contains(to)));
         // Names can go round, or a second folder object can hold the path.
-        let blocks = |next: &Misplaced| next.blocks;
-        let Some(index) = free.or_else(|| moving.iter().position(blocks)) else {
-            break;
+        let Some(index) = free.or_else(|| moving.iter().position(|next| next.blocks)) else {
+            return;
         };
         let next = moving.swap_remove(index);
+        // SAFETY: `next` holds the folder and lives longer than the lock.
+        let _lock = unsafe { FolderLock::acquire(next.folder.as_ptr()) };
+        // SAFETY: a live folder.
+        let is_there = unsafe { full_name(next.folder.as_ptr()) }.as_ref() == Some(&next.from);
+        let is_newest = (instance.cached_tree()).is_some_and(|now| Arc::ptr_eq(&now, &tree));
+        if !is_there || !is_newest {
+            continue;
+        }
         // SAFETY: the contract above. This thread has the lock of the folder.
         let rename = |to: &String| unsafe { rename_open(store, slot, &next, to) };
-        let to = match (free, &next.to) {
-            (Some(_), Some(to)) => Some(to.clone()).filter(rename),
+        let moved = match (free, &next.to) {
+            (Some(_), Some(to)) => rename(to),
             // Rows of an earlier copy of the folder can wait at the first places.
-            _ => (0..WAITING_PLACES)
-                .map(|place| format!("{}/{place}", next.aside))
-                .find(rename),
+            _ => (0..WAITING_PLACES).any(|place| rename(&format!("{}/{place}", next.aside))),
         };
-        let Some(to) = to else {
+        if !moved {
             tracing::debug!(from = next.from, "an open folder keeps its old path");
-            continue;
-        };
-        taken.remove(&next.from);
-        taken.insert(to.clone());
-        if free.is_none() && next.to.is_some() {
-            moving.push(Misplaced {
-                from: to,
-                blocks: false,
-                ..next
-            });
+            stuck.push(next.folder);
         }
     }
-    drop(locks);
 }
 
 /// The open folders whose mailbox has a different path in `tree`, and the paths of
@@ -554,6 +549,21 @@ unsafe fn open_paths(store: *mut CamelStore) -> BTreeSet<String> {
     folders.into_iter().map(|(path, _)| path).collect()
 }
 
+/// A copy of the path of `folder`. Another thread can change the path.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn full_name(folder: *mut CamelFolder) -> Option<String> {
+    // SAFETY: the contract above. The caller owns the string.
+    unsafe {
+        let name = camel_folder_dup_full_name(folder);
+        let path = read_string(name);
+        g_free(name.cast());
+        path
+    }
+}
+
 /// The open folders of `store`, with their paths.
 ///
 /// # Safety
@@ -571,10 +581,7 @@ pub(crate) unsafe fn open_folders(store: *mut CamelStore) -> Vec<(String, Owned<
             .filter_map(|index| {
                 let folder = (*folders).pdata.add(index).read().cast::<CamelFolder>();
                 let folder = Owned::from_raw(folder)?;
-                let name = camel_folder_dup_full_name(folder.as_ptr());
-                let path = read_string(name);
-                g_free(name.cast());
-                Some((path?, folder))
+                Some((full_name(folder.as_ptr())?, folder))
             })
             .collect();
         g_ptr_array_free(folders, GTRUE);

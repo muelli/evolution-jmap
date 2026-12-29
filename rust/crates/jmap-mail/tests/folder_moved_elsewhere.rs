@@ -10,6 +10,9 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::mem::ManuallyDrop;
 use std::ptr;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use common::append::append_source;
 use common::array::StringArray;
@@ -19,12 +22,13 @@ use common::{Account, sync_against};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelOfflineStore, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_folder_synchronize_sync,
-    camel_folder_transfer_messages_to_sync, camel_message_info_get_subject,
+    CamelOfflineStore, CamelStore, camel_folder_get_folder_summary, camel_folder_lock,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_folder_transfer_messages_to_sync, camel_folder_unlock, camel_message_info_get_subject,
     camel_offline_store_set_online_sync, camel_store_delete_folder_sync,
     camel_store_get_folder_sync,
 };
+use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
 use gobject_sys::g_object_unref;
 use jmap_mock::{AccountState, EmailSeed, MockServer};
@@ -38,6 +42,14 @@ unsafe extern "C" {
         uid: *const gchar,
         mask: u32,
         set: u32,
+    ) -> gboolean;
+    // The call for a rename in the folder tree.
+    fn camel_store_rename_folder_sync(
+        store: *mut CamelStore,
+        old_name: *const gchar,
+        new_name: *const gchar,
+        cancellable: *mut GCancellable,
+        error: *mut *mut GError,
     ) -> gboolean;
 }
 
@@ -1264,11 +1276,15 @@ fn two_open_folders_that_exchange_their_names_follow_their_names() {
 
 /// Reads the folder list as Evolution does.
 fn folder_list(account: &Account) {
+    list_folders(account.store);
+}
+
+fn list_folders(store: *mut CamelStore) {
     // SAFETY: a live store; NULL is a valid top, cancellable and error. The
     // caller owns the chain.
     unsafe {
         let list = eds_sys::camel_store_get_folder_info_sync(
-            account.store,
+            store,
             ptr::null(),
             CAMEL_STORE_FOLDER_INFO_REFRESH | eds_sys::CAMEL_STORE_FOLDER_INFO_RECURSIVE,
             ptr::null_mut(),
@@ -1485,4 +1501,119 @@ fn an_open_folder_that_is_renamed_has_the_display_name_of_the_list() {
         std::ffi::CStr::from_ptr(eds_sys::camel_folder_get_display_name(work.0)).to_owned()
     };
     assert_eq!(name.as_c_str(), c"a/b");
+}
+
+/// A store that a second thread uses. The test waits for the thread.
+#[derive(Clone, Copy)]
+struct Shared(*mut CamelStore);
+
+// SAFETY: `CamelStore` permits calls from more than one thread.
+unsafe impl Send for Shared {}
+
+/// Runs `job` on a second thread, and gives it time to wait for a lock.
+fn beside(account: &Account, job: fn(*mut CamelStore)) -> mpsc::Receiver<()> {
+    let (done, ended) = mpsc::channel();
+    let store = Shared(account.store);
+    thread::spawn(move || {
+        let store = store;
+        job(store.0);
+        let _ = done.send(());
+    });
+    thread::sleep(Duration::from_millis(300));
+    ended
+}
+
+/// A folder list waits for a refresh of the folder. Then a push tells of a newer name.
+#[test]
+fn an_older_folder_list_does_not_take_back_a_newer_name() {
+    let fixture = Fixture::start();
+    let account = fixture.restart(fixture.session(|_| {}));
+    let work = open(&account, "Work");
+    // SAFETY: a live folder. The lock is recursive.
+    unsafe { camel_folder_lock(work.0) };
+    fixture.rename("First");
+    let listed = beside(&account, list_folders);
+    fixture.rename("Second");
+    push(&account);
+    // SAFETY: this thread has the lock.
+    unsafe { camel_folder_unlock(work.0) };
+    listed.recv_timeout(Duration::from_secs(20)).expect("ends");
+
+    assert_eq!(open(&account, "Second").0, work.0);
+}
+
+/// Camel locks the open folders below the renamed one, in the order of its table.
+#[test]
+fn a_rename_by_the_user_and_an_exchange_of_names_do_not_wait_for_each_other() {
+    let fixture = Fixture::start();
+    let names: Vec<String> = (0..12).map(|index| format!("Sub{index}")).collect();
+    let ids: Vec<Id> = fixture.on_account(|account| {
+        (names.iter())
+            .map(|name| account.create_mailbox(name, None, Some(&fixture.work)))
+            .collect()
+    });
+    let account = fixture.restart(fixture.session(|_| {}));
+    let folders: Vec<Folder> = (names.iter())
+        .map(|name| open(&account, &format!("Work/{name}")))
+        .collect();
+    // SAFETY: a live store. The caller owns the array and a reference to each folder.
+    let order: Vec<usize> = unsafe {
+        let open = eds_sys::camel_store_dup_opened_folders(account.store);
+        let order = (0..(*open).len as usize)
+            .filter_map(|index| {
+                let folder = (*open).pdata.add(index).read();
+                g_object_unref(folder.cast());
+                folders.iter().position(|open| open.0 == folder.cast())
+            })
+            .collect();
+        glib_sys::g_ptr_array_free(open, GTRUE);
+        order
+    };
+    // The rename has `first`, waits for `between`, and then wants `last`.
+    let (first, between, last) = (0..order.len() - 2)
+        .flat_map(|first| (first + 2..order.len()).map(move |last| (first, last)))
+        .find(|&(first, last)| folders[order[first]].0 > folders[order[last]].0)
+        .map(|(first, last)| (order[first], order[first + 1], order[last]))
+        .expect("two folders");
+    fixture.on_account(|account| {
+        assert!(account.rename_mailbox(&ids[first], "Between"));
+        assert!(account.rename_mailbox(&ids[last], &names[first]));
+        assert!(account.rename_mailbox(&ids[first], &names[last]));
+    });
+
+    // SAFETY: a live folder.
+    unsafe { camel_folder_lock(folders[between].0) };
+    let renamed = beside(&account, |store| {
+        // SAFETY: a live store; NULL is a valid cancellable and error.
+        unsafe {
+            camel_store_rename_folder_sync(
+                store,
+                c"Work".as_ptr(),
+                c"Plans".as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+    });
+    let listed = beside(&account, list_folders);
+    // SAFETY: this thread has the lock.
+    unsafe { camel_folder_unlock(folders[between].0) };
+    for ended in [renamed, listed] {
+        if ended.recv_timeout(Duration::from_secs(20)).is_err() {
+            // The threads hold locks that the end of the account needs.
+            std::mem::forget((folders, account));
+            panic!("two threads wait for each other");
+        }
+    }
+
+    folder_list(&account);
+    for (index, name) in names.iter().enumerate() {
+        let now = match index {
+            _ if index == first => &names[last],
+            _ if index == last => &names[first],
+            _ => name,
+        };
+        let path = format!("Plans/{now}");
+        assert_eq!(open(&account, &path).0, folders[index].0, "{name}");
+    }
 }
