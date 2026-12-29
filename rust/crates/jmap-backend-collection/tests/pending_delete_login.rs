@@ -8,8 +8,10 @@
 use std::time::{Duration, Instant};
 
 use eds_sys::{ESource, e_source_get_enabled, e_source_ref_main_context, e_source_set_enabled};
-use glib_sys::{GFALSE, g_main_context_unref};
-use jmap_backend_core::invoke::call_in;
+use glib_sys::{
+    GFALSE, g_main_context_acquire, g_main_context_iteration, g_main_context_release,
+    g_main_context_unref,
+};
 use jmap_collection_sync::pending::Due;
 use jmap_mock::MockServer;
 
@@ -31,23 +33,22 @@ fn leave_pending(child: *mut ESource, login: &str) {
 }
 
 /// Whether `child` is on, and waits for no delete. The worker changes both in the context of
-/// the source, and EDS reads them with no lock, so the test reads them there too.
+/// the source, and EDS reads them with no lock, so the test holds that context for the read.
+/// No other thread runs the context, so the test also runs what the worker left in its queue.
 fn is_shown(child: *mut ESource) -> bool {
-    struct Shared(*mut ESource);
-    // SAFETY: the caller waits for the closure, and only the closure uses the source.
-    unsafe impl Send for Shared {}
-
-    let shared = Shared(child);
-    // SAFETY: a live child source. The reference to its context ends after the call.
+    // SAFETY: a live child source. The reference to its context ends after the last use, and
+    // the release belongs to the acquire before it.
     unsafe {
         let context = e_source_ref_main_context(child);
-        let shown = call_in(context, "is_shown", move || {
-            let shared = shared;
-            e_source_get_enabled(shared.0) != GFALSE
-                && jmap_config::pending_delete::read(shared.0).is_none()
-        });
+        let mut shown = false;
+        if g_main_context_acquire(context) != GFALSE {
+            while g_main_context_iteration(context, GFALSE) != GFALSE {}
+            shown = e_source_get_enabled(child) != GFALSE
+                && jmap_config::pending_delete::read(child).is_none();
+            g_main_context_release(context);
+        }
         g_main_context_unref(context);
-        shown.expect("the context runs the closure")
+        shown
     }
 }
 
