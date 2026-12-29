@@ -229,11 +229,12 @@ fn free_busy_of_another_account_reflects_only_what_was_shared() {
     let after = sync
         .free_busy(&[owner_address], &window.0, &window.1)
         .expect("free_busy failed against the real server (after the revoke)");
-    assert_eq!(after.len(), 1);
+    // Stalwart 1.3 answers "forbidden", so there is no component for the owner.
     assert!(
-        !after[0].icalendar.contains("FREEBUSY;FBTYPE=BUSY"),
-        "revoking the grant should hide the busy period again: {}",
-        after[0].icalendar
+        !after
+            .iter()
+            .any(|answer| answer.icalendar.contains("FREEBUSY;FBTYPE=BUSY")),
+        "revoking the grant should hide the busy period again: {after:?}"
     );
 
     owner
