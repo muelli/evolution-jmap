@@ -2730,19 +2730,28 @@ unsafe fn target_of_new(
                 None => Target::Named,
             });
         }
-        if plan.has_new_uid() {
+        // The row of an event that moves two times before its upload also has a new `UID`.
+        let waiting = waiting_event(backend, &plan.uid);
+        let is_move = waiting
+            .as_ref()
+            .is_some_and(|id| !jmap_cal_sync::is_generated_uid(id));
+        if plan.has_new_uid() && !is_move {
             let keys = BTreeSet::from([plan.key().to_owned()]);
-            let is_here = !named_in_cache(backend, &keys, cancellable, error)?.is_empty()
-                || shown_row(backend, plan.key(), |_| true, cancellable, error)?.is_some();
-            if is_here {
+            // An original without an id waits for its upload, and must get its own uid there.
+            let is_new = !named_in_cache(backend, &keys, cancellable, error)?.is_empty()
+                || shown_row(backend, plan.key(), |_| true, cancellable, error)?.is_some()
+                || moved_base::is_shown_elsewhere(backend, plan.key());
+            if is_new {
                 tracing::debug!("a pasted event is a new event");
+                // The original can have the property from its own move or copy.
+                remove_x_properties(event.as_ptr(), X_JMAP_GIVEN_UID);
                 set_jmap_uid(event.as_ptr(), &plan.uid);
                 return Ok(Target::New(with_uid(&event, &plan.uid)));
             }
         }
         match &plan.named {
             Some(named) if *named != plan.uid => {
-                let given = waiting_event(backend, &plan.uid).unwrap_or(plan.uid.clone());
+                let given = waiting.unwrap_or(plan.uid.clone());
                 set_x_property(event.as_ptr(), X_JMAP_GIVEN_UID, &given);
             }
             Some(_) => {}

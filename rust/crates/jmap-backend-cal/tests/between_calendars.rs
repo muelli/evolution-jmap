@@ -1954,3 +1954,168 @@ fn an_import_of_a_deleted_event_brings_the_same_event_back() {
         assert_eq!(calendars.rows(), [1, 1], "{target_first}");
     }
 }
+
+/// A second `UID` that Evolution gives to a copy.
+const SECOND: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// Copies the row `uid` of `from` as Paste of Evolution does, and gives the copy the `UID` `new`.
+fn copy_row(from: &Fixture, to: &Fixture, uid: &str, new: &str) {
+    let rows = from.backend.cached_components();
+    let texts = rows.iter().filter(|(key, _)| key.starts_with(uid));
+    for (index, (_, text)) in texts.enumerate() {
+        let text = text.replace(&format!("\nUID:{uid}\r"), &format!("\nUID:{new}\r"));
+        let scope = (index > 0).then_some(E_CAL_OBJ_MOD_THIS);
+        to.save(&text, scope).unwrap();
+    }
+}
+
+/// Asserts that each event has its three changed occurrences, if `rows` shows a series.
+fn assert_occurrences(calendars: &Calendars, rows: usize) {
+    for event in calendars.events() {
+        let overrides = event["recurrenceOverrides"].as_object();
+        assert_eq!(overrides.map_or(0, |map| map.len()), 3 * (rows / 3));
+    }
+}
+
+/// The copy of a copy must not take the uid of the copy that waits in the other calendar.
+#[test]
+fn a_copy_of_a_waiting_copy_is_a_new_event() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.set_online(false);
+            copy_row(&calendars.from, &calendars.from, ID, FRESH);
+
+            copy_row(&calendars.from, &calendars.to, FRESH, SECOND);
+            calendars.go_online(target_first);
+
+            let expected = found(&[
+                (FRESH, "Team", "CAL1"),
+                (SECOND, "Team", "CAL2"),
+                (TEAM, "Team", "CAL1"),
+            ]);
+            assert_eq!(calendars.on_server(), expected, "{target_first}");
+            assert_eq!(calendars.rows(), [2 * rows, rows]);
+            assert_eq!(calendars.to.notices(), [""; 0]);
+            assert_eq!(calendars.from.notices(), [""; 0]);
+            assert_occurrences(&calendars, rows);
+        }
+    }
+}
+
+/// The event moved here from another calendar and waits. Its second copy must not move it.
+#[test]
+fn a_second_copy_of_a_waiting_move_does_not_move_the_event() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        for order in [[0, 1, 2], [0, 2, 1], [2, 1, 0], [1, 2, 0]] {
+            let calendars = Calendars::with_event(more.clone());
+            let third = calendars.from.third_calendar();
+            let _files = cache_beside_the_others(&third);
+            third.upload_and_refresh();
+            calendars.set_online(false);
+            third.set_online(false);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            let row = row_of(&calendars.to);
+
+            copy_row(&calendars.to, &third, &row, FRESH);
+            copy_row(&calendars.to, &third, &row, SECOND);
+            for index in order {
+                [&calendars.from, &calendars.to, &third][index].set_online(true);
+            }
+            calendars.go_online(true);
+            third.upload_and_refresh();
+
+            let expected = found(&[
+                (FRESH, "Team", "CAL3"),
+                (SECOND, "Team", "CAL3"),
+                (TEAM, "Team", "CAL2"),
+            ]);
+            assert_eq!(calendars.on_server(), expected, "{order:?}");
+            assert_eq!(calendars.rows(), [0, rows], "{order:?}");
+            assert_occurrences(&calendars, rows);
+        }
+    }
+}
+
+/// The user moves an event, copies it back, and then moves it back too.
+#[test]
+fn an_event_that_moves_back_beside_its_copy_is_the_same_event() {
+    for (more, rows) in [(json!({"example.com:room": "7"}), 1), (series(), 3)] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.set_online(false);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            let row = row_of(&calendars.to);
+            copy_row(&calendars.to, &calendars.from, &row, FRESH);
+
+            move_event(&calendars.to, &calendars.from, &row).unwrap();
+            assert_eq!(calendars.rows(), [2 * rows, 0]);
+            calendars.go_online(target_first);
+
+            let expected = found(&[(FRESH, "Team", "CAL1"), (TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{target_first}");
+            assert_eq!(calendars.rows(), [2 * rows, 0]);
+            assert_eq!(calendars.from.notices(), [""; 0]);
+            assert_occurrences(&calendars, rows);
+            let events = calendars.events();
+            let event = events.iter().find(|event| event["id"] == ID).unwrap();
+            assert_eq!(event["uid"], TEAM);
+            assert_eq!(event.get("example.com:room"), more.get("example.com:room"));
+        }
+    }
+}
+
+/// The same for an event from a file, which waits with the uid of the file.
+#[test]
+fn a_copy_of_a_waiting_import_is_a_new_event() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let file = texts_of(&calendars.from)[0]
+            .replace(
+                "\nX-JMAP-UID:team@example.com\r",
+                "\nX-JMAP-UID:file@example.com\r",
+            )
+            .replace("\nUID:CE1\r", "\nUID:file@example.com\r")
+            .replace("SUMMARY:Team", "SUMMARY:File");
+        calendars.set_online(false);
+        calendars.from.save(&file, None).unwrap();
+
+        copy_row(&calendars.from, &calendars.to, "file@example.com", FRESH);
+        calendars.go_online(target_first);
+
+        let expected = found(&[
+            (FRESH, "File", "CAL2"),
+            ("file@example.com", "File", "CAL1"),
+            (TEAM, "Team", "CAL1"),
+        ]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [2, 1]);
+        assert_eq!(calendars.from.notices(), [""; 0]);
+    }
+}
+
+/// The move of a waiting copy must not change the original in the calendar.
+#[test]
+fn a_waiting_copy_that_moves_to_its_original_stays_a_second_event() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+        copy_row(&calendars.from, &calendars.to, ID, FRESH);
+        let edited = texts_of(&calendars.to)[0].replace("SUMMARY:Team", "SUMMARY:Board");
+        calendars.to.modify_all(&edited).unwrap();
+
+        move_event(&calendars.to, &calendars.from, &row_of(&calendars.to)).unwrap();
+        calendars.go_online(target_first);
+
+        let mut titles: Vec<_> = calendars
+            .from
+            .titles()
+            .into_iter()
+            .map(|row| row.1)
+            .collect();
+        titles.sort();
+        assert_eq!(titles, ["Board", "Team"]);
+        assert_eq!(calendars.on_server().len(), 2);
+        assert_eq!(calendars.rows(), [2, 0]);
+    }
+}

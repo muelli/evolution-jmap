@@ -70,6 +70,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied an event while offline to a calendar that already had it, the
   calendar showed it two times. If you then deleted one of the two, both were
   gone after the reconnect. Now the copy changes the event that is there.
+- When you copied a new event two times while offline, for example a paste of a
+  paste, the server could refuse one of the copies with "already exists". Now
+  all copies arrive. When you moved an event back to a calendar that already had
+  a copy of it, the server deleted the event and made a new one, without the
+  data that Evolution does not show. Now it stays the same event.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this

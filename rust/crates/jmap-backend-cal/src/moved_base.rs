@@ -93,11 +93,11 @@ pub(crate) unsafe fn with_base(
     CString::new(text).ok()
 }
 
-/// Whether another calendar of the account, open in this process, shows the event `id`.
+/// Whether another calendar of the account, open in this process, shows the row `id`.
 ///
 /// # Safety
 ///
-/// `backend` must be a live `ECalMetaBackend`, whose own row `id` waits for its deletion.
+/// `backend` must be a live `ECalMetaBackend`.
 pub(crate) unsafe fn is_shown_elsewhere(backend: *mut ECalMetaBackend, id: &str) -> bool {
     // SAFETY: the contract of this function.
     let here = unsafe { origin_of_rows(backend) };
