@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-29
+
 ### Added
 - `Client::principal_query_page` takes a `QueryRequest` and gives the whole
   `QueryResponse`, so a caller can see that the server has more matches.
@@ -38,11 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EventSourceItem::Unauthorized` and `UnifiedPushItem::Unauthorized` report that
   the server refused the credentials of a push connection. Before, push tried the
   same credentials again and again, and the caller did not know it.
-
 - `Client::submit_email_and_update` gives a `SubmittedEmail`: the submission, and
   the reason when the server did not apply the update to the sent email.
 
 ### Changed
+- The crate needs `jmap-proto` 0.9.1.
+- The metadata of an OAuth server with TLS must name endpoints that use TLS or a
+  loopback host. Before, the client sent a refresh token or a code verifier also
+  to a plain `http` endpoint.
+- The EventSource and the WebSocket get the credentials only on the origin of the
+  session, as the API calls do. Before, each `https` endpoint in the session
+  document got them. A loopback session can still use another loopback port.
+- `Client::sieve_script_get` returns an error if the answer is not about the script.
 - An idle WebSocket connection and its push subscription sleep until something
   happens. Before, their threads woke 67 times each second.
 - The EventSource fallback supervisor and push reconnect backoffs sleep until
@@ -62,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EventSource push on Cyrus.
 
 ### Fixed
+- An EventSource event with more than one `data` line is no longer lost.
+- `Client::sieve_script_get` and `Client::current_user_principal` no longer take an
+  object with a different id from the answer.
 - If the first address of a host never answers, the WebSocket and the event source
   now leave time for its other addresses.
 - A WebSocket that the server closes at once now waits before the next connection,
