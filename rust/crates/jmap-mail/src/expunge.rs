@@ -72,6 +72,12 @@
 //! the message list would show messages that are not on the server.
 //! `camel_folder_changed` updates an open message list.
 //!
+//! ## A removal that got no answer
+//!
+//! The row stays, and the user can undelete it, but the server can have removed the message.
+//! So the row remembers that the server can miss it here (`note_no_answer_for`). A walk of
+//! another folder then files it here again before it destroys the message there.
+//!
 //! ## Cancellation
 //!
 //! The call [`observe`]s the `cancellable`. A stop is a failure of the walk. The
@@ -165,7 +171,9 @@ use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
 use crate::synchronize::{one_change_can_cause, push_before_removal, save_rows};
-use crate::transfer::{deleted_in, land_late_filings, land_other_arrivals, waits_for_upload};
+use crate::transfer::{
+    deleted_in, land_late_filings, land_other_arrivals, note_no_answer_for, waits_for_upload,
+};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -493,6 +501,15 @@ unsafe fn walk_rows(
             break;
         }
         let is_marked = |uid: &Id| batch.iter().any(|(other, marked)| other == uid && *marked);
+        let no_answer = |uids: &[Id], problem: &StoreError| {
+            if problem.can_have_landed() {
+                let rows: Vec<_> = (uids.iter())
+                    .filter_map(|uid| CString::new(uid.as_str()).ok())
+                    .collect();
+                // SAFETY: the live summary of the folder.
+                unsafe { note_no_answer_for(summary, rows.iter().map(CString::as_c_str)) };
+            }
+        };
         let mut settle = |uid: &Id, gone: Result<(), StoreError>| match gone {
             // The message left this mailbox, or the account has no such message.
             // In both cases the folder does not contain it, so remove the row.
@@ -522,6 +539,7 @@ unsafe fn walk_rows(
                 }
             }
             Err(problem) => {
+                no_answer(std::slice::from_ref(uid), &problem);
                 if walk != Walk::Requested
                     && problem.refuses_retry()
                     && let Ok(row) = CString::new(uid.as_str())
@@ -560,7 +578,10 @@ unsafe fn walk_rows(
                 }
             }
             // One error for the full request: each row stays.
-            Err(problem) => settle(&uids[0], Err(problem)),
+            Err(problem) => {
+                no_answer(&uids[1..], &problem);
+                settle(&uids[0], Err(problem));
+            }
         }
     }
 

@@ -720,6 +720,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   to the other, and the connection failed before the answer. If you then deleted it in
   the second folder and used Expunge, the message was gone, although the first folder
   still showed it. Now it stays in the first folder.
+- You used Expunge or Empty Trash, and the connection failed before the answer. If you
+  then undeleted the message, and emptied the trash or expunged the message in another
+  folder, the message was gone, although the first folder still showed it. Now it stays
+  in the first folder.
 - A message was in the inbox and in Junk. While offline, you copied it to another folder,
   marked that copy as junk, and then moved the message out of Junk. After the reconnect
   it was in Junk and no longer in the inbox. Now it goes where you moved it.

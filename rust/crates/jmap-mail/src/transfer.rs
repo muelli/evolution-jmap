@@ -138,7 +138,7 @@
 //! into it (`can_miss`), because no other request brings the message there. The same is
 //! true for the first folder of a move that got no answer: the server can have taken the
 //! message out of it. The rows remember this on disk (`note_no_answer`,
-//! `note_unanswered_move`).
+//! `note_no_answer_for`).
 //!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
@@ -781,14 +781,12 @@ unsafe fn file_together(
             tracing::debug!(%problem, "the server refused the request, filing each message alone");
         }
         Err(problem) => {
+            if moving && problem.can_have_landed() {
+                let sent = slots.iter().filter_map(|slot| uids[*slot].as_deref());
+                // SAFETY: the contract above.
+                unsafe { note_no_answer_for(summary, sent) };
+            }
             for slot in &slots {
-                if moving
-                    && problem.can_have_landed()
-                    && let Some(uid) = uids[*slot].as_deref()
-                {
-                    // SAFETY: the contract above.
-                    unsafe { note_unanswered_move(summary, uid) };
-                }
                 answers[*slot] = Some(Ok(Filed::NoOp));
             }
             answers[slots[0]] = Some(Err(problem));
@@ -844,7 +842,7 @@ unsafe fn file_message(
             && filing.other_account().is_none()
             && matches!(&filed, Err(problem) if problem.can_have_landed())
         {
-            note_unanswered_move(summary, uid);
+            note_no_answer_for(summary, [uid]);
         }
         if let (Some(row), Err(_), true) = (&row, &filed, unmarked) {
             camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK);
@@ -1858,19 +1856,26 @@ unsafe fn note_no_answer(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) 
     }
 }
 
-/// Marks the row of an online move that got no answer. The row stays, but the server can
-/// miss the message in this folder ([`can_miss`]).
+/// Marks the rows of an online move or removal that got no answer. The rows stay, but the
+/// server can miss the messages in this folder ([`can_miss`]).
 ///
 /// # Safety
 ///
-/// `summary` must point at the live summary of the folder that the move leaves.
-unsafe fn note_unanswered_move(summary: *mut CamelFolderSummary, uid: &CStr) {
+/// `summary` must point at the live summary of the folder that the messages leave.
+pub(crate) unsafe fn note_no_answer_for<'a>(
+    summary: *mut CamelFolderSummary,
+    uids: impl IntoIterator<Item = &'a CStr>,
+) {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
-        if let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
-            set_can_miss(row.as_ptr(), true);
-            save_row(summary, row.as_ptr());
+        for uid in uids {
+            if let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
+                set_can_miss(row.as_ptr(), true);
+                camel_message_info_set_dirty(row.as_ptr(), GTRUE);
+            }
         }
+        camel_folder_summary_touch(summary);
+        save_summary(summary);
     }
 }
 

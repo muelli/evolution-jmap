@@ -2549,6 +2549,19 @@ fn an_offline_expunge_of_a_message_that_waits_for_a_filing_is_taken_back() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Connects the account again, with a transport that fails the next `Email/set`.
+fn fail_next_write(fixture: &Fixture, fault: Fault) {
+    let transport = FaultTransport::new();
+    let faults = transport.handle();
+    let client = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    let account_id = fixture.server.account_id();
+    fixture._account.connect(MailSync::new(client, account_id));
+    faults.on_next("Email/set", fault);
+}
+
 /// The account has no trash, and each message is in the inbox and in the archive. The user moves
 /// them to the archive with a connection, and the answer is lost.
 fn moved_with_no_answer(count: usize, fault: Fault) -> (Fixture, Opened, EventSourceHold) {
@@ -2561,15 +2574,7 @@ fn moved_with_no_answer(count: usize, fault: Fault) -> (Fixture, Opened, EventSo
     }
     let archive = Opened(open(&fixture._account, "Archive"));
     refresh(archive.0);
-    let transport = FaultTransport::new();
-    let faults = transport.handle();
-    let client = Client::builder()
-        .transport(transport)
-        .connect(fixture.server.origin(), Credentials::none())
-        .expect("connected");
-    let account_id = fixture.server.account_id();
-    fixture._account.connect(MailSync::new(client, account_id));
-    faults.on_next("Email/set", fault);
+    fail_next_write(&fixture, fault);
     let moved = file_all(fixture.inbox, archive.0, &uids, true);
     assert!(!moved.ok, "the lost answer was not reported");
     (fixture, archive, hold)
@@ -2658,5 +2663,89 @@ fn an_expunge_after_a_move_with_no_answer_waits_until_the_message_is_back() {
         expunge_of(archive.0).expect_ok();
         let inbox = BTreeMap::from([(fixture.inbox_id.clone(), true)]);
         assert_eq!(fixture.mailboxes_on_server(fixture.uid()), inbox);
+    }
+}
+
+/// The answer of an "Expunge" of the inbox is lost, and the user undeletes the messages there.
+/// The inbox shows them, so an expunge of the last other folder must not destroy them.
+#[test]
+fn an_expunge_keeps_a_message_that_the_user_undeleted_after_a_lost_answer() {
+    let mut wrong = Vec::new();
+    for with_trash in [false, true] {
+        for landed in [true, false] {
+            for count in [1, 2] {
+                let case = format!("trash {with_trash}, landed {landed}, count {count}");
+                let fixture = match with_trash {
+                    true => Fixture::with_trash(),
+                    false => Fixture::start(),
+                };
+                let _no_push = fixture.server.hold_event_source();
+                let uids = &fixture.uids[..count];
+                let other = if with_trash {
+                    fixture.open_trash()
+                } else {
+                    uids.iter()
+                        .for_each(|uid| fixture.also_file_into_archive(uid));
+                    Opened(open(&fixture._account, "Archive"))
+                };
+                let fault = match landed {
+                    true => Fault::DropResponse,
+                    false => Fault::DropRequest,
+                };
+                fail_next_write(&fixture, fault);
+                uids.iter().for_each(|uid| fixture.mark_deleted(uid));
+                assert!(!fixture.expunge().ok, "{case}: no failure was reported");
+                uids.iter().for_each(|uid| undelete_in(fixture.inbox, uid));
+
+                refresh(other.0);
+                if !with_trash {
+                    uids.iter().for_each(|uid| mark_deleted_in(other.0, uid));
+                }
+                expunge_of(other.0).expect_ok();
+                refresh(fixture.inbox);
+                for uid in uids {
+                    if !fixture.holds(uid) {
+                        wrong.push(format!("{case}: the message is lost"));
+                    } else if !fixture
+                        .mailboxes_on_server(uid)
+                        .contains_key(&fixture.inbox_id)
+                    {
+                        wrong.push(format!("{case}: not in the inbox"));
+                    }
+                }
+                if fixture.rows() != 2 {
+                    wrong.push(format!("{case}: {} rows", fixture.rows()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but the user does not undelete the messages. No folder shows them then, so the
+/// expunge of the other folder destroys them.
+#[test]
+fn an_expunge_destroys_a_message_that_stays_deleted_after_a_lost_answer() {
+    for with_trash in [false, true] {
+        let fixture = match with_trash {
+            true => Fixture::with_trash(),
+            false => Fixture::start(),
+        };
+        let _no_push = fixture.server.hold_event_source();
+        let other = if with_trash {
+            fixture.open_trash()
+        } else {
+            fixture.also_file_into_archive(fixture.uid());
+            Opened(open(&fixture._account, "Archive"))
+        };
+        fail_next_write(&fixture, Fault::DropResponse);
+        fixture.mark_deleted(fixture.uid());
+        assert!(!fixture.expunge().ok, "no failure was reported");
+        refresh(other.0);
+        if !with_trash {
+            mark_deleted_in(other.0, fixture.uid());
+        }
+        expunge_of(other.0).expect_ok();
+        assert!(!fixture.holds(fixture.uid()), "trash: {with_trash}");
     }
 }
