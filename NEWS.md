@@ -716,6 +716,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then deleted or moved the copy, it came back. Now it stays away.
 - While offline, you copied a message out of the Junk folder and then moved it to the
   same folder. After the reconnect it went back to Junk. Now it stays where you put it.
+- In an account with no trash folder, a message was in two folders. You moved it from one
+  to the other, and the connection failed before the answer. If you then deleted it in
+  the second folder and used Expunge, the message was gone, although the first folder
+  still showed it. Now it stays in the first folder.
 
 ## 0.8.2 (2026-12-28)
 

@@ -664,10 +664,10 @@ pub(crate) unsafe fn set_late_filing(info: *mut CamelMessageInfo, late: bool) {
     unsafe { change_rare(info, |rare| rare.late = late) };
 }
 
-/// Whether the server can have no message in the folder of this row, which waits for a
-/// move out of it. That is so if the move took the place of a filing into the folder, or
-/// if the move was sent and got no answer. If the message comes back, the row must wait
-/// for a filing into the folder.
+/// Whether the server can have no message in the folder of this row. That is so if a
+/// queued move out of it took the place of a filing into the folder, or if a move was sent
+/// and got no answer. If the message comes back, or if the row still shows it, the server
+/// needs a filing into the folder. The mark can be old, and the filing then changes nothing.
 ///
 /// # Safety
 ///

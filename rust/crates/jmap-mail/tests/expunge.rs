@@ -74,6 +74,7 @@ use jmap_mail_sync::{KeywordChange, Keywords, MailSync};
 use jmap_mock::{EmailSeed, EventSourceHold, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
+use jmap_test_support::{Fault, FaultTransport};
 
 /// The two messages the fixture seeds into the inbox, in order.
 const MESSAGES: [(&str, &str, &str, &str, &str); 2] = [
@@ -1885,7 +1886,12 @@ fn an_offline_expunge_keeps_the_mark_of_a_deleted_row() {
 
 /// Moves or copies one message, as a drag of the user does.
 fn file(from: *mut CamelFolder, to: *mut CamelFolder, uid: &Id, moves: bool) {
-    let uids = StringArray::of(&[uid.as_str()]);
+    file_all(from, to, &[uid], moves).expect_ok();
+}
+
+fn file_all(from: *mut CamelFolder, to: *mut CamelFolder, uids: &[&Id], moves: bool) -> Expunged {
+    let uids: Vec<&str> = uids.iter().map(|uid| uid.as_str()).collect();
+    let uids = StringArray::of(&uids);
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: two live folders of ours, a uid array that outlives the call,
     // no out-parameter for the new uids, and a writable error that is NULL.
@@ -1900,7 +1906,7 @@ fn file(from: *mut CamelFolder, to: *mut CamelFolder, uid: &Id, moves: bool) {
             &mut error,
         )
     };
-    Expunged::new(moved, error).expect_ok();
+    Expunged::new(moved, error)
 }
 
 #[test]
@@ -2541,4 +2547,116 @@ fn an_offline_expunge_of_a_message_that_waits_for_a_filing_is_taken_back() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The account has no trash, and each message is in the inbox and in the archive. The user moves
+/// them to the archive with a connection, and the answer is lost.
+fn moved_with_no_answer(count: usize, fault: Fault) -> (Fixture, Opened, EventSourceHold) {
+    let fixture = Fixture::start();
+    // A push would refresh the folders, and then the inbox does not show the messages.
+    let hold = fixture.server.hold_event_source();
+    let uids: Vec<&Id> = fixture.uids[..count].iter().collect();
+    for uid in &uids {
+        fixture.also_file_into_archive(uid);
+    }
+    let archive = Opened(open(&fixture._account, "Archive"));
+    refresh(archive.0);
+    let transport = FaultTransport::new();
+    let faults = transport.handle();
+    let client = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    let account_id = fixture.server.account_id();
+    fixture._account.connect(MailSync::new(client, account_id));
+    faults.on_next("Email/set", fault);
+    let moved = file_all(fixture.inbox, archive.0, &uids, true);
+    assert!(!moved.ok, "the lost answer was not reported");
+    (fixture, archive, hold)
+}
+
+/// The inbox still shows the messages. An "Expunge" of the archive must not destroy them.
+#[test]
+fn an_expunge_after_a_move_with_no_answer_keeps_the_message_in_the_first_folder() {
+    for landed in [true, false] {
+        for count in [1, 2] {
+            for offline in [false, true] {
+                let fault = match landed {
+                    true => Fault::DropResponse,
+                    false => Fault::DropRequest,
+                };
+                let (fixture, archive, _no_push) = moved_with_no_answer(count, fault);
+                let case = format!("landed {landed}, count {count}, offline {offline}");
+                if offline {
+                    fixture._account.jmap().drop_connection();
+                }
+                for uid in &fixture.uids[..count] {
+                    mark_deleted_in(archive.0, uid);
+                }
+                expunge_of(archive.0).expect_ok();
+                if offline {
+                    fixture._account.connect(sync_against(&fixture.server));
+                    synchronize_of(archive.0, false).expect_ok();
+                }
+
+                // The lost move changed the message, so an offline deletion does not go out.
+                let taken_back = landed && offline;
+                let (mailbox, rows) = match taken_back {
+                    true => (&fixture.archive_id, [2 - count, count]),
+                    false => (&fixture.inbox_id, [2, 0]),
+                };
+                for uid in &fixture.uids[..count] {
+                    assert!(fixture.holds(uid), "{case}: the message is lost");
+                    let kept = BTreeMap::from([(mailbox.clone(), true)]);
+                    assert_eq!(fixture.mailboxes_on_server(uid), kept, "{case}");
+                }
+                refresh(fixture.inbox);
+                refresh(archive.0);
+                let shown = [rows_of(fixture.inbox), rows_of(archive.0)];
+                assert_eq!(shown, rows.map(|rows| rows as u32), "{case}");
+            }
+        }
+    }
+}
+
+/// The user deletes the message in the inbox too, or a refresh takes it off the inbox. The
+/// archive has the last copy then, and the expunge destroys it.
+#[test]
+fn an_expunge_after_a_move_with_no_answer_destroys_a_message_that_no_folder_shows() {
+    for refreshed in [false, true] {
+        let (fixture, archive, _no_push) = moved_with_no_answer(1, Fault::DropResponse);
+        match refreshed {
+            true => refresh(fixture.inbox),
+            false => fixture.mark_deleted(fixture.uid()),
+        }
+        mark_deleted_in(archive.0, fixture.uid());
+        expunge_of(archive.0).expect_ok();
+        assert!(!fixture.holds(fixture.uid()), "refreshed: {refreshed}");
+    }
+}
+
+/// The server cannot take the message back into the inbox now, or another client destroyed it.
+/// The expunge destroys nothing that a folder shows, and it does not fail on a lost message.
+#[test]
+fn an_expunge_after_a_move_with_no_answer_waits_until_the_message_is_back() {
+    for destroyed in [false, true] {
+        let (fixture, archive, _no_push) = moved_with_no_answer(1, Fault::DropResponse);
+        mark_deleted_in(archive.0, fixture.uid());
+        if destroyed {
+            fixture.destroy_elsewhere(fixture.uid());
+            expunge_of(archive.0).expect_ok();
+            assert_eq!(rows_of(archive.0), 0);
+            continue;
+        }
+        fixture
+            .server
+            .fail_next_method_with_status("Email/set", 503);
+        assert!(!expunge_of(archive.0).ok, "the failure was not reported");
+        assert!(fixture.holds(fixture.uid()));
+        assert!(is_deleted_in(archive.0, fixture.uid()));
+
+        expunge_of(archive.0).expect_ok();
+        let inbox = BTreeMap::from([(fixture.inbox_id.clone(), true)]);
+        assert_eq!(fixture.mailboxes_on_server(fixture.uid()), inbox);
+    }
 }

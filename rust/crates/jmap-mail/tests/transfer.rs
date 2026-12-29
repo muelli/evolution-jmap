@@ -5402,3 +5402,35 @@ fn a_deletion_counts_in_a_folder_that_did_not_list_the_message() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The answer of an online move is lost, and the message stays in the list of the inbox.
+/// Offline, the user moves it to a third folder and back. The server can miss it in the
+/// inbox since the first move.
+#[test]
+fn a_message_comes_back_offline_after_an_online_move_with_no_answer() {
+    for landed in [true, false] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        let uids = [fixture.uid()];
+        let fault = match landed {
+            true => Fault::DropResponse,
+            false => Fault::DropRequest,
+        };
+        fixture.reconnect_with_faults().on_next("Email/set", fault);
+        assert!(!fixture.transfer(&uids, true).ok, "nothing was lost");
+
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to) in [(fixture.inbox, projects), (projects, fixture.inbox)] {
+            fixture.transfer_straight(from, to, &uids, true).expect_ok();
+        }
+        fixture.reconnect();
+        fixture.synchronize(fixture.inbox).expect_ok();
+        let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        assert!(
+            mailboxes.contains(&fixture.inbox_id),
+            "landed {landed}: {mailboxes:?}"
+        );
+    }
+}

@@ -137,7 +137,8 @@
 //! waited there. If the message then comes back to that folder, its row waits for a copy
 //! into it (`can_miss`), because no other request brings the message there. The same is
 //! true for the first folder of a move that got no answer: the server can have taken the
-//! message out of it. The rows remember this on disk (`note_no_answer`).
+//! message out of it. The rows remember this on disk (`note_no_answer`,
+//! `note_unanswered_move`).
 //!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
@@ -781,6 +782,13 @@ unsafe fn file_together(
         }
         Err(problem) => {
             for slot in &slots {
+                if moving
+                    && problem.can_have_landed()
+                    && let Some(uid) = uids[*slot].as_deref()
+                {
+                    // SAFETY: the contract above.
+                    unsafe { note_unanswered_move(summary, uid) };
+                }
                 answers[*slot] = Some(Ok(Filed::NoOp));
             }
             answers[slots[0]] = Some(Err(problem));
@@ -832,6 +840,12 @@ unsafe fn file_message(
             }
         }
         let filed = file_settled(walk, folder, summary, uid, filing, drag);
+        if drag != Drag::Copy
+            && filing.other_account().is_none()
+            && matches!(&filed, Err(problem) if problem.can_have_landed())
+        {
+            note_unanswered_move(summary, uid);
+        }
         if let (Some(row), Err(_), true) = (&row, &filed, unmarked) {
             camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK);
         }
@@ -1441,7 +1455,7 @@ pub(crate) unsafe fn queue_filing(
         // A move leaves this mailbox. Hide the row now, the module doc's
         // "Hiding the source row of a queued move" section.
         if filing.out_of_mailbox().is_some() {
-            set_can_miss(info.as_ptr(), arrives);
+            set_can_miss(info.as_ptr(), arrives || can_miss(info.as_ptr()));
             camel_message_info_set_flags(
                 info.as_ptr(),
                 CAMEL_MESSAGE_DELETED,
@@ -1813,6 +1827,59 @@ unsafe fn note_no_answer(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) 
             save_row(summary, row.as_ptr());
         }
     }
+}
+
+/// Marks the row of an online move that got no answer. The row stays, but the server can
+/// miss the message in this folder ([`can_miss`]).
+///
+/// # Safety
+///
+/// `summary` must point at the live summary of the folder that the move leaves.
+unsafe fn note_unanswered_move(summary: *mut CamelFolderSummary, uid: &CStr) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        if let Some(row) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) {
+            set_can_miss(row.as_ptr(), true);
+            save_row(summary, row.as_ptr());
+        }
+    }
+}
+
+/// Files the message into `folder` again, if the row there shows it and the server can miss
+/// it there ([`can_miss`]).
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn restore_missing(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> Result<(), StoreError> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let row = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+        let Some(row) = row.filter(|row| {
+            can_miss(row.as_ptr())
+                && camel_message_info_get_flags(row.as_ptr()) & CAMEL_MESSAGE_DELETED == 0
+        }) else {
+            return Ok(());
+        };
+        let (Some(here), Ok(text)) = (mailbox_of(folder), uid.to_str()) else {
+            return Ok(());
+        };
+        let store = parent_store(folder).ok_or(StoreError::Disconnected)?;
+        let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+        match store.file_message(&Id::new(text), owner.as_ref(), &Filing::copied_into(here)) {
+            Ok(()) => {}
+            // The server has no such message, so nothing can destroy it.
+            Err(StoreError::NoMessage(_)) => return Ok(()),
+            Err(problem) => return Err(problem),
+        }
+        set_can_miss(row.as_ptr(), false);
+        save_row(summary, row.as_ptr());
+    }
+    Ok(())
 }
 
 /// The row of the message in `folder`, if the user deleted it there.
@@ -2666,7 +2733,8 @@ unsafe fn land_arrival_first(
 ///
 /// Each copy waits only on the row of its own folder. The server does not know
 /// it, and destroys an original that is in no other mailbox. A copy that does
-/// not land stops the removal.
+/// not land stops the removal. The same applies to a folder that still shows the
+/// message after a move with no answer ([`restore_missing`]).
 ///
 /// # Safety
 ///
@@ -2689,6 +2757,7 @@ pub(crate) unsafe fn land_other_arrivals(
             return Ok(());
         }
         land_arrival_first(walk, other.as_ptr(), summary, uid)?;
+        restore_missing(other.as_ptr(), summary, uid)?;
         match arrives_here(other.as_ptr(), summary, uid) {
             true => Err(StoreError::Disconnected),
             false => Ok(()),
