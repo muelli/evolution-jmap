@@ -125,6 +125,11 @@
 //! carry the first move, and the second move starts there as a move of its own.
 //! The first move still gets the new destination (`join_other_filings`).
 //!
+//! The same steps apply if the request of the first move got no answer
+//! (`JmapStore::is_unsure`). The message can then be in the folder in the
+//! middle or not. The move that starts there names that folder, so it is right
+//! in both cases.
+//!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
 //! order. The row keeps the move it waits for, and the new destination row
@@ -1230,9 +1235,20 @@ pub(crate) unsafe fn queue_filing(
     };
     // SAFETY: `info` is a live row for as long as this function holds it.
     let waiting = unsafe { pending_filing(info.as_ptr()) };
+    // The request of the waiting filing can have reached the server with no answer.
+    // SAFETY: `folder` is a live folder by the contract above.
+    let unsure = waiting.as_ref().is_some_and(|waiting| unsafe {
+        let store = parent_store(folder);
+        store.is_some_and(|store| store.is_unsure(&Id::new(uid.to_string_lossy()), waiting))
+    });
     if let Some(waiting) = waiting
-        // SAFETY: `folder` is a live folder by the contract above.
+        // SAFETY: as above.
         && unsafe { arrived_here(folder, &waiting) }
+        // The message can be here on the server, so a move starts here, and
+        // [`join_other_filings`] adapts the first one. A copy back also goes out.
+        && !(unsure
+            && (filing.out_of_mailbox().is_some()
+                || waiting.out_of_mailbox() == Some(filing.into_mailbox())))
     {
         // The message is not in this mailbox on the server yet. A copy out
         // of it still only adds the new mailbox, so the two requests are
@@ -2039,6 +2055,15 @@ pub(crate) unsafe fn replay_filing(
             .map(drop),
         (None, _) => Err(StoreError::Disconnected),
     };
+    if let Some(store) = store
+        && !crosses
+        && !matches!(result, Err(StoreError::Disconnected))
+    {
+        let unsure = result.as_ref().is_err_and(|problem| {
+            !problem.refuses_retry() && !matches!(problem, StoreError::NoMessage(_))
+        });
+        store.set_unsure(&Id::new(text), &filing, unsure);
+    }
     match result {
         Ok(()) => {
             // SAFETY: `info` is still the live row.

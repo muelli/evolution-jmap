@@ -118,6 +118,7 @@ use jmap_mail_sync::{Filing, MailSync};
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
+use jmap_test_support::{Fault, FaultHandle, FaultTransport};
 use jmap_tracing_capture::{capture, has};
 use tracing::Level;
 
@@ -557,6 +558,19 @@ impl Fixture {
         let client = Client::connect(self.server.origin(), Credentials::none()).expect("connected");
         self.account
             .connect(MailSync::new(client, self.server.account_id()));
+    }
+
+    /// As [`Self::reconnect`], with a connection that can lose a request or an answer.
+    fn reconnect_with_faults(&self) -> FaultHandle {
+        let transport = FaultTransport::new();
+        let faults = transport.handle();
+        let client = Client::builder()
+            .transport(transport)
+            .connect(self.server.origin(), Credentials::none())
+            .expect("connected");
+        let sync = MailSync::new(client, self.server.account_id().clone());
+        self.account.connect(sync);
+        faults
     }
 
     /// Stops the server while the store stays connected to it, so each
@@ -3277,6 +3291,71 @@ fn an_offline_move_into_a_folder_with_the_message_goes_on_with_a_later_move() {
         let mailboxes = mailboxes_after_all_walks(&fixture, projects);
         assert_eq!(mailboxes, std::slice::from_ref(last_id), "back: {back}");
     }
+}
+
+/// The server gets a queued filing, but its answer is lost. The user then goes offline
+/// and files the message on, or back. The server can have the message in the folder in
+/// the middle or not, and the last step counts in both cases.
+#[test]
+fn a_filing_that_got_no_answer_does_not_undo_the_next_one() {
+    let cases = [false, true].into_iter().flat_map(|first_moves| {
+        [true, false].into_iter().flat_map(move |answer| {
+            [false, true].into_iter().flat_map(move |from_inbox| {
+                ["move on", "move back", "copy back"]
+                    .into_iter()
+                    .map(move |next| (first_moves, answer, from_inbox, next))
+            })
+        })
+    });
+    let mut wrong = Vec::new();
+    for (first_moves, answer, from_inbox, next) in cases {
+        let case =
+            format!("moves {first_moves}, answer lost {answer}, inbox walk {from_inbox}, {next}");
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.transfer(&[fixture.uid()], first_moves).expect_ok();
+
+        let faults = fixture.reconnect_with_faults();
+        let fault = match answer {
+            true => Fault::DropResponse,
+            false => Fault::DropRequest,
+        };
+        faults.on_next("Email/set", fault);
+        let walked = match from_inbox {
+            true => fixture.inbox,
+            false => fixture.archive,
+        };
+        assert!(!fixture.synchronize(walked).ok, "{case}");
+        assert!(fixture.account.jmap().drop_connection());
+        let into = match next {
+            "move on" => projects,
+            _ => fixture.inbox,
+        };
+        fixture
+            .transfer_straight(fixture.archive, into, &[fixture.uid()], next != "copy back")
+            .expect_ok();
+
+        fixture.reconnect();
+        // The walk that failed goes first.
+        fixture.synchronize(walked).expect_ok();
+        fixture.synchronize(fixture.archive).expect_ok();
+        let mut mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        let mut expected = match (first_moves, next) {
+            (true, "move on") => vec![fixture.projects_id.clone()],
+            (false, "move on") => vec![fixture.inbox_id.clone(), fixture.projects_id.clone()],
+            (_, "move back") => vec![fixture.inbox_id.clone()],
+            _ => vec![fixture.inbox_id.clone(), fixture.archive_id.clone()],
+        };
+        mailboxes.sort();
+        expected.sort();
+        if mailboxes != expected {
+            wrong.push(format!("{case}: {mailboxes:?}, not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.

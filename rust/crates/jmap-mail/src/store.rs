@@ -215,6 +215,9 @@ pub struct JmapStore {
     /// the account and the id of the message, and the filing. The server can
     /// have the copy.
     unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
+    /// Each queued filing that was sent and got no answer, with the id of its
+    /// message. The server can have it.
+    unsure_filings: Slot<Mutex<HashSet<(Id, Filing)>>>,
     /// Held while one junk mark is sent. The two folders of a junk move both
     /// have a row for it, and two threads can walk them at the same time.
     junk_turn: Slot<Mutex<()>>,
@@ -1490,6 +1493,25 @@ impl JmapStore {
             .collect())
     }
 
+    /// Records whether the server can have the queued `filing` of the message
+    /// although no answer said so.
+    pub(crate) fn set_unsure(&self, uid: &Id, filing: &Filing, unsure: bool) {
+        if let Some(filings) = self.unsure_filings.get() {
+            let entry = (uid.clone(), filing.clone());
+            match unsure {
+                true => lock(filings).insert(entry),
+                false => lock(filings).remove(&entry),
+            };
+        }
+    }
+
+    /// Whether a try to send the queued `filing` got no answer.
+    pub(crate) fn is_unsure(&self, uid: &Id, filing: &Filing) -> bool {
+        self.unsure_filings
+            .get()
+            .is_some_and(|filings| lock(filings).contains(&(uid.clone(), filing.clone())))
+    }
+
     /// Files one message and changes its keywords in one request, for a junk
     /// mark. The arguments are those of [`JmapStore::file_message`].
     pub fn refile(
@@ -2205,6 +2227,7 @@ impl JmapStore {
         store.transition.init(Mutex::new(()));
         store.oversized.init(Mutex::new(HashMap::new()));
         store.unfinished_transfers.init(Mutex::default());
+        store.unsure_filings.init(Mutex::default());
         store.junk_turn.init(Mutex::new(()));
         store.own_writes.init(Mutex::default());
         store
@@ -2391,6 +2414,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.init(Mutex::new(()));
             (*instance).oversized.init(Mutex::new(HashMap::new()));
             (*instance).unfinished_transfers.init(Mutex::default());
+            (*instance).unsure_filings.init(Mutex::default());
             (*instance).junk_turn.init(Mutex::new(()));
             (*instance).own_writes.init(Mutex::default());
             (*instance).row_paths.init(Mutex::default());
@@ -2449,6 +2473,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.clear();
             (*instance).oversized.clear();
             (*instance).unfinished_transfers.clear();
+            (*instance).unsure_filings.clear();
             (*instance).junk_turn.clear();
             (*instance).own_writes.clear();
             (*instance).row_paths.clear();
