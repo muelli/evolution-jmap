@@ -1845,28 +1845,24 @@ unsafe extern "C" fn remove_component_sync(
                         return GTRUE;
                     }
                 }
-                let removed = ops::remove_component(sync, uid, removal, &mut refused, error);
-                let Some(created) = created_again.as_ref().filter(|_| removed != GFALSE) else {
-                    return removed;
-                };
-                // The event came back before, and the server can have it with a new id.
-                let names = [id, created.clone()];
-                let removal = |_: &str| removal_of(meta_backend, sync, &names, opflags);
-                let is_hidden = |id: &str| {
-                    Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
-                        .is_some_and(|cache| !has_row(cache.as_ptr(), id))
-                };
-                let failure = match ops::remove_created(sync, created, removal, is_hidden) {
-                    LateRemoval::Done => return GTRUE,
-                    LateRemoval::Failed(failure) => failure,
-                    LateRemoval::Refused(reason) => {
-                        refused = Some(reason.clone());
-                        SyncError::Client(jmap_client::Error::Protocol(reason))
-                    }
-                };
-                fail_bool(error, &failure, ops::to_gerror)
+                ops::remove_component(sync, uid, removal, &mut refused, error)
             },
         );
+        // The event came back before, and the server can have it with a new id.
+        let removed = match created_again {
+            Some(created) if removed != GFALSE => {
+                let names = [read_string(uid).unwrap_or_default(), created];
+                remove_created_again(
+                    meta_backend,
+                    &names,
+                    opflags,
+                    &mut refused,
+                    cancellable,
+                    error,
+                )
+            }
+            _ => removed,
+        };
         if removed != GFALSE {
             guard("end_move", (), || {
                 let id = read_string(uid).unwrap_or_default();
@@ -1890,6 +1886,60 @@ unsafe extern "C" fn remove_component_sync(
             return GTRUE;
         }
         removed
+    }
+}
+
+/// Removes the event with the uid `names[1]` from the server, if this calendar does not show it.
+/// `names[0]` is its row.
+///
+/// Reads the cache between two uses of the connection. A refresh locks the cache first, and a
+/// new connection makes it wait for each call that holds the old one.
+///
+/// # Safety
+///
+/// As [`with_connection`].
+unsafe fn remove_created_again(
+    meta_backend: *mut ECalMetaBackend,
+    names: &[String; 2],
+    opflags: ECalOperationFlags,
+    refused: &mut Option<String>,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> gboolean {
+    const CONTEXT: &str = "remove_created_again";
+    let created = &names[1];
+    let mut found = None;
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let ask = |sync: &CalSync, error| match sync.holding(created) {
+            Ok(id) => {
+                found = id;
+                GTRUE
+            }
+            Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+        };
+        if with_connection(CONTEXT, meta_backend, cancellable, error, ask) == GFALSE {
+            return GFALSE;
+        }
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend));
+        let (Some(id), Some(cache)) = (found, cache) else {
+            return GTRUE;
+        };
+        if has_row(cache.as_ptr(), &id) {
+            return GTRUE;
+        }
+        with_connection(CONTEXT, meta_backend, cancellable, error, |sync, error| {
+            let removal = |_: &str| removal_of(meta_backend, sync, names, opflags);
+            let failure = match ops::remove_created(sync, created, removal, |now| now == id) {
+                LateRemoval::Done => return GTRUE,
+                LateRemoval::Failed(failure) => failure,
+                LateRemoval::Refused(reason) => {
+                    *refused = Some(reason.clone());
+                    SyncError::Client(jmap_client::Error::Protocol(reason))
+                }
+            };
+            fail_bool(error, &failure, ops::to_gerror)
+        })
     }
 }
 
