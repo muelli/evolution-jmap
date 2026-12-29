@@ -6,10 +6,14 @@
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_CALENDAR, ECalComponent, ECalMetaBackendInfo, ESourceSelectable,
-    ETimezoneCache, I_CAL_VCALENDAR_COMPONENT, e_cal_cache_new, e_cal_component_new_from_string,
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_NONE, E_SOURCE_EXTENSION_CALENDAR, ECalComponent,
+    ECalMetaBackendInfo, ESourceSelectable, ETimezoneCache, I_CAL_VCALENDAR_COMPONENT,
+    e_cache_lock, e_cache_unlock, e_cal_cache_new, e_cal_component_new_from_string,
     e_cal_meta_backend_info_free, e_source_get_extension, e_source_selectable_set_color,
     e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_timezone_get_component,
@@ -655,6 +659,40 @@ fn a_custom_zone_the_calendar_holds_is_defined_out_of_it() {
         g_object_unref(component.cast());
         g_object_unref(zones.cast());
     }
+}
+
+/// A refresh can lock the cache of one calendar for a long time. A save there waits for the
+/// time zone, and a save in another calendar must not wait with it.
+#[test]
+fn a_locked_cache_does_not_stop_the_time_zones_of_another_calendar() {
+    let zones = zone_cache(&[(CUSTOM_ZONE_OBJECT, CUSTOM_TZID)]);
+    let convert = |tzid: &str, zones: usize| {
+        let component = instance(&zoned(tzid));
+        let list = instance_list(&[component]);
+        // SAFETY: a valid list of one component, which this frees one time, and a live cache.
+        unsafe {
+            let saved = marshal::icalendar_from_instances(list, zones as *mut ETimezoneCache);
+            glib_sys::g_slist_free(list);
+            g_object_unref(component.cast());
+            definitions(&saved.expect("a master").icalendar)
+        }
+    };
+    let (address, (ended, ends)) = (zones as usize, mpsc::channel());
+
+    // SAFETY: a live cache, which this thread unlocks again.
+    unsafe { e_cache_lock(zones.cast(), E_CACHE_LOCK_WRITE) };
+    let waits = thread::spawn(move || convert(CUSTOM_TZID, address));
+    thread::sleep(Duration::from_millis(300));
+    assert!(!waits.is_finished(), "the zone comes from the locked cache");
+    thread::spawn(move || ended.send(convert("Europe/Zurich", 0)));
+    let end = ends.recv_timeout(Duration::from_secs(10));
+    // SAFETY: as above.
+    unsafe { e_cache_unlock(zones.cast(), E_CACHE_UNLOCK_NONE) };
+
+    assert_eq!(end, Ok(1), "the other calendar waits for this cache");
+    assert_eq!(waits.join().unwrap(), 1);
+    // SAFETY: the reference of this test.
+    unsafe { g_object_unref(zones.cast()) };
 }
 
 /// Verify that transition rules with UTC UNTIL instants survive cache round trips.

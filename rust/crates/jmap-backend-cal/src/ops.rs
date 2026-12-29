@@ -27,7 +27,7 @@ use jmap_cal_sync::{
 use jmap_client::Error;
 use jmap_proto::State;
 
-use crate::marshal;
+use crate::marshal::{self, TimeZones};
 use crate::moved_base;
 use crate::scheduling::Removal;
 
@@ -493,7 +493,7 @@ pub unsafe fn save_component(
             conflict_resolution,
             instances,
             extra,
-            zones,
+            &marshal::time_zones_of(instances, zones),
             itip,
             false,
             out_new_uid,
@@ -522,7 +522,7 @@ pub(crate) unsafe fn save_component_with_retry(
     conflict_resolution: EConflictResolution,
     instances: *const GSList,
     extra: *const gchar,
-    zones: *mut ETimezoneCache,
+    zones: &TimeZones,
     itip: Itip,
     moves_here: bool,
     out_new_uid: *mut *mut gchar,
@@ -538,7 +538,7 @@ pub(crate) unsafe fn save_component_with_retry(
     let is_overwrite = overwrite_existing != GFALSE;
 
     // SAFETY: Caller guarantees valid GSList shape.
-    let Some(saved) = (unsafe { marshal::icalendar_from_instances(instances, zones) }) else {
+    let Some(saved) = (unsafe { marshal::icalendar_with_zones(instances, zones) }) else {
         tracing::debug!(
             account_id,
             calendar_id,

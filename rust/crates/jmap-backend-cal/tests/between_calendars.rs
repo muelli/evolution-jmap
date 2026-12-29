@@ -5,6 +5,7 @@
 
 use base64::Engine as _;
 use std::ffi::CString;
+use std::process::Command;
 use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,11 +16,12 @@ use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache,
     ECalBackendSync, EDataCal, e_cache_lock, e_cache_unlock, e_cal_backend_set_cache_dir,
-    e_cal_cache_get_component_extra, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_remove_component_sync,
+    e_cal_cache_get_component_extra, e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_save_component_sync,
+    e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_new_from_string,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, g_free, gchar};
+use glib_sys::{GError, GFALSE, g_free, g_slist_free, g_slist_prepend, gchar};
 use gobject_sys::{GObject, g_object_unref};
 use jmap_backend_cal::backend::JmapCalBackend;
 use jmap_backend_core::marshal::read_string;
@@ -3242,6 +3244,88 @@ fn a_deletion_after_a_new_connection_does_not_stop_the_calendar() {
 
     threads.join();
     assert_eq!(calendars.on_server().len(), 0);
+}
+
+const OWN_ZONE: &str = "/Example Corp/Reindeer Standard Time";
+
+/// Gives the time zone `OWN_ZONE` to the cache of `calendar`.
+fn add_own_zone(calendar: &Fixture) {
+    let object = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:{OWN_ZONE}\r\n\
+         BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\n\
+         TZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    );
+    let (object, name) = (
+        CString::new(object).unwrap(),
+        CString::new(OWN_ZONE).unwrap(),
+    );
+    // SAFETY: valid strings and a live cache, which takes its own reference to the zone.
+    unsafe {
+        let object = i_cal_component_new_from_string(object.as_ptr());
+        let zone = i_cal_component_get_timezone(object, name.as_ptr());
+        assert!(!zone.is_null());
+        e_timezone_cache_add_timezone(calendar.backend.cache.cast(), zone);
+        g_object_unref(zone.cast());
+        g_object_unref(object.cast());
+    }
+}
+
+/// Saves the new event `event` on the server, as EDS does.
+fn save_to_the_server(calendar: &Fixture, event: &str) {
+    let event = CString::new(event).unwrap();
+    let (mut uid, mut extra, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live backend and a list of one live component. Each output is freed one time.
+    unsafe {
+        let component = e_cal_component_new_from_string(event.as_ptr());
+        let list = g_slist_prepend(ptr::null_mut(), component.cast());
+        e_cal_meta_backend_save_component_sync(
+            calendar.backend.raw,
+            GFALSE,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            list,
+            ptr::null(),
+            E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+            &mut uid,
+            &mut extra,
+            ptr::null_mut(),
+            &mut error,
+        );
+        g_free(uid.cast());
+        g_free(extra.cast());
+        g_slist_free(list);
+        g_object_unref(component.cast());
+    }
+    offline_upload::result(error).unwrap();
+}
+
+/// A save of an event with a time zone that only the cache knows waits for a slow file. A refresh
+/// then locks the cache, and a new connection waits for the save. None may stop.
+#[test]
+fn a_save_with_an_own_time_zone_does_not_stop_the_calendar() {
+    let calendars = Arc::new(Calendars::with_event(json!({})));
+    add_own_zone(&calendars.from);
+    let files = TempDir::new("own-zone");
+    let file = files.path().join("list.txt");
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    let event = format!(
+        "BEGIN:VEVENT\r\nUID:own-zone\r\nSUMMARY:Sleigh\r\nATTACH:file://{}\r\n\
+         DTSTART;TZID={OWN_ZONE}:20270105T090000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n",
+        file.display()
+    );
+
+    let mut threads = Threads::new(&calendars);
+    threads.start(move |calendar| save_to_the_server(calendar, &event));
+    threads.start(lock_as_a_refresh);
+    threads.start(|calendar| calendar.connect(false));
+    std::fs::write(&file, "bells").unwrap();
+
+    threads.join();
+    let events = calendars.events();
+    let sleigh = events.iter().find(|event| event["title"] == "Sleigh");
+    let sleigh = sleigh.expect("the event is on the server");
+    assert_eq!(sleigh["timeZone"], OWN_ZONE);
+    assert!(sleigh["timeZones"][OWN_ZONE].is_object(), "{sleigh}");
 }
 
 /// When another client changes the description of an event beside an open editor.

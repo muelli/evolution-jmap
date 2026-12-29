@@ -12,10 +12,10 @@ use eds_sys::{
     E_SOURCE_EXTENSION_CALENDAR, ECalComponent, ECalMetaBackendInfo, ESource, ESourceSelectable,
     ETimezoneCache, I_CAL_ANY_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
     I_CAL_TZID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
-    ICalComponentKind, ICalTimezone, e_cal_component_get_icalcomponent,
-    e_cal_component_new_from_string, e_cal_meta_backend_info_free, e_cal_meta_backend_info_new,
-    e_source_selectable_dup_color, e_timezone_cache_get_timezone, i_cal_component_as_ical_string,
-    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
+    ICalComponentKind, e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_info_new, e_source_selectable_dup_color,
+    e_timezone_cache_get_timezone, i_cal_component_as_ical_string, i_cal_component_clone,
+    i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_next_component, i_cal_component_get_next_property,
     i_cal_component_get_timezone, i_cal_component_get_uid, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_component_new_vcalendar, i_cal_component_take_component,
@@ -238,6 +238,42 @@ pub unsafe fn icalendar_from_instances(
     instances: *const GSList,
     zones: *mut ETimezoneCache,
 ) -> Option<SavedComponent> {
+    // SAFETY: the contract of this function.
+    unsafe { icalendar_with_zones(instances, &time_zones_of(instances, zones)) }
+}
+
+/// The definitions of the time zones that a save sends, from [`time_zones_of`].
+pub(crate) struct TimeZones(Vec<Owned<ICalComponent>>);
+
+/// Finds the definitions of the time zones that `instances` name.
+///
+/// This can lock the cache of the calendar. A refresh holds that lock while it waits for the
+/// connection, so do not call this while you hold the connection.
+///
+/// # Safety
+///
+/// As [`icalendar_from_instances`].
+pub(crate) unsafe fn time_zones_of(
+    instances: *const GSList,
+    zones: *mut ETimezoneCache,
+) -> TimeZones {
+    // SAFETY: the contract of this function. Each component is valid as long as the list.
+    unsafe {
+        let names = referenced_tzids(&instance_components(instances));
+        let definition = |tzid: &String| time_zone_definition(&c_string(tzid), zones);
+        TimeZones(names.iter().filter_map(definition).collect())
+    }
+}
+
+/// As [`icalendar_from_instances`], with the definitions that [`time_zones_of`] found.
+///
+/// # Safety
+///
+/// `instances` must be NULL or a valid `GSList` of `ECalComponent *`.
+pub(crate) unsafe fn icalendar_with_zones(
+    instances: *const GSList,
+    zones: &TimeZones,
+) -> Option<SavedComponent> {
     // SAFETY: Caller guarantees valid GSList of ECalComponent.
     let components = unsafe { instance_components(instances) };
     // SAFETY: Each component is valid for the duration of the list.
@@ -248,7 +284,9 @@ pub unsafe fn icalendar_from_instances(
     // SAFETY: Fresh envelope; cloned instances are transferred into the new calendar.
     let icalendar = unsafe {
         let calendar = Owned::from_raw(i_cal_component_new_vcalendar())?;
-        take_referenced_time_zones(calendar.as_ptr(), &components, zones);
+        for zone in &zones.0 {
+            i_cal_component_take_component(calendar.as_ptr(), i_cal_component_clone(zone.as_ptr()));
+        }
         i_cal_component_take_component(calendar.as_ptr(), i_cal_component_clone(master));
         for instance in &components {
             if !ptr::eq(*instance, master) {
@@ -362,7 +400,7 @@ unsafe fn take_event_time_zones(calendar: *mut ICalComponent) -> bool {
         }
         let events = child_components(calendar, I_CAL_VEVENT_COMPONENT);
         let borrowed: Vec<*mut ICalComponent> = events.iter().map(Owned::as_ptr).collect();
-        take_referenced_time_zones(calendar, &borrowed, ptr::null_mut())
+        take_referenced_time_zones(calendar, &borrowed)
     }
 }
 
@@ -387,7 +425,7 @@ unsafe fn child_components(
     children
 }
 
-/// Resolves and embeds `VTIMEZONE` definitions into `calendar` for `components`.
+/// Embeds the definitions of the builtin time zones that `components` name into `calendar`.
 ///
 /// # Safety
 ///
@@ -395,32 +433,17 @@ unsafe fn child_components(
 unsafe fn take_referenced_time_zones(
     calendar: *mut ICalComponent,
     components: &[*mut ICalComponent],
-    zones: *mut ETimezoneCache,
 ) -> bool {
     let mut defined = false;
-    // SAFETY: Caller guarantees valid components.
-    for tzid in unsafe { referenced_tzids(components) } {
-        let name = c_string(&tzid);
-        // SAFETY: Lookups borrow timezone references; definitions are cloned and taken into calendar.
-        unsafe {
+    // SAFETY: Caller guarantees valid components. Definitions are taken into calendar.
+    unsafe {
+        for tzid in referenced_tzids(components) {
+            let name = c_string(&tzid);
             if defines_time_zone(calendar, name.as_ptr()) {
                 continue;
             }
-            // Keep the lock through `i_cal_timezone_get_component` below.
-            // See `BUILTIN_ZONES`'s doc.
-            let _table = BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
-            let zone = resolve_time_zone(name.as_ptr(), zones);
-            if zone.is_null() {
-                continue;
-            }
-            let Some(definition) = Owned::from_raw(i_cal_timezone_get_component(zone)) else {
-                continue;
-            };
-            let Some(copy) = Owned::from_raw(i_cal_component_clone(definition.as_ptr())) else {
-                continue;
-            };
-            if rename_time_zone(copy.as_ptr(), name.as_ptr()) {
-                i_cal_component_take_component(calendar, copy.into_raw());
+            if let Some(definition) = time_zone_definition(&name, ptr::null_mut()) {
+                i_cal_component_take_component(calendar, definition.into_raw());
                 defined = true;
             }
         }
@@ -428,27 +451,39 @@ unsafe fn take_referenced_time_zones(
     defined
 }
 
-/// Resolves timezone `tzid` from builtin database or `zones` cache.
+/// A copy of the definition of the time zone `tzid`, from the builtin table or from `zones`.
 ///
 /// # Safety
 ///
-/// `tzid` must be a valid NUL-terminated string; `zones` NULL or valid `ETimezoneCache`.
-/// Caller must hold `BUILTIN_ZONES`'s lock. Keep it locked while using the
-/// returned zone. A later `i_cal_timezone_get_component` call on it races too.
-unsafe fn resolve_time_zone(tzid: *const gchar, zones: *mut ETimezoneCache) -> *mut ICalTimezone {
-    // SAFETY: Caller guarantees arguments and holds `BUILTIN_ZONES`'s lock; returned
-    // timezone is borrowed from cache/table.
+/// `zones` must be NULL or a valid `ETimezoneCache`.
+unsafe fn time_zone_definition(
+    tzid: &CStr,
+    zones: *mut ETimezoneCache,
+) -> Option<Owned<ICalComponent>> {
+    let lock = || BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: Lookups borrow timezone references. The table stays locked from a lookup in it
+    // through the read of the definition, see `BUILTIN_ZONES`.
     unsafe {
-        let zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid);
-        let zone = if zone.is_null() {
-            i_cal_timezone_get_builtin_timezone(tzid)
-        } else {
-            zone
-        };
-        if !zone.is_null() || zones.is_null() {
-            return zone;
+        let mut table = lock();
+        let mut zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid.as_ptr());
+        if zone.is_null() {
+            zone = i_cal_timezone_get_builtin_timezone(tzid.as_ptr());
         }
-        e_timezone_cache_get_timezone(zones, tzid)
+        if zone.is_null() && !zones.is_null() {
+            // A refresh can hold the lock of the cache for a long time, and each calendar
+            // needs the table.
+            drop(table);
+            zone = e_timezone_cache_get_timezone(zones, tzid.as_ptr());
+            table = lock();
+        }
+        if zone.is_null() {
+            return None;
+        }
+        let definition = Owned::from_raw(i_cal_timezone_get_component(zone))?;
+        let copy = Owned::from_raw(i_cal_component_clone(definition.as_ptr()))?;
+        drop(definition);
+        drop(table);
+        rename_time_zone(copy.as_ptr(), tzid.as_ptr()).then_some(copy)
     }
 }
 

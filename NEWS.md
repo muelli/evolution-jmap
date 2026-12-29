@@ -810,6 +810,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message was in Junk and in one more folder. While offline, you moved or copied it
   more than one time, and marked it as junk or as not junk. After the reconnect it could
   be in a wrong folder. Now it is where you last saw it.
+- You saved an event with a time zone from an invitation that the system does not know,
+  while the calendar refreshed. A save in any other calendar then had to wait for that
+  refresh, and a new connection at that moment could stop the calendar for good. Now
+  the save blocks nothing.
 
 ## 0.8.2 (2026-12-28)
 

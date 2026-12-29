@@ -1342,6 +1342,15 @@ unsafe extern "C" fn save_component_sync(
             }
             _ => false,
         };
+        // The same is true for a time zone that only the cache knows.
+        let mut zones = None;
+        let found = guard_bool("time_zones_of", error, || {
+            zones = Some(marshal::time_zones_of(instances, meta_backend.cast()));
+            GTRUE
+        });
+        let Some(zones) = zones.filter(|_| found != GFALSE) else {
+            return GFALSE;
+        };
         let mut refused = None;
         let mut sent = None;
         let mut retry_uid = None;
@@ -1379,7 +1388,6 @@ unsafe extern "C" fn save_component_sync(
                     cloned.cast_const()
                 };
 
-                // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
                 let before = refresh_generation(meta_backend);
                 let (mut overwrite, mut extra) = (overwrite_existing, extra);
                 let saved = loop {
@@ -1389,7 +1397,7 @@ unsafe extern "C" fn save_component_sync(
                         conflict_resolution,
                         effective_instances,
                         extra,
-                        meta_backend.cast(),
+                        &zones,
                         scheduling::itip(opflags),
                         moves_here,
                         out_new_uid,
