@@ -140,6 +140,8 @@ pub struct JmapCalBackend {
     uploaded: Slot<Mutex<HashMap<String, Uploaded>>>,
     /// The uid and the title of each create of this process that got no answer, by the offline uid.
     unanswered: Slot<Mutex<HashMap<String, (String, String)>>>,
+    /// The server and the account of the rows in the cache, while they are certain.
+    settled_origin: Slot<Mutex<Option<String>>>,
 }
 
 /// The server copy of a new event.
@@ -179,6 +181,7 @@ impl JmapCalBackend {
         backend.saved_answer.init(SavedAnswer::default());
         backend.new_event_saves.init(Mutex::default());
         backend.uploaded.init(Mutex::default());
+        backend.settled_origin.init(Mutex::default());
         backend
             .pending_decline_removals
             .init(Mutex::new(BTreeSet::new()));
@@ -208,6 +211,25 @@ impl JmapCalBackend {
     /// Accesses the session slot if initialized.
     fn session(&self) -> Option<&RwLock<Option<CalSync>>> {
         self.state.session.get()
+    }
+
+    /// Sets the answer of [`Self::is_settled_elsewhere`]. `None` for "not certain".
+    fn settle(&self, origin: Option<String>) {
+        if let Some(settled) = self.settled_origin.get() {
+            *lock(settled) = origin;
+        }
+    }
+
+    /// Whether the rows are certainly of a different account than `here`.
+    ///
+    /// This does not read the cache, which a refresh locks while it waits for its server.
+    pub(crate) fn is_settled_elsewhere(&self, here: Option<&str>) -> bool {
+        let settled = self.settled_origin.get().map(lock);
+        settled.is_some_and(|settled| {
+            settled
+                .as_deref()
+                .is_some_and(|settled| origin::is_other(here, settled))
+        })
     }
 
     /// Accesses the last known color slot if initialized.
@@ -354,6 +376,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).new_event_saves.init(Mutex::default());
             (*instance).uploaded.init(Mutex::default());
             (*instance).unanswered.init(Mutex::default());
+            (*instance).settled_origin.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -384,6 +407,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).new_event_saves.clear();
             (*instance).uploaded.clear();
             (*instance).unanswered.clear();
+            (*instance).settled_origin.clear();
         }
     }
 }
@@ -421,6 +445,8 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             let Some(backend) = instance(object.cast()) else {
                 return;
             };
+            // No refresh holds the cache yet.
+            backend.settle(origin_of_rows(object.cast()));
             moved_base::register(object);
             let source = e_backend_get_source(object.cast());
             if let Some(slot) = backend.last_known_color() {
@@ -671,6 +697,10 @@ unsafe fn settle_origin(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> R
             let cache = cache.as_ptr().cast();
             let known = origin_of_rows(meta_backend);
             let other = origin::is_other(known.as_deref(), &now);
+            if let Some(backend) = instance(meta_backend) {
+                // The end of the listing changes the origin, and only the cache knows it then.
+                backend.settle((!other).then(|| now.clone()));
+            }
             if other && !refused_uploads::not_sent(cache).is_empty() {
                 return Rows::Wait;
             }
@@ -4813,7 +4843,9 @@ unsafe fn saved_answer_state(
 /// # Safety
 ///
 /// `meta_backend` must be null or point to a valid instance of this type.
-unsafe fn instance<'a>(meta_backend: *mut ECalMetaBackend) -> Option<&'a JmapCalBackend> {
+pub(crate) unsafe fn instance<'a>(
+    meta_backend: *mut ECalMetaBackend,
+) -> Option<&'a JmapCalBackend> {
     // SAFETY: NULL or an instance of this type, by this function's contract.
     unsafe { meta_backend.cast::<JmapCalBackend>().as_ref() }
 }

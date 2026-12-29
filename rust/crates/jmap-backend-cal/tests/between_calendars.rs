@@ -20,6 +20,7 @@ use glib_sys::{GError, g_free, gchar};
 use gobject_sys::{GObject, g_object_unref};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::waiting_moves;
+use jmap_client::{Client, Credentials};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
 
@@ -3021,4 +3022,68 @@ fn an_online_edit_after_a_lost_answer_can_bring_the_old_text_back() {
         saved.expect("the server takes the text");
         assert_eq!(calendars.events()[0]["title"], "Team", "{refreshes}");
     }
+}
+
+/// A refresh locks the cache of its calendar while it waits for the server. A save in a calendar
+/// of another account does not wait for that server.
+#[test]
+fn a_save_does_not_wait_for_the_refresh_of_another_account() {
+    let calendars = Calendars::with_event(json!({}));
+    let slow = Calendars::with_event(json!({}));
+    let event = calendars.from.backend.cached_component_ical(ID);
+    let new = "BEGIN:VEVENT\r\nUID:new@example.com\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261228T120000Z\r\nDURATION:PT1H\r\nSUMMARY:New\r\nEND:VEVENT\r\n";
+    let copy = event.replace(&format!("UID:{ID}\r"), &format!("UID:{FRESH}\r"));
+    // SAFETY: a live backend. The thread owns the reference until it ends.
+    let cache = unsafe { e_cal_meta_backend_ref_cache(slow.from.backend.raw) } as usize;
+    let (locked, is_locked) = mpsc::channel();
+    let (saved, is_saved) = mpsc::channel();
+    let refresh = thread::spawn(move || {
+        let cache = cache as *mut ECache;
+        // SAFETY: a live cache, which this thread unlocks again.
+        unsafe {
+            e_cache_lock(cache, E_CACHE_LOCK_WRITE);
+            locked.send(()).unwrap();
+            let saves = [(); 3].map(|()| is_saved.recv_timeout(Duration::from_secs(10)));
+            e_cache_unlock(cache, E_CACHE_UNLOCK_COMMIT);
+            g_object_unref(cache.cast());
+            saves
+        }
+    });
+    is_locked.recv().unwrap();
+
+    let texts: [(String, _); 3] = [
+        (new.to_owned(), None),
+        (copy, None),
+        (event.replace("Team", "Club"), Some(E_CAL_OBJ_MOD_ALL)),
+    ];
+    for (text, scope) in texts {
+        calendars.from.save(&text, scope).unwrap();
+        // After a wait that was too long, nobody listens.
+        let _ = saved.send(());
+    }
+
+    assert_eq!(refresh.join().unwrap(), [Ok(()); 3]);
+}
+
+/// The user changes the server of a calendar. Its events are then of the new account.
+#[test]
+fn a_move_from_a_calendar_that_changed_its_server_keeps_the_change_of_another_client() {
+    let mut calendars = Calendars::with_event(json!({"description": "Old"}));
+    let mut changed = Fixture::start();
+    changed.add_event("Old server");
+    changed.upload_and_refresh();
+    changed.change_server(&calendars.from.server, &calendars.from.calendar_id);
+    changed.server = Arc::clone(&calendars.from.server);
+    changed.client = Client::connect(changed.server.origin(), Credentials::none()).unwrap();
+    changed.upload_and_refresh();
+    // The first backend of this calendar goes, so only the new one has the version.
+    calendars.from = changed;
+    calendars.change_unseen(true, json!({"title": "Newer", "description": "New"}));
+
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.go_online(true);
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Newer", "CAL2")]));
+    assert_eq!(calendars.events()[0]["description"], "New");
 }

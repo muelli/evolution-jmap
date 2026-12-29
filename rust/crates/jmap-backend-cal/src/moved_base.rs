@@ -36,7 +36,7 @@ use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_backend_core::weak::WeakBackend;
 use jmap_cal_sync::edit_base;
 
-use crate::backend::{component_extra, origin_of_rows};
+use crate::backend::{component_extra, instance, origin_of_rows};
 use crate::ops::{self, GIVEN_BASE, GIVEN_SENT};
 
 /// The live calendars of this process.
@@ -53,6 +53,34 @@ pub(crate) unsafe fn register(backend: *mut GObject) {
     let mut calendars = lock(&CALENDARS);
     calendars.retain(|calendar| calendar.with_strong(|_| ()).is_some());
     calendars.push(backend);
+}
+
+/// The first answer of `read` for a live calendar of the account `here`, and its origin.
+///
+/// Reads no cache of another account, because a refresh there can lock it for a long time.
+///
+/// # Safety
+///
+/// `read` must be sound for each live calendar of this backend.
+unsafe fn in_account<R>(
+    here: Option<&str>,
+    read: impl Fn(*mut ECalMetaBackend) -> Option<R>,
+) -> Option<(R, String)> {
+    let calendars = lock(&CALENDARS).clone();
+    calendars.iter().find_map(|calendar| {
+        calendar.with_strong(|calendar| {
+            let calendar = calendar.cast();
+            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive.
+            unsafe {
+                if instance(calendar)?.is_settled_elsewhere(here) {
+                    return None;
+                }
+                let origin = origin_of_rows(calendar)?;
+                (!origin::is_other(here, &origin)).then_some(())?;
+                Some((read(calendar)?, origin))
+            }
+        })?
+    })
 }
 
 /// `text` with what the save needs from the calendar that the event moves from.
@@ -141,30 +169,27 @@ unsafe fn unanswered_create(
     here: Option<&str>,
     row: &str,
 ) -> Option<Sent> {
-    let calendars = lock(&CALENDARS).clone();
-    calendars.iter().find_map(|calendar| {
-        calendar.with_strong(|calendar| {
-            if std::ptr::eq(calendar, backend.cast()) {
-                return None;
+    let read = |calendar: *mut ECalMetaBackend| {
+        if std::ptr::eq(calendar, backend) {
+            return None;
+        }
+        // SAFETY: a live calendar. This function owns the reference `cache`.
+        unsafe {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
+            let text = component_extra(cache.as_ptr(), row)?;
+            let text = text.to_string_lossy().into_owned();
+            match refused_uploads::pending(cache.as_ptr().cast(), row)? {
+                Pending::Created => Some(text),
+                Pending::Modified => ops::sent_on_return(&text),
             }
-            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive. This
-            // function owns the reference `cache`.
-            unsafe {
-                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar.cast()))?;
-                let text = component_extra(cache.as_ptr(), row)?;
-                let text = text.to_string_lossy().into_owned();
-                let text = match refused_uploads::pending(cache.as_ptr().cast(), row)? {
-                    Pending::Created => text,
-                    Pending::Modified => ops::sent_on_return(&text)?,
-                };
-                let origin = origin_of_rows(calendar.cast())?;
-                (!origin::is_other(here, &origin)).then(|| Sent {
-                    origin,
-                    row: row.to_owned(),
-                    text,
-                })
-            }
-        })?
+        }
+    };
+    // SAFETY: `read` needs only a live calendar.
+    let (text, origin) = unsafe { in_account(here, read) }?;
+    Some(Sent {
+        origin,
+        row: row.to_owned(),
+        text,
     })
 }
 
@@ -236,18 +261,11 @@ unsafe fn with_version(
     }
     let row = uid_of(&given.to_string_lossy())?;
     // SAFETY: the contract of this function.
-    let here = unsafe { origin_of_rows(backend) };
-    let calendars = lock(&CALENDARS).clone();
-    let base = calendars.iter().find_map(|calendar| {
-        calendar.with_strong(|calendar| {
-            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive.
-            unsafe {
-                let version = version(calendar.cast(), &row, &stamp)?;
-                let origin = origin_of_rows(calendar.cast())?;
-                (!origin::is_other(here.as_deref(), &origin)).then(|| encoded(&origin, &version))
-            }
-        })?
-    })?;
+    let (version, origin) = unsafe {
+        let here = origin_of_rows(backend);
+        in_account(here.as_deref(), |calendar| version(calendar, &row, &stamp))
+    }?;
+    let base = encoded(&origin, &version);
     let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &base);
     CString::new(text).ok()
 }
@@ -258,25 +276,20 @@ unsafe fn with_version(
 ///
 /// `backend` must be a live `ECalMetaBackend`.
 pub(crate) unsafe fn is_shown_elsewhere(backend: *mut ECalMetaBackend, id: &str) -> bool {
-    // SAFETY: the contract of this function.
-    let here = unsafe { origin_of_rows(backend) };
     let row = cstring_lossy(id);
-    let calendars = lock(&CALENDARS).clone();
-    calendars.iter().any(|calendar| {
-        let shown = calendar.with_strong(|calendar| {
-            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive. This
-            // function owns the reference `cache`, and `row` is a valid string.
-            unsafe {
-                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar.cast()))?;
-                let origin = origin_of_rows(calendar.cast())?;
-                let is_shown =
-                    e_cache_contains(cache.as_ptr().cast(), row.as_ptr(), E_CACHE_EXCLUDE_DELETED)
-                        != GFALSE;
-                Some(is_shown && !origin::is_other(here.as_deref(), &origin))
-            }
-        });
-        shown.flatten() == Some(true)
-    })
+    let shows = |calendar: *mut ECalMetaBackend| {
+        // SAFETY: a live calendar and a valid string. This function owns the reference `cache`.
+        unsafe {
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
+            let cache = cache.as_ptr().cast();
+            (e_cache_contains(cache, row.as_ptr(), E_CACHE_EXCLUDE_DELETED) != GFALSE).then_some(())
+        }
+    };
+    // SAFETY: the contract of this function, and `shows` needs only a live calendar.
+    unsafe {
+        let here = origin_of_rows(backend);
+        in_account(here.as_deref(), shows).is_some()
+    }
 }
 
 /// The server version with the stamp `stamp` that `calendar` keeps for the row `row`.
