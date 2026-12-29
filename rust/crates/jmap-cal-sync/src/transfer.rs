@@ -40,10 +40,19 @@ impl CalSync {
     /// Finds out how the event `uid` gets into this calendar.
     ///
     /// `given` is the `UID` that Evolution used: the id of a moved event, or a new uid for a
-    /// copy. With `is_retry`, an earlier upload of the event can be on the server.
-    pub fn transfer(&self, uid: &str, given: &str, is_retry: bool) -> Result<Transfer, SyncError> {
-        if is_generated_uid(given) && is_retry && self.holding(given)?.is_some() {
-            return Ok(Transfer::Copy(given.to_owned()));
+    /// copy. `sent` is the uid in an earlier create of the event that got no answer. The server
+    /// can have that event. It has the uid of the original if the original was gone.
+    pub fn transfer(
+        &self,
+        uid: &str,
+        given: &str,
+        sent: Option<&str>,
+    ) -> Result<Transfer, SyncError> {
+        if is_generated_uid(given)
+            && let Some(sent) = sent
+            && self.holding(sent)?.is_some()
+        {
+            return Ok(Transfer::Copy(sent.to_owned()));
         }
         let filter = CalendarEventQueryFilter::default().uid(uid);
         let ids = self.client.event_query(&self.account_id, filter)?.ids;

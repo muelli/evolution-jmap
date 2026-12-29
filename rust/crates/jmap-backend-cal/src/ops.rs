@@ -658,7 +658,9 @@ pub(crate) unsafe fn save_component_with_retry(
                     let id = sync.in_account(uid);
                     id.map(|id| id.map_or(Transfer::Create, Transfer::Join))
                 }
-                (None, _) => transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.is_some()),
+                (None, _) => {
+                    transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.as_deref())
+                }
             };
             // An upload from this calendar is newer than the one from the calendar before.
             let sent_base = given_sent.as_ref().map(|(sent, _)| Base {
@@ -746,6 +748,22 @@ pub(crate) const GIVEN_BASE: &str = "X-JMAP-GIVEN-BASE";
 /// See [`moved_base`]. The server never gets it.
 pub(crate) const GIVEN_SENT: &str = "X-JMAP-GIVEN-SENT";
 
+/// The property that marks the extra of an event that came back over its waiting deletion.
+///
+/// The extra is then the text of a create with no answer, and no server version.
+const CREATED_AGAIN: &str = "X-JMAP-CREATED-AGAIN";
+
+/// The extra for an event that came back, whose create sent `sent` and got no answer.
+pub(crate) fn extra_of_return(sent: &str) -> String {
+    edit_base::with_property(sent, "VEVENT", CREATED_AGAIN, "TRUE")
+}
+
+/// The text in an extra from [`extra_of_return`]. `None` for each other extra.
+pub(crate) fn sent_on_return(extra: &str) -> Option<String> {
+    let (sent, mark) = edit_base::without_property(extra, CREATED_AGAIN);
+    mark.map(|_| sent)
+}
+
 /// `text` without the properties that `backend.rs` adds to a moved event.
 fn without_private(text: &str) -> String {
     let (text, _) = edit_base::without_property(text, GIVEN_SENT);
@@ -758,11 +776,13 @@ fn transfer_of(
     sync: &CalSync,
     icalendar: &str,
     given_uid: Option<&str>,
-    is_retry: bool,
+    earlier: Option<&str>,
 ) -> Result<Transfer, SyncError> {
+    let sent = earlier.and_then(jmap_cal_sync::created_name);
     match (given_uid, jmap_cal_sync::created_name(icalendar)) {
         (Some(given), Some((uid, _))) => {
-            sync.transfer(&uid, &jmap_cal_sync::unescaped_text(given), is_retry)
+            let given = jmap_cal_sync::unescaped_text(given);
+            sync.transfer(&uid, &given, sent.as_ref().map(|(uid, _)| uid.as_str()))
         }
         _ => Ok(Transfer::Create),
     }

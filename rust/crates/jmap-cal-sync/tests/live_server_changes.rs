@@ -370,7 +370,7 @@ fn a_series_moves_and_is_copied_between_two_calendars_of_the_real_server() {
             .as_nanos()
     );
     assert_eq!(
-        to.transfer(&uid, &fresh, false).unwrap(),
+        to.transfer(&uid, &fresh, None).unwrap(),
         Transfer::Copy(fresh.clone())
     );
     let text = saved.icalendar.replace(&uid, &fresh);
@@ -380,7 +380,7 @@ fn a_series_moves_and_is_copied_between_two_calendars_of_the_real_server() {
 
     // The move.
     assert_eq!(
-        to.transfer(&uid, &id, false).unwrap(),
+        to.transfer(&uid, &id, None).unwrap(),
         Transfer::Join(id.clone())
     );
     let joined = to

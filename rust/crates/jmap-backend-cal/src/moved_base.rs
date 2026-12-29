@@ -37,7 +37,7 @@ use jmap_backend_core::weak::WeakBackend;
 use jmap_cal_sync::edit_base;
 
 use crate::backend::{component_extra, origin_of_rows};
-use crate::ops::{GIVEN_BASE, GIVEN_SENT};
+use crate::ops::{self, GIVEN_BASE, GIVEN_SENT};
 
 /// The live calendars of this process.
 static CALENDARS: Mutex<Vec<Arc<WeakBackend>>> = Mutex::new(Vec::new());
@@ -151,16 +151,17 @@ unsafe fn unanswered_create(
             // function owns the reference `cache`.
             unsafe {
                 let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar.cast()))?;
-                let pending = refused_uploads::pending(cache.as_ptr().cast(), row);
-                if pending != Some(Pending::Created) {
-                    return None;
-                }
                 let text = component_extra(cache.as_ptr(), row)?;
+                let text = text.to_string_lossy().into_owned();
+                let text = match refused_uploads::pending(cache.as_ptr().cast(), row)? {
+                    Pending::Created => text,
+                    Pending::Modified => ops::sent_on_return(&text)?,
+                };
                 let origin = origin_of_rows(calendar.cast())?;
                 (!origin::is_other(here, &origin)).then(|| Sent {
                     origin,
                     row: row.to_owned(),
-                    text: text.to_string_lossy().into_owned(),
+                    text,
                 })
             }
         })?

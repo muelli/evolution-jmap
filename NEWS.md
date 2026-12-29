@@ -771,6 +771,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   folder. If the message had changed on the server, also by an earlier copy or move of
   your own, it came back with no message. Now it leaves the folder. If no other folder
   has the message, it still comes back, so that nothing is lost.
+- While offline, you copied or moved an event to another calendar, and its original was
+  gone from the server at the reconnect. If the connection then failed before the answer,
+  the event showed two times, the change of another program was lost, or an event that
+  you deleted came back. Now the next try finds the event that the server has.
 - The connection failed while a new contact went to the server, and you or another
   program then changed that contact. The next try put the old content back, with no
   message. Now the change stays.

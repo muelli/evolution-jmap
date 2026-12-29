@@ -1198,6 +1198,12 @@ unsafe extern "C" fn save_component_sync(
         let comes_back = overwrite_existing != GFALSE
             && matches!(&row, Some((_, _, Some(Pending::Modified))))
             && (extra.is_null() || given_uid_of(instances).is_some());
+        // An earlier try can have created the event. That text is no version of the original.
+        let created_again = guard("sent_on_return", None, || {
+            let sent = ops::sent_on_return(&read_string(extra).filter(|_| comes_back)?)?;
+            Some(cstring_lossy(&sent))
+        });
+        let extra = created_again.as_ref().map_or(extra, |_| ptr::null());
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
         // The user moved the event here, and this calendar still had the row from before.
@@ -1270,12 +1276,10 @@ unsafe extern "C" fn save_component_sync(
                     g_clear_error(error);
                     overwrite = GFALSE;
                     // The versions of the event that is gone are no text of a create.
-                    extra = ptr::null();
+                    extra = created_again
+                        .as_ref()
+                        .map_or(ptr::null(), |sent| sent.as_ptr());
                 };
-                if comes_back {
-                    // The next try finds the event by its uid.
-                    sent = None;
-                }
                 e_util_free_nullable_object_slist(cloned);
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
@@ -1352,6 +1356,10 @@ unsafe extern "C" fn save_component_sync(
         // The server can have the event although its answer got lost.
         if let Some(sent) = sent {
             guard("note_sent_create", (), || {
+                if comes_back {
+                    note_sent_create(cal_cache, &row, &ops::extra_of_return(&sent));
+                    return;
+                }
                 note_sent_create(cal_cache, &row, &sent);
                 // The calendar did not have an earlier copy when this create went out.
                 note_uploaded_event(meta_backend, &row, None);
@@ -1696,7 +1704,7 @@ unsafe extern "C" fn remove_component_sync(
     meta_backend: *mut ECalMetaBackend,
     _conflict_resolution: EConflictResolution,
     uid: *const gchar,
-    _extra: *const gchar,
+    extra: *const gchar,
     object: *const gchar,
     opflags: ECalOperationFlags,
     cancellable: *mut GCancellable,
@@ -1704,6 +1712,10 @@ unsafe extern "C" fn remove_component_sync(
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
+        let created_again = guard("sent_on_return", None, || {
+            let sent = ops::sent_on_return(&read_string(extra)?)?;
+            jmap_cal_sync::created_name(&sent).map(|(uid, _)| uid)
+        });
         if guard("is_kept_by_upload", false, || {
             is_kept_by_upload(meta_backend, uid)
         }) {
@@ -1743,7 +1755,26 @@ unsafe extern "C" fn remove_component_sync(
                         return GTRUE;
                     }
                 }
-                ops::remove_component(sync, uid, removal, &mut refused, error)
+                let removed = ops::remove_component(sync, uid, removal, &mut refused, error);
+                let Some(created) = created_again.as_ref().filter(|_| removed != GFALSE) else {
+                    return removed;
+                };
+                // The event came back before, and the server can have it with a new id.
+                let names = [id, created.clone()];
+                let removal = |_: &str| removal_of(meta_backend, sync, &names, opflags);
+                let is_hidden = |id: &str| {
+                    Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+                        .is_some_and(|cache| !has_row(cache.as_ptr(), id))
+                };
+                let failure = match ops::remove_created(sync, created, removal, is_hidden) {
+                    LateRemoval::Done => return GTRUE,
+                    LateRemoval::Failed(failure) => failure,
+                    LateRemoval::Refused(reason) => {
+                        refused = Some(reason.clone());
+                        SyncError::Client(jmap_client::Error::Protocol(reason))
+                    }
+                };
+                fail_bool(error, &failure, ops::to_gerror)
             },
         );
         if removed != GFALSE {

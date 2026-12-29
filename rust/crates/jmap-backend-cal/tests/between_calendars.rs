@@ -2698,3 +2698,131 @@ fn a_deletion_during_a_refresh_does_not_stop_the_calendar() {
     // SAFETY: the reference from above.
     unsafe { g_object_unref(cache as *mut GObject) };
 }
+
+/// What the user or another client does after the create with no answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Later {
+    Nothing,
+    /// The server does not have the new event, as if the create did not arrive.
+    Gone,
+    /// The user edits the event offline.
+    Edit,
+    /// Another client writes a description to the new event.
+    Describe,
+    /// The user deletes the event offline.
+    Delete,
+    /// The user moves the event to the other calendar offline.
+    Move,
+}
+
+/// The original of a copied or moved event is gone on the server, so the save creates the event
+/// with the uid of the original, and gets no answer. The next try must find that event.
+/// With `comes_back`, the event moves on to the calendar of the original first.
+fn replace_the_original_with_no_answer(comes_back: bool) {
+    let mut wrong = Vec::new();
+    for is_series in [false, true] {
+        for is_copy in [false, true] {
+            for later in [
+                Later::Nothing,
+                Later::Gone,
+                Later::Edit,
+                Later::Describe,
+                Later::Delete,
+                Later::Move,
+            ] {
+                let more = if is_series { series() } else { json!({}) };
+                let calendars = Calendars::with_event(more);
+                let (from, to) = (&calendars.from, &calendars.to);
+                calendars.set_online(false);
+                if is_copy {
+                    copy_event(from, to).unwrap();
+                    from.remove(ID);
+                } else {
+                    move_event(from, to, ID).unwrap();
+                }
+                let (client, id) = (&from.client, jmap_proto::Id::from(ID));
+                let account = from.server.account_id();
+                client.event_destroy(&account, &id).unwrap();
+                let place = if comes_back { from } else { to };
+                if comes_back {
+                    move_event(to, from, &row_of(to)).unwrap();
+                }
+                place.lose_the_create();
+                let made = calendars.on_server();
+                let events = client.event_query(&account, Default::default());
+                let new_id = events.unwrap().ids[0].clone();
+
+                let row = row_of(place);
+                match later {
+                    Later::Nothing => {}
+                    Later::Edit => {
+                        let rows = place.backend.cached_components();
+                        let text = rows
+                            .iter()
+                            .find(|(key, _)| key.trim_end() == row)
+                            .unwrap()
+                            .1;
+                        let text = text.replace("SUMMARY:Team", "SUMMARY:Later");
+                        place.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+                    }
+                    Later::Gone => client.event_destroy(&account, &new_id).unwrap(),
+                    Later::Describe => {
+                        let patch = json!({"description": "New"});
+                        client.event_update(&account, &new_id, patch).unwrap();
+                    }
+                    Later::Delete => place.remove(&row),
+                    Later::Move if comes_back => move_event(from, to, &row).unwrap(),
+                    Later::Move => move_event(to, from, &row).unwrap(),
+                }
+                for _ in 0..2 {
+                    calendars.go_online(true);
+                }
+
+                let server = calendars.on_server();
+                let shown = match (later, is_series) {
+                    (Later::Delete, _) => 0,
+                    (_, true) => 3,
+                    (_, false) => 1,
+                };
+                let ends_in_first = comes_back != (later == Later::Move);
+                let rows = if ends_in_first {
+                    [shown, 0]
+                } else {
+                    [0, shown]
+                };
+                let title = if later == Later::Edit {
+                    "Later"
+                } else {
+                    "Team"
+                };
+                let count = usize::from(later != Later::Delete);
+                let is_right = server.len() == count
+                    && server.iter().all(|event| event.1 == title)
+                    && server
+                        .iter()
+                        .all(|event| (event.2 == "CAL1") == ends_in_first)
+                    && (later != Later::Describe || calendars.events()[0]["description"] == "New")
+                    && calendars.rows() == rows;
+                if !is_right {
+                    wrong.push(format!(
+                        "series: {is_series}, copy: {is_copy}, back: {comes_back}, {later:?}: \
+                             {made:?}, then {server:?}, {:?}, {:?}",
+                        calendars.rows(),
+                        place.notices()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_copy_with_the_uid_of_its_original_and_no_answer_is_one_event() {
+    replace_the_original_with_no_answer(false);
+}
+
+#[test]
+fn an_event_that_comes_back_with_no_answer_is_one_event() {
+    replace_the_original_with_no_answer(true);
+}
