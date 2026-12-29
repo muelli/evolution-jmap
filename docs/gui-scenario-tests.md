@@ -467,6 +467,20 @@ address books and calendars offline, so a scenario cannot make an offline
 edit with it. The contact editor does not enable **Save** after a change of
 the nickname only.
 
+### `event-editor-open-during-upload`
+
+The account has one event, and its connection goes through
+`ci/gui-scenario/fault_proxy.py`. The scenario does these steps and checks:
+
+1. Open the event in its editor. Then stop the proxy.
+2. Change the summary and click **Save** two times. The first save finds that
+   the connection is gone, and fails. The second save goes to the cache. The
+   calendar shows the new summary, and the server has the old one.
+3. Start the proxy again. The server must get the new summary. The editor
+   stays open.
+4. Set the old summary back in the same editor, and save. The server must
+   get the old summary.
+
 ### `send-later`
 
 Two standalone mail accounts use the same mock account. The server has an
