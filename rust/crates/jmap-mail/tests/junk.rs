@@ -2763,3 +2763,42 @@ fn a_mark_on_a_copy_that_the_server_refuses_moves_nothing() {
     fixture.assert_only_in(&uid, &fixture.inbox_id);
     assert!(fixture.inbox.shows(&uid));
 }
+
+/// The junk move of the message landed, but its answer is lost. Offline, "Not Junk" shows
+/// the message in the inbox again. A copy into Junk then goes out before the move back, and
+/// the message must still return to the inbox.
+#[test]
+fn a_copy_into_junk_after_a_lost_answer_and_not_junk_keeps_the_inbox() {
+    for by_mark in [true, false] {
+        for inbox_first in [true, false] {
+            let fixture = Fixture::start();
+            let _no_push = fixture.server.hold_event_source();
+            let uid = fixture.message();
+            let junk = fixture.open(JUNK);
+            fixture.go_offline();
+            match by_mark {
+                true => fixture.inbox.mark_junk(&uid),
+                false => fixture.inbox.drag(&uid, &junk),
+            }
+            fixture.inbox.synchronize().unwrap();
+            let faults = fixture.go_online_with_faults();
+            faults.on_next("Email/set", Fault::DropResponse);
+            fixture.inbox.synchronize().unwrap_err();
+            fixture.assert_only_in(&uid, &fixture.junk_id);
+
+            fixture.go_offline();
+            junk.mark_not_junk(&uid);
+            junk.synchronize().unwrap();
+            fixture.go_online();
+            fixture.inbox.copy(&uid, &junk);
+            for _ in 0..2 {
+                fixture.synchronize_both(&junk, inbox_first);
+            }
+
+            let expected = BTreeSet::from([fixture.inbox_id.clone(), fixture.junk_id.clone()]);
+            let found = fixture.mailboxes(&uid);
+            assert_eq!(found, expected, "mark {by_mark}, inbox first {inbox_first}");
+            assert!(fixture.inbox.shows(&uid) && junk.shows(&uid));
+        }
+    }
+}

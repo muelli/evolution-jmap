@@ -746,6 +746,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You marked a copied message as junk, and the connection failed before the answer. If you
   then moved or copied it to the folder of that copy, the older mark took it out of there
   again. Now it stays.
+- You marked a message as junk, the connection failed before the answer, and offline you
+  marked it as not junk again. If you then copied it to Junk, it was gone from the inbox
+  after the reconnect. Now it is in both folders.
 - A message was in the inbox and in Junk. While offline, you copied it to another folder,
   marked that copy as junk, and then moved the message out of Junk. After the reconnect
   it was in Junk and no longer in the inbox. Now it goes where you moved it.

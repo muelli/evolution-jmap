@@ -1813,7 +1813,7 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
 /// # Safety
 ///
 /// `summary` must be a live summary and `info` a live row of it.
-unsafe fn wait_for_return(
+pub(crate) unsafe fn wait_for_return(
     summary: *mut CamelFolderSummary,
     info: *mut CamelMessageInfo,
     filing: Filing,

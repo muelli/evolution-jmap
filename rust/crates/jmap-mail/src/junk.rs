@@ -44,7 +44,7 @@ use crate::synchronize::permitted_by_rights;
 use crate::transfer::{
     Filed, Mark, Replay, arrive, arrived_here, deleted_in, join_other_filings, keep_returned,
     land_late_filings, left_here, mailbox_of, move_out_of, open_folder, queue_filing,
-    replay_filing, send_waiting_first,
+    replay_filing, send_waiting_first, wait_for_return,
 };
 
 /// What [`file_marked_row`] did with a row.
@@ -491,12 +491,17 @@ unsafe fn drop_reverse(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) {
     };
     // SAFETY: the contract above. `row_with` gives a live row.
     unsafe {
-        if let Some((_, row)) = row_with(folder, uid, &reverse)
+        if let Some((summary, row)) = row_with(folder, uid, &reverse)
             && swap_pending_filing(row.as_ptr(), Some(&reverse), None).is_ok()
         {
             // The newer move carries the newer mark.
             undo_junk_mark(row.as_ptr());
             take_deletion_off(row.as_ptr());
+            if can_miss(row.as_ptr()) {
+                // Another step can end the newer move, so this row also files the message here.
+                let here = filing.into_mailbox().clone();
+                wait_for_return(summary, row.as_ptr(), Filing::copied_into(here));
+            }
         }
     }
 }
