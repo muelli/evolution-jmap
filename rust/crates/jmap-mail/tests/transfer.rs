@@ -182,6 +182,12 @@ impl Fixture {
         Self::seeded_on(1, MockServer::builder(), Account::open().keep_directory())
     }
 
+    /// [`Self::restartable`], where no push of the server starts a refresh.
+    fn restartable_without_push() -> Self {
+        let builder = MockServer::builder().without_event_source();
+        Self::seeded_on(1, builder, Account::open().keep_directory())
+    }
+
     /// [`Self::seeded`], with a caller-built server instead of the default
     /// one, for a test against a hostile or edge-case server.
     fn seeded_with(messages: usize, builder: MockServerBuilder) -> Self {
@@ -245,6 +251,29 @@ impl Fixture {
             projects_id,
             uids,
         }
+    }
+
+    /// Ends the process and starts a new one with no network, so that no refresh can
+    /// list a folder. Gives back the "Projects" folder. The caller releases each folder
+    /// that it opened. Needs [`Self::restartable`].
+    fn restart_offline(&mut self) -> *mut CamelFolder {
+        let directory = self.account.directory();
+        // With no network, only a folder that was open before opens again.
+        let projects = open(&self.account, "Projects");
+        // SAFETY: the reference above, and those that `seeded_on` or this function took.
+        unsafe {
+            for folder in [projects, self.inbox, self.archive] {
+                g_object_unref(folder.cast());
+            }
+        }
+        drop(std::mem::replace(&mut self.account, Account::open()));
+        self.account = Account::open_at(directory).keep_directory();
+        self.account.set_online(false);
+        self.inbox = open(&self.account, "Inbox");
+        self.archive = open(&self.account, "Archive");
+        let projects = open(&self.account, "Projects");
+        self.account.set_online(true);
+        projects
     }
 
     /// Moves the message into `into` alone, as a different client does.
@@ -3627,6 +3656,112 @@ fn a_folder_that_got_the_message_before_its_listing_does_not_keep_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but Evolution restarts before a listing of that folder.
+#[test]
+fn a_restart_does_not_forget_a_message_that_no_listing_showed() {
+    let mut wrong = Vec::new();
+    for refreshed in [false, true] {
+        for (first_moves, next) in [(true, "move on"), (false, "move on"), (true, "copy back")] {
+            let mut fixture = Fixture::restartable_without_push();
+            fixture.list_folders();
+            if refreshed {
+                fixture.refresh(fixture.archive);
+            }
+            fixture.transfer(&[fixture.uid()], false).expect_ok();
+            assert!(listed(fixture.archive).is_empty(), "a listing ran");
+
+            let projects = fixture.restart_offline();
+            fixture
+                .transfer_straight(
+                    fixture.inbox,
+                    fixture.archive,
+                    &[fixture.uid()],
+                    first_moves,
+                )
+                .expect_ok();
+            let into = if next == "move on" {
+                projects
+            } else {
+                fixture.inbox
+            };
+            fixture
+                .transfer_straight(fixture.archive, into, &[fixture.uid()], next == "move on")
+                .expect_ok();
+
+            fixture.reconnect();
+            fixture.synchronize(fixture.archive).expect_ok();
+            let mut mailboxes = mailboxes_after_all_walks(&fixture, projects);
+            let mut expected = match (first_moves, next) {
+                (true, "move on") => vec![fixture.projects_id.clone()],
+                (false, "move on") => vec![fixture.inbox_id.clone(), fixture.projects_id.clone()],
+                _ => vec![fixture.inbox_id.clone(), fixture.archive_id.clone()],
+            };
+            mailboxes.sort();
+            expected.sort();
+            if mailboxes != expected {
+                wrong.push(format!(
+                    "refreshed {refreshed}, moves {first_moves}, {next}: {mailboxes:?}, not {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A listing answers for the message, so the record ends: also if a different client
+/// took the message out first, and also on the disk. The two offline steps are then one
+/// filing, and the folder in the middle keeps no row.
+#[test]
+fn a_listing_ends_the_record_of_a_message_that_left_again() {
+    for restart in [false, true] {
+        for listed_there in [false, true] {
+            let mut fixture = Fixture::restartable_without_push();
+            fixture.list_folders();
+            let inbox_id = fixture.inbox_id.clone();
+            fixture.transfer(&[fixture.uid()], false).expect_ok();
+            if listed_there {
+                fixture.refresh(fixture.archive);
+            }
+            let account_id = fixture.server.account_id();
+            fixture.server.with_account_mut(account_id, |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(fixture.uid()).unwrap().clone();
+                    email.mailbox_ids = Some([(inbox_id.clone(), true)].into());
+                    emails.update(fixture.uid(), email);
+                });
+            });
+            fixture.refresh(fixture.archive);
+            assert!(
+                listed(fixture.archive).is_empty(),
+                "the message is not there"
+            );
+
+            let projects = match restart {
+                true => fixture.restart_offline(),
+                false => {
+                    let projects = open(&fixture.account, "Projects");
+                    assert!(fixture.account.jmap().drop_connection());
+                    projects
+                }
+            };
+            fixture
+                .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
+                .expect_ok();
+            fixture
+                .transfer_straight(fixture.archive, projects, &[fixture.uid()], true)
+                .expect_ok();
+            assert!(listed(fixture.archive).is_empty(), "two filings");
+            assert_eq!(
+                filing_of(projects, fixture.uid()),
+                Some(Filing::moved(inbox_id, fixture.projects_id.clone())),
+                "restart {restart}, listed {listed_there}: the record stayed"
+            );
+            // SAFETY: the reference that `open` took.
+            unsafe { g_object_unref(projects.cast()) };
+        }
+    }
 }
 
 /// As above, but the refresh of the reconnect lists the folder while the row waits. The

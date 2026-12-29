@@ -185,6 +185,22 @@ impl Fixture {
         sender: *mut CamelFolder,
         method: &'static str,
     ) {
+        self.run_during_refresh(refreshed, method, || {
+            // SAFETY: a live folder, and no error out-parameter.
+            let sent = unsafe {
+                camel_folder_synchronize_sync(sender, GFALSE, ptr::null_mut(), ptr::null_mut())
+            };
+            assert_ne!(sent, GFALSE, "the filing did not land");
+        });
+    }
+
+    /// As [`Self::land_during_refresh`], with `run` in place of the filing.
+    fn run_during_refresh(
+        &self,
+        refreshed: *mut CamelFolder,
+        method: &'static str,
+        run: impl FnOnce(),
+    ) {
         // A push would refresh the folders too.
         let _push = self.server.hold_event_source();
         let gate = Arc::new(Gate::default());
@@ -197,13 +213,9 @@ impl Fixture {
         let refreshed = FolderPtr(refreshed);
         let refresh = std::thread::spawn(move || refreshed.refresh());
         gate.wait_for_start();
-        // SAFETY: a live folder, and no error out-parameter.
-        let sent = unsafe {
-            camel_folder_synchronize_sync(sender, GFALSE, ptr::null_mut(), ptr::null_mut())
-        };
+        run();
         gate.release();
         refresh.join().expect("the refresh");
-        assert_ne!(sent, GFALSE, "the filing did not land");
     }
 
     /// The uids in the Inbox and in the Archive.
@@ -331,6 +343,32 @@ fn a_filing_that_lands_during_a_refresh_keeps_its_row_in_the_destination() {
         FolderPtr(fixture.archive).refresh();
         assert_eq!(fixture.rows(), expected, "{case}, later");
     }
+}
+
+/// The user copies the message while a refresh of the destination runs, so the answer
+/// does not have it. Offline, the user moves it there too, and back. It must leave.
+#[test]
+fn a_copy_that_lands_during_a_refresh_is_not_forgotten() {
+    let fixture = Fixture::start();
+    let method = fixture.name_message_in_refresh(fixture.archive, true);
+    fixture.run_during_refresh(fixture.archive, method, || fixture.file(false));
+    assert_eq!(fixture.rows()[1], Vec::<String>::new());
+
+    fixture.file_offline(true);
+    fixture.file_between(fixture.archive, fixture.inbox, true);
+    fixture
+        .account
+        .connect(common::sync_against(&fixture.server));
+    for folder in [fixture.archive, fixture.inbox] {
+        // SAFETY: a live folder, and no error out-parameter.
+        let sent = unsafe {
+            camel_folder_synchronize_sync(folder, GFALSE, ptr::null_mut(), ptr::null_mut())
+        };
+        assert_ne!(sent, GFALSE, "the filing did not land");
+        FolderPtr(folder).refresh();
+    }
+    let uid = fixture.uid.as_str().to_owned();
+    assert_eq!(fixture.rows(), [vec![uid], vec![]]);
 }
 
 /// The answer of the refresh has the message with its old mailbox.

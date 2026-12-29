@@ -682,7 +682,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the message was lost. Now the copy stays.
 - You copied or moved a message into a folder, and went offline before that folder
   showed it. If you then filed the message there again and moved it on, it stayed in
-  that folder too. Now it leaves the folder.
+  that folder too. Now it leaves the folder, also after a restart of Evolution.
 - When Evolution crashed soon after a waiting move or copy reached the server, the
   next start sent it again, and that could undo what you did with the message since
   then. Now it is sent one time.

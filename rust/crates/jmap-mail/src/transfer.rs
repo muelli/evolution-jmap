@@ -129,8 +129,8 @@
 //! message leaves the folder in the middle (`land_late_filings`).
 //!
 //! The same steps apply if only the server has the message there
-//! (`JmapStore::is_unlisted`): an earlier filing landed and no listing showed it
-//! yet, or the request of the first move got no answer. The move that starts in
+//! (`note_unlisted`, `JmapStore::is_unlisted`): an earlier filing landed and no
+//! listing showed it yet, or the request of the first move got no answer. The move that starts in
 //! the folder in the middle names it, so it is right in both cases.
 //!
 //! A move that starts in the folder in the middle takes the place of the filing that
@@ -269,7 +269,9 @@ use crate::message_info::{
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
-use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
+use crate::summary::{
+    note_unlisted, remove_settled_row, settled_elsewhere, summary_origin, unlisted,
+};
 use crate::synchronize::{
     Marks, Pushed, Unwritten, one_change_can_cause, permitted_by_rights, push_row, push_rows,
     unsent,
@@ -405,6 +407,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut failure = None;
             let mut stays = false;
             let mut undeleted = false;
+            let mut unlisted_there = false;
             // Read before the first request: the user can also delete or move one of them
             // there while a request runs, and that change stays.
             let deleted_there: HashSet<&CStr> = uids
@@ -517,11 +520,11 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 }
                 // Until the next listing, only the server knows that it is there.
                 if matches!(filed, Ok(Filed::Landed))
-                    && let Some(store) = parent_store(source)
                     && let Ok(text) = uid.to_str()
                     && !settled_row(camel_folder_get_folder_summary(destination), uid)
                 {
-                    store.set_unlisted(&Id::new(text), filing.into_mailbox());
+                    note_unlisted(camel_folder_get_folder_summary(destination), text);
+                    unlisted_there = true;
                 }
                 // The user deleted the message there before, or moved it to
                 // another folder, and now puts it back.
@@ -586,7 +589,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
             if stays {
                 save_summary(summary);
             }
-            if undeleted || !arrivals.is_empty() {
+            if undeleted || unlisted_there || !arrivals.is_empty() {
                 save_summary(camel_folder_get_folder_summary(destination));
             }
 
@@ -1353,6 +1356,7 @@ pub(crate) unsafe fn queue_filing(
     let unsure = waiting.as_ref().is_some_and(|waiting| unsafe {
         let (store, uid) = (parent_store(folder), Id::new(uid.to_string_lossy()));
         got_no_answer(info.as_ptr())
+            || unlisted(summary).contains(uid.as_str())
             || store.is_some_and(|store| store.is_unlisted(&uid, waiting.into_mailbox()))
     });
     // SAFETY: as above.

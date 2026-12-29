@@ -86,7 +86,7 @@ use std::ptr;
 use eds_sys::{
     CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
     camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_get_parent_store,
-    camel_folder_summary_save, camel_store_folder_info_stale,
+    camel_folder_summary_check_uid, camel_folder_summary_save, camel_store_folder_info_stale,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gpointer};
@@ -104,7 +104,8 @@ use crate::folder::{JmapFolder, parent_store, settle_place};
 use crate::folder_info::c_string;
 use crate::summary::{
     Adopted, Loaded, Refreshing, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state,
-    listed_row, load_missed_rows, set_summary_state, summary_rows, summary_state,
+    forget_unlisted, listed_row, load_missed_rows, set_summary_state, summary_rows, summary_state,
+    unlisted,
 };
 use crate::transfer::settled_row;
 
@@ -213,6 +214,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // A listing makes each row as its `Email/get` chunk arrives (see
             // `ListedRow`), and adds the rows under one lock at the end.
             let row_of = |message: MessageSummary| listed_row(summary, &message);
+            let unlisted_before = unlisted(summary);
             let update = match summary_state(summary) {
                 Some(since) => store.messages_since_into(
                     &mailbox,
@@ -282,6 +284,20 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             store.forget_unlisted(&mailbox, |uid| {
                 settled_row(summary, &c_string(uid.as_str()))
             });
+            // The server had each of these messages before the request. With no row now,
+            // the message left the folder again.
+            let complete = !matches!(loaded, Loaded::No) && changes.kept().is_empty();
+            let answered = unlisted(summary)
+                .into_iter()
+                .filter(|uid| {
+                    let key = c_string(uid);
+                    settled_row(summary, &key)
+                        || (complete
+                            && unlisted_before.contains(uid)
+                            && camel_folder_summary_check_uid(summary, key.as_ptr()) == GFALSE)
+                })
+                .collect();
+            forget_unlisted(summary, &answered);
             if rewrites_rows {
                 // The disk has no state now. Without a save, a crash before
                 // Camel saves makes the next start list the mailbox in full.

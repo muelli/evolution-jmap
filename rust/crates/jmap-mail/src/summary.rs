@@ -70,6 +70,13 @@
 //! current behaviour of a folder without a state. A misread field can cost
 //! the mailbox.
 //!
+//! ## A message that no listing showed yet
+//!
+//! A copy or a move that lands with a connection gives this folder no row until the
+//! next listing. The header keeps the uid of such a message (`note_unlisted`). An
+//! offline move through this folder then takes the message out of it on the server
+//! too, also after a restart.
+//!
 //! ## A listing is not a copy
 //!
 //! Each refresh of the folder calls [`apply_listing`], so most of the rows that
@@ -183,6 +190,8 @@ pub struct Recorded {
     /// The uids that another folder settled since the refresh that runs sent
     /// its request. `None` while no refresh runs (see [`Refreshing`]).
     settled: Option<BTreeSet<String>>,
+    /// The messages that a filing put here and that no listing showed yet.
+    unlisted: BTreeSet<String>,
 }
 
 /// The instance struct: the summary of Camel, plus the one fact about its rows
@@ -408,6 +417,7 @@ pub unsafe fn adopt_origin(
                     let mut recorded = recorded();
                     recorded.state = None;
                     recorded.listed = false;
+                    recorded.unlisted.clear();
                 }
                 let changes = remove_foreign_rows(summary, mailbox);
                 camel_folder_summary_touch(summary);
@@ -661,6 +671,51 @@ unsafe fn with_recorded<R>(
     Some(with(&mut lock(recorded)))
 }
 
+/// Records that a filing put `uid` here, and that no listing showed it yet. The caller
+/// saves the summary.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn note_unlisted(summary: *mut CamelFolderSummary, uid: &str) {
+    // SAFETY: the contract above. A record exists only for a live summary.
+    unsafe {
+        if with_recorded(summary, |recorded| recorded.unlisted.insert(uid.to_owned())) == Some(true)
+        {
+            camel_folder_summary_touch(summary);
+        }
+    }
+}
+
+/// The uids that [`note_unlisted`] recorded.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn unlisted(summary: *mut CamelFolderSummary) -> BTreeSet<String> {
+    // SAFETY: the contract above.
+    unsafe { with_recorded(summary, |recorded| recorded.unlisted.clone()) }.unwrap_or_default()
+}
+
+/// Forgets the uids of `listed`, which a listing answered for.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+pub(crate) unsafe fn forget_unlisted(summary: *mut CamelFolderSummary, listed: &BTreeSet<String>) {
+    // SAFETY: the contract above. A record exists only for a live summary.
+    unsafe {
+        let forgot = with_recorded(summary, |recorded| {
+            let before = recorded.unlisted.len();
+            recorded.unlisted.retain(|uid| !listed.contains(uid));
+            recorded.unlisted.len() != before
+        });
+        if forgot == Some(true) {
+            camel_folder_summary_touch(summary);
+        }
+    }
+}
+
 /// `CamelFolderSummaryClass.summary_header_save`, up to EDS 3.52: writes the
 /// state into the record that Camel stores, and returns the record.
 ///
@@ -753,7 +808,8 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
     unsafe {
         let state = summary_state(summary);
         let origin = summary_origin(summary);
-        if state.is_none() && origin.is_none() {
+        let unlisted = unlisted(summary);
+        if state.is_none() && origin.is_none() && unlisted.is_empty() {
             return;
         }
         let only_origin = state.is_none();
@@ -769,8 +825,12 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
             camel_util_bdata_put_number(bdata, i64::from(was_listed(summary)));
         }
         // An earlier version ignores what comes after the fields that it knows.
-        if let Some(mailbox) = summary_mailbox(summary) {
-            camel_util_bdata_put_string(bdata, c_string(&mailbox).as_ptr());
+        let mailbox = summary_mailbox(summary);
+        if mailbox.is_some() || !unlisted.is_empty() {
+            camel_util_bdata_put_string(bdata, c_string(&mailbox.unwrap_or_default()).as_ptr());
+        }
+        for uid in &unlisted {
+            camel_util_bdata_put_string(bdata, c_string(uid).as_ptr());
         }
         g_free((*record).bdata.cast());
         (*record).bdata = g_string_free(bdata, GFALSE);
@@ -814,6 +874,7 @@ unsafe extern "C" fn summary_header_load(
                 recorded.origin = header.origin;
                 recorded.mailbox = header.mailbox;
                 recorded.listed = header.listed;
+                recorded.unlisted = header.unlisted;
             }
             if let Some(stored) = header.state {
                 set_summary_state(summary, State::new(stored));
@@ -829,6 +890,7 @@ pub(crate) struct Header {
     pub(crate) origin: Option<String>,
     pub(crate) mailbox: Option<String>,
     listed: bool,
+    unlisted: BTreeSet<String>,
 }
 
 /// Reads the `bdata` that [`store_state`] wrote. `None` if it is from a
@@ -857,12 +919,17 @@ pub(crate) unsafe fn read_header(bdata: *const gchar) -> Option<Header> {
             origin: None,
             mailbox: None,
             listed: false,
+            unlisted: BTreeSet::new(),
         };
         if version != HEADER_VERSION_STATE_ONLY {
             header.origin = take_string(cursor).filter(|origin| !origin.is_empty());
             header.listed = version == HEADER_VERSION_ORIGIN_ONLY
                 && camel_util_bdata_get_number(cursor, 0) == 1;
             header.mailbox = take_string(cursor).filter(|mailbox| !mailbox.is_empty());
+            // Each string moves the cursor, so this ends at the end of the field.
+            while let Some(uid) = take_string(cursor) {
+                header.unlisted.insert(uid);
+            }
         }
         Some(header)
     }
