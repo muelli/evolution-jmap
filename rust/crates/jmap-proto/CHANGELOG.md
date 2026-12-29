@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-29
+
 ### Added
 - `GetResponse::invalid` and `InvalidObject`: a client can keep the good objects
   of a `Foo/get` answer when one object does not parse or has no `id`. Serde

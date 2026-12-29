@@ -50,7 +50,7 @@ rustls = ["dep:rustls", "dep:webpki-roots"]
 live-server = []
 
 [dependencies]
-jmap-proto = { path = "../jmap-proto", version = "0.9" }
+jmap-proto = { path = "../jmap-proto", version = "0.9.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ureq = { workspace = true, optional = true }
