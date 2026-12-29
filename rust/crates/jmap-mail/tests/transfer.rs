@@ -80,7 +80,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::process::Command;
@@ -3879,6 +3879,131 @@ fn an_unsent_copy_that_comes_back_is_in_its_folder() {
                 }
             }
         }
+    }
+}
+
+/// As above, but the message comes back with a second copy from the folder that the first
+/// copy came from. That folder waits for a move itself, so only the new row can have the copy.
+#[test]
+fn an_unsent_copy_that_is_made_again_is_in_its_folder() {
+    // The folder that the copies come from, and the one that the first copy moves on to. The
+    // last one can have the message from the start.
+    for (from, to, starts) in [(1, 3, false), (1, 0, false), (1, 1, false), (3, 1, true)] {
+        for restarts in [false, true] {
+            for reversed in [false, true] {
+                let account = Account::open().keep_directory();
+                let fixture = Fixture::seeded_on(1, MockServer::builder(), account);
+                let _no_push = fixture.server.hold_event_source();
+                let later = fixture
+                    .server
+                    .with_account_mut(fixture.server.account_id(), |account| {
+                        account.create_mailbox("Later", None, None)
+                    });
+                if starts {
+                    fixture
+                        .server
+                        .with_account_mut(fixture.server.account_id(), |account| {
+                            let mut email = account.emails.get(fixture.uid()).unwrap().clone();
+                            let ids = [&fixture.inbox_id, &fixture.archive_id];
+                            email.mailbox_ids = Some(ids.map(|id| (id.clone(), true)).into());
+                            account
+                                .emails
+                                .transaction(|all| all.update(fixture.uid(), email));
+                        });
+                }
+                fixture.list_folders();
+                let paths = ["Inbox", "Archive", "Projects", "Later"];
+                let first = paths.map(|path| open(&fixture.account, path));
+                for folder in first {
+                    fixture.refresh(folder);
+                }
+                assert!(fixture.account.jmap().drop_connection());
+                let file = |from: *mut CamelFolder, to, moves| {
+                    let step = fixture.transfer_straight(from, to, &[fixture.uid()], moves);
+                    step.expect_ok();
+                };
+                file(first[0], first[from], true);
+                file(first[from], first[2], false);
+                file(first[2], first[to], true);
+                for folder in first {
+                    save_summary(folder);
+                }
+
+                let restarted = restarts.then(|| Account::open_at(fixture.account.directory()));
+                let account = restarted.as_ref().unwrap_or(&fixture.account);
+                let mut walks = paths.map(|path| open(account, path));
+                file(walks[from], walks[2], false);
+                let client = Client::connect(fixture.server.origin(), Credentials::none());
+                let client = client.expect("connected");
+                account.connect(MailSync::new(client, fixture.server.account_id()));
+                if reversed {
+                    walks.reverse();
+                }
+                for folder in walks.into_iter().chain(walks) {
+                    fixture.synchronize(folder).expect_ok();
+                }
+
+                let ids = [
+                    &fixture.inbox_id,
+                    &fixture.archive_id,
+                    &fixture.projects_id,
+                    &later,
+                ];
+                let expected = BTreeSet::from([ids[from], ids[2], ids[to]]);
+                let found = fixture.mailboxes_on_server(fixture.uid());
+                assert_eq!(
+                    found.keys().collect::<BTreeSet<_>>(),
+                    expected,
+                    "{from} to {to}, {starts}, restarts {restarts}, reversed {reversed}"
+                );
+                for folder in walks.into_iter().chain(first) {
+                    // SAFETY: the references of `open`.
+                    unsafe { g_object_unref(folder.cast()) };
+                }
+            }
+        }
+    }
+}
+
+/// The user rescues a deleted message from the trash with a copy, puts that copy into the
+/// trash, and rescues the message again. "Empty Trash" must not destroy it.
+#[test]
+fn a_message_that_is_copied_out_of_the_trash_twice_survives_an_emptied_trash() {
+    for empties_offline in [false, true] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.create_mailbox("Trash", Some(role::TRASH), None)
+            });
+        fixture.list_folders();
+        let trash = open(&fixture.account, "Trash");
+        fixture.refresh(trash);
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to, moves) in [
+            (fixture.inbox, trash, true),
+            (trash, fixture.archive, false),
+            (fixture.archive, trash, true),
+            (trash, fixture.archive, false),
+        ] {
+            let step = fixture.transfer_straight(from, to, &[fixture.uid()], moves);
+            step.expect_ok();
+        }
+        if empties_offline {
+            fixture.expunge(trash).expect_ok();
+        }
+        fixture.reconnect();
+        fixture.synchronize(trash).expect_ok();
+        fixture.expunge(trash).expect_ok();
+        fixture.synchronize(fixture.archive).expect_ok();
+        // SAFETY: the reference that this test took from `get_folder_sync`.
+        unsafe { g_object_unref(trash.cast()) };
+        let found = fixture.mailboxes_on_server(fixture.uid());
+        assert!(
+            found.contains_key(&fixture.archive_id),
+            "emptied offline {empties_offline}: {found:?}"
+        );
     }
 }
 
