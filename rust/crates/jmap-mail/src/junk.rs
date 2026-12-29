@@ -42,7 +42,7 @@ use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, settled_elsewhere};
 use crate::synchronize::permitted_by_rights;
 use crate::transfer::{
-    Filed, Mark, arrive, arrived_here, deleted_in, join_other_filings, keep_returned,
+    Filed, Mark, Replay, arrive, arrived_here, deleted_in, join_other_filings, keep_returned,
     land_late_filings, left_here, mailbox_of, move_out_of, open_folder, queue_filing,
     replay_filing, send_waiting_first,
 };
@@ -765,6 +765,8 @@ unsafe fn refile(
             Ok(()) | Err(StoreError::Disconnected) => {}
             Err(problem) => return Err(problem),
         }
+        // With no answer, the move waits as it does with no connection.
+        let mut unanswered = None;
         if pending_filing(row).is_some_and(|waiting| arrived_here(folder, &waiting)) {
             // The message is not here on the server yet. That filing goes
             // first, without the mark, so that the server learns once.
@@ -772,13 +774,15 @@ unsafe fn refile(
             if let Some(sent) = replay.landed.take() {
                 walk.landed.push((uid.to_owned(), sent));
             }
-            if replay.failure.is_some() || replay.remove {
+            let refused = (replay.failure.as_ref()).is_some_and(StoreError::refuses_retry);
+            if refused || replay.remove {
                 return filed(replay.remove, replay.failure);
             }
+            unanswered = replay.failure;
             // A row that no folder shows would hide the message.
             if pending_filing(row).is_some() && walk.other(folder, target, owner.as_ref()).is_none()
             {
-                return filed(false, None);
+                return filed(false, unanswered);
             }
         } else {
             // A filing that only this row carries goes first, or the new one
@@ -795,7 +799,10 @@ unsafe fn refile(
         };
         match queue_filing(folder, summary, uid, &filing, false, true)? {
             Filed::Queued(queued) => {
-                let replay = replay_filing(walk, folder, summary, uid, mark);
+                let replay = match unanswered {
+                    Some(problem) => Replay::failed(problem),
+                    None => replay_filing(walk, folder, summary, uid, mark),
+                };
                 let waits = pending_filing(row).is_some();
                 if waits && !walk.arrive(folder, summary, uid, &queued, true) {
                     take_deletion_off(row);
@@ -823,7 +830,7 @@ unsafe fn refile(
                 if deleted {
                     walk.undelete(folder, uid, target);
                 }
-                filed(true, None)
+                filed(true, unanswered)
             }
             _ => Ok(Marked::Plain),
         }

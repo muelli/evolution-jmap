@@ -519,6 +519,11 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 if added && let Ok(text) = uid.to_str() {
                     arrivals.add(text);
                 }
+                // The same copy can still wait on this row, and `arrive` took it off the other
+                // one. Sent again, it would put the message back after a later move.
+                if !moving && origin.is_some() && matches!(filed, Ok(Filed::Landed)) {
+                    settle_rows_of(source, summary, &[(uid.to_owned(), filing.clone())]);
+                }
                 // Until the next listing, only the server knows that it is there.
                 if matches!(filed, Ok(Filed::Landed))
                     && let Ok(text) = uid.to_str()
@@ -2395,6 +2400,14 @@ impl Replay {
             remove: false,
             failure: None,
             landed: None,
+        }
+    }
+
+    /// The filing still waits, because of `problem`.
+    pub(crate) fn failed(problem: StoreError) -> Self {
+        Self {
+            failure: Some(problem),
+            ..Self::nothing()
         }
     }
 }

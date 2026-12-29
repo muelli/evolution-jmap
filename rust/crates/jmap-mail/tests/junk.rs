@@ -37,7 +37,7 @@ use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::{MailboxRights, role};
-use jmap_test_support::{Fault, FaultTransport};
+use jmap_test_support::{Fault, FaultHandle, FaultTransport};
 
 /// A folder that this test holds a reference to.
 struct Folder(*mut CamelFolder);
@@ -483,6 +483,19 @@ impl Fixture {
     /// Camel way, so the walks below have a store that is still "offline".
     fn go_online(&self) {
         self.account.connect(sync_against(&self.server));
+    }
+
+    /// A new connection that can lose a request or its answer.
+    fn go_online_with_faults(&self) -> FaultHandle {
+        let transport = FaultTransport::new();
+        let faults = transport.handle();
+        let client = Client::builder()
+            .transport(transport)
+            .connect(self.server.origin(), Credentials::none())
+            .expect("connected");
+        let account_id = self.server.account_id();
+        self.account.connect(MailSync::new(client, account_id));
+        faults
     }
 
     /// A new connection, which holds the first answer to an `Email/set`.
@@ -1362,15 +1375,7 @@ fn a_mark_that_the_user_takes_back_after_a_lost_answer_moves_the_message_back() 
                     }
                 };
                 let home = fixture.mailboxes(&uid);
-                let transport = FaultTransport::new();
-                let faults = transport.handle();
-                let client = Client::builder()
-                    .transport(transport)
-                    .connect(fixture.server.origin(), Credentials::none())
-                    .expect("connected");
-                let account_id = fixture.server.account_id();
-                fixture.account.connect(MailSync::new(client, account_id));
-                faults.on_next("Email/set", fault.clone());
+                (fixture.go_online_with_faults()).on_next("Email/set", fault.clone());
                 match into_junk {
                     true => here.mark_junk(&uid),
                     false => here.mark_not_junk(&uid),
@@ -2629,4 +2634,132 @@ fn a_mark_beside_waiting_steps_ends_where_the_user_sees_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Offline, the user copies the message out of the inbox. Then the request of the copy or its
+/// answer is lost, and the next steps run online. The message ends in the folders that the
+/// user sees. The folders are as in [`run_steps`].
+#[test]
+fn steps_after_a_lost_answer_end_where_the_user_sees_the_message() {
+    // Name, folder of the copy, whether the walk of the inbox loses the answer (if not, the
+    // first step does), steps, and the folders at the end.
+    type Case = (
+        &'static str,
+        usize,
+        bool,
+        &'static [(char, usize, usize)],
+        &'static [usize],
+    );
+    let cases: [Case; 5] = [
+        (
+            "copied again, then moved back",
+            1,
+            true,
+            &[('c', 0, 1), ('m', 1, 0)],
+            &[0],
+        ),
+        (
+            "copied again, then moved on",
+            1,
+            true,
+            &[('c', 0, 1), ('m', 1, 2)],
+            &[0, 2],
+        ),
+        (
+            "copied again, then Not Junk",
+            1,
+            true,
+            &[('c', 0, 1), ('n', 1, 1)],
+            &[0],
+        ),
+        (
+            "Junk, then a move of the original",
+            2,
+            false,
+            &[('j', 2, 1), ('m', 0, 2)],
+            &[1, 2],
+        ),
+        (
+            "Junk, then a copy back",
+            2,
+            false,
+            &[('j', 2, 1), ('c', 1, 2)],
+            &[0, 1, 2],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, copied_to, walk_first, steps, expected) in cases {
+        for (landed, fault) in [(true, Fault::DropResponse), (false, Fault::DropRequest)] {
+            for inbox_first in [true, false] {
+                let fixture = Fixture::start();
+                let _no_push = fixture.server.hold_event_source();
+                let uid = fixture.message();
+                let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+                let folders = [&fixture.inbox, &junk, &projects];
+                folders.iter().for_each(|folder| folder.refresh());
+                fixture.go_offline();
+                fixture.inbox.copy(&uid, folders[copied_to]);
+                fixture
+                    .go_online_with_faults()
+                    .on_next("Email/set", fault.clone());
+                if walk_first {
+                    assert!(fixture.inbox.synchronize().is_err(), "{name}: no failure");
+                }
+                for (index, (kind, from, to)) in steps.iter().enumerate() {
+                    if !folders[*from].shows(&uid) {
+                        wrong.push(format!("{name}: step {index} has no row"));
+                        continue;
+                    }
+                    match kind {
+                        'c' => folders[*from].copy(&uid, folders[*to]),
+                        'm' => folders[*from].drag(&uid, folders[*to]),
+                        'j' => folders[*from].mark_junk(&uid),
+                        _ => folders[*from].mark_not_junk(&uid),
+                    }
+                    let failed = "jn".contains(*kind) && folders[*from].synchronize().is_err();
+                    assert_eq!(failed, !walk_first && index == 0, "{name}: step {index}");
+                }
+                for _ in 0..2 {
+                    fixture.synchronize_both(&junk, inbox_first);
+                    projects.synchronize().unwrap();
+                }
+                let ids = [&fixture.inbox_id, &fixture.junk_id, &fixture.projects_id];
+                let expected: BTreeSet<Id> = expected.iter().map(|at| ids[*at].clone()).collect();
+                let found = fixture.mailboxes(&uid);
+                if found != expected {
+                    wrong.push(format!(
+                        "{name}, landed {landed}, inbox first {inbox_first}: {found:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The server refuses the queued copy, so the message is not in the folder of the mark. The
+/// mark must not move it: the message stays in the inbox only.
+#[test]
+fn a_mark_on_a_copy_that_the_server_refuses_moves_nothing() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+    fixture.go_offline();
+    fixture.inbox.copy(&uid, &projects);
+    fixture.go_online();
+    // The rows of both folders send the copy.
+    for _ in 0..2 {
+        fixture
+            .server
+            .fail_next_email_set_update(uid.clone(), "forbidden");
+    }
+    projects.mark_junk(&uid);
+    projects.synchronize().unwrap_err();
+    fixture.inbox.synchronize().unwrap_err();
+    assert!(!projects.shows(&uid));
+    assert!(!junk.shows(&uid));
+
+    fixture.synchronize_both(&junk, false);
+    fixture.assert_only_in(&uid, &fixture.inbox_id);
+    assert!(fixture.inbox.shows(&uid));
 }
