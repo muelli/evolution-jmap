@@ -3751,49 +3751,186 @@ fn a_message_that_comes_back_after_a_lost_copy_is_in_that_folder() {
     }
 }
 
+/// As above, but Evolution restarts while the message is out of the folder in the middle.
+#[test]
+fn a_message_that_comes_back_after_a_lost_copy_and_a_restart_is_in_that_folder() {
+    for (moves_back, from_trash) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("moves back {moves_back}, trash walk {from_trash}");
+        let account = Account::open().keep_directory();
+        let fixture = Fixture::seeded_on(1, MockServer::builder(), account);
+        let _no_push = fixture.server.hold_event_source();
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.create_mailbox("Trash", Some(role::TRASH), None)
+            });
+        fixture.list_folders();
+        let [projects, trash] = ["Projects", "Trash"].map(|path| open(&fixture.account, path));
+        let uid = [fixture.uid()];
+        fixture
+            .transfer_straight(fixture.inbox, trash, &uid, true)
+            .expect_ok();
+        fixture.refresh(trash);
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(trash, fixture.archive, &uid, false)
+            .expect_ok();
+        let faults = fixture.reconnect_with_faults();
+        faults.on_next("Email/set", Fault::DropRequest);
+        let walked = match from_trash {
+            true => trash,
+            false => fixture.archive,
+        };
+        assert!(!fixture.synchronize(walked).ok, "{case}");
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(fixture.archive, projects, &uid, true)
+            .expect_ok();
+        for folder in [trash, fixture.archive, projects] {
+            save_summary(folder);
+        }
+
+        let restarted = Account::open_at(fixture.account.directory());
+        let folders = ["Archive", "Projects", "Trash"].map(|path| open(&restarted, path));
+        let [archive, later, last] = folders;
+        fixture
+            .transfer_straight(later, archive, &uid, moves_back)
+            .expect_ok();
+        fixture.mark(last, fixture.uid(), CAMEL_MESSAGE_DELETED);
+        let _ = fixture.expunge(last);
+        let client = Client::connect(fixture.server.origin(), Credentials::none());
+        let sync = MailSync::new(client.expect("connected"), fixture.server.account_id());
+        restarted.connect(sync);
+        for folder in [last, archive, later, last] {
+            fixture.synchronize(folder).expect_ok();
+        }
+        // SAFETY: the references that this test took from `get_folder_sync`.
+        unsafe {
+            for folder in folders.into_iter().chain([projects, trash]) {
+                g_object_unref(folder.cast());
+            }
+        }
+        let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+        assert!(mailboxes.contains_key(&fixture.archive_id), "{case}");
+        let copied = mailboxes.contains_key(&fixture.projects_id);
+        assert_eq!(copied, !moves_back, "{case}");
+    }
+}
+
+/// With no fault: a copy beside a waiting move does not know its source. Offline, the user
+/// moves that copy on and puts it back. The server never had it there, so it must go there.
+#[test]
+fn an_unsent_copy_that_comes_back_is_in_its_folder() {
+    for moves_back in [true, false] {
+        for restarts in [false, true] {
+            for reversed in [false, true] {
+                let case = format!("moves back {moves_back}, {restarts}, {reversed}");
+                let account = Account::open().keep_directory();
+                let fixture = Fixture::seeded_on(1, MockServer::builder(), account);
+                let _no_push = fixture.server.hold_event_source();
+                let later_id = fixture
+                    .server
+                    .with_account_mut(fixture.server.account_id(), |account| {
+                        account.create_mailbox("Later", None, None)
+                    });
+                fixture.list_folders();
+                let paths = ["Inbox", "Archive", "Projects", "Later"];
+                let first = paths.map(|path| open(&fixture.account, path));
+                for folder in first {
+                    fixture.refresh(folder);
+                }
+                assert!(fixture.account.jmap().drop_connection());
+                let uid = [fixture.uid()];
+                let file = |from, to, moves| {
+                    let step = fixture.transfer_straight(from, to, &uid, moves);
+                    step.expect_ok();
+                };
+                file(first[0], first[1], true);
+                file(first[1], first[2], false);
+                file(first[2], first[3], true);
+                for folder in first {
+                    save_summary(folder);
+                }
+
+                let restarted = restarts.then(|| Account::open_at(fixture.account.directory()));
+                let account = restarted.as_ref().unwrap_or(&fixture.account);
+                let mut walks = paths.map(|path| open(account, path));
+                file(walks[3], walks[2], moves_back);
+                let client = Client::connect(fixture.server.origin(), Credentials::none());
+                let client = client.expect("connected");
+                account.connect(MailSync::new(client, fixture.server.account_id()));
+                if reversed {
+                    walks.reverse();
+                }
+                for folder in walks.into_iter().chain(walks) {
+                    fixture.synchronize(folder).expect_ok();
+                }
+
+                let mut expected = vec![fixture.archive_id.clone(), fixture.projects_id.clone()];
+                if !moves_back {
+                    expected.push(later_id.clone());
+                }
+                expected.sort();
+                let found = fixture.mailboxes_on_server(fixture.uid());
+                assert_eq!(found.into_keys().collect::<Vec<_>>(), expected, "{case}");
+                for folder in walks.into_iter().chain(first) {
+                    // SAFETY: the references of `open`.
+                    unsafe { g_object_unref(folder.cast()) };
+                }
+            }
+        }
+    }
+}
+
 /// A filing that landed ends the doubt about the folder in the middle. When another
 /// client then takes the message out of it, a detour of the user must not put it back.
 #[test]
 fn a_lost_copy_that_landed_later_is_not_sent_again() {
-    let fixture = Fixture::start();
-    let _no_push = fixture.server.hold_event_source();
-    fixture.list_folders();
-    let projects = open(&fixture.account, "Projects");
-    let uid = [fixture.uid()];
-    assert!(fixture.account.jmap().drop_connection());
-    fixture.transfer(&uid, false).expect_ok();
-    let faults = fixture.reconnect_with_faults();
-    faults.on_next("Email/set", Fault::DropRequest);
-    assert!(!fixture.synchronize(fixture.archive).ok);
-    for removed in [false, true] {
+    // The second detour starts with a move or with a copy.
+    for copies in [false, true] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        let uid = [fixture.uid()];
         assert!(fixture.account.jmap().drop_connection());
-        for (from, to) in [(fixture.archive, projects), (projects, fixture.archive)] {
-            fixture.transfer_straight(from, to, &uid, true).expect_ok();
+        fixture.transfer(&uid, false).expect_ok();
+        let faults = fixture.reconnect_with_faults();
+        faults.on_next("Email/set", Fault::DropRequest);
+        assert!(!fixture.synchronize(fixture.archive).ok);
+        for removed in [false, true] {
+            assert!(fixture.account.jmap().drop_connection());
+            for (from, to, moves) in [
+                (fixture.archive, projects, !(copies && removed)),
+                (projects, fixture.archive, true),
+            ] {
+                fixture.transfer_straight(from, to, &uid, moves).expect_ok();
+            }
+            fixture.reconnect();
+            fixture.synchronize(fixture.archive).expect_ok();
+            if removed {
+                break;
+            }
+            fixture
+                .server
+                .with_account_mut(fixture.server.account_id(), |account| {
+                    let mut email = account.emails.get(fixture.uid()).expect("seeded").clone();
+                    let mailboxes = email.mailbox_ids.as_mut().expect("in a mailbox");
+                    mailboxes.remove(&fixture.archive_id);
+                    account
+                        .emails
+                        .transaction(|all| all.update(fixture.uid(), email));
+                });
         }
-        fixture.reconnect();
-        fixture.synchronize(fixture.archive).expect_ok();
-        if removed {
-            break;
-        }
-        fixture
-            .server
-            .with_account_mut(fixture.server.account_id(), |account| {
-                let mut email = account.emails.get(fixture.uid()).expect("seeded").clone();
-                let mailboxes = email.mailbox_ids.as_mut().expect("in a mailbox");
-                mailboxes.remove(&fixture.archive_id);
-                account
-                    .emails
-                    .transaction(|all| all.update(fixture.uid(), email));
-            });
+        fixture.synchronize(projects).expect_ok();
+        // SAFETY: the reference that this test took from `get_folder_sync`.
+        unsafe { g_object_unref(projects.cast()) };
+        let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+        assert!(
+            !mailboxes.contains_key(&fixture.archive_id),
+            "got {mailboxes:?}"
+        );
     }
-    fixture.synchronize(projects).expect_ok();
-    // SAFETY: the reference that this test took from `get_folder_sync`.
-    unsafe { g_object_unref(projects.cast()) };
-    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
-    assert!(
-        !mailboxes.contains_key(&fixture.archive_id),
-        "got {mailboxes:?}"
-    );
 }
 
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.

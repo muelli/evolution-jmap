@@ -131,9 +131,11 @@
 //! The same steps apply if only the server has the message there
 //! (`JmapStore::is_unlisted`): an earlier filing landed and no listing showed it
 //! yet, or the request of the first move got no answer. The move that starts in
-//! the folder in the middle names it, so it is right in both cases. If the message
-//! then comes back to that folder and there was no answer, its row there waits for a
-//! copy into it (`JmapStore::can_miss`), because no other request brings it there.
+//! the folder in the middle names it, so it is right in both cases.
+//!
+//! A move that starts in the folder in the middle takes the place of the filing that
+//! waited there. If the message then comes back to that folder, its row waits for a copy
+//! into it (`can_miss`), because no other request brings the message there.
 //!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
@@ -256,10 +258,10 @@ use crate::folder::{
 use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    copy_junk_mark, copy_keywords, has_late_filing, junk_click, pending_append, pending_filing,
-    row_keywords, server_keywords, set_junk_click, set_junk_origin, set_late_filing,
-    set_pending_filing, set_server_keywords, set_start_keywords, settle_junk_click,
-    swap_pending_filing, undo_junk_mark,
+    can_miss, copy_junk_mark, copy_keywords, has_late_filing, junk_click, pending_append,
+    pending_filing, row_keywords, server_keywords, set_can_miss, set_junk_click, set_junk_origin,
+    set_late_filing, set_pending_filing, set_server_keywords, set_start_keywords,
+    settle_junk_click, swap_pending_filing, undo_junk_mark,
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -515,7 +517,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     && let Ok(text) = uid.to_str()
                     && !settled_row(camel_folder_get_folder_summary(destination), uid)
                 {
-                    store.set_unlisted(&Id::new(text), filing.into_mailbox(), true);
+                    store.set_unlisted(&Id::new(text), filing.into_mailbox());
                 }
                 // The user deleted the message there before, or moved it to
                 // another folder, and now puts it back.
@@ -1343,9 +1345,10 @@ pub(crate) unsafe fn queue_filing(
         let (store, uid) = (parent_store(folder), Id::new(uid.to_string_lossy()));
         store.is_some_and(|store| store.is_unlisted(&uid, waiting.into_mailbox()))
     });
+    // SAFETY: as above.
+    let arrives = unsafe { arrives_here(folder, summary, uid) };
     if let Some(waiting) = waiting
-        // SAFETY: as above.
-        && unsafe { arrived_here(folder, &waiting) }
+        && arrives
         // The message can be here on the server, so a move starts here, and
         // [`join_other_filings`] adapts the first one. A copy back also goes out.
         && !(unsure
@@ -1422,6 +1425,7 @@ pub(crate) unsafe fn queue_filing(
         // A move leaves this mailbox. Hide the row now, the module doc's
         // "Hiding the source row of a queued move" section.
         if filing.out_of_mailbox().is_some() {
+            set_can_miss(info.as_ptr(), arrives);
             camel_message_info_set_flags(
                 info.as_ptr(),
                 CAMEL_MESSAGE_DELETED,
@@ -1621,8 +1625,8 @@ unsafe fn rewrite_origin_row(
             }
         }
     }
-    // SAFETY: the contract above.
-    if joined.is_empty() && held.is_none() && unsafe { can_miss(folder, uid, origin) } {
+    // SAFETY: `info` is a live row for as long as this function holds it.
+    if joined.is_empty() && held.is_none() && unsafe { can_miss(info.as_ptr()) } {
         held = Some(Filing::copied_into(origin.clone()));
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
@@ -1640,6 +1644,9 @@ unsafe fn rewrite_origin_row(
             settled_elsewhere(summary, uid);
         }
         set_pending_filing(info.as_ptr(), next);
+        if back {
+            set_can_miss(info.as_ptr(), false);
+        }
         if let Some(own) = &third {
             // The click asked for the move that does not take place now.
             set_junk_click(info.as_ptr(), None);
@@ -1667,18 +1674,6 @@ unsafe fn rewrite_origin_row(
     // SAFETY: a live row, and the live summary that row belongs to.
     unsafe { save_row(summary, info.as_ptr()) };
     Some(joined)
-}
-
-/// Whether the message can be missing in `mailbox`, because a filing into it got no
-/// answer.
-///
-/// # Safety
-///
-/// `folder` must point at a live `JmapFolder`.
-unsafe fn can_miss(folder: *mut CamelFolder, uid: &CStr, mailbox: &Id) -> bool {
-    // SAFETY: the contract above. The store outlives this call.
-    unsafe { parent_store(folder) }
-        .is_some_and(|store| store.can_miss(&Id::new(uid.to_string_lossy()), mailbox))
 }
 
 /// Writes the dirty rows to the summary database now. A failure leaves them
@@ -1731,11 +1726,12 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
         if !show_as_copy(summary, info.as_ptr(), waiting) {
             return None;
         }
-        if !can_miss(folder, uid, origin) {
+        if !can_miss(info.as_ptr()) {
             return Some(as_copy(waiting));
         }
         // That row brings the message there again, so the copy is only on the other row.
         set_pending_filing(info.as_ptr(), Some(Filing::copied_into(origin.clone())));
+        set_can_miss(info.as_ptr(), false);
         camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
         save_row(summary, info.as_ptr());
         Some(Filing::copied_into(waiting.into_mailbox().clone()))
@@ -2260,7 +2256,7 @@ pub(crate) unsafe fn replay_filing(
             || matches!(problem, StoreError::NoMessage(_) | StoreError::Disconnected)
     });
     if let Some(store) = store.filter(|_| !crosses && !refused) {
-        store.set_unlisted(&Id::new(text), filing.into_mailbox(), result.is_ok());
+        store.set_unlisted(&Id::new(text), filing.into_mailbox());
     }
     match result {
         Ok(()) => {

@@ -665,6 +665,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Offline, you moved or copied a message into a folder that had it already. If you
   then deleted it there, emptied the trash, marked it as junk, or moved it on after
   the reconnect, it could come back to that folder. Now it does not.
+- Offline, you put a copy of a message into a folder, moved that copy on and then
+  back. The copy could vanish from the folder, and if you deleted the original too,
+  the message was lost. Now the copy stays.
 - You copied or moved a message into a folder, and went offline before that folder
   showed it. If you then filed the message there again and moved it on, it stayed in
   that folder too. Now it leaves the folder.
