@@ -51,7 +51,7 @@ ureq = "3.5.1"
 # it directly instead of hand-rolling the same codec.
 percent-encoding = "2"
 base64 = "0.22"
-tiny_http = "0.12"
+tiny_http = "0.12.2"
 # Test-only gzip bodies. Already in the tree via ureq's `gzip` feature.
 flate2 = "1"
 # RFC 7636 PKCE code-verifier randomness (jmap-client's OAuth2 token exchange).
