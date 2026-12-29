@@ -414,6 +414,13 @@ pub unsafe fn store_db_rename_folder(
     // SAFETY: as above.
     unsafe {
         let db = crate::camel_store_get_db(store);
+        // A folder that only opened has a header and an empty table, which hold the name.
+        let id = crate::camel_store_db_get_folder_id(db, new.as_ptr());
+        if id != 0
+            && finds_row(store, &format!("SELECT 1 FROM messages_{id} LIMIT 1")) == Some(false)
+        {
+            store_db_delete_folder(store, new);
+        }
         crate::camel_store_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error)
             != glib_sys::GFALSE
     }
@@ -489,20 +496,6 @@ pub unsafe fn store_db_folder_waits(
     store: *mut crate::CamelStore,
     folder: &core::ffi::CStr,
 ) -> Option<bool> {
-    unsafe extern "C" fn found(
-        waits: glib_sys::gpointer,
-        _columns: core::ffi::c_int,
-        _values: *mut *mut gchar,
-        _names: *mut *mut gchar,
-    ) -> core::ffi::c_int {
-        // SAFETY: the `waits` below, which lives for the select.
-        unsafe { *waits.cast::<bool>() = true };
-        #[cfg(camel_summary_records)]
-        return 0;
-        #[cfg(not(camel_summary_records))]
-        return glib_sys::GTRUE;
-    }
-
     // `%q` of SQLite.
     #[cfg(camel_summary_records)]
     let table = folder.to_string_lossy().replace('\'', "''");
@@ -515,13 +508,41 @@ pub unsafe fn store_db_folder_waits(
         id => format!("messages_{id}"),
     };
     let mark = crate::CAMEL_MESSAGE_FOLDER_FLAGGED;
-    let statement = format!("SELECT 1 FROM '{table}' WHERE flags & {mark} LIMIT 1");
+    // SAFETY: the contract above.
+    unsafe {
+        finds_row(
+            store,
+            &format!("SELECT 1 FROM '{table}' WHERE flags & {mark} LIMIT 1"),
+        )
+    }
+}
+
+/// Whether `statement` gives a row. `None` if the read failed.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`.
+unsafe fn finds_row(store: *mut crate::CamelStore, statement: &str) -> Option<bool> {
+    unsafe extern "C" fn found(
+        any: glib_sys::gpointer,
+        _columns: core::ffi::c_int,
+        _values: *mut *mut gchar,
+        _names: *mut *mut gchar,
+    ) -> core::ffi::c_int {
+        // SAFETY: the `any` below, which lives for the select.
+        unsafe { *any.cast::<bool>() = true };
+        #[cfg(camel_summary_records)]
+        return 0;
+        #[cfg(not(camel_summary_records))]
+        return glib_sys::GTRUE;
+    }
+
     let statement = std::ffi::CString::new(statement).ok()?;
-    let mut waits = false;
-    let data = (&raw mut waits).cast();
+    let mut any = false;
+    let data = (&raw mut any).cast();
     let error = core::ptr::null_mut();
     #[cfg(camel_summary_records)]
-    // SAFETY: a live store has a database. The string and `waits` live for the call.
+    // SAFETY: a live store has a database. The string and `any` live for the call.
     let read = unsafe {
         let db = crate::camel_store_get_db(store);
         crate::camel_db_select(db, statement.as_ptr(), Some(found), data, error) == 0
@@ -533,7 +554,7 @@ pub unsafe fn store_db_folder_waits(
         crate::camel_db_exec_select(db, statement.as_ptr(), Some(found), data, error)
             != glib_sys::GFALSE
     };
-    read.then_some(waits)
+    read.then_some(any)
 }
 
 /// Removes the header and the rows of `folder` from the summary database. Returns
