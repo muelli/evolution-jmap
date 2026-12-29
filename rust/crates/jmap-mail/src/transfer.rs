@@ -1897,9 +1897,8 @@ pub(crate) unsafe fn arrive(
         let marks = CAMEL_MESSAGE_DELETED | CAMEL_MESSAGE_JUNK_LEARN;
         camel_message_info_set_flags(copy.as_ptr(), marks, 0);
         if waits {
-            // [`join_other_filings`] gave the destination to that filing too.
-            let late = filing.out_of_mailbox().is_some() && has_late_filing(info.as_ptr());
-            set_late_filing(copy.as_ptr(), late);
+            // [`join_other_filings`] can give this destination to that filing too.
+            set_late_filing(copy.as_ptr(), has_late_filing(info.as_ptr()));
             start_clone(summary, info.as_ptr(), copy.as_ptr());
         } else {
             set_start_keywords(copy.as_ptr(), None);

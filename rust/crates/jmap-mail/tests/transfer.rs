@@ -3469,6 +3469,80 @@ fn step_after_a_late_filing(first_moves: bool, when: &str, step: &str) -> (Vec<V
     (found, expected)
 }
 
+/// Offline, the user files a message into one folder from two others. The new row there
+/// carries only the first filing. The second one must not undo a later step.
+#[test]
+fn a_second_late_filing_does_not_undo_a_later_step() {
+    let mut wrong = Vec::new();
+    for first_moves in [true, false] {
+        for step in ["move on", "junk"] {
+            for origins_first in [true, false] {
+                let fixture = Fixture::start();
+                let _no_push = fixture.server.hold_event_source();
+                let account_id = fixture.server.account_id().clone();
+                let [later_id, last_id, junk_id] =
+                    fixture.server.with_account_mut(account_id, |account| {
+                        [("Later", None), ("Last", None), ("Junk", Some(role::JUNK))]
+                            .map(|(name, role)| account.create_mailbox(name, role, None))
+                    });
+                fixture.list_folders();
+                let [projects, later, last_folder] =
+                    ["Projects", "Later", "Last"].map(|path| open(&fixture.account, path));
+                show_in_both(&fixture);
+                assert!(fixture.account.jmap().drop_connection());
+                let file = |from, to, moves| {
+                    let step = fixture.transfer_straight(from, to, &[fixture.uid()], moves);
+                    step.expect_ok();
+                };
+                file(fixture.inbox, projects, first_moves);
+                file(fixture.archive, projects, true);
+                let last = match step {
+                    "move on" => {
+                        file(projects, later, true);
+                        fixture.reconnect();
+                        file(later, last_folder, true);
+                        &last_id
+                    }
+                    _ => {
+                        let marks = CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_JUNK_LEARN;
+                        fixture.click(projects, fixture.uid(), marks, true);
+                        fixture.synchronize(projects).expect_ok();
+                        fixture.reconnect();
+                        &junk_id
+                    }
+                };
+                let mut walks = [fixture.inbox, fixture.archive, projects, later, last_folder];
+                if !origins_first {
+                    walks.reverse();
+                }
+                for folder in walks {
+                    fixture.synchronize(folder).expect_ok();
+                }
+
+                let mut expected = vec![last.clone()];
+                if !first_moves {
+                    expected.push(fixture.inbox_id.clone());
+                }
+                expected.sort();
+                let found = fixture.mailboxes_on_server(fixture.uid());
+                let found: Vec<Id> = found.keys().cloned().collect();
+                if found != expected {
+                    let case =
+                        format!("moves {first_moves}, {step}, origins first {origins_first}");
+                    wrong.push(format!(
+                        "{case}: {found:?}, not {expected:?}, later {later_id:?}"
+                    ));
+                }
+                for folder in [projects, later, last_folder] {
+                    // SAFETY: the references of `open`.
+                    unsafe { g_object_unref(folder.cast()) };
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Offline, the user moves the message on two times, and the folder in the middle had it
 /// before. The first move goes on to the last folder too. After the reconnect the user
 /// moves the message back, before the walk of the first folder.
