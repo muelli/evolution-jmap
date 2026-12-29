@@ -15,7 +15,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 # Tests and examples that use crates of this repository that are not on
-# crates.io stay out of the package, as do the fuzz targets and notes.
+# crates.io, or a newer jmap-mock than the one there, stay out of the package,
+# as do the fuzz targets and notes.
 exclude = [
     "mutants-equivalent.md",
     "fuzz/",
@@ -27,11 +28,14 @@ exclude = [
     "tests/calendar_event_parse.rs",
     "tests/calendar_scheduling.rs",
     "tests/contact_card_parse.rs",
+    "tests/email_query_size.rs",
     "tests/eventsource_logging.rs",
     "tests/host_lookup_logging.rs",
     "tests/live_server.rs",
     "tests/oauth_logging.rs",
+    "tests/principal_query_page.rs",
     "tests/session_document_logging.rs",
+    "tests/submission_update.rs",
     "tests/websocket_body_logging.rs",
 ]
 
