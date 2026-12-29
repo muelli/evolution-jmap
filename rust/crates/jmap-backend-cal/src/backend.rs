@@ -1002,7 +1002,9 @@ unsafe fn set_component_extra(cache: *mut ECalCache, uid: &str, extra: &str) {
 /// Keeps the text of an update with no answer in the extra of the row `row`.
 ///
 /// The server can have the update. Then the next save compares with this text. With
-/// `is_create`, the extra has the text of a create and no server version.
+/// `is_create`, the row is a new event or a moved one, and it has no server version. The base is
+/// then the text of a create in the extra, or what the event brought from another calendar.
+/// `in_known_row` tells that the event took the row of its own waiting deletion.
 ///
 /// # Safety
 ///
@@ -1013,6 +1015,7 @@ unsafe fn note_sent_update(
     row: &str,
     instances: *const GSList,
     is_create: bool,
+    in_known_row: bool,
 ) {
     // SAFETY: the contract of this function. A refresh cannot write the extra under the lock.
     unsafe {
@@ -1023,22 +1026,43 @@ unsafe fn note_sent_update(
         let mut stamp = stamp.filter(|_| !is_create);
         // The base of a move or of an open editor is in the text, and not in the row.
         let given = edit_base::without_property(&text, ops::GIVEN_BASE).1;
-        let base = given
-            .filter(|_| !is_create)
-            .and_then(|given| moved_base::decoded(&given, &origin_of_rows(meta_backend)?));
-        if let Some(base) = &base {
+        let here = origin_of_rows(meta_backend);
+        let given = given
+            .and_then(|given| moved_base::decoded(&given, here.as_deref()?))
+            .and_then(|given| edit_base::versions_of(&given).into_iter().next())
+            .filter(|base| is_create || moved_base::is_version_of(base, row));
+        let given_sent = moved_base::sent_for(&text, here.as_deref().unwrap_or_default())
+            .and_then(|(given, _)| edit_base::versions_of(&given).into_iter().next());
+        // The same order as in the save.
+        let base = if is_create {
+            given_sent.or(given)
+        } else {
+            given.or(given_sent)
+        };
+        if let Some(base) = base.as_ref().filter(|_| !is_create) {
             stamp = Some(edit_base::revision_of(base));
         }
         let text = ops::without_private(&text);
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        if let Some(extra) = component_extra(cache, row).map(|extra| {
-            let extra = extra.to_string_lossy();
-            base.map_or_else(
-                || extra.to_string(),
-                |base| edit_base::with_base(&extra, &base),
-            )
-        }) && let Some(extra) = edit_base::with_sent(&extra, stamp.as_deref(), &text)
-        {
+        let extra = component_extra(cache, row);
+        let extra = extra
+            .as_ref()
+            .map_or("".into(), |extra| extra.to_string_lossy());
+        let noted = match &base {
+            // The next save and a deletion look for the event of that create.
+            Some(base) if is_create && in_known_row && !ops::has_version(&extra) => {
+                edit_base::with_sent(&ops::extra_of_return(base), None, &text)
+            }
+            Some(base) if !ops::has_version(&extra) => {
+                Some(edit_base::with_sent_since(&extra, base, &text))
+            }
+            Some(base) if !is_create => {
+                let extra = edit_base::with_base(&extra, base);
+                edit_base::with_sent(&extra, stamp.as_deref(), &text)
+            }
+            _ => edit_base::with_sent(&extra, stamp.as_deref(), &text),
+        };
+        if let Some(extra) = noted {
             set_component_extra(cache, row, &extra);
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
@@ -1298,7 +1322,8 @@ unsafe extern "C" fn save_component_sync(
         // series it can keep the old one, but the text then tells where the event is from.
         let comes_back = overwrite_existing != GFALSE
             && matches!(&row, Some((_, _, Some(Pending::Modified))))
-            && (extra.is_null() || given_uid_of(instances).is_some());
+            && (!read_string(extra).is_some_and(|extra| ops::has_version(&extra))
+                || given_uid_of(instances).is_some());
         // An earlier try can have created the event. That text is no version of the original.
         let created_again = guard("is_extra_of_return", None, || {
             let is_waiting = matches!(&row, Some((_, _, Some(Pending::Modified))));
@@ -1320,6 +1345,8 @@ unsafe extern "C" fn save_component_sync(
         let mut refused = None;
         let mut sent = None;
         let mut retry_uid = None;
+        // The text of a create has no stamp.
+        let mut is_create = overwrite_existing == GFALSE || created_again.is_some();
         let saved = with_connection(
             "save_component_sync",
             meta_backend,
@@ -1379,6 +1406,7 @@ unsafe extern "C" fn save_component_sync(
                     // The deletion reached the server before, or another client deleted the event.
                     g_clear_error(error);
                     overwrite = GFALSE;
+                    is_create = true;
                     // The versions of the event that is gone are no text of a create.
                     extra = created_again
                         .as_ref()
@@ -1430,10 +1458,16 @@ unsafe extern "C" fn save_component_sync(
             && refused.is_none()
             && let Some((cache, row, _)) = &row
         {
-            // The text of a create has no stamp.
-            let is_create = overwrite_existing == GFALSE || created_again.is_some();
+            let known = overwrite_existing != GFALSE;
             guard("note_sent_update", (), || {
-                note_sent_update(meta_backend, cache.as_ptr(), row, instances, is_create);
+                note_sent_update(
+                    meta_backend,
+                    cache.as_ptr(),
+                    row,
+                    instances,
+                    is_create,
+                    known,
+                );
             });
         }
         // A save of a row with no offline change does not wait for the cache here.
@@ -1458,7 +1492,7 @@ unsafe extern "C" fn save_component_sync(
                 let copy = read_string(*out_new_uid).map(|id| Uploaded {
                     // The extra has the text of an earlier upload.
                     is_older: sent.is_none()
-                        && (extra.is_null()
+                        && (!read_string(extra).is_some_and(|extra| ops::has_version(&extra))
                             || uploaded_event(meta_backend, &row)
                                 .is_some_and(|copy| copy.is_older)),
                     id,
@@ -1833,8 +1867,13 @@ unsafe extern "C" fn remove_component_sync(
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
         let created_again = guard("is_extra_of_return", None, || {
-            let extra = read_string(extra).filter(|extra| ops::is_extra_of_return(extra))?;
-            ops::sent_name(&extra).map(|(uid, _)| uid)
+            let extra = read_string(extra).filter(|extra| ops::is_extra_of_return(extra));
+            if let Some((uid, _)) = extra.and_then(|extra| ops::sent_name(&extra)) {
+                return Some(uid);
+            }
+            // The event came back from another calendar, and no upload followed.
+            let here = origin_of_rows(meta_backend)?;
+            moved_base::sent_for(&read_string(object)?, &here).map(|(_, uid)| uid)
         });
         if guard("is_kept_by_upload", false, || {
             is_kept_by_upload(meta_backend, uid)
@@ -4305,9 +4344,12 @@ struct NewEvent {
     earlier_id: Option<String>,
     /// The uid and the title in the text that a save sent, if there is one.
     sent: Option<(String, String)>,
-    /// The JMAP id, the uid and the title, if the event moved here from another calendar.
-    moved: Option<(String, (String, String))>,
+    /// See [`moved_name`].
+    moved: Option<MovedName>,
 }
+
+/// The JMAP id, if it is known, and then the uid and the title.
+type MovedName = (Option<String>, (String, String));
 
 /// The events in `ids`, a list of `ECalComponentId`, that no save brought to the server
 /// before EDS removes their rows. A save can run at this moment.
@@ -4337,13 +4379,17 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
             // A row with no text had no save, so the id is from an earlier event with this uid.
             // A save writes the text before the id, so read them in the other order.
             let earlier_id = uploaded_event(meta_backend, &row).map(|copy| copy.id);
-            let extra = component_extra(cache.as_ptr(), &row);
-            let moved = moved_name(cache.as_ptr(), &row);
+            let extra = component_extra(cache.as_ptr(), &row)
+                .map(|extra| extra.to_string_lossy().into_owned());
+            let has_update = extra.as_ref().is_some_and(|extra| !ops::has_version(extra));
+            let extra = extra.filter(|extra| ops::has_version(extra));
+            let here = origin_of_rows(meta_backend).filter(|_| has_update);
+            let moved = moved_name(cache.as_ptr(), &row, here.as_deref());
             events.push(NewEvent {
                 index,
                 row,
                 earlier_id: earlier_id.filter(|_| extra.is_none()),
-                sent: extra.and_then(|extra| ops::sent_name(&extra.to_string_lossy())),
+                sent: extra.and_then(|extra| ops::sent_name(&extra)),
                 moved,
             });
         }
@@ -4351,13 +4397,16 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
     }
 }
 
-/// The JMAP id, the uid and the title of the event in the row `row`, if it moved here from
-/// another calendar. `None` for a copy, which has a generated uid.
+/// The name of the event in the row `row`, if it moved here from another calendar.
+///
+/// `None` for a copy, which has a generated uid. A new event whose create had no answer also has
+/// one. `here` is the server and the account if the row had an update with no answer. Then the
+/// server can have such an event in this calendar.
 ///
 /// # Safety
 ///
 /// `cache` must be a live `ECalCache`.
-unsafe fn moved_name(cache: *mut ECalCache, row: &str) -> Option<(String, (String, String))> {
+unsafe fn moved_name(cache: *mut ECalCache, row: &str, here: Option<&str>) -> Option<MovedName> {
     let uid = cstring_lossy(row);
     let mut text: *mut gchar = ptr::null_mut();
     // SAFETY: a live cache, a NUL-terminated string and a valid out pointer. The call gives
@@ -4372,10 +4421,13 @@ unsafe fn moved_name(cache: *mut ECalCache, row: &str) -> Option<(String, (Strin
             ptr::null_mut(),
         );
         let text = cstring_lossy(&take_string(text)?);
-        let id = given_uid(&text).filter(|id| !jmap_cal_sync::is_generated_uid(id))?;
         let event = parsed_event(text.as_ptr())?;
-        let uid = jmap_uid(event.as_ptr())?;
-        Some((id, (uid, shown_title(event.as_ptr(), row.to_owned()))))
+        let title = shown_title(event.as_ptr(), row.to_owned());
+        if let Some((_, uid)) = moved_base::sent_for(&text.to_string_lossy(), here.unwrap_or("")) {
+            return Some((None, (uid, title)));
+        }
+        let id = given_uid(&text).filter(|id| !jmap_cal_sync::is_generated_uid(id))?;
+        Some((Some(id), (jmap_uid(event.as_ptr())?, title)))
     }
 }
 
@@ -4419,7 +4471,7 @@ unsafe fn remove_uploaded_events(
             let sent = unanswered.or_else(|| event.sent.clone());
             let name = sent
                 .map(|name| (None, name))
-                .or_else(|| event.moved.clone().map(|(id, name)| (Some(id), name)));
+                .or_else(|| event.moved.clone());
             if uploaded.is_none()
                 && let Some((id, (uid, title))) = name
             {

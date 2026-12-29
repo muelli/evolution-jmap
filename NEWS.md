@@ -12,6 +12,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed an event or a contact offline, and the connection broke during the
   upload. When you then changed the same text again, the second change was lost
   with no message. Now it reaches the server.
+  This is also true if you move the event to another calendar offline.
+- You moved a new event offline two times, and the connection broke during an
+  upload. The event could then stay in the calendar between the two moves. Now
+  it is only in the last one.
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.

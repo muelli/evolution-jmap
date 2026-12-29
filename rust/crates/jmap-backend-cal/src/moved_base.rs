@@ -152,19 +152,27 @@ unsafe fn create_of(backend: *mut ECalMetaBackend, given: &CStr) -> Option<Sent>
     // SAFETY: the contract of this function.
     unsafe {
         let here = origin_of_rows(backend);
-        unanswered_create(backend, here.as_deref(), &row).or_else(|| {
-            let sent = Sent::decoded(&earlier?, here.as_deref()?)?;
-            (sent.row == row).then_some(sent)
-        })
+        let earlier = earlier
+            .and_then(|earlier| Sent::decoded(&earlier, here.as_deref()?))
+            .filter(|sent| sent.row == row);
+        match (unanswered_save(backend, here.as_deref(), &row), earlier) {
+            // The event was not new in that calendar, so its row has no create.
+            (Some(sent), Some(earlier)) if !ops::has_version(&sent.text) => {
+                let text = edit_base::with_sent_of(&earlier.text, &sent.text);
+                Some(Sent { text, ..earlier })
+            }
+            (Some(sent), _) => ops::sent_name(&sent.text).is_some().then_some(sent),
+            (None, earlier) => earlier,
+        }
     }
 }
 
-/// The create with no answer of the new event `row` in another calendar of the account.
+/// The saves with no answer of the new row `row` in another calendar of the account.
 ///
 /// # Safety
 ///
 /// As [`with_base`].
-unsafe fn unanswered_create(
+unsafe fn unanswered_save(
     backend: *mut ECalMetaBackend,
     here: Option<&str>,
     row: &str,
@@ -242,6 +250,8 @@ fn uid_of(text: &str) -> Option<String> {
 
 /// `text` with the server version that its stamp names, if only another calendar has it.
 ///
+/// The updates of that version with no answer go with it.
+///
 /// # Safety
 ///
 /// As [`with_base`].
@@ -251,8 +261,28 @@ unsafe fn with_version(
     text: &CStr,
 ) -> Option<CString> {
     let text = text.to_string_lossy();
-    if edit_base::without_property(&text, GIVEN_BASE).1.is_some() {
-        return None;
+    let (without, earlier) = edit_base::without_property(&text, GIVEN_BASE);
+    if let Some(earlier) = earlier {
+        // The event comes from a calendar to which it moved before. That row has the updates.
+        let row = uid_of(&given.to_string_lossy())?;
+        // SAFETY: the contract of this function.
+        let sent = unsafe {
+            let here = origin_of_rows(backend)?;
+            let version = decoded(&earlier, &here)?;
+            let read = |calendar: *mut ECalMetaBackend| {
+                // The save reads the extra of its own row.
+                if std::ptr::eq(calendar, backend) {
+                    return None;
+                }
+                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
+                let extra = component_extra(cache.as_ptr(), &row)?;
+                let with_sent = edit_base::with_sent_of(&version, &extra.to_string_lossy());
+                (with_sent != version).then_some(with_sent)
+            };
+            encoded(&here, &in_account(Some(&here), read)?.0)
+        };
+        let text = edit_base::with_property(&without, "VEVENT", GIVEN_BASE, &sent);
+        return CString::new(text).ok();
     }
     let stamp = edit_base::unstamp(&text).1?;
     // SAFETY: the contract of this function.
@@ -292,7 +322,8 @@ pub(crate) unsafe fn is_shown_elsewhere(backend: *mut ECalMetaBackend, id: &str)
     }
 }
 
-/// The server version with the stamp `stamp` that `calendar` keeps for the row `row`.
+/// The server version with the stamp `stamp` that `calendar` keeps for the row `row`, as an
+/// extra that also has the updates of it with no answer.
 ///
 /// # Safety
 ///
@@ -303,17 +334,15 @@ unsafe fn version(calendar: *mut ECalMetaBackend, row: &str, stamp: &str) -> Opt
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
         component_extra(cache.as_ptr(), row)?
     };
-    let versions = edit_base::versions_of(&extra.to_string_lossy());
-    let mut versions = versions.into_iter();
-    versions.find(|version| edit_base::revision_of(version) == stamp)
+    edit_base::only_version(&extra.to_string_lossy(), stamp)
 }
 
-/// The value of a [`GIVEN_BASE`]: the origin of the version, and then the version.
+/// The value of a [`GIVEN_BASE`]: the origin of the version, and then an extra with the version.
 pub(crate) fn encoded(origin: &str, version: &str) -> String {
     STANDARD.encode(format!("{origin}\n{version}"))
 }
 
-/// The server version in the value of a [`GIVEN_BASE`], if it is from the account `here`.
+/// The extra in the value of a [`GIVEN_BASE`], if it is from the account `here`.
 pub(crate) fn decoded(value: &str, here: &str) -> Option<String> {
     let text = String::from_utf8(STANDARD.decode(value).ok()?).ok()?;
     let (origin, version) = text.split_once('\n')?;

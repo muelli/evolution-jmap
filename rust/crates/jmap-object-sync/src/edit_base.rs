@@ -124,7 +124,11 @@ pub fn extra(current: &str, previous: Option<&str>) -> String {
 
 /// The extra of the server versions `versions` and the entries `sent`.
 fn joined(mut versions: Vec<String>, mut sent: Vec<String>) -> String {
-    if !sent.is_empty() {
+    // With no version, the base of `sent` is in the object. See [`with_sent_since`].
+    if versions.is_empty() {
+        sent.truncate(KEPT_SENT);
+        versions = sent;
+    } else if !sent.is_empty() {
         let kept: Vec<_> = versions
             .iter()
             .map(|version| revision_of(version))
@@ -165,13 +169,49 @@ pub fn with_base(extra: &str, base: &str) -> String {
 /// base of the update.
 pub fn with_sent(extra: &str, stamp: Option<&str>, sent: &str) -> Option<String> {
     let base = base_for(Some(extra), stamp).ok()??;
-    let entry = format!("{SENT}{}\n{sent}", revision_of(&base));
-    let (mut all_sent, versions): (Vec<_>, Vec<_>) = entries_of(extra)
+    let sent = sent_entry(&base, sent);
+    Some(with_entries(extra, vec![sent]))
+}
+
+/// The extra with `sent`, an update of `base` that got no answer. The object itself has `base`.
+///
+/// `extra` must have no server version. The result also has none.
+pub fn with_sent_since(extra: &str, base: &str, sent: &str) -> String {
+    with_entries(extra, vec![sent_entry(base, sent)])
+}
+
+/// `extra` that also keeps the updates with no answer in `later`, a more recent extra.
+///
+/// Only the updates of the versions in `extra` stay.
+pub fn with_sent_of(extra: &str, later: &str) -> String {
+    let mut sent = entries_of(later);
+    sent.retain(|entry| entry.starts_with(SENT));
+    with_entries(extra, sent)
+}
+
+/// The version of `extra` with the stamp `stamp`, and the updates of it with no answer.
+pub fn only_version(extra: &str, stamp: &str) -> Option<String> {
+    let mut versions = versions_of(extra).into_iter();
+    let version = versions.find(|version| revision_of(version) == stamp)?;
+    Some(with_sent_of(&version, extra))
+}
+
+/// An entry of the extra with `sent`, an update of `base` that got no answer.
+fn sent_entry(base: &str, sent: &str) -> String {
+    format!("{SENT}{}\n{sent}", revision_of(base))
+}
+
+/// `extra` with the entries `sent` before its other updates.
+fn with_entries(extra: &str, mut sent: Vec<String>) -> String {
+    let (earlier, versions): (Vec<_>, Vec<_>) = entries_of(extra)
         .into_iter()
-        .partition(|other| other.starts_with(SENT));
-    all_sent.retain(|other| *other != entry);
-    all_sent.insert(0, entry);
-    Some(joined(versions, all_sent))
+        .partition(|entry| entry.starts_with(SENT));
+    for entry in earlier {
+        if !sent.contains(&entry) {
+            sent.push(entry);
+        }
+    }
+    joined(versions, sent)
 }
 
 /// The updates of the server version `base` that got no answer, the most recent first.
@@ -316,6 +356,48 @@ mod tests {
         assert_eq!(sent_after(&all, V1), ["e", "d", "a", "c"]);
         assert_eq!(with_sent(V2, Some(&revision_of(V1)), "a"), None);
         assert_eq!(with_sent("", None, "a"), None);
+    }
+
+    #[test]
+    fn updates_with_no_answer_can_wait_beside_no_version() {
+        let one = with_sent_since("", V1, "first");
+        assert_eq!(versions_of(&one), [""; 0]);
+        assert_eq!(sent_after(&one, V1), ["first"]);
+        let two = with_sent_since(&one, V1, "second");
+        assert_eq!(sent_after(&two, V1), ["second", "first"]);
+        assert_eq!(sent_after(&two, V2), [""; 0]);
+        assert_eq!(base_for(Some(&two), None), Ok(None));
+        // The first server version ends them, because their base is not in the extra.
+        assert_eq!(extra(V2, Some(&two)), V2);
+
+        let mut all = two;
+        for text in ["a", "b", "c"] {
+            all = with_sent_since(&all, V1, text);
+        }
+        assert_eq!(sent_after(&all, V1), ["c", "b", "a", "second"]);
+    }
+
+    #[test]
+    fn with_sent_of_adds_only_the_updates_of_a_kept_version() {
+        let given = with_sent(V1, None, "first").unwrap();
+        let later = with_sent_since(&with_sent_since("", V2, "other"), V1, "second");
+        let all = with_sent_of(&given, &later);
+        assert_eq!(versions_of(&all), [V1]);
+        assert_eq!(sent_after(&all, V1), ["second", "first"]);
+        assert_eq!(sent_after(&all, V2), [""; 0]);
+        assert_eq!(with_sent_of(&all, &all), all);
+        assert_eq!(with_sent_of(V1, V2), V1);
+    }
+
+    #[test]
+    fn only_version_keeps_the_updates_of_that_version() {
+        let one = with_sent(V1, None, "first").unwrap();
+        let two = with_sent(&extra(V2, Some(&one)), None, "second").unwrap();
+        assert_eq!(only_version(&two, &revision_of(V1)), Some(one));
+        let last = only_version(&two, &revision_of(V2)).unwrap();
+        assert_eq!(versions_of(&last), [V2]);
+        assert_eq!(sent_after(&last, V2), ["second"]);
+        assert_eq!(only_version(&two, "0123"), None);
     }
 
     #[test]

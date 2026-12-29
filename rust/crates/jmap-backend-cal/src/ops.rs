@@ -557,8 +557,11 @@ pub(crate) unsafe fn save_component_with_retry(
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
     let here = origin::of_client(sync.client(), sync.account_id());
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
-    let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(extra, uid)| {
-        let base = base_after_create(sync, &extra, &uid)?;
+    // SAFETY: the caller guarantees a valid string or NULL.
+    let mut extra = unsafe { read_string(extra) };
+    let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(given, uid)| {
+        let given = edit_base::with_sent_of(&given, extra.as_deref().unwrap_or_default());
+        let base = base_after_create(sync, &given, &uid)?;
         Some((base, uid))
     });
     let (icalendar, _) = edit_base::without_property(&icalendar, GIVEN_SENT);
@@ -586,25 +589,33 @@ pub(crate) unsafe fn save_component_with_retry(
     };
 
     // A series that moved here can be a new event, and its occurrences then come as edits.
-    let given_base = given_base.filter(|base| {
+    let given_base = given_base.and_then(|given| {
         let id = existing_uid.as_deref();
-        id.is_none_or(|id| moved_base::is_version_of(base, id))
+        let base = edit_base::versions_of(&given).into_iter().next()?;
+        let is_same = id.is_none_or(|id| moved_base::is_version_of(&base, id));
+        let extra = extra.as_deref().unwrap_or_default();
+        is_same.then(|| (base, edit_base::with_sent_of(&given, extra)))
     });
 
-    // SAFETY: the caller guarantees a valid string or NULL.
-    let mut extra = unsafe { read_string(extra) };
     // An update with no answer can be on the server.
-    let after_sent = |uid: &str, base: String| {
-        let sent = edit_base::sent_after(extra.as_deref().unwrap_or_default(), &base);
+    let after_sent = |uid: &str, base: String, extra: &str| {
+        let sent = edit_base::sent_after(extra, &base);
         sync.version_after(uid, &base, &sent).unwrap_or(base)
     };
     // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
         // The cache does not have the version of an event that moved here.
         (Some(uid), Itip::Send | Itip::Suppress) if given_base.is_some() => {
-            given_base.map(|base| after_sent(uid, base))
+            given_base.map(|(base, given)| after_sent(uid, base, &given))
         }
-        (None, Itip::Send | Itip::Suppress) if given_base.is_some() => given_base,
+        (None, Itip::Send | Itip::Suppress) if given_base.is_some() => {
+            // Only the event with the id of the base joins this calendar.
+            let id = given_uid.as_deref().map(jmap_cal_sync::unescaped_text);
+            given_base.map(|(base, given)| match id {
+                Some(id) if moved_base::is_version_of(&base, &id) => after_sent(&id, base, &given),
+                _ => base,
+            })
+        }
         // An occurrence of a new series that moved here comes after the series.
         (Some(_), Itip::Send | Itip::Suppress) if given_sent.is_some() => {
             given_sent.as_ref().map(|(sent, _)| sent.clone())
@@ -612,7 +623,10 @@ pub(crate) unsafe fn save_component_with_retry(
         (None, _) => None,
         (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
-            Ok(base) => base.map(|base| after_sent(uid, base)),
+            Ok(base) => {
+                let extra = extra.as_deref().unwrap_or_default();
+                base.map(|base| after_sent(uid, base, extra))
+            }
             Err(_) => {
                 tracing::debug!(
                     account_id,
@@ -786,6 +800,13 @@ pub(crate) fn is_extra_of_return(extra: &str) -> bool {
             .1
             .is_some()
     })
+}
+
+/// Whether `extra` has a server version, or for a new event the text of a create.
+///
+/// The row of a moved event can have only updates with no answer.
+pub(crate) fn has_version(extra: &str) -> bool {
+    !edit_base::versions_of(extra).is_empty()
 }
 
 /// The uid and the title in the create with no answer whose text is in `extra`.

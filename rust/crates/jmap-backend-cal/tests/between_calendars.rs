@@ -2851,18 +2851,25 @@ fn an_event_that_comes_back_with_no_answer_is_one_event() {
     replace_the_original_with_no_answer(true);
 }
 
-impl Calendars {
-    /// The first calendar goes online for a moment. The server obeys the update, but its answer
-    /// does not arrive. If `is_request`, the update does not arrive.
-    fn lose_the_update(&self, is_request: bool) {
-        let faults = &self.from.refusal;
+impl Fixture {
+    /// The calendar goes online for a moment. The server obeys the update, but its answer does
+    /// not arrive. If `is_request`, the update does not arrive.
+    fn lose_an_update(&self, is_request: bool) {
+        let faults = &self.refusal;
         *faults.unanswered.lock().unwrap() = Some(r#""update":{"#.to_owned());
         *faults.goes_down.lock().unwrap() = true;
         *faults.is_down.lock().unwrap() = is_request;
-        self.from.set_online(true);
+        self.set_online(true);
         *faults.unanswered.lock().unwrap() = None;
-        self.from.set_online(false);
+        self.set_online(false);
         *faults.is_down.lock().unwrap() = false;
+    }
+}
+
+impl Calendars {
+    /// See [`Fixture::lose_an_update`], for the first calendar.
+    fn lose_the_update(&self, is_request: bool) {
+        self.from.lose_an_update(is_request);
     }
 
     /// Replaces the line `name` in the row of the first calendar that contains `row`.
@@ -3726,4 +3733,150 @@ fn an_edit_with_no_private_property_changes_an_event_that_came_back() {
         assert_eq!(calendars.on_server(), found(&[(TEAM, "Later", "CAL1")]));
         assert_eq!(calendars.rows(), [rows.len(), 0]);
     }
+}
+
+/// An update got no answer, and the event also moves offline before or after it.
+fn edit_a_moved_event_after_a_lost_answer(kind: &str) {
+    // `Remote` is a change of another client. The other steps are titles.
+    const ANSWER: &str = "the answer is lost";
+    const REQUEST: &str = "the request is lost";
+    const MOVE: &str = "to the next calendar";
+    const BACK: &str = "to the calendar before";
+    let cases: [(&[&str], &str); 26] = [
+        (&[MOVE, "1", ANSWER, "Team"], "Team"),
+        (&[MOVE, "1", ANSWER, "2"], "2"),
+        (&["1", MOVE, ANSWER, "Team"], "Team"),
+        (&["1", MOVE, ANSWER, "2"], "2"),
+        (&[MOVE, "1", ANSWER, "2", ANSWER, "Team"], "Team"),
+        (&[MOVE, "1", REQUEST, "Team"], "Team"),
+        (&["1", ANSWER, "Team", MOVE], "Team"),
+        (&["1", ANSWER, "2", MOVE], "2"),
+        (&["1", ANSWER, MOVE, "Team"], "Team"),
+        (&["1", ANSWER, MOVE, "2", ANSWER, "Team"], "Team"),
+        (&["1", ANSWER, MOVE, "2", ANSWER, "1"], "1"),
+        (&["1", MOVE, ANSWER, MOVE, "Team"], "Team"),
+        (&["1", ANSWER, MOVE, MOVE, "Team"], "Team"),
+        (&["1", ANSWER, "2", MOVE, ANSWER, MOVE, "Team"], "Team"),
+        (&[MOVE, "1", ANSWER, BACK, "Team"], "Team"),
+        (&[MOVE, "1", ANSWER, "Team", BACK], "Team"),
+        (&["1", ANSWER, MOVE, BACK, "Team"], "Team"),
+        (&["1", ANSWER, MOVE, "2", ANSWER, BACK, "Team"], "Team"),
+        (&["1", MOVE, BACK, ANSWER, "Team"], "Team"),
+        (&[MOVE, BACK, "1", ANSWER, "2"], "2"),
+        (&[MOVE, BACK, "1", ANSWER, "2", MOVE], "2"),
+        (&["1", MOVE, BACK, MOVE], "1"),
+        (&["1", ANSWER, MOVE, BACK, MOVE, "Team"], "Team"),
+        // The server keeps the change of another client.
+        (&["1", MOVE, ANSWER, "Remote", "Team"], "Remote"),
+        (&["1", ANSWER, "Remote", "Team", MOVE], "Remote"),
+        (&["1", REQUEST, "Remote", MOVE], "Remote"),
+    ];
+    let mut wrong = Vec::new();
+    {
+        for (steps, title) in cases {
+            // The edit of an event that the server does not know wins over another client.
+            let title = match kind {
+                "known" => title,
+                _ if steps.ends_with(&["Remote", MOVE]) => "1",
+                _ => title,
+            };
+            let calendars = match kind {
+                "known" => Calendars::with_event(json!({"description": "Old"})),
+                "new" => Calendars::with_unanswered_event(str::to_owned),
+                _ => Calendars::with_event_that_came_back(json!({"description": "Old"})),
+            };
+            calendars.set_online(false);
+            let third = calendars.from.third_calendar();
+            let _file = cache_beside_the_others(&third);
+            third.upload_and_refresh();
+            third.set_online(false);
+            let places = [&calendars.from, &calendars.to, &third];
+            let events = calendars.events();
+            let id = events
+                .iter()
+                .find(|event| kind != "new" || event["id"] != ID);
+            let id = jmap_proto::Id::from(id.unwrap()["id"].as_str().unwrap());
+            let patch = |patch: Value| {
+                let from = &calendars.from;
+                let account = from.server.account_id();
+                from.client.event_update(&account, &id, patch).unwrap();
+            };
+            let mut place = 0;
+            let mut row = if kind == "new" { FRESH } else { ID }.to_owned();
+            for step in steps {
+                // An upload with nothing to send gives the row the id of the event.
+                let keys = places[place].backend.cached_components();
+                if !keys.keys().any(|key| key.starts_with(&row)) {
+                    row = id.to_string();
+                }
+                match *step {
+                    ANSWER => places[place].lose_an_update(false),
+                    REQUEST => places[place].lose_an_update(true),
+                    MOVE => {
+                        move_event(places[place], places[place + 1], &row).unwrap();
+                        place += 1;
+                        row = row_of(places[place]);
+                    }
+                    BACK => {
+                        move_event(places[place], places[place - 1], &row).unwrap();
+                        place -= 1;
+                        let rows = places[place].backend.cached_components();
+                        let key = rows
+                            .keys()
+                            .find(|key| kind != "new" || !key.starts_with(ID));
+                        row = key.unwrap().split(' ').next().unwrap().to_owned();
+                    }
+                    "Remote" => patch(json!({"title": "Remote"})),
+                    title => retitle(places[place], &row, title),
+                }
+            }
+            patch(json!({"description": "New"}));
+
+            for place in places {
+                place.set_online(true);
+            }
+            for place in places.iter().chain(&places) {
+                place.upload_and_refresh();
+            }
+
+            let events = calendars.events();
+            let event = events.iter().find(|event| event["id"] == id.as_str());
+            let calendar = format!("CAL{}", place + 1);
+            let is_right = event.is_some_and(|event| {
+                event["title"] == title
+                    && event["description"] == "New"
+                    && event["calendarIds"] == json!({ calendar: true })
+            }) && events.len() == if kind == "new" { 2 } else { 1 };
+            if !is_right {
+                wrong.push(format!("{kind} {steps:?}: {events:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn an_edit_of_a_moved_event_after_a_lost_answer_reaches_the_server() {
+    edit_a_moved_event_after_a_lost_answer("known");
+}
+
+#[test]
+fn an_edit_of_a_moved_new_event_after_two_lost_answers_reaches_the_server() {
+    edit_a_moved_event_after_a_lost_answer("new");
+}
+
+#[test]
+fn an_edit_of_a_moved_event_that_came_back_after_two_lost_answers_reaches_the_server() {
+    edit_a_moved_event_after_a_lost_answer("comes back");
+}
+
+/// Changes the title of the event `row`.
+fn retitle(calendar: &Fixture, row: &str, title: &str) {
+    let rows = calendar.backend.cached_components();
+    let line = format!("\nUID:{row}\r");
+    let text = rows.values().find(|text| text.contains(&line)).unwrap();
+    let text = text.replace("\r\n ", "");
+    let old = text.lines().find(|line| line.starts_with("SUMMARY"));
+    let new = text.replace(old.unwrap(), &format!("SUMMARY:{title}"));
+    calendar.save(&new, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
 }
