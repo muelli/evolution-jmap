@@ -18,7 +18,7 @@ use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
-use crate::{CalSync, Itip, SyncError, WRITE_TRIES, event_to_ical, ical_to_event};
+use crate::{CalSync, Itip, SyncError, WRITE_TRIES};
 
 /// How a moved or copied event gets into this calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,22 +115,22 @@ impl CalSync {
     }
 }
 
-/// `moved` with the occurrences of `current` that its text does not have.
+/// `moved` with the occurrences of `shown` that its text does not have. `shown` is the event
+/// as iCalendar gives it.
 ///
 /// Evolution first gives the series alone, and then each changed occurrence. A series with a
 /// different time or rule has other dates, so it does not get them.
 pub(crate) fn with_occurrences_of(
-    current: &CalendarEvent,
+    shown: &CalendarEvent,
     moved: &CalendarEvent,
 ) -> Option<CalendarEvent> {
-    let shown = ical_to_event(&event_to_ical(current)).ok()?;
     if shown.start != moved.start
         || shown.time_zone != moved.time_zone
         || shown.recurrence_rule != moved.recurrence_rule
     {
         return None;
     }
-    let mut overrides: BTreeMap<_, _> = shown.recurrence_overrides?;
+    let mut overrides: BTreeMap<_, _> = shown.recurrence_overrides.clone()?;
     overrides.extend(moved.recurrence_overrides.clone().unwrap_or_default());
     let mut whole = moved.clone();
     whole.recurrence_overrides = Some(overrides);

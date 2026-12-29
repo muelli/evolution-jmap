@@ -1341,3 +1341,188 @@ fn a_moved_event_that_is_pasted_again_after_its_deletion_stays() {
         }
     }
 }
+impl Calendars {
+    /// Another client changes the event. The first calendar does not get the change.
+    fn change_unseen(&self, to_online: bool, patch: Value) {
+        self.from.set_online(false);
+        self.to.set_online(to_online);
+        self.change_on_the_server(patch);
+    }
+
+    fn change_on_the_server(&self, patch: Value) {
+        let (client, server) = (&self.from.client, &self.from.server);
+        client
+            .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+            .unwrap();
+    }
+}
+
+/// Whether the second calendar is online, and whether it uploads first.
+const WAYS: [(bool, bool); 3] = [(true, true), (false, true), (false, false)];
+
+#[test]
+fn a_move_keeps_the_change_of_another_client() {
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(json!({"description": "Old"}));
+        calendars.change_unseen(online, json!({"title": "Newer", "description": "New"}));
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.go_online(target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let expected = found(&[(TEAM, "Newer", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{context}");
+        assert_eq!(calendars.events()[0]["description"], "New", "{context}");
+        assert_eq!(calendars.rows(), [0, 1], "{context}");
+        assert_eq!(calendars.to.notices(), [""; 0], "{context}");
+    }
+}
+
+/// The user changes the title, and the other client changes the description.
+#[test]
+fn a_move_with_an_edit_keeps_the_change_of_another_client() {
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    for (online, target_first) in WAYS {
+        for edit_first in [false, true] {
+            let calendars = Calendars::with_event(json!({"description": "Old"}));
+            calendars.change_unseen(online, json!({"description": "New"}));
+            if edit_first {
+                let text = calendars.from.backend.cached_components();
+                let edited = edit(text.values().next().unwrap());
+                calendars.from.modify_all(&edited).unwrap();
+            }
+
+            put(&calendars.from, &calendars.to, ID, false, edit).unwrap();
+            calendars.from.remove(ID);
+            calendars.go_online(target_first);
+
+            let context = format!("{online} {target_first} {edit_first}");
+            let expected = found(&[(TEAM, "Board", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            assert_eq!(calendars.events()[0]["description"], "New", "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_series_keeps_the_occurrences_of_another_client() {
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(series());
+        let patch = json!({
+            "title": "Newer",
+            "recurrenceRule/count": 8,
+            "recurrenceOverrides/2026-12-31T10:00:00/title": "Swim",
+            "recurrenceOverrides/2027-01-01T10:00:00": {"title": "Rest"},
+        });
+        calendars.change_unseen(online, patch);
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.go_online(target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let expected = found(&[(TEAM, "Newer", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{context}");
+        let event = calendars.events().remove(0);
+        assert_eq!(event["recurrenceRule"]["count"], 8, "{context}");
+        let overrides = event["recurrenceOverrides"].clone();
+        let expected = json!({
+            "2026-12-29T10:00:00": {"title": "Sauna", "example.com:room": "7"},
+            "2026-12-30T10:00:00": {"excluded": true},
+            "2026-12-31T10:00:00": {"title": "Swim"},
+            "2027-01-01T10:00:00": {"title": "Rest"},
+        });
+        assert_eq!(overrides, expected, "{context}");
+    }
+}
+
+/// The user changed an occurrence offline, and then moves the series.
+#[test]
+fn a_moved_series_keeps_an_offline_change_of_an_occurrence() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(series());
+        calendars.change_unseen(true, json!({"title": "Newer"}));
+        let rows = calendars.from.backend.cached_components();
+        let run = rows.values().find(|text| text.contains("SUMMARY:Run"));
+        let edited = run.unwrap().replace("SUMMARY:Run", "SUMMARY:Walk");
+        calendars
+            .from
+            .save(&edited, Some(E_CAL_OBJ_MOD_THIS))
+            .unwrap();
+
+        put(&calendars.from, &calendars.to, ID, false, str::to_owned).unwrap();
+        calendars.from.remove(ID);
+        calendars.go_online(target_first);
+
+        let expected = found(&[(TEAM, "Newer", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        let overrides = calendars.events()[0]["recurrenceOverrides"].clone();
+        assert_eq!(overrides["2026-12-31T10:00:00"]["title"], "Walk");
+        assert_eq!(overrides["2026-12-29T10:00:00"]["title"], "Sauna");
+    }
+}
+
+#[test]
+fn two_offline_moves_keep_the_change_of_another_client() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let third = calendars.from.third_calendar();
+        let _files = cache_beside_the_others(&third);
+        calendars.change_unseen(false, json!({"title": "Newer"}));
+        third.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let row = row_of(&calendars.to);
+
+        move_event(&calendars.to, &third, &row).unwrap();
+        if target_first {
+            third.set_online(true);
+        }
+        calendars.go_online(true);
+        third.set_online(true);
+        third.upload_and_refresh();
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Newer", "CAL3")]));
+    }
+}
+
+/// The old row of the first calendar has an older version of the event than the one that moves.
+#[test]
+fn an_event_that_moves_to_an_older_row_keeps_the_change_of_another_client() {
+    for more in [json!({}), series()] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.from.set_online(false);
+            calendars.move_on_the_server();
+            calendars.change_on_the_server(json!({"title": "Newer"}));
+            calendars.to.upload_and_refresh();
+            calendars.to.set_online(false);
+            calendars.change_on_the_server(json!({"title": "Newest"}));
+
+            move_event(&calendars.to, &calendars.from, ID).unwrap();
+            calendars.go_online(target_first);
+
+            let expected = found(&[(TEAM, "Newest", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{target_first}");
+            assert_eq!(calendars.from.notices(), [""; 0], "{target_first}");
+        }
+    }
+}
+
+/// The user and another client both change the title. As for each edit, EDS lets the user win
+/// online, and the server when it uploads an offline change.
+#[test]
+fn a_move_with_a_conflict_keeps_the_event() {
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.change_unseen(online, json!({"title": "Newer"}));
+
+        put(&calendars.from, &calendars.to, ID, false, edit).unwrap();
+        calendars.from.remove(ID);
+        calendars.go_online(target_first);
+
+        let title = if online { "Board" } else { "Newer" };
+        let expected = found(&[(TEAM, title, "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{online} {target_first}");
+        assert_eq!(calendars.to.notices(), [""; 0], "{online} {target_first}");
+    }
+}

@@ -52,25 +52,30 @@ pub fn unstamp(text: &str) -> (String, Option<String>) {
 /// Removes each property `name` from `text`. Also returns the first value.
 pub fn without_property(text: &str, name: &str) -> (String, Option<String>) {
     let mut kept = String::with_capacity(text.len());
-    let mut found = None;
+    let mut found: Option<String> = None;
     let mut in_property = false;
+    let mut in_first = false;
     for line in text.split_inclusive('\n') {
         // A folded line continues the line before it (RFC 5545 section 3.1).
         if in_property && line.starts_with([' ', '\t']) {
+            if in_first && let Some(value) = &mut found {
+                value.push_str(line[1..].trim_end_matches(['\r', '\n']));
+            }
             continue;
         }
         in_property = is_property(line, name);
         if in_property {
-            if found.is_none() {
+            in_first = found.is_none();
+            if in_first {
                 found = line
                     .split_once(':')
-                    .map(|(_, value)| value.trim().to_owned());
+                    .map(|(_, value)| value.trim_end_matches(['\r', '\n']).to_owned());
             }
             continue;
         }
         kept.push_str(line);
     }
-    (kept, found)
+    (kept, found.map(|value| value.trim().to_owned()))
 }
 
 fn is_property(line: &str, name: &str) -> bool {
@@ -166,7 +171,7 @@ mod tests {
             unstamp(text),
             (
                 "BEGIN:VCARD\r\nX-JMAP-BASEMENT:1\r\nEND:VCARD\r\n".to_owned(),
-                Some("ab".to_owned())
+                Some("abcd".to_owned())
             )
         );
     }

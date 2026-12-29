@@ -23,6 +23,8 @@ crate-type = ["rlib"]
 testing = ["jmap-backend-core/testing"]
 
 [dependencies]
+# The base of a moved event is one property value with no escapes.
+base64 = { workspace = true }
 eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
 jmap-config = { workspace = true }

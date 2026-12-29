@@ -610,6 +610,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   it back before Evolution showed the change, Evolution said that the contact
   already exists. With "Cancel" at that question, the contact was lost. Now the
   contact moves back, without the question.
+- When you moved an event to another calendar, the move undid a change that
+  another program made after the last refresh. Now the move keeps that change.
 
 ## 0.8.2 (2026-12-28)
 

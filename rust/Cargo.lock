@@ -926,6 +926,7 @@ dependencies = [
 name = "jmap-backend-cal"
 version = "0.8.3-rc.1"
 dependencies = [
+ "base64 0.22.1",
  "eds-sys",
  "evolution-jmap-cal-sync",
  "evolution-jmap-test-support",

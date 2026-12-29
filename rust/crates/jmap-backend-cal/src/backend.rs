@@ -96,6 +96,7 @@ use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
+use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
@@ -417,6 +418,7 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             let Some(backend) = instance(object.cast()) else {
                 return;
             };
+            moved_base::register(object);
             let source = e_backend_get_source(object.cast());
             if let Some(slot) = backend.last_known_color() {
                 let stored = jmap_config::server_color::read(source);
@@ -1521,7 +1523,7 @@ unsafe fn has_row(cache: *mut ECalCache, row: &str) -> bool {
 /// # Safety
 ///
 /// As [`has_row`].
-unsafe fn component_extra(cache: *mut ECalCache, row: &str) -> Option<CString> {
+pub(crate) unsafe fn component_extra(cache: *mut ECalCache, row: &str) -> Option<CString> {
     let row = cstring_lossy(row);
     let mut extra: *mut gchar = ptr::null_mut();
     // SAFETY: a live cache, a NUL-terminated string and a valid out pointer. The call gives
@@ -3314,6 +3316,8 @@ unsafe extern "C" fn create_objects_sync(
                         Target::Other(text) => (text.as_ptr(), Some(E_CAL_OBJ_MOD_ALL)),
                         Target::New(text) => (text.as_ptr(), None),
                     };
+                    let based = text_with_base(backend.cast(), calobj, text);
+                    let text = based.as_ref().map_or(text, |text| text.as_ptr());
                     let lists = SavedLists {
                         uids,
                         old: &raw mut old,
@@ -3342,6 +3346,27 @@ unsafe extern "C" fn create_objects_sync(
             });
         })
     }
+}
+
+/// `text` with the base from the calendar that the event moves from, if it needs one.
+///
+/// `calobj` is the text that Evolution gave. `None` means "no change".
+///
+/// # Safety
+///
+/// `backend` must be a live instance. `calobj` and `text` must be valid strings or NULL.
+unsafe fn text_with_base(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    text: *const gchar,
+) -> Option<CString> {
+    guard("text_with_base", None, || {
+        if calobj.is_null() || text.is_null() {
+            return None;
+        }
+        // SAFETY: the contract of this function.
+        unsafe { moved_base::with_base(backend, CStr::from_ptr(calobj), CStr::from_ptr(text)) }
+    })
 }
 
 /// The lists that [`save_object`] extends.
@@ -3466,6 +3491,8 @@ unsafe extern "C" fn modify_objects_sync(
                     }
                     let split = scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
                     let text = split.as_ref().map_or(text, |text| text.as_ptr());
+                    let based = text_with_base(backend.cast(), calobj, text);
+                    let text = based.as_ref().map_or(text, |text| text.as_ptr());
                     let lists = SavedLists {
                         uids: &raw mut uids,
                         old: old_components,

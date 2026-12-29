@@ -27,6 +27,7 @@ use jmap_client::Error;
 use jmap_proto::State;
 
 use crate::marshal;
+use crate::moved_base;
 use crate::scheduling::Removal;
 
 /// Outcome of a `get_changes` operation.
@@ -550,6 +551,8 @@ pub(crate) unsafe fn save_component_with_retry(
 
     // The stamp never goes to the server.
     let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
+    let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
+    let given_base = given_base.and_then(|value| moved_base::decoded(&value));
     let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
     let existing_uid = if !is_overwrite {
@@ -577,6 +580,8 @@ pub(crate) unsafe fn save_component_with_retry(
     let mut extra = unsafe { read_string(extra) };
     // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
+        // The cache does not have the version of an event that moved here.
+        (_, Itip::Send | Itip::Suppress) if given_base.is_some() => given_base,
         (None, _) => None,
         (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
@@ -629,7 +634,7 @@ pub(crate) unsafe fn save_component_with_retry(
                 Itip::Received { .. } => None,
                 Itip::Send | Itip::Suppress => extra.take(),
             };
-            let earlier = earlier.map(|text| edit_base::without_property(&text, GIVEN_UID).0);
+            let earlier = earlier.map(|text| without_private(&text));
             let transfer = match itip {
                 Itip::Received { .. } => Ok(Transfer::Create),
                 Itip::Send | Itip::Suppress => {
@@ -645,7 +650,7 @@ pub(crate) unsafe fn save_component_with_retry(
                     None
                 }
                 Ok(Transfer::Join(id)) => {
-                    match sync.save_joined_component_status(&id, &icalendar, itip) {
+                    match sync.save_joined_component_status(base, &id, &icalendar, itip) {
                         // The original is gone since the query, so this is a new event.
                         Err(failure) if failure.is_not_found() => None,
                         joined => Some(joined),
@@ -704,6 +709,17 @@ pub(crate) unsafe fn save_component_with_retry(
 
 /// The property that `backend.rs` adds to an event that Evolution moves or copies here.
 pub(crate) const GIVEN_UID: &str = "X-JMAP-GIVEN-UID";
+
+/// The property with the server version of an event that Evolution moves here, as Base64.
+///
+/// See [`moved_base`]. The server never gets it.
+pub(crate) const GIVEN_BASE: &str = "X-JMAP-GIVEN-BASE";
+
+/// `text` without the properties that `backend.rs` adds to a moved event.
+fn without_private(text: &str) -> String {
+    let (text, _) = edit_base::without_property(text, GIVEN_BASE);
+    edit_base::without_property(&text, GIVEN_UID).0
+}
 
 /// How the new event `icalendar` gets into the calendar, if Evolution moved or copied it.
 fn transfer_of(

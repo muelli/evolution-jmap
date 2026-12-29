@@ -1153,9 +1153,11 @@ impl CalSync {
 
     /// Adds the event `id` of another calendar to this one, with the text that the user moved.
     ///
-    /// See [`CalSync::transfer`]. The event stays in the other calendar.
+    /// See [`CalSync::transfer`]. The event stays in the other calendar. `base` is the version
+    /// that the user moved, if it is known.
     pub fn save_joined_component_status(
         &self,
+        base: Option<Base<'_>>,
         id: &str,
         icalendar: &str,
         itip: Itip,
@@ -1164,7 +1166,7 @@ impl CalSync {
         let schedule = self.schedules(itip);
         self.write_update(
             id,
-            None,
+            base,
             &event,
             icalendar,
             itip,
@@ -1204,13 +1206,16 @@ impl CalSync {
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
         let given = event;
-        let whole = match how {
-            Update::Edit | Update::EditHere | Update::Return | Update::Move => None,
-            Update::Join => transfer::with_occurrences_of(&current, event),
-        };
-        let event = whole.as_ref().unwrap_or(event);
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
+        let whole = match (how, &kept_from) {
+            (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
+            (Update::Join, Some(moved_from)) => transfer::with_occurrences_of(moved_from, event),
+            (Update::Join, None) => ical_to_event(&event_to_ical(&current))
+                .ok()
+                .and_then(|shown| transfer::with_occurrences_of(&shown, event)),
+        };
+        let event = whole.as_ref().unwrap_or(event);
         let mut restated =
             patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
                 .unwrap_or_else(|| event.clone());

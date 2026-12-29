@@ -384,7 +384,7 @@ fn a_series_moves_and_is_copied_between_two_calendars_of_the_real_server() {
         Transfer::Join(id.clone())
     );
     let joined = to
-        .save_joined_component_status(&id, &saved.icalendar, Itip::Send)
+        .save_joined_component_status(None, &id, &saved.icalendar, Itip::Send)
         .unwrap();
     assert_eq!(joined.info.uid, id);
     from.remove_component(&id).unwrap();
