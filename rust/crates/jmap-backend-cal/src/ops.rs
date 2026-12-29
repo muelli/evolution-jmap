@@ -493,6 +493,7 @@ pub unsafe fn save_component(
             extra,
             zones,
             itip,
+            false,
             out_new_uid,
             out_new_extra,
             refused,
@@ -506,6 +507,9 @@ pub unsafe fn save_component(
 /// As [`save_component`], setting `retry_uid` to the saved JMAP id when an
 /// attachment failed to download transiently.
 ///
+/// `moves_here` tells that the event waits for its deletion from another calendar. Then the
+/// save also adds it to this one.
+///
 /// # Safety
 ///
 /// As [`save_component`].
@@ -518,6 +522,7 @@ pub(crate) unsafe fn save_component_with_retry(
     extra: *const gchar,
     zones: *mut ETimezoneCache,
     itip: Itip,
+    moves_here: bool,
     out_new_uid: *mut *mut gchar,
     out_new_extra: *mut *mut gchar,
     refused: &mut Option<RefusedSave>,
@@ -612,6 +617,7 @@ pub(crate) unsafe fn save_component_with_retry(
         Some(uid) if given_uid.is_some() => {
             sync.save_returned_component_status(base, &icalendar, uid, itip)
         }
+        Some(uid) if moves_here => sync.save_moved_component_status(base, &icalendar, uid, itip),
         // An upload has no client that removes the event from another calendar next.
         Some(uid) if ClientSave::runs() && !matches!(itip, Itip::Received { .. }) => {
             sync.save_shown_component_status(base, &icalendar, uid, itip)

@@ -300,7 +300,7 @@ unsafe fn write(cache: *mut ECache, notes: &[Refused]) -> bool {
 /// # Safety
 ///
 /// As [`pending`].
-unsafe fn offline_state(cache: *mut ECache, uid: &str) -> EOfflineState {
+pub(crate) unsafe fn offline_state(cache: *mut ECache, uid: &str) -> EOfflineState {
     let uid = cstring_lossy(uid);
     // SAFETY: a live cache and a NUL-terminated string.
     unsafe { e_cache_get_offline_state(cache, uid.as_ptr(), ptr::null_mut(), ptr::null_mut()) }

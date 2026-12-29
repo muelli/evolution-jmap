@@ -88,6 +88,15 @@ unsafe extern "C" {
     );
 }
 
+/// EDS has one directory for each cache, side by side.
+fn cache_beside_the_others(calendar: &Fixture) -> TempDir {
+    let dir = TempDir::new("between-calendars");
+    let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+    // SAFETY: a live backend and a valid string.
+    unsafe { e_cal_backend_set_cache_dir(calendar.backend.raw.cast(), path.as_ptr()) };
+    dir
+}
+
 /// Two calendars of one account.
 struct Calendars {
     from: Fixture,
@@ -100,13 +109,7 @@ impl Calendars {
     fn with_event(more: Value) -> Self {
         let from = Fixture::start();
         let to = from.second_calendar();
-        let files = [&from, &to].map(|calendar| {
-            let dir = TempDir::new("between-calendars");
-            let path = CString::new(dir.path().to_str().unwrap()).unwrap();
-            // SAFETY: a live backend and a valid string.
-            unsafe { e_cal_backend_set_cache_dir(calendar.backend.raw.cast(), path.as_ptr()) };
-            dir
-        });
+        let files = [&from, &to].map(cache_beside_the_others);
         let calendar = from.calendar_id.clone();
         let event = CalendarEvent::simple(calendar, "Team", "2026-12-28T10:00:00", "PT1H");
         let mut event = serde_json::to_value(event).unwrap();
@@ -973,6 +976,234 @@ fn row_of(calendar: &Fixture) -> String {
     let rows = calendar.backend.cached_components();
     let key = rows.keys().next().unwrap();
     key.split(' ').next().unwrap().to_owned()
+}
+
+/// The first calendar is offline with the old row, so the change of that row and the removal
+/// from the second calendar go to the server at different times.
+#[test]
+fn an_event_that_moves_back_to_an_offline_calendar_with_an_old_row_stays() {
+    for more in [json!({}), series()] {
+        for (both_offline, target_first) in [(false, true), (true, true), (true, false)] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.from.set_online(false);
+            calendars.move_on_the_server();
+            calendars.to.upload_and_refresh();
+            calendars.to.set_online(!both_offline);
+
+            move_event(&calendars.to, &calendars.from, ID).unwrap();
+            calendars.go_online(target_first);
+
+            let context = format!("{both_offline} {target_first}");
+            let expected = found(&[(TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            calendars.from.upload_and_refresh();
+            assert!(get(&calendars.from, ID).is_some(), "{context}");
+            assert!(get(&calendars.to, ID).is_none(), "{context}");
+            assert_eq!(calendars.from.notices(), [""; 0], "{context}");
+            assert_eq!(calendars.to.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// As above, for a meeting. The guests get no message, and the event keeps its id and its data.
+#[test]
+fn a_meeting_that_moves_back_to_an_old_row_sends_no_message() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+        calendars.schedule();
+        calendars.move_on_the_server();
+        calendars.to.upload_and_refresh();
+        calendars.set_online(false);
+        calendars
+            .from
+            .server
+            .with_account_mut(calendars.from.server.account_id(), |account| {
+                account.scheduling_outbox.clear()
+            });
+
+        move_event(&calendars.to, &calendars.from, ID).unwrap();
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.messages(), [], "{target_first}");
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+        let event = calendars.events().remove(0);
+        assert_eq!(event["id"], ID);
+        assert_eq!(event["example.com:room"], "7");
+    }
+}
+
+/// The first calendar has the old row, but the user did not move the event back to it, or
+/// deleted it there after the move.
+#[test]
+fn a_deletion_beside_an_old_row_is_a_deletion() {
+    for moves_first in [true, false] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(json!({}));
+            calendars.move_on_the_server();
+            calendars.set_online(false);
+            // The second calendar knows the event, and the first one does not know the move.
+            calendars.to.set_online(true);
+            calendars.to.upload_and_refresh();
+            calendars.to.set_online(false);
+            if moves_first {
+                move_event(&calendars.to, &calendars.from, ID).unwrap();
+                calendars.from.remove(ID);
+            } else {
+                calendars.to.remove(ID);
+            }
+
+            calendars.go_online(target_first);
+            calendars.go_online(target_first);
+
+            let context = format!("{moves_first} {target_first}");
+            assert_eq!(calendars.on_server(), [], "{context}");
+            assert_eq!(calendars.rows(), [0, 0], "{context}");
+        }
+    }
+}
+
+/// The user moves the event to the old row and back again.
+#[test]
+fn an_event_that_moves_to_an_old_row_and_back_stays() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.from.set_online(false);
+        calendars.move_on_the_server();
+        calendars.to.upload_and_refresh();
+        calendars.to.set_online(false);
+        move_event(&calendars.to, &calendars.from, ID).unwrap();
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.go_online(target_first);
+        calendars.go_online(target_first);
+
+        let expected = found(&[(TEAM, "Team", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [0, 1], "{target_first}");
+    }
+}
+
+/// The user edits a meeting that waits in its new calendar. It is still a move.
+#[test]
+fn a_meeting_that_moves_offline_and_then_changes_sends_no_cancellation() {
+    let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+    calendars.schedule();
+    calendars.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    let rows = calendars.to.backend.cached_components();
+    let text = rows.values().next().unwrap();
+    let edited = text.replace("SUMMARY:Team", "SUMMARY:Board");
+    calendars.to.modify_all(&edited).unwrap();
+
+    calendars.go_online(false);
+
+    let sent = calendars.messages();
+    assert!(
+        sent.iter().all(|(method, _)| method != "CANCEL"),
+        "{sent:?}"
+    );
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Board", "CAL2")]));
+    assert_eq!(calendars.events()[0]["id"], ID);
+}
+
+/// Another client moved the event away. The deletion of a different event, or an earlier
+/// deletion of this one, does not bring it back.
+#[test]
+fn an_offline_edit_does_not_move_an_event_beside_other_deletions() {
+    let calendars = Calendars::with_event(json!({}));
+    let other = CalendarEvent::simple(
+        calendars.from.calendar_id.clone(),
+        "Other",
+        "2026-12-28T12:00:00",
+        "PT1H",
+    );
+    let other = calendars.from.create(&other);
+    calendars.go_online(true);
+    calendars.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.go_online(true);
+    calendars.set_online(false);
+    let rows = calendars.to.backend.cached_components();
+    let text = rows.values().next().unwrap();
+    let edited = text.replace("SUMMARY:Team", "SUMMARY:Board");
+    calendars.to.modify_all(&edited).unwrap();
+    calendars.from.remove(other.as_str());
+    let (client, server) = (&calendars.from.client, &calendars.from.server);
+    let back = json!({"calendarIds": {"CAL1": true}});
+    client
+        .event_update(&server.account_id(), &jmap_proto::Id::from(ID), back)
+        .unwrap();
+
+    calendars.go_online(true);
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Board", "CAL1")]));
+}
+
+/// Another calendar has an edit of the event that waits. It is not the row that moves back.
+#[test]
+fn an_event_moves_back_beside_an_edit_in_another_calendar() {
+    let calendars = Calendars::with_event(json!({}));
+    let third = calendars.from.third_calendar();
+    let _files = cache_beside_the_others(&third);
+    let server = &calendars.from.server;
+    let both = json!({"calendarIds": {"CAL1": true, "CAL2": true}});
+    third
+        .client
+        .event_update(&server.account_id(), &jmap_proto::Id::from(ID), both)
+        .unwrap();
+    calendars.go_online(true);
+    calendars.set_online(false);
+    third.set_online(false);
+    let rows = calendars.from.backend.cached_components();
+    let text = rows.values().next().unwrap();
+    let edited = text.replace("SUMMARY:Team", "SUMMARY:Board");
+    calendars.from.modify_all(&edited).unwrap();
+
+    move_event(&calendars.to, &third, ID).unwrap();
+    let row = row_of(&third);
+    move_event(&third, &calendars.to, &row).unwrap();
+
+    assert_eq!(row_of(&calendars.to), ID);
+    third.set_online(true);
+    calendars.go_online(true);
+    let expected = found(&[(TEAM, "Board", "CAL1+CAL2")]);
+    assert_eq!(calendars.on_server(), expected);
+}
+
+/// The first calendar has an edit of its old row. The event moves to the third calendar only.
+#[test]
+fn an_event_does_not_move_to_an_old_row_with_an_edit() {
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let calendars = Calendars::with_event(json!({}));
+        let third = calendars.from.third_calendar();
+        let _files = cache_beside_the_others(&third);
+        calendars.from.set_online(false);
+        calendars.move_on_the_server();
+        calendars.to.upload_and_refresh();
+        calendars.to.set_online(false);
+        third.set_online(false);
+        let rows = calendars.from.backend.cached_components();
+        let text = rows.values().next().unwrap();
+        let edited = text.replace("SUMMARY:Team", "SUMMARY:Board");
+        calendars.from.modify_all(&edited).unwrap();
+
+        move_event(&calendars.to, &third, ID).unwrap();
+        for index in order {
+            [&calendars.from, &calendars.to, &third][index].set_online(true);
+        }
+
+        let events = calendars.events();
+        assert_eq!(events.len(), 1, "{order:?}");
+        assert_eq!(events[0]["id"], ID);
+        assert_eq!(events[0]["calendarIds"], json!({"CAL3": true}), "{order:?}");
+    }
 }
 
 /// The old calendar moved the event on the server. The new one is offline, and there the user

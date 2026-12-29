@@ -20,7 +20,7 @@ use eds_sys::{
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_OUT_OF_SYNC,
     E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
     E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache,
     ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
     ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
     EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
@@ -1190,6 +1190,13 @@ unsafe extern "C" fn save_component_sync(
             && matches!(&row, Some((_, _, Some(Pending::Modified))));
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
+        // The user moved the event here, and this calendar still had the row from before.
+        let moves_here = match (&row, &of_rows) {
+            (Some((cache, row, Some(Pending::Modified))), Some(origin)) => {
+                waiting_moves::moves_to_old_row(cache.as_ptr().cast(), origin, row)
+            }
+            _ => false,
+        };
         let mut refused = None;
         let mut sent = None;
         let mut retry_uid = None;
@@ -1237,6 +1244,7 @@ unsafe extern "C" fn save_component_sync(
                         extra,
                         meta_backend.cast(),
                         scheduling::itip(opflags),
+                        moves_here,
                         out_new_uid,
                         out_new_extra,
                         &mut refused,
@@ -2694,8 +2702,10 @@ unsafe fn target_of_new(
         }
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
         // A copy is a new event if its original waits in another calendar.
-        let row = deleted_row(backend, plan.key(), cancellable, error)?
-            .filter(|id| waiting_row(backend, id).is_none_or(|row| row == plan.uid));
+        let row = deleted_row(backend, plan.key(), cancellable, error)?.filter(|id| {
+            let rows = waiting_rows(backend, id);
+            rows.is_empty() || rows.contains(&plan.uid)
+        });
         let uid = match row {
             Some(row) => row,
             None if is_id => generated_uid(),
@@ -2721,17 +2731,21 @@ unsafe fn waiting_event(backend: *mut ECalMetaBackend, row: &str) -> Option<Stri
     }
 }
 
-/// The row in another calendar of the account in which the event with the JMAP id `id` waits.
+/// The rows in other calendars of the account in which the event with the JMAP id `id` waits.
 ///
 /// # Safety
 ///
 /// As [`waiting_event`].
-unsafe fn waiting_row(backend: *mut ECalMetaBackend, id: &str) -> Option<String> {
+unsafe fn waiting_rows(backend: *mut ECalMetaBackend, id: &str) -> Vec<String> {
     // SAFETY: the contract of this function. This function owns the reference `cache`.
     unsafe {
-        let origin = origin_of_rows(backend)?;
-        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-        waiting_moves::row_of(cache.as_ptr().cast(), &origin, id)
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend));
+        match (origin_of_rows(backend), cache) {
+            (Some(origin), Some(cache)) => {
+                waiting_moves::rows_of(cache.as_ptr().cast(), &origin, id)
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -2751,6 +2765,57 @@ unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &st
     let Some(id) = given_uid(text) else {
         return;
     };
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_calendar_of_rows(backend, |cache, origin, calendar| {
+            waiting_moves::note(cache, origin, calendar, row, &id);
+        });
+    }
+}
+
+/// Notes that the offline change of the row `row` waits. The user can have moved the event
+/// here from another calendar, and Evolution changes a row that this calendar still shows.
+///
+/// # Safety
+///
+/// As [`waiting_event`].
+unsafe fn note_waiting_change(backend: *mut ECalMetaBackend, row: &str) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_calendar_of_rows(backend, |cache, origin, calendar| {
+            waiting_moves::note_change(cache, origin, calendar, row);
+        });
+    }
+}
+
+/// Notes which of the events `ids` wait for their deletion from this calendar.
+///
+/// # Safety
+///
+/// As [`waiting_event`]. `ids` must be NULL or a valid list of `ECalComponentId`s.
+unsafe fn note_waiting_deletions(backend: *mut ECalMetaBackend, ids: *const GSList) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let links = std::iter::successors(ids.as_ref(), |link| link.next.as_ref());
+        let ids = links.map(|link| link.data.cast::<ECalComponentId>());
+        let uids = ids
+            .filter(|id| !id.is_null())
+            .filter_map(|id| read_string(e_cal_component_id_get_uid(id)));
+        with_calendar_of_rows(backend, |cache, origin, calendar| {
+            waiting_moves::note_deletions(cache, origin, calendar, uids);
+        });
+    }
+}
+
+/// Calls `act` with the cache, the server and the calendar id of the rows, if they are known.
+///
+/// # Safety
+///
+/// As [`waiting_event`].
+unsafe fn with_calendar_of_rows(
+    backend: *mut ECalMetaBackend,
+    act: impl FnOnce(*mut ECache, &str, &str),
+) {
     // SAFETY: the contract of this function. This function owns the reference `cache`.
     unsafe {
         let source = SourceConfig::from_source(e_backend_get_source(backend.cast())).ok();
@@ -2759,7 +2824,7 @@ unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &st
         if let (Some(cache), Some(origin), Some(calendar)) =
             (cache, origin_of_rows(backend), calendar)
         {
-            waiting_moves::note(cache.as_ptr().cast(), &origin, calendar, row, &id);
+            act(cache.as_ptr().cast(), &origin, calendar);
         }
     }
 }
@@ -3409,9 +3474,11 @@ unsafe extern "C" fn modify_objects_sync(
                         break;
                     }
                     let row = objects_in(uids).last().and_then(|uid| read_string(uid));
-                    if let (Target::Other(text), Some(row)) = (&target, row) {
-                        guard("note_waiting_move", (), || {
-                            note_waiting_move(backend.cast(), text, &row);
+                    if let Some(row) = row {
+                        guard("note_waiting_move", (), || match &target {
+                            Target::Named => note_waiting_change(backend.cast(), &row),
+                            Target::Other(text) => note_waiting_move(backend.cast(), text, &row),
+                            Target::New(_) => {}
                         });
                     }
                 }
@@ -3459,9 +3526,9 @@ unsafe extern "C" fn remove_objects_sync(
                     error,
                 );
             });
-            if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend.cast())) {
-                waiting_moves::prune(cache.as_ptr().cast());
-            }
+            guard("note_waiting_deletions", (), || {
+                note_waiting_deletions(backend.cast(), ids);
+            });
             remove_uploaded_events(
                 backend.cast(),
                 &new_events,

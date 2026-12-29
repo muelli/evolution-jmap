@@ -9,10 +9,13 @@
 //! objects wait to join it, and the deletion reads the notes of all collections. An object
 //! that comes back before its deletion went to the server also waits.
 //!
+//! If the new collection still shows the object from before, the move is a change of that
+//! row. Thus a collection also notes its changed and its deleted rows.
+//!
 //! The notes are in a file beside the cache, because a second connection to the database
 //! of another collection waits for a refresh that runs there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -21,12 +24,12 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use eds_sys::{ECache, e_cache_get_filename};
+use eds_sys::{E_OFFLINE_STATE_LOCALLY_DELETED, ECache, e_cache_get_filename};
 use serde::{Deserialize, Serialize};
 
 use crate::origin;
 use crate::poison::lock;
-use crate::refused_uploads::pending;
+use crate::refused_uploads::{Pending, offline_state, pending};
 
 const FILE: &str = "jmap-waiting-moves";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -43,6 +46,22 @@ struct Notes {
     collection: String,
     /// The JMAP id of each object, by the row that waits in the cache.
     objects: BTreeMap<String, String>,
+    /// The JMAP ids of the objects whose deletion waits.
+    #[serde(default)]
+    deleted: BTreeSet<String>,
+}
+
+impl Notes {
+    /// The rows in which the object `id` waits.
+    fn rows_of(&self, id: &str) -> impl Iterator<Item = &String> {
+        let rows = self.objects.iter();
+        rows.filter_map(move |(row, object)| (object == id).then_some(row))
+    }
+
+    /// Whether `id` waits as a new row. A changed row has the id as its name.
+    fn has_new_row_of(&self, id: &str) -> bool {
+        self.rows_of(id).any(|row| row != id)
+    }
 }
 
 /// Notes that the new row `row` of `cache` is the object `id` of another collection.
@@ -55,20 +74,41 @@ struct Notes {
 pub unsafe fn note(cache: *mut ECache, origin: &str, collection: &str, row: &str, id: &str) {
     // SAFETY: the contract of this function.
     unsafe {
-        update(cache, |notes| {
-            let mut objects = notes
-                .filter(|notes| {
-                    notes.collection == collection && origin::same(&notes.origin, origin)
-                })
-                .map_or_else(BTreeMap::new, |notes| notes.objects);
-            objects.insert(row.to_owned(), id.to_owned());
-            Some(Notes {
-                origin: origin.to_owned(),
-                collection: collection.to_owned(),
-                objects,
-            })
+        change(cache, origin, collection, |notes| {
+            notes.objects.insert(row.to_owned(), id.to_owned());
         });
     }
+}
+
+/// Notes that the object `id` has a change in its row in `cache`.
+///
+/// Does nothing if the change does not wait for its upload, or if the row is a new object.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn note_change(cache: *mut ECache, origin: &str, collection: &str, id: &str) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        if pending(cache, id) == Some(Pending::Modified) {
+            note(cache, origin, collection, id, id);
+        }
+    }
+}
+
+/// Notes which of the objects `ids` wait for their deletion from `cache`, and does [`prune`].
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn note_deletions(
+    cache: *mut ECache,
+    origin: &str,
+    collection: &str,
+    ids: impl IntoIterator<Item = String>,
+) {
+    // SAFETY: the contract of this function.
+    unsafe { change(cache, origin, collection, |notes| notes.deleted.extend(ids)) }
 }
 
 /// Removes the note of each row that does not wait any more.
@@ -83,6 +123,8 @@ pub unsafe fn prune(cache: *mut ECache) {
 
 /// The other collection of `origin` that the object `id` waits to join.
 ///
+/// A new row goes before a changed one, which can be an older edit.
+///
 /// # Safety
 ///
 /// As [`note`].
@@ -90,7 +132,8 @@ pub unsafe fn target_of(cache: *mut ECache, origin: &str, id: &str) -> Option<St
     // SAFETY: the contract of this function.
     let path = unsafe { path_of(cache) }?;
     others(&path, origin)
-        .find(|notes| notes.objects.values().any(|object| object == id))
+        .filter(|notes| notes.rows_of(id).next().is_some())
+        .max_by_key(|notes| notes.has_new_row_of(id))
         .map(|notes| notes.collection)
 }
 
@@ -105,17 +148,32 @@ pub unsafe fn object_of(cache: *mut ECache, origin: &str, row: &str) -> Option<S
     others(&path, origin).find_map(|mut notes| notes.objects.remove(row))
 }
 
-/// The row in another collection of `origin` in which the object `id` waits.
+/// The rows in the other collections of `origin` in which the object `id` waits.
 ///
 /// # Safety
 ///
 /// As [`note`].
-pub unsafe fn row_of(cache: *mut ECache, origin: &str, id: &str) -> Option<String> {
+pub unsafe fn rows_of(cache: *mut ECache, origin: &str, id: &str) -> Vec<String> {
     // SAFETY: the contract of this function.
-    let path = unsafe { path_of(cache) }?;
-    others(&path, origin)
-        .flat_map(|notes| notes.objects)
-        .find_map(|(row, object)| (object == id).then_some(row))
+    let path = unsafe { path_of(cache) };
+    let notes = path.iter().flat_map(|path| others(path, origin));
+    notes
+        .flat_map(|notes| notes.rows_of(id).cloned().collect::<Vec<_>>())
+        .collect()
+}
+
+/// Whether the object `id` waits for its deletion from another collection of `origin`, and
+/// waits in no other one as a new row.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn moves_to_old_row(cache: *mut ECache, origin: &str, id: &str) -> bool {
+    // SAFETY: the contract of this function.
+    let path = unsafe { path_of(cache) };
+    let notes: Vec<_> = path.iter().flat_map(|path| others(path, origin)).collect();
+    notes.iter().any(|notes| notes.deleted.contains(id))
+        && !notes.iter().any(|notes| notes.has_new_row_of(id))
 }
 
 /// The file beside the database of `cache`. `None` for a database in memory.
@@ -156,6 +214,35 @@ fn read(path: &Path) -> Option<Notes> {
     serde_json::from_str(&text).ok()
 }
 
+/// As [`update`], for the notes of `collection`. Notes of a different one go.
+///
+/// # Safety
+///
+/// As [`note`].
+unsafe fn change(
+    cache: *mut ECache,
+    origin: &str,
+    collection: &str,
+    change: impl FnOnce(&mut Notes),
+) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        update(cache, |notes| {
+            let same = notes.filter(|notes| {
+                notes.collection == collection && origin::same(&notes.origin, origin)
+            });
+            let mut notes = same.unwrap_or_else(|| Notes {
+                origin: origin.to_owned(),
+                collection: collection.to_owned(),
+                objects: BTreeMap::new(),
+                deleted: BTreeSet::new(),
+            });
+            change(&mut notes);
+            Some(notes)
+        });
+    }
+}
+
 /// Changes the notes of `cache`, and keeps those of the rows that wait.
 ///
 /// # Safety
@@ -173,7 +260,11 @@ unsafe fn update(cache: *mut ECache, change: impl FnOnce(Option<Notes>) -> Optio
         notes
             .objects
             .retain(|row, _| unsafe { pending(cache, row) }.is_some());
-        (!notes.objects.is_empty()).then_some(notes)
+        // SAFETY: the contract of this function.
+        let waits = |id: &str| unsafe { offline_state(cache, id) };
+        let deleted = &mut notes.deleted;
+        deleted.retain(|id| waits(id) == E_OFFLINE_STATE_LOCALLY_DELETED);
+        (!notes.objects.is_empty() || !notes.deleted.is_empty()).then_some(notes)
     });
     if after == before {
         return;

@@ -555,6 +555,8 @@ enum Update {
     EditHere,
     /// As `Edit`, but it adds the event to this calendar again if it is not there any more.
     Return,
+    /// As `Return`, but only if the event is in no more than one calendar.
+    Move,
     /// It also adds the event to this calendar.
     Join,
 }
@@ -920,6 +922,19 @@ impl CalSync {
         self.save(base, icalendar, Some(uid), itip, how, &mut || ())
     }
 
+    /// [`CalSync::save_component_since_status`] for an event whose deletion from its only calendar
+    /// waits. If the event is in two calendars, the deletion does not destroy it.
+    pub fn save_moved_component_status(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        uid: &str,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
+        let how = Update::Move;
+        self.save(base, icalendar, Some(uid), itip, how, &mut || ())
+    }
+
     /// [`CalSync::save_component_with`] for a new event whose earlier upload can have
     /// landed with no answer.
     ///
@@ -1206,7 +1221,7 @@ impl CalSync {
         }
         let given = event;
         let whole = match how {
-            Update::Edit | Update::EditHere | Update::Return => None,
+            Update::Edit | Update::EditHere | Update::Return | Update::Move => None,
             Update::Join => transfer::with_occurrences_of(&current, event),
         };
         let event = whole.as_ref().unwrap_or(event);
@@ -1290,7 +1305,13 @@ impl CalSync {
                 patch::mark_delegated_answers(&mut patch, &current, own, acting);
             }
         }
-        if matches!(how, Update::Join | Update::Return) {
+        let calendars = current.calendar_ids.iter().flatten();
+        let joins = match how {
+            Update::Edit | Update::EditHere => false,
+            Update::Join | Update::Return => true,
+            Update::Move => calendars.filter(|(_, held)| **held).count() < 2,
+        };
+        if joins {
             self.join_calendar(&mut patch, &current);
         }
         let schedule = match itip {
