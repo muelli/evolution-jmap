@@ -7,8 +7,11 @@
 
 #![cfg(all(target_os = "linux", feature = "transport-ureq", feature = "websocket"))]
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -128,11 +131,24 @@ fn failing_eventsource_server() -> (String, Receiver<usize>) {
     (url, attempt_rx)
 }
 
-/// Voluntary context switches of all threads of this process.
-fn wakeups() -> u64 {
+/// The threads of this process.
+fn threads() -> HashSet<OsString> {
     std::fs::read_dir("/proc/self/task")
         .expect("tasks")
-        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("status")).ok())
+        .filter_map(|task| Some(task.ok()?.file_name()))
+        .collect()
+}
+
+/// The voluntary context switches of all threads of this process that are not in `earlier`.
+///
+/// ThreadSanitizer has a thread of its own, which wakes 10 times in a second.
+fn wakeups(earlier: &HashSet<OsString>) -> u64 {
+    threads()
+        .difference(earlier)
+        .filter_map(|task| {
+            let path = Path::new("/proc/self/task").join(task).join("status");
+            std::fs::read_to_string(path).ok()
+        })
         .filter_map(|status| {
             let line = status
                 .lines()
@@ -155,6 +171,7 @@ fn wait_for_fallback_connected(sub: &jmap_blocking::UnifiedPushSubscription, lim
 
 #[test]
 fn an_idle_eventsource_sleeps_and_a_close_ends_at_once() {
+    let earlier = threads();
     let limit = Duration::from_secs(5);
 
     // 1. Idle connected fallback EventSource on UnifiedPushSubscription:
@@ -177,9 +194,9 @@ fn an_idle_eventsource_sleeps_and_a_close_ends_at_once() {
 
         if round == 0 {
             thread::sleep(Duration::from_millis(300));
-            let before = wakeups();
+            let before = wakeups(&earlier);
             thread::sleep(Duration::from_secs(2));
-            let woke = wakeups() - before;
+            let woke = wakeups(&earlier) - before;
             assert!(
                 woke <= 10,
                 "idle fallback EventSource woke {woke} times in 2 s"
@@ -223,9 +240,9 @@ fn an_idle_eventsource_sleeps_and_a_close_ends_at_once() {
         assert_eq!(seen, expected);
     }
     thread::sleep(Duration::from_millis(150));
-    let before = wakeups();
+    let before = wakeups(&earlier);
     thread::sleep(Duration::from_secs(2));
-    let woke = wakeups() - before;
+    let woke = wakeups(&earlier) - before;
     assert!(
         woke <= 10,
         "EventSource backoff woke {woke} times in 2 s while server is gone"
@@ -265,9 +282,9 @@ fn an_idle_eventsource_sleeps_and_a_close_ends_at_once() {
         assert_eq!(seen, expected);
     }
     thread::sleep(Duration::from_millis(150));
-    let before = wakeups();
+    let before = wakeups(&earlier);
     thread::sleep(Duration::from_secs(2));
-    let woke = wakeups() - before;
+    let woke = wakeups(&earlier) - before;
     assert!(
         woke <= 10,
         "server-gone fallback EventSource woke {woke} times in 2 s"

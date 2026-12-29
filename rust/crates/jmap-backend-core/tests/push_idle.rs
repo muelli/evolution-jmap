@@ -6,8 +6,11 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -133,11 +136,24 @@ fn websocket_server() -> (String, Sender<String>, Receiver<()>) {
     (url, states, is_enabled)
 }
 
-/// The voluntary context switches of all threads of this process.
-fn wakeups() -> u64 {
+/// The threads of this process.
+fn threads() -> HashSet<OsString> {
     std::fs::read_dir("/proc/self/task")
         .expect("tasks")
-        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("status")).ok())
+        .filter_map(|task| Some(task.ok()?.file_name()))
+        .collect()
+}
+
+/// The voluntary context switches of all threads of this process that are not in `earlier`.
+///
+/// ThreadSanitizer has a thread of its own, which wakes 10 times in a second.
+fn wakeups(earlier: &HashSet<OsString>) -> u64 {
+    threads()
+        .difference(earlier)
+        .filter_map(|task| {
+            let path = Path::new("/proc/self/task").join(task).join("status");
+            std::fs::read_to_string(path).ok()
+        })
         .filter_map(|status| {
             let line = status
                 .lines()
@@ -167,6 +183,7 @@ fn an_idle_push_sleeps_and_a_stop_ends_at_once() {
 }
 
 fn check(kind: Push) {
+    let earlier = threads();
     let limit = Duration::from_secs(5);
     let (url, states, enabled) = match kind {
         Push::EventSource => event_source_server(),
@@ -197,9 +214,9 @@ fn check(kind: Push) {
         // The reader of a second WebSocket polls its socket, so only its stop is checked.
         if round == 0 && kind != Push::SecondWebSocket {
             thread::sleep(Duration::from_millis(300));
-            let before = wakeups();
+            let before = wakeups(&earlier);
             thread::sleep(Duration::from_secs(2));
-            let woke = wakeups() - before;
+            let woke = wakeups(&earlier) - before;
             assert!(
                 woke <= 6,
                 "{kind:?}: {woke} wakeups in 2 s with nothing to do"

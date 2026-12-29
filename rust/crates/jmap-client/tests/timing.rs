@@ -33,24 +33,35 @@ fn thread_voluntary_ctxt_switches() -> u64 {
     panic!("voluntary_ctxt_switches missing from /proc/thread-self/status");
 }
 
+/// The threads of this process.
 #[cfg(target_os = "linux")]
-fn process_voluntary_ctxt_switches() -> u64 {
-    let mut total = 0u64;
-    let tasks = std::fs::read_dir("/proc/self/task").expect("read /proc/self/task");
-    for entry in tasks.flatten() {
-        let path = entry.path().join("status");
-        if let Ok(status) = std::fs::read_to_string(path) {
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:") {
-                    if let Ok(n) = rest.trim().parse::<u64>() {
-                        total = total.saturating_add(n);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    total
+fn threads() -> std::collections::HashSet<std::ffi::OsString> {
+    std::fs::read_dir("/proc/self/task")
+        .expect("tasks")
+        .filter_map(|task| Some(task.ok()?.file_name()))
+        .collect()
+}
+
+/// The voluntary context switches of all threads of this process that are not in `earlier`.
+///
+/// ThreadSanitizer has a thread of its own, which wakes 10 times in a second.
+#[cfg(target_os = "linux")]
+fn wakeups(earlier: &std::collections::HashSet<std::ffi::OsString>) -> u64 {
+    threads()
+        .difference(earlier)
+        .filter_map(|task| {
+            let path = std::path::Path::new("/proc/self/task")
+                .join(task)
+                .join("status");
+            std::fs::read_to_string(path).ok()
+        })
+        .filter_map(|status| {
+            let line = status
+                .lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))?;
+            line.trim().parse::<u64>().ok()
+        })
+        .sum()
 }
 
 /// Transport that returns one headerless HTTP 429 on the first JMAP API call,
@@ -284,6 +295,7 @@ fn eventsource_reconnect_applies_jitter_below_full_base() {
 #[test]
 fn eventsource_backoff_sleep_does_not_poll_cpu_and_cancels_promptly() {
     let _exclusive = PROCESS_WAKEUP_GATE.write().unwrap();
+    let earlier = threads();
     // Bind a port and immediately drop the listener so connect fails with ECONNREFUSED
     // and EventSource enters its reconnect backoff sleep.
     let addr = {
@@ -298,9 +310,9 @@ fn eventsource_backoff_sleep_does_not_poll_cpu_and_cancels_promptly() {
 
     // Let the first connect fail and enter the first backoff (250..500 ms, then 500..1000 ms).
     thread::sleep(Duration::from_millis(40));
-    let before = process_voluntary_ctxt_switches();
+    let before = wakeups(&earlier);
     thread::sleep(Duration::from_millis(350));
-    let switches = process_voluntary_ctxt_switches().saturating_sub(before);
+    let switches = wakeups(&earlier).saturating_sub(before);
 
     let cancel_start = Instant::now();
     sub.stop();
