@@ -3179,6 +3179,45 @@ fn an_edit_after_the_upload_of_its_contact_changes_the_uploaded_contact() {
     }
 }
 
+/// The cache keeps only some server versions. Without the version of the upload, the changes
+/// of another client look like changes of the user.
+#[test]
+fn an_edit_long_after_the_upload_of_its_contact_undoes_no_change_of_another_client() {
+    for changes in 1..7 {
+        for connected in [true, false] {
+            let fixture = Fixture::start();
+            let vcard = fixture.cached(fixture.create_offline_as(LOCAL_UIDS[0]));
+            fixture.upload_and_refresh();
+            let id = Id::from(fixture.card_with("Dora Dean")["id"].as_str().unwrap());
+            let addresses = (0..changes).map(|n| format!("x{n}@example.com"));
+            for (n, address) in addresses.clone().enumerate() {
+                let patch = json!({ format!("emails/x{n}"): { "address": address } });
+                fixture
+                    .client
+                    .contact_update(&fixture.server.account_id(), &id, patch)
+                    .expect("the server took the change");
+                fixture.upload_and_refresh();
+            }
+            fixture.set_online(connected);
+
+            let saved = fixture
+                .backend
+                .modify_contact(&vcard.replace(BAD, "corrected"));
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+
+            let case = format!("{changes}, {connected}, {saved:?}");
+            let card = fixture.card_with("Dora Dean").to_string();
+            for address in addresses {
+                assert!(card.contains(&address), "{case}: {address} in {card}");
+            }
+            let told = saved.is_err() || !fixture.notices().is_empty();
+            assert_ne!(card.contains("corrected"), told, "{case}: {card}");
+            assert_eq!(told, changes > 2, "{case}");
+        }
+    }
+}
+
 /// An offline edit puts the photo into a file. EDS deletes this file with the row, but the
 /// editor still names it.
 #[test]

@@ -1701,14 +1701,17 @@ unsafe fn with_server_id(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Op
         marshal::replace_lost_photos(contact.as_ptr(), shown.as_ptr(), dir.as_deref());
         marshal::set_contact_uid(contact.as_ptr(), &id);
         let edited = marshal::vcard_from_contact(contact.as_ptr())?;
-        let first = match create_attempts::row(cache.as_ptr(), &id) {
-            Row::Waits { uploaded } => {
-                uploaded.and_then(|extra| edit_base::versions_of(&extra).pop())
-            }
+        let versions = match create_attempts::row(cache.as_ptr(), &id) {
+            Row::Waits { uploaded } => uploaded.map(|extra| edit_base::versions_of(&extra)),
             Row::Gone => None,
         };
-        Some(match first {
-            Some(first) => edit_base::stamp(&edited, "VCARD", &edit_base::revision_of(&first)),
+        let base = match versions.unwrap_or_default().as_slice() {
+            // The version of the upload can be gone. With this stamp, the save is out of sync.
+            versions if versions.len() >= edit_base::KEPT => Some("gone".to_owned()),
+            versions => versions.last().map(|first| edit_base::revision_of(first)),
+        };
+        Some(match base {
+            Some(base) => edit_base::stamp(&edited, "VCARD", &base),
             None => edited,
         })
     }
