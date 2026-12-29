@@ -3469,6 +3469,39 @@ fn a_mark_that_the_user_takes_back_after_an_offline_filing_is_gone() {
     }
 }
 
+/// The user can also take the marks back in the first folder. The copy must not send
+/// them.
+#[test]
+fn a_mark_that_the_user_takes_back_on_the_original_of_a_copy_is_gone() {
+    for (there_before, inbox_first) in [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let case = format!("there before: {there_before}, inbox first: {inbox_first}");
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        if there_before {
+            show_in_both(&fixture);
+        }
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        let marks = CAMEL_MESSAGE_SEEN | CAMEL_MESSAGE_FLAGGED;
+        fixture.click(fixture.inbox, fixture.uid(), marks, true);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false)
+            .expect_ok();
+        fixture.click(fixture.inbox, fixture.uid(), marks, false);
+        fixture.reconnect();
+
+        synchronize_both(&fixture, inbox_first);
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        assert_eq!(keywords, BTreeMap::new(), "{case}");
+        for folder in [fixture.inbox, fixture.archive] {
+            fixture.refresh(folder);
+            assert_eq!(fixture.flags_of(folder, fixture.uid()) & marks, 0, "{case}");
+        }
+    }
+}
+
 /// Puts the store in the mode of "Work Offline".
 fn set_store_offline(account: &Account) {
     let mut error: *mut GError = ptr::null_mut();

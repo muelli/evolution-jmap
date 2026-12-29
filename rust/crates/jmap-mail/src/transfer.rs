@@ -1778,7 +1778,7 @@ pub(crate) unsafe fn arrive(
         let marks = CAMEL_MESSAGE_DELETED | CAMEL_MESSAGE_JUNK_LEARN;
         camel_message_info_set_flags(copy.as_ptr(), marks, 0);
         if waits {
-            start_clone(info.as_ptr(), copy.as_ptr());
+            start_clone(summary, info.as_ptr(), copy.as_ptr());
         } else {
             set_start_keywords(copy.as_ptr(), None);
             // A click during the request goes with the message.

@@ -8,7 +8,9 @@
 //! If the user removes the star on the clone, that row has no difference from the
 //! server, so it sends nothing. The first row then sends the star.
 //!
-//! Thus the clone remembers the keywords that it started with
+//! The same applies to a star that the user removes on the first row.
+//!
+//! Thus both rows remember the keywords that they had at the filing
 //! ([`start_keywords`]). A difference from them is a later click. Before a walk or
 //! a transfer sends something, [`share_clicks`] gives these clicks to the other
 //! rows of the message.
@@ -96,18 +98,32 @@ unsafe fn waits(row: *mut CamelMessageInfo) -> bool {
     unsafe { pending_filing(row).is_some() || unsent_clicks(row).is_some() }
 }
 
-/// Lets `clone`, a new row of the message of `row`, remember its keywords, if
-/// `row` has a change that is not on the server.
+/// Lets `row` and `clone`, a new row of the same message, remember their keywords,
+/// if `row` has a change that is not on the server. The user can take that change
+/// back on each of them.
 ///
 /// # Safety
 ///
-/// Both must point at live `CamelMessageInfo`s.
-pub(crate) unsafe fn start_clone(row: *mut CamelMessageInfo, clone: *mut CamelMessageInfo) {
+/// `summary` must point at a live `CamelFolderSummary` that holds `row`, and `clone`
+/// at a live `CamelMessageInfo`.
+pub(crate) unsafe fn start_clone(
+    summary: *mut CamelFolderSummary,
+    row: *mut CamelMessageInfo,
+    clone: *mut CamelMessageInfo,
+) {
     // SAFETY: the contract above. A clone of a clone has the start already.
     unsafe {
-        if start_keywords(clone).is_none() && unsent_clicks(row).is_some() {
-            set_start_keywords(clone, Some(row_keywords(clone)));
+        if unsent_clicks(row).is_none() {
+            return;
         }
+        for each in [row, clone] {
+            locked(each, || {
+                if start_keywords(each).is_none() {
+                    set_start_keywords(each, Some(row_keywords(each)));
+                }
+            });
+        }
+        save_row(summary, row);
     }
 }
 
@@ -146,7 +162,8 @@ pub(crate) unsafe fn give_to_arrival(
 ///
 /// Most messages have one row and no waiting filing. They cost no folder here.
 ///
-/// Returns the unsent change of each row that also has a filing, for [`tell_sent`].
+/// Returns the unsent change of each row that can have a second row, for
+/// [`tell_sent`].
 ///
 /// # Safety
 ///
@@ -166,7 +183,9 @@ pub(crate) unsafe fn share_clicks<'a>(
                 continue;
             };
             let row = here.as_ptr();
-            let sends_twice = pending_filing(row).is_some() && unsent_clicks(row).is_some();
+            // The row that a folder had before a copy arrived has no filing.
+            let has_twin = pending_filing(row).is_some() || start_keywords(row).is_some();
+            let sends_twice = has_twin && unsent_clicks(row).is_some();
             if pending_append(row).is_some() || !(sends_twice || later_clicks(row).is_some()) {
                 continue;
             }

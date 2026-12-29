@@ -506,8 +506,8 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
     }
 }
 
-/// The keywords that the row got from a different row of the same message, whose
-/// change is not on the server. `None` for each other row ([`crate::clicks`]).
+/// The keywords that the row had when a filing gave its message a second row, if one
+/// of them was not on the server. `None` for each other row ([`crate::clicks`]).
 ///
 /// # Safety
 ///
