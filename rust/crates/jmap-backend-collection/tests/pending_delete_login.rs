@@ -7,8 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use eds_sys::{ESource, e_source_get_enabled, e_source_set_enabled};
-use glib_sys::GFALSE;
+use eds_sys::{ESource, e_source_get_enabled, e_source_ref_main_context, e_source_set_enabled};
+use glib_sys::{GFALSE, g_main_context_unref};
+use jmap_backend_core::invoke::call_in;
 use jmap_collection_sync::pending::Due;
 use jmap_mock::MockServer;
 
@@ -26,6 +27,27 @@ fn leave_pending(child: *mut ESource, login: &str) {
         jmap_config::pending_delete_server::write(child, login);
         jmap_config::pending_delete::write(child, Due::from_stamp(1));
         e_source_set_enabled(child, GFALSE);
+    }
+}
+
+/// Whether `child` is on, and waits for no delete. The worker changes both in the context of
+/// the source, and EDS reads them with no lock, so the test reads them there too.
+fn is_shown(child: *mut ESource) -> bool {
+    struct Shared(*mut ESource);
+    // SAFETY: the caller waits for the closure, and only the closure uses the source.
+    unsafe impl Send for Shared {}
+
+    let shared = Shared(child);
+    // SAFETY: a live child source. The reference to its context ends after the call.
+    unsafe {
+        let context = e_source_ref_main_context(child);
+        let shown = call_in(context, "is_shown", move || {
+            let shared = shared;
+            e_source_get_enabled(shared.0) != GFALSE
+                && jmap_config::pending_delete::read(shared.0).is_none()
+        });
+        g_main_context_unref(context);
+        shown.expect("the context runs the closure")
     }
 }
 
@@ -93,13 +115,7 @@ fn a_login_to_a_different_server_deletes_nothing_and_shows_the_calendar() {
 
         account.log_in();
 
-        wait_until("the calendar stays hidden", || {
-            // SAFETY: a live child source.
-            unsafe {
-                e_source_get_enabled(work.as_ptr()) != GFALSE
-                    && jmap_config::pending_delete::read(work.as_ptr()).is_none()
-            }
-        });
+        wait_until("the calendar stays hidden", || is_shown(work.as_ptr()));
         assert_eq!(calendars(&server), 2);
     });
 }
