@@ -303,6 +303,20 @@ impl Fixture {
             .transaction(|transaction| transaction.update(uid, email));
     }
 
+    /// Files a message into the inbox and the trash, as another client does.
+    fn file_into_both(&self, uid: &Id) {
+        let account_id = self.server.account_id();
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let mut email = account.emails.get(uid).expect("the seeded message").clone();
+        let both = [&self.inbox_id, self.trash_id()].map(|id| (id.clone(), true));
+        email.mailbox_ids = Some(BTreeMap::from(both));
+        account
+            .emails
+            .transaction(|transaction| transaction.update(uid, email));
+    }
+
     /// Moves a message into the archive, as another client does.
     fn file_only_into_archive(&self, uid: &Id) {
         self.file_only_into(uid, &self.archive_id);
@@ -1627,6 +1641,141 @@ fn an_emptied_trash_waits_when_a_copy_out_of_it_does_not_land() {
     let mailboxes = fixture.mailboxes_on_server(fixture.uid());
     assert_eq!(mailboxes.keys().collect::<Vec<_>>(), [&fixture.archive_id]);
     assert_eq!([rows_of(trash.0), rows_of(archive.0)], [0, 1]);
+}
+
+/// The trash and the inbox have the message. Offline, the user moves or copies it from the
+/// inbox into the trash too, and empties the trash. What waits must not put it back.
+/// A move after "Empty Trash" keeps the message in the trash.
+#[test]
+fn an_emptied_trash_stays_empty_when_a_filing_into_it_waits() {
+    let mut wrong = Vec::new();
+    for steps in [
+        ["file", "reconnect", "empty"],
+        ["file", "empty", "reconnect"],
+        ["empty", "file", "reconnect"],
+    ] {
+        for (moves, inbox_first) in [(true, false), (true, true), (false, false), (false, true)] {
+            let fixture = Fixture::with_trash();
+            let _no_push = fixture.server.hold_event_source();
+            let message = fixture.seed_into_trash("In two folders");
+            fixture.file_into_both(&message);
+            let trash = fixture.open_trash();
+            refresh(fixture.inbox);
+            assert!(fixture._account.jmap().drop_connection());
+            for step in steps {
+                match step {
+                    "file" => file(fixture.inbox, trash.0, &message, moves),
+                    "empty" => expunge_of(trash.0).expect_ok(),
+                    _ => fixture._account.connect(sync_against(&fixture.server)),
+                }
+            }
+            let walks = match inbox_first {
+                true => [fixture.inbox, trash.0, trash.0],
+                false => [trash.0, fixture.inbox, trash.0],
+            };
+            for folder in walks {
+                synchronize_of(folder, false).expect_ok();
+            }
+
+            let found = fixture.holds(&message).then(|| {
+                let mailboxes = fixture.mailboxes_on_server(&message);
+                mailboxes.into_keys().collect::<Vec<_>>()
+            });
+            // The move of the inbox reaches the server after an offline "Empty Trash". Thus the
+            // message is not destroyed, and its row shows again.
+            let shows = steps[1] == "file" || (steps[1] == "empty" && inbox_first && moves);
+            let mut expected = Vec::new();
+            if !moves {
+                expected.push(fixture.inbox_id().clone());
+            }
+            if shows {
+                expected.push(fixture.trash_id().clone());
+            }
+            let expected = Some(expected).filter(|expected| !expected.is_empty());
+            let row = listed(trash.0).contains(&message.to_string());
+            let visible = row && !is_deleted_in(trash.0, &message);
+            if found != expected || visible != shows {
+                wrong.push(format!(
+                    "{steps:?}, moves {moves}, inbox first {inbox_first}: {found:?}, not \
+                     {expected:?}, visible {visible}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The server fails while the waiting move into the trash goes out. The message then stays,
+/// and the next "Empty Trash" removes it.
+#[test]
+fn an_emptied_trash_waits_when_a_move_into_it_does_not_land() {
+    let fixture = Fixture::with_trash();
+    let _no_push = fixture.server.hold_event_source();
+    let message = fixture.seed_into_trash("In two folders");
+    fixture.file_into_both(&message);
+    let trash = fixture.open_trash();
+    refresh(fixture.inbox);
+    assert!(fixture._account.jmap().drop_connection());
+    file(fixture.inbox, trash.0, &message, true);
+    fixture._account.connect(sync_against(&fixture.server));
+
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 500);
+    assert!(!expunge_of(trash.0).ok, "a failed move was not reported");
+    assert_eq!(fixture.mailboxes_on_server(&message).len(), 2);
+    assert!(listed(trash.0).contains(&message.to_string()));
+
+    expunge_of(trash.0).expect_ok();
+    synchronize_of(fixture.inbox, false).expect_ok();
+    assert!(!fixture.holds(&message), "the message is back");
+    assert!(!listed(fixture.inbox).contains(&message.to_string()));
+}
+
+/// The account has no trash. Offline, the user moves a message into a folder that has it
+/// already, and deletes it there after the reconnect. The waiting move must not keep it.
+#[test]
+fn a_deletion_with_no_trash_is_not_undone_by_a_move_that_waits() {
+    for step in ["expunge", "synchronize"] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.also_file_into_archive(fixture.uid());
+        let archive = Opened(open(&fixture._account, "Archive"));
+        refresh(archive.0);
+        assert!(fixture._account.jmap().drop_connection());
+        file(fixture.inbox, archive.0, fixture.uid(), true);
+        fixture._account.connect(sync_against(&fixture.server));
+
+        mark_deleted_in(archive.0, fixture.uid());
+        match step {
+            "expunge" => expunge_of(archive.0).expect_ok(),
+            _ => synchronize_of(archive.0, true).expect_ok(),
+        }
+        synchronize_of(fixture.inbox, false).expect_ok();
+
+        assert!(!fixture.holds(fixture.uid()), "{step}: the message is back");
+        assert_eq!([rows_of(archive.0), rows_of(fixture.inbox)], [0, 1]);
+    }
+}
+
+/// Moves or copies one message, as a drag of the user does.
+fn file(from: *mut CamelFolder, to: *mut CamelFolder, uid: &Id, moves: bool) {
+    let uids = StringArray::of(&[uid.as_str()]);
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: two live folders of ours, a uid array that outlives the call,
+    // no out-parameter for the new uids, and a writable error that is NULL.
+    let moved = unsafe {
+        camel_folder_transfer_messages_to_sync(
+            from,
+            uids.as_ptr(),
+            to,
+            if moves { GTRUE } else { GFALSE },
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    Expunged::new(moved, error).expect_ok();
 }
 
 #[test]

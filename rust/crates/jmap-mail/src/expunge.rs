@@ -101,6 +101,15 @@
 //! hides the change. The state is that of the last listing, or the one after
 //! the writes of this client that directly follow it.
 //!
+//! ## A move into this folder that waits elsewhere
+//!
+//! The folder can have a message already when the user moves the same message into it
+//! offline. Only the row of the other folder carries that move. It goes out before the
+//! removal here, because it would put the message back later (`land_late_filings`).
+//!
+//! After an offline "Empty Trash", the walk of the other folder can send the move first.
+//! That is a change after the request, so the message shows again and is not destroyed.
+//!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
@@ -400,12 +409,13 @@ unsafe fn walk_rows(
             }
             // SAFETY: a live summary and a NUL-terminated uid.
             if !unsafe { waits_for_upload(summary, &uid) } {
-                let landed = match destroys && store.is_connected() {
-                    // SAFETY: `folder` is live by the contract above.
-                    true => unsafe { land_other_arrivals(&mut copies, folder, &uid) },
-                    // SAFETY: as above, and the live summary of the folder.
-                    false => unsafe { land_late_filings(&mut copies, folder, summary, &uid) },
-                };
+                // A move into this folder that waits elsewhere would put the message back.
+                // SAFETY: `folder` is live by the contract above, with its live summary.
+                let mut landed = unsafe { land_late_filings(&mut copies, folder, summary, &uid) };
+                if landed.is_ok() && destroys && store.is_connected() {
+                    // SAFETY: as above.
+                    landed = unsafe { land_other_arrivals(&mut copies, folder, &uid) };
+                }
                 match landed {
                     Ok(()) => {}
                     Err(StoreError::Disconnected) => {

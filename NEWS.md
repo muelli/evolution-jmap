@@ -663,8 +663,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   message on, or back, while offline, it could stay in the folder in the middle, or
   not come back to its first folder. Now your last step counts.
 - Offline, you moved or copied a message into a folder that had it already. If you
-  then deleted it there, marked it as junk, or moved it on after the reconnect, it
-  could come back to that folder. Now it does not.
+  then deleted it there, emptied the trash, marked it as junk, or moved it on after
+  the reconnect, it could come back to that folder. Now it does not.
 - You copied or moved a message into a folder, and went offline before that folder
   showed it. If you then filed the message there again and moved it on, it stayed in
   that folder too. Now it leaves the folder.
