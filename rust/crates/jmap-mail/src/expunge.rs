@@ -100,7 +100,9 @@
 //! The request can wait for a long time. Another client can take the message
 //! out of the trash and delete it again, which only asks for the trash. So a
 //! message that another client changed after the user saw it is not destroyed:
-//! its row shows again (`take_back_changed`).
+//! its row shows again (`changed_since_request`). If another mailbox has the message
+//! too, the removal destroys nothing, so it goes out. The change can also be a write of
+//! this client that got no answer.
 //!
 //! The request keeps the state for this question ([`removal_state`]). A later
 //! listing moves the state of the folder, also after a failed try, and then
@@ -156,7 +158,7 @@ use jmap_backend_core::error::set_raw_gerror;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard_bool;
-use jmap_mail_sync::FolderRole;
+use jmap_mail_sync::{FolderRole, Wanted};
 use jmap_proto::{Id, State};
 
 use crate::changes::Changes;
@@ -380,12 +382,13 @@ unsafe fn walk_rows(
 
     let mut changes = Changes::new();
     let mut offline = false;
+    let mut changed = HashSet::new();
     if destroys && walk != Walk::Expunge {
         // SAFETY: the live summary of the folder.
-        match unsafe { take_back_changed(store, summary, owner.as_ref(), &work) } {
+        match unsafe { changed_since_request(store, summary, owner.as_ref(), &work) } {
             // Offline: each request stays on its row.
             Err(StoreError::Disconnected) if only_requested => return Ok(()),
-            Ok(()) => {}
+            Ok(found) => changed = found,
             Err(StoreError::Disconnected) => offline = true,
             Err(problem) => return Err(problem),
         }
@@ -551,26 +554,43 @@ unsafe fn walk_rows(
                 failures.add(problem);
             }
         };
-        let still_wanted =
-            |uid: &Id| CString::new(uid.as_str()).is_ok_and(|row| wanted(&row, is_marked(uid)));
+        let still_wanted = |uid: &Id| match CString::new(uid.as_str()) {
+            Ok(row) if !wanted(&row, is_marked(uid)) => Wanted::No,
+            Ok(row) if changed.contains(&row) => Wanted::IfElsewhere,
+            Ok(_) => Wanted::Yes,
+            Err(_) => Wanted::No,
+        };
+        // A changed message that no other mailbox has: the user sees it again.
+        let keep = |uid: &Id| {
+            if let Ok(row) = CString::new(uid.as_str())
+                && changed.contains(&row)
+            {
+                // SAFETY: a live summary and a NUL-terminated uid.
+                unsafe { undelete(summary, &row) };
+            }
+        };
         let uids: Vec<Id> = batch.iter().map(|(uid, _)| uid.clone()).collect();
         let (trash, owner) = (move_into.as_ref(), owner.as_ref());
         match store.remove_messages(&uids, &mailbox, trash, owner, still_wanted) {
             Ok(outcomes) => {
                 for (uid, gone) in std::iter::zip(&uids, outcomes) {
-                    if let Some(gone) = gone {
-                        settle(uid, gone);
+                    match gone {
+                        Some(gone) => settle(uid, gone),
+                        None => keep(uid),
                     }
                 }
             }
             Err(problem) if uids.len() > 1 && one_change_can_cause(&problem) => {
                 tracing::debug!(%problem, "the server refused the request, removing each message alone");
-                for uid in uids.iter().filter(|uid| still_wanted(uid)) {
-                    let gone = match trash {
-                        Some(trash) => store.trash_message(uid, &mailbox, trash, owner),
-                        None => store.expunge_message(uid, &mailbox, owner),
-                    };
-                    settle(uid, gone);
+                for uid in &uids {
+                    let alone = std::slice::from_ref(uid);
+                    match store.remove_messages(alone, &mailbox, trash, owner, still_wanted) {
+                        Ok(outcomes) => match outcomes.into_iter().next().flatten() {
+                            Some(gone) => settle(uid, gone),
+                            None => keep(uid),
+                        },
+                        Err(problem) => settle(uid, Err(problem)),
+                    }
                 }
             }
             Err(StoreError::Disconnected) => {
@@ -674,20 +694,21 @@ pub(crate) unsafe fn user_deletion(
     }
 }
 
-/// Takes back each waiting removal of a message that another client changed
-/// after the user saw it, or of each message if the server cannot tell.
+/// The rows whose waiting removal is about a message that changed after the user saw
+/// it, or each such row if the server cannot tell.
 ///
-/// A message that is new since then is an upload of this folder, and goes.
+/// A message that is new since then is an upload of this folder, and is not in the set.
 ///
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn take_back_changed(
+unsafe fn changed_since_request(
     store: &JmapStore,
     summary: *mut CamelFolderSummary,
     owner: Option<&Id>,
     rows: &[(CString, bool)],
-) -> Result<(), StoreError> {
+) -> Result<HashSet<CString>, StoreError> {
+    let mut found = HashSet::new();
     // SAFETY: the contract above, and NUL-terminated uids.
     unsafe {
         // Usually one state: the requests of one "Empty Trash" share it.
@@ -714,11 +735,11 @@ unsafe fn take_back_changed(
                 {
                     continue;
                 }
-                undelete(summary, uid);
+                found.insert(uid.to_owned());
             }
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Takes the deleted mark, and with it the request, off the row for `uid`. Returns
@@ -767,7 +788,7 @@ unsafe fn requested_state(summary: *mut CamelFolderSummary, uid: &CStr) -> Optio
 }
 
 /// Moves the state of a waiting removal past a filing of the same message that this client
-/// just sent. The filing is then no change of another client ([`take_back_changed`]).
+/// just sent. The filing is then no change of another client ([`changed_since_request`]).
 ///
 /// The state stays if another client changed something between the two.
 ///

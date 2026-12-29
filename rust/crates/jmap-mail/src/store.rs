@@ -54,7 +54,7 @@ use jmap_client::{Credentials, Error};
 use jmap_mail_sync::{
     Filing, FolderInfo, FolderListChange, FolderTree, KeywordChange, Keywords, ListedBlob,
     ListingUpdate, MailCheck, MailSync, MessageSummary, MessageUpdate, OwnWrites, SharedStates,
-    SyncError, folder_tree_from_json, folder_tree_to_json,
+    SyncError, Wanted, folder_tree_from_json, folder_tree_to_json,
 };
 use jmap_proto::error::request;
 use jmap_proto::mail::EmailQueryFilter;
@@ -1730,7 +1730,7 @@ impl JmapStore {
         mailbox: &Id,
         trash: Option<&Id>,
         owner: Option<&Id>,
-        wanted: impl Fn(&Id) -> bool,
+        wanted: impl Fn(&Id) -> Wanted,
     ) -> Result<Vec<Option<Result<(), StoreError>>>, StoreError> {
         let (sync, account) = self.connection_for(owner)?;
         let outcomes = self.retried(&sync, || {

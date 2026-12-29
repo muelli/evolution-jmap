@@ -2527,21 +2527,26 @@ fn an_offline_expunge_of_a_message_that_waits_for_a_filing_goes_out_later() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The removal must not go out if the user or another client wants the message, or if the
-/// server refuses the copy: the original is then the only one.
+/// The removal must not go out if the user wants the message, or if the server refuses the
+/// copy: the original is then the only one. If another client changed the message, only a
+/// removal that destroys it must not go out.
 #[test]
 fn an_offline_expunge_of_a_message_that_waits_for_a_filing_is_taken_back() {
     let mut wrong = Vec::new();
     for inbox_first in [true, false] {
-        for between in [Between::Undelete, Between::OtherClient, Between::Refusal] {
-            let count = match between {
-                Between::Refusal => 1,
-                _ => 2,
-            };
-            let (found, shown) = expunged_while_it_waits(false, false, 0, between, inbox_first);
-            if found.len() != count || !shown {
+        for (between, moves, count, stays) in [
+            (Between::Undelete, false, 2, true),
+            (Between::Refusal, false, 1, true),
+            (Between::OtherClient, false, 1, false),
+            (Between::OtherClient, true, 1, true),
+        ] {
+            // After a move, only the archive shows the message.
+            let deleted_in = usize::from(moves);
+            let (found, shown) =
+                expunged_while_it_waits(false, moves, deleted_in, between, inbox_first);
+            if found.len() != count || shown != stays {
                 wrong.push(format!(
-                    "{between:?}, inbox first {inbox_first}: {found:?}, shown {shown}"
+                    "{between:?}, moves {moves}, inbox first {inbox_first}: {found:?}, shown {shown}"
                 ));
             }
         }
@@ -2604,12 +2609,8 @@ fn an_expunge_after_a_move_with_no_answer_keeps_the_message_in_the_first_folder(
                     synchronize_of(archive.0, false).expect_ok();
                 }
 
-                // The lost move changed the message, so an offline deletion does not go out.
-                let taken_back = landed && offline;
-                let (mailbox, rows) = match taken_back {
-                    true => (&fixture.archive_id, [2 - count, count]),
-                    false => (&fixture.inbox_id, [2, 0]),
-                };
+                // The message is in the inbox again before it leaves the archive.
+                let (mailbox, rows) = (fixture.inbox_id(), [2, 0]);
                 for uid in &fixture.uids[..count] {
                     assert!(fixture.holds(uid), "{case}: the message is lost");
                     let kept = BTreeMap::from([(mailbox.clone(), true)]);
@@ -2618,7 +2619,7 @@ fn an_expunge_after_a_move_with_no_answer_keeps_the_message_in_the_first_folder(
                 refresh(fixture.inbox);
                 refresh(archive.0);
                 let shown = [rows_of(fixture.inbox), rows_of(archive.0)];
-                assert_eq!(shown, rows.map(|rows| rows as u32), "{case}");
+                assert_eq!(shown, rows, "{case}");
             }
         }
     }
@@ -2916,5 +2917,120 @@ fn an_undelete_in_the_trash_after_a_lost_answer_brings_the_message_back() {
         refresh(trash.0);
         assert_eq!(fixture.mailboxes_on_server(&uid), before, "{landed}");
         assert!(listed(trash.0).contains(&uid.to_string()), "{landed}");
+    }
+}
+
+/// The account has no trash. Offline, the user copies or moves the message to the archive, and
+/// the answer of that filing is lost. Offline again, the user expunges the message in one
+/// folder. The filing landed, so the server says that the message changed.
+#[test]
+fn an_offline_expunge_after_a_lost_answer_leaves_only_that_folder() {
+    let mut wrong = Vec::new();
+    for fault in [Fault::DropResponse, Fault::DropRequest] {
+        for expunged_in in [0, 1] {
+            for inbox_first in [true, false] {
+                let fixture = Fixture::start();
+                let _no_push = fixture.server.hold_event_source();
+                let archive = Opened(open(&fixture._account, "Archive"));
+                refresh(archive.0);
+                let uid = fixture.uid();
+                fixture._account.jmap().drop_connection();
+                file(fixture.inbox, archive.0, uid, false);
+                fail_next_write(&fixture, fault.clone());
+                assert!(!synchronize_of(fixture.inbox, false).ok);
+
+                fixture._account.jmap().drop_connection();
+                let folders = [fixture.inbox, archive.0];
+                mark_deleted_in(folders[expunged_in], uid);
+                expunge_of(folders[expunged_in]).expect_ok();
+                fixture._account.connect(sync_against(&fixture.server));
+                for _ in 0..2 {
+                    let first = usize::from(!inbox_first);
+                    synchronize_of(folders[first], false).expect_ok();
+                    synchronize_of(folders[1 - first], false).expect_ok();
+                }
+
+                let kept = [&fixture.archive_id, fixture.inbox_id()][expunged_in];
+                let found: Vec<Id> = fixture.mailboxes_on_server(uid).into_keys().collect();
+                let shown = listed(folders[expunged_in]).contains(&uid.to_string());
+                if found != [kept.clone()] || shown {
+                    wrong.push(format!(
+                        "expunged in {expunged_in}, inbox first {inbox_first}: {found:?}, shown {shown}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but the folder has the only copy. The lost move and the change of another client
+/// look the same, so the message must stay, and its row shows again.
+#[test]
+fn an_offline_expunge_of_the_last_copy_after_a_lost_answer_destroys_nothing() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    let archive = Opened(open(&fixture._account, "Archive"));
+    refresh(archive.0);
+    let uid = fixture.uid();
+    fixture._account.jmap().drop_connection();
+    file(fixture.inbox, archive.0, uid, true);
+    fail_next_write(&fixture, Fault::DropResponse);
+    assert!(!synchronize_of(fixture.inbox, false).ok);
+
+    fixture._account.jmap().drop_connection();
+    mark_deleted_in(archive.0, uid);
+    expunge_of(archive.0).expect_ok();
+    fixture._account.connect(sync_against(&fixture.server));
+    for _ in 0..2 {
+        synchronize_of(archive.0, false).expect_ok();
+        synchronize_of(fixture.inbox, false).expect_ok();
+    }
+
+    assert!(fixture.holds(uid));
+    assert!(listed(archive.0).contains(&uid.to_string()));
+    assert!(!is_deleted_in(archive.0, uid), "the row does not show");
+}
+
+/// The user expunges two messages offline, and another client changes both. The server
+/// refuses the first request as a whole, so each message goes alone. A destroy is not
+/// permitted, but the message that is also in the archive leaves the inbox.
+#[test]
+fn an_offline_expunge_of_changed_messages_destroys_none_of_them() {
+    for refused in [false, true] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture._account.jmap().drop_connection();
+        let (only_here, elsewhere) = (fixture.uid(), fixture.second());
+        fixture.mark_deleted(only_here);
+        fixture.mark_deleted(elsewhere);
+        fixture.expunge().expect_ok();
+        fixture.flag_elsewhere(only_here);
+        fixture.also_file_into_archive(elsewhere);
+        match refused {
+            true => fail_next_write(
+                &fixture,
+                Fault::ProxyHtmlError {
+                    status: 500,
+                    forward_first: false,
+                },
+            ),
+            false => fixture._account.connect(sync_against(&fixture.server)),
+        }
+
+        fixture.synchronize(false).expect_ok();
+
+        assert!(fixture.holds(only_here), "refused {refused}: destroyed");
+        assert!(
+            !is_deleted_in(fixture.inbox, only_here),
+            "the row does not show"
+        );
+        let kept = BTreeMap::from([(fixture.archive_id.clone(), true)]);
+        assert_eq!(
+            fixture.mailboxes_on_server(elsewhere),
+            kept,
+            "refused {refused}"
+        );
+        assert_eq!(listed(fixture.inbox), [only_here.to_string()]);
     }
 }

@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jmap_client::transport::{HttpRequest, HttpResponse, Transport, TransportError, UreqTransport};
 use jmap_client::{Client, Credentials};
-use jmap_mail_sync::{Filing, MailSync, SyncError};
+use jmap_mail_sync::{Filing, MailSync, SyncError, Wanted};
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use serde_json::json;
@@ -572,7 +572,7 @@ fn a_message_filed_elsewhere_between_two_parts_of_the_read_stays_there() {
         }
     });
 
-    sync.remove_messages_as(&fixture.account_id, &uids, &inbox, None, |_| true)
+    sync.remove_messages_as(&fixture.account_id, &uids, &inbox, None, |_| Wanted::Yes)
         .expect("the messages to leave the inbox");
 
     assert!(
@@ -580,4 +580,32 @@ fn a_message_filed_elsewhere_between_two_parts_of_the_read_stays_there() {
         "the expunge destroyed the message in the other mailbox"
     );
     assert!(!fixture.holds(&uids[1]));
+}
+
+/// With [`Wanted::IfElsewhere`], a message leaves the mailbox only if another one has it.
+#[test]
+fn a_removal_only_if_elsewhere_destroys_nothing() {
+    let fixture = Fixture::start();
+    let inbox = fixture.seed_mailbox("Inbox", None);
+    let archive = fixture.seed_mailbox("Archive", None);
+    let uids = [fixture.seed_message(&inbox), fixture.seed_message(&inbox)];
+    let sync = fixture.sync();
+    sync.file_message(&uids[1], &Filing::copied_into(archive.clone()))
+        .unwrap();
+
+    let outcomes = sync
+        .remove_messages_as(&fixture.account_id, &uids, &inbox, None, |_| {
+            Wanted::IfElsewhere
+        })
+        .unwrap();
+
+    assert!(matches!(outcomes[..], [None, Some(Ok(()))]));
+    assert_eq!(
+        fixture.mailboxes_on_server(&uids[0]),
+        BTreeMap::from([(inbox, true)])
+    );
+    assert_eq!(
+        fixture.mailboxes_on_server(&uids[1]),
+        BTreeMap::from([(archive, true)])
+    );
 }

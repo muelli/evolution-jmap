@@ -755,6 +755,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message was in the inbox and in Junk. While offline, you copied it to another folder,
   marked that copy as junk, and then moved the message out of Junk. After the reconnect
   it was in Junk and no longer in the inbox. Now it goes where you moved it.
+- In an account with no trash, you expunged a message offline that was also in another
+  folder. If the message had changed on the server, also by an earlier copy or move of
+  your own, it came back with no message. Now it leaves the folder. If no other folder
+  has the message, it still comes back, so that nothing is lost.
 - The connection failed while a new contact went to the server, and you or another
   program then changed that contact. The next try put the old content back, with no
   message. Now the change stays.

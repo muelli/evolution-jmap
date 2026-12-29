@@ -1669,10 +1669,12 @@ impl MailSync {
         mailbox: &Id,
         trash: Option<&Id>,
     ) -> Result<(), SyncError> {
-        self.remove_messages_as(account, std::slice::from_ref(uid), mailbox, trash, |_| true)?
-            .pop()
-            .flatten()
-            .unwrap_or(Ok(()))
+        self.remove_messages_as(account, std::slice::from_ref(uid), mailbox, trash, |_| {
+            Wanted::Yes
+        })?
+        .pop()
+        .flatten()
+        .unwrap_or(Ok(()))
     }
 
     /// Removes many messages from `mailbox` with one `Email/get` and one
@@ -1683,11 +1685,10 @@ impl MailSync {
     /// carries `ifInState`. After a mismatch, this function reads all messages
     /// again, at most three times in total.
     ///
-    /// `wanted` is called for each message between the read and the write. A
-    /// `false` leaves the message as it is.
+    /// `wanted` is called for each message between the read and the write.
     ///
     /// The result has one entry for each of `uids`, in the same order: `None`
-    /// for a message that is not wanted any more. An error of the function is
+    /// for a message that [`Wanted`] leaves as it is. An error of the function is
     /// about the full request. To send the removal again is safe, because it
     /// starts with a new read.
     ///
@@ -1699,7 +1700,7 @@ impl MailSync {
         uids: &[Id],
         mailbox: &Id,
         trash: Option<&Id>,
-        wanted: impl Fn(&Id) -> bool,
+        wanted: impl Fn(&Id) -> Wanted,
     ) -> Result<Vec<Option<Result<(), SyncError>>>, SyncError> {
         let account_id = account.to_string();
         let mailbox_id = mailbox.to_string();
@@ -1731,7 +1732,8 @@ impl MailSync {
             let mut request = SetRequest::<Email>::new(account.clone());
             let mut plan = Vec::with_capacity(count);
             for uid in uids {
-                if !wanted(uid) {
+                let wish = wanted(uid);
+                if wish == Wanted::No {
                     plan.push(Removal::Unwanted);
                     continue;
                 }
@@ -1746,6 +1748,9 @@ impl MailSync {
                         let uid_text = uid.as_str();
                         tracing::debug!(account_id, uid = uid_text, mailbox_id, "removing message");
                         match trash {
+                            None if filed_in.len() == 1 && wish == Wanted::IfElsewhere => {
+                                Removal::Unwanted
+                            }
                             None if filed_in.len() == 1 => {
                                 request = request.destroy(uid.clone());
                                 Removal::Destroy
@@ -3123,9 +3128,20 @@ fn missing_message(uid: &Id, error: jmap_client::Error) -> SyncError {
     }
 }
 
+/// The answer of the caller of [`MailSync::remove_messages_as`] about one message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// The message stays as it is.
+    No,
+    /// The message leaves the mailbox, but only if this does not destroy it.
+    IfElsewhere,
+    /// The message leaves the mailbox.
+    Yes,
+}
+
 /// What [`MailSync::remove_messages_as`] does with one message.
 enum Removal {
-    /// The caller does not want the removal any more.
+    /// The caller does not want this removal.
     Unwanted,
     /// The read gave the result, and there is nothing to write.
     Known(Result<(), SyncError>),
