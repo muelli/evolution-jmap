@@ -344,6 +344,19 @@ impl Fixture {
             .transaction(|transaction| transaction.update(uid, email));
     }
 
+    /// Marks a message as important, as another client does.
+    fn flag_elsewhere(&self, uid: &Id) {
+        let account_id = self.server.account_id();
+        let state = self.server.state();
+        let mut state = state.lock().unwrap();
+        let account = state.account_mut(&account_id).unwrap();
+        let mut email = account.emails.get(uid).expect("the seeded message").clone();
+        email.keywords = Some([("$flagged".to_string(), true)].into());
+        account
+            .emails
+            .transaction(|transaction| transaction.update(uid, email));
+    }
+
     /// Gives the message a `false` `mailboxIds` value, which RFC 8621 §4.1.1
     /// forbids. The write for this one message then fails.
     fn break_message(&self, uid: &Id) {
@@ -2403,4 +2416,129 @@ fn a_move_after_the_reconnect_keeps_the_flag_of_a_removed_message() {
     );
     drop(state);
     hold.release();
+}
+
+/// What happens between the offline "Expunge" and the walks, in [`expunged_while_it_waits`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Between {
+    Nothing,
+    /// Another client marks the message.
+    OtherClient,
+    /// The user takes the deletion back.
+    Undelete,
+    /// The server refuses the filing for good, for the row of each folder.
+    Refusal,
+}
+
+/// Offline, the user moves or copies a message from the inbox into the archive, or into the
+/// trash if the account has one. The user deletes it in the folder `deleted_in` (0 is the
+/// inbox), and expunges that folder, or closes it if the inbox goes second. Gives the mailboxes of the message after all walks, and whether that folder still
+/// shows it.
+fn expunged_while_it_waits(
+    with_trash: bool,
+    moves: bool,
+    deleted_in: usize,
+    between: Between,
+    inbox_first: bool,
+) -> (Vec<Id>, bool) {
+    let (fixture, path) = match with_trash {
+        true => (Fixture::with_trash(), "Trash"),
+        false => (Fixture::start(), "Archive"),
+    };
+    let _no_push = fixture.server.hold_event_source();
+    let archive = Opened(open(&fixture._account, path));
+    refresh(archive.0);
+    assert!(fixture._account.jmap().drop_connection());
+    let uid = fixture.uid();
+    file(fixture.inbox, archive.0, uid, moves);
+    let folder = [fixture.inbox, archive.0][deleted_in];
+    mark_deleted_in(folder, uid);
+    match inbox_first {
+        true => expunge_of(folder).expect_ok(),
+        false => synchronize_of(folder, true).expect_ok(),
+    }
+    if between == Between::Undelete {
+        undelete_in(folder, uid);
+    }
+    if between == Between::OtherClient {
+        fixture.flag_elsewhere(uid);
+    }
+    fixture._account.connect(sync_against(&fixture.server));
+
+    let mut walks = [fixture.inbox, archive.0, fixture.inbox, archive.0];
+    if !inbox_first {
+        walks.reverse();
+    }
+    for walked in walks {
+        if between == Between::Refusal {
+            fixture
+                .server
+                .fail_next_email_set_update(uid.clone(), "forbidden");
+        }
+        let result = synchronize_of(walked, false);
+        assert!(
+            between == Between::Refusal || result.ok,
+            "{}",
+            result.message()
+        );
+    }
+    let found = match fixture.holds(uid) {
+        true => fixture.mailboxes_on_server(uid).into_keys().collect(),
+        false => Vec::new(),
+    };
+    let row = listed(folder).contains(&uid.to_string());
+    (found, row && !is_deleted_in(folder, uid))
+}
+
+/// The row that the user deleted waits for its copy or its move, so "Expunge" cannot remove
+/// it yet. The removal goes out after the filing.
+#[test]
+fn an_offline_expunge_of_a_message_that_waits_for_a_filing_goes_out_later() {
+    let mut wrong = Vec::new();
+    for inbox_first in [true, false] {
+        for (with_trash, moves, deleted_in, count) in [
+            (false, false, 0, 1),
+            (false, false, 1, 1),
+            (false, true, 1, 0),
+            (true, false, 1, 1),
+            (true, true, 1, 0),
+        ] {
+            let (found, shown) = expunged_while_it_waits(
+                with_trash,
+                moves,
+                deleted_in,
+                Between::Nothing,
+                inbox_first,
+            );
+            if found.len() != count || shown {
+                wrong.push(format!(
+                    "trash {with_trash}, moves {moves}, deleted in {deleted_in}, inbox first {inbox_first}: \
+                     {found:?}, shown {shown}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The removal must not go out if the user or another client wants the message, or if the
+/// server refuses the copy: the original is then the only one.
+#[test]
+fn an_offline_expunge_of_a_message_that_waits_for_a_filing_is_taken_back() {
+    let mut wrong = Vec::new();
+    for inbox_first in [true, false] {
+        for between in [Between::Undelete, Between::OtherClient, Between::Refusal] {
+            let count = match between {
+                Between::Refusal => 1,
+                _ => 2,
+            };
+            let (found, shown) = expunged_while_it_waits(false, false, 0, between, inbox_first);
+            if found.len() != count || !shown {
+                wrong.push(format!(
+                    "{between:?}, inbox first {inbox_first}: {found:?}, shown {shown}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -117,6 +117,14 @@
 //! land, the message stays until the next walk. A walk that can destroy sends none: the
 //! write would look like a change by another client.
 //!
+//! ## A deleted row that waits for a filing
+//!
+//! With no trash, or in the trash, the user can delete and expunge a message whose row
+//! waits for a copy, or for the filing that brings it here. This walk only records the
+//! request on that row. The walk after the filing sends the removal. The filing itself is
+//! a write of this client, so it does not take the request back (`follow_own_filing`). If
+//! the server refuses the filing, the message shows again, because it can be the only one.
+//!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
@@ -130,9 +138,9 @@ use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
 use eds_sys::{
-    CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, camel_folder_changed,
-    camel_folder_get_folder_summary, camel_folder_get_full_name, camel_folder_summary_get,
-    camel_folder_summary_get_deleted_count, camel_message_info_get_dirty,
+    CAMEL_MESSAGE_DELETED, CamelFolder, CamelFolderClass, CamelFolderSummary, CamelMessageInfo,
+    camel_folder_changed, camel_folder_get_folder_summary, camel_folder_get_full_name,
+    camel_folder_summary_get, camel_folder_summary_get_deleted_count, camel_message_info_get_dirty,
     camel_message_info_get_flags, camel_message_info_set_flags,
 };
 use gio_sys::GCancellable;
@@ -150,12 +158,14 @@ use crate::connect::StoreError;
 use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
 use crate::junk::JunkWalk;
-use crate::message_info::{pending_filing, removal_requested, removal_state, request_removal};
+use crate::message_info::{
+    move_removal_state, pending_filing, removal_requested, removal_state, request_removal,
+};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
 use crate::synchronize::{one_change_can_cause, push_before_removal, save_rows};
-use crate::transfer::{land_late_filings, land_other_arrivals, waits_for_upload};
+use crate::transfer::{deleted_in, land_late_filings, land_other_arrivals, waits_for_upload};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -313,15 +323,19 @@ unsafe fn walk_rows(
     };
     // SAFETY: as above. `rows` copies the uids out of the Camel array before
     // the walk uses them.
-    let (mut marked, unmarked): (Vec<_>, Vec<_>) = unsafe { rows(summary) }
-        .into_iter()
-        .partition(|(_, expunge)| *expunge);
+    let (found, filed) = unsafe { rows(folder, summary) };
+    let (mut marked, unmarked): (Vec<_>, Vec<_>) =
+        found.into_iter().partition(|(_, expunge)| *expunge);
+    let filed = match walk {
+        Walk::Expunge | Walk::Synchronize => filed,
+        Walk::FileInTrash | Walk::Requested => Vec::new(),
+    };
     // SAFETY: a live summary and a NUL-terminated uid.
     let requested = |uid: &CStr| unsafe { is_requested(summary, uid) };
     if walk == Walk::Requested {
         marked.retain(|(uid, _)| requested(uid));
     }
-    if marked.is_empty() && walk != Walk::Expunge {
+    if marked.is_empty() && filed.is_empty() && walk != Walk::Expunge {
         // Evolution synchronises each folder when it closes it. This case
         // must make no request.
         return Ok(());
@@ -390,6 +404,9 @@ unsafe fn walk_rows(
             }
         };
     };
+    if destroys {
+        filed.iter().for_each(|uid| wait(uid, true));
+    }
     let limit = store.changes_per_request();
     // The row goes with the message, and it is the only record of an unsent keyword.
     let mut unsent = HashSet::new();
@@ -564,7 +581,8 @@ unsafe fn walk_rows(
 }
 
 /// Returns the uid of each row that this walk can touch, and if the user
-/// marked the row deleted.
+/// marked the row deleted. The second list has the rows that the user marked, and that
+/// wait for a filing first.
 ///
 /// This walks the full summary, not the changed list (the module docs tell
 /// why). It copies the uids before the walk, because the walk removes rows from
@@ -572,28 +590,36 @@ unsafe fn walk_rows(
 ///
 /// # Safety
 ///
-/// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn rows(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+) -> (Vec<(CString, bool)>, Vec<CString>) {
     // SAFETY: the contract above. `summary_dup_uids` returns an array that the
     // caller owns and frees with `summary_free_uids`. The array holds its own
     // reference to each uid in it.
     unsafe {
         let rows = summary_dup_uids(summary);
         if rows.is_null() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        let uids = (0..(*rows).len)
-            .filter_map(|index| {
-                let uid: *const gchar = (*rows).pdata.add(index as usize).read().cast();
-                if uid.is_null() {
-                    return None;
+        let (mut uids, mut filed) = (Vec::new(), Vec::new());
+        for index in 0..(*rows).len {
+            let uid: *const gchar = (*rows).pdata.add(index as usize).read().cast();
+            if uid.is_null() {
+                continue;
+            }
+            let text = CStr::from_ptr(uid);
+            match user_deletion(summary, uid) {
+                Some(deleted) => uids.push((text.to_owned(), deleted)),
+                None if deleted_in(folder, text).is_some() && !waits_for_upload(summary, text) => {
+                    filed.push(text.to_owned());
                 }
-                let deleted = user_deletion(summary, uid)?;
-                Some((CStr::from_ptr(uid).to_owned(), deleted))
-            })
-            .collect();
+                None => {}
+            }
+        }
         summary_free_uids(rows);
-        uids
+        (uids, filed)
     }
 }
 
@@ -716,6 +742,30 @@ unsafe fn requested_state(summary: *mut CamelFolderSummary, uid: &CStr) -> Optio
     unsafe {
         let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
         removal_state(info.as_ptr())
+    }
+}
+
+/// Moves the state of a waiting removal past a filing of the same message that this client
+/// just sent. The filing is then no change of another client ([`take_back_changed`]).
+///
+/// The state stays if another client changed something between the two.
+///
+/// # Safety
+///
+/// `summary` must point at a live `CamelFolderSummary` and `info` at a live row of it.
+pub(crate) unsafe fn follow_own_filing(
+    store: &JmapStore,
+    summary: *mut CamelFolderSummary,
+    owner: Option<&Id>,
+    info: *mut CamelMessageInfo,
+) {
+    // SAFETY: the contract above.
+    unsafe {
+        if let Some(since) = removal_state(info) {
+            let origin = summary_origin(summary);
+            let seen = store.state_after_own_writes(origin.as_deref(), owner, &since);
+            move_removal_state(info, seen);
+        }
     }
 }
 

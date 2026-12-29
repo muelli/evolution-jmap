@@ -693,6 +693,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   in a folder. Now each step counts.
 - You set a star, a label or the read mark, and the network failed for a moment. If
   you then removed it again, it could come back. Now it stays removed.
+- In an account with no trash folder, you copied a message into another folder while
+  offline, deleted the original and used Expunge. After the reconnect the original
+  stayed in its folder, marked as deleted. Now it goes when the copy is made. If the
+  server refuses the copy, the message shows again.
 
 ## 0.8.2 (2026-12-28)
 

@@ -948,6 +948,24 @@ pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo, state: Option<
     }
 }
 
+/// Writes the state for [`removal_state`], if the row still holds a request.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn move_removal_state(info: *mut CamelMessageInfo, state: State) {
+    // SAFETY: the contract above. The lock is recursive. It stops an undelete between the
+    // question and the write.
+    unsafe {
+        camel_message_info_property_lock(info);
+        if removal_requested(info) {
+            set_removal(info, Some(Removal { state: Some(state) }));
+            camel_message_info_set_dirty(info, GTRUE);
+        }
+        camel_message_info_property_unlock(info);
+    }
+}
+
 /// Writes the removal columns. Returns `false` for a row of a different type.
 ///
 /// # Safety

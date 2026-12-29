@@ -254,6 +254,7 @@ use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::clicks::{give_to_arrival, share_clicks, start_clone};
 use crate::connect::StoreError;
+use crate::expunge::follow_own_filing;
 use crate::folder::{
     JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
 };
@@ -262,9 +263,9 @@ use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
     can_miss, compared_keywords, copy_junk_mark, copy_keywords, copy_server_keywords,
     got_no_answer, has_late_filing, junk_click, note_unsure_keywords, pending_append,
-    pending_filing, set_can_miss, set_junk_click, set_junk_origin, set_late_filing, set_no_answer,
-    set_pending_filing, set_server_keywords, set_start_keywords, settle_junk_click,
-    swap_pending_filing, undo_junk_mark,
+    pending_filing, removal_requested, set_can_miss, set_junk_click, set_junk_origin,
+    set_late_filing, set_no_answer, set_pending_filing, set_server_keywords, set_start_keywords,
+    settle_junk_click, swap_pending_filing, undo_junk_mark,
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -1818,7 +1819,10 @@ unsafe fn note_no_answer(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) 
 /// # Safety
 ///
 /// `folder` must point at a live `CamelFolder`.
-unsafe fn deleted_in(folder: *mut CamelFolder, uid: &CStr) -> Option<Owned<CamelMessageInfo>> {
+pub(crate) unsafe fn deleted_in(
+    folder: *mut CamelFolder,
+    uid: &CStr,
+) -> Option<Owned<CamelMessageInfo>> {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         let summary = camel_folder_get_folder_summary(folder);
@@ -2353,6 +2357,9 @@ pub(crate) unsafe fn replay_filing(
                 if by_mark {
                     settle_junk_click(info.as_ptr(), click);
                 }
+                if let Some(store) = store.filter(|_| !leaves_here) {
+                    follow_own_filing(store, summary, owner.as_ref(), info.as_ptr());
+                }
             }
             // SAFETY: the contract above.
             unsafe {
@@ -2470,8 +2477,9 @@ pub(crate) unsafe fn replay_filing(
                 // sets `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change
                 // it makes, so clearing it first would not last. A no-op
                 // for the destination row of a copy or a move, which this
-                // mark never reached.
-                if moving {
+                // mark never reached. A removal that waited for the filing must
+                // not destroy a message that has no copy.
+                if moving || removal_requested(info.as_ptr()) {
                     camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
                 }
                 clear_mark_unless_clicked(summary, info.as_ptr());
@@ -2566,6 +2574,10 @@ unsafe fn settle_rows_of(
             };
             if pending_filing(info.as_ptr()).as_ref() != Some(sent) {
                 continue;
+            }
+            if let Some(store) = parent_store(folder).filter(|_| !left_here(folder, sent)) {
+                let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+                follow_own_filing(store, summary, owner.as_ref(), info.as_ptr());
             }
             settled_elsewhere(summary, uid);
             if left_here(folder, sent) {
