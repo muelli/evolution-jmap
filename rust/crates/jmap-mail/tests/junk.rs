@@ -2439,3 +2439,135 @@ fn a_move_out_of_junk_after_a_mark_on_a_copy_leaves_the_original() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Runs `steps` on one message, the first one online and the others offline, and gives back
+/// the message in `fixture`. A step is `(kind, from, to)`: `c` a copy, `m` a move, `j` "Junk"
+/// and `n` "Not Junk". Folder 0 is the inbox, 1 is Junk and 2 is Projects.
+fn run_steps(fixture: &Fixture, steps: &[(char, usize, usize)], inbox_first: bool) -> Id {
+    let uid = fixture.message();
+    let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+    let folders = [&fixture.inbox, &junk, &projects];
+    for (index, (kind, from, to)) in steps.iter().enumerate() {
+        match kind {
+            'c' => folders[*from].copy(&uid, folders[*to]),
+            'm' => folders[*from].drag(&uid, folders[*to]),
+            'j' => folders[*from].mark_junk(&uid),
+            _ => folders[*from].mark_not_junk(&uid),
+        }
+        folders[*from].synchronize().unwrap();
+        if index == 0 {
+            folders.iter().for_each(|folder| folder.refresh());
+            fixture.go_offline();
+        }
+    }
+    fixture.go_online();
+    for _ in 0..2 {
+        fixture.synchronize_both(&junk, inbox_first);
+        projects.synchronize().unwrap();
+    }
+    uid
+}
+
+/// The message is in Junk and in one more folder, and has waiting steps. A mark or a move
+/// then ends in the folders that the user sees, in each order of the walks.
+#[test]
+fn a_mark_beside_waiting_steps_ends_where_the_user_sees_it() {
+    const JUNK_MARK: [bool; 2] = [true, false];
+    const NOT_JUNK_MARK: [bool; 2] = [false, true];
+    // Name, steps, folders at the end, and whether the message has `$junk` and `$notjunk`.
+    let cases: [(&str, &[_], &[usize], [bool; 2]); 10] = [
+        // The message comes back to Junk after it left it.
+        (
+            "back by a mark",
+            &[('c', 0, 1), ('c', 0, 2), ('m', 1, 0), ('j', 2, 1)],
+            &[0, 1],
+            JUNK_MARK,
+        ),
+        (
+            "back beside a move",
+            &[('c', 0, 1), ('m', 1, 2), ('j', 0, 1), ('m', 2, 0)],
+            &[0, 1],
+            JUNK_MARK,
+        ),
+        (
+            "back to the same folder",
+            &[('c', 0, 1), ('m', 1, 2), ('j', 2, 1)],
+            &[0, 1],
+            JUNK_MARK,
+        ),
+        (
+            "after Not Junk",
+            &[('c', 0, 1), ('m', 0, 2), ('n', 1, 1), ('j', 2, 1)],
+            &[0, 1],
+            JUNK_MARK,
+        ),
+        // A filing of a different row still goes into the folder that the mark leaves.
+        (
+            "two copies",
+            &[('c', 0, 1), ('c', 1, 2), ('m', 0, 2), ('j', 2, 1)],
+            &[1],
+            JUNK_MARK,
+        ),
+        (
+            "a marked row moves",
+            &[('c', 0, 1), ('j', 0, 1), ('c', 1, 0), ('m', 0, 2)],
+            &[1, 2],
+            JUNK_MARK,
+        ),
+        // "Not Junk" uses the folder that the message came from last.
+        (
+            "back to the last folder",
+            &[('m', 0, 1), ('m', 1, 2), ('m', 2, 1), ('n', 1, 1)],
+            &[2],
+            NOT_JUNK_MARK,
+        ),
+        (
+            "back to the last folder, by marks",
+            &[('j', 0, 1), ('m', 1, 2), ('j', 2, 1), ('n', 1, 1)],
+            &[2],
+            NOT_JUNK_MARK,
+        ),
+        // The mark came with a filing that does not take place.
+        (
+            "a mark of a copy",
+            &[
+                ('c', 0, 2),
+                ('j', 0, 1),
+                ('c', 1, 0),
+                ('c', 0, 2),
+                ('m', 2, 0),
+            ],
+            &[0, 1],
+            JUNK_MARK,
+        ),
+        (
+            "a mark of a chain",
+            &[
+                ('c', 0, 1),
+                ('j', 0, 1),
+                ('c', 1, 0),
+                ('m', 0, 2),
+                ('m', 2, 0),
+            ],
+            &[0, 1],
+            [false, false],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, steps, expected, expected_marks) in cases {
+        for inbox_first in [true, false] {
+            let fixture = Fixture::start();
+            let uid = run_steps(&fixture, steps, inbox_first);
+            let ids = [&fixture.inbox_id, &fixture.junk_id, &fixture.projects_id];
+            let expected: BTreeSet<Id> = expected.iter().map(|at| ids[*at].clone()).collect();
+            let found = fixture.mailboxes(&uid);
+            let marks = ["$junk", "$notjunk"].map(|mark| fixture.has_keyword(&uid, mark));
+            if found != expected || marks != expected_marks {
+                wrong.push(format!(
+                    "{name}, inbox first {inbox_first}: {found:?}, $junk and $notjunk {marks:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

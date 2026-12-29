@@ -534,7 +534,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
                 ) {
                     if let Some(own) = moved_out.get(uid) {
-                        keep_returned(destination, uid, own);
+                        keep_returned(destination, uid, own, origin.clone());
                     }
                     if deleted_there.contains(uid)
                         && let Some(row) = deleted_in(destination, uid)
@@ -929,7 +929,7 @@ unsafe fn file_settled(
                     Ok(Filed::Landed)
                 }
                 Err(StoreError::Disconnected) => {
-                    queue_filing(folder, summary, uid, filing, false, true)
+                    queue_marked(walk, folder, summary, uid, filing, carry)
                 }
                 Err(other) => {
                     if other.can_have_landed() {
@@ -961,6 +961,7 @@ unsafe fn file_settled(
                 if waits {
                     return match crosses {
                         true => hold_filing(folder, summary, uid, filing),
+                        false if moving => queue_marked(walk, folder, summary, uid, filing, carry),
                         false => queue_filing(folder, summary, uid, filing, false, true),
                     };
                 }
@@ -1031,6 +1032,32 @@ unsafe fn file_settled(
         if moving && matches!(filed, Filed::Queued(_) | Filed::Rechained(_)) {
             let marked = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
             let marked = marked.as_ref().filter(|_| carry).map(Owned::as_ptr);
+            join_other_filings(walk, folder, uid, filing.into_mailbox(), marked);
+        }
+        Ok(filed)
+    }
+}
+
+/// Queues a move whose request also has the junk mark of the row, and adapts the filings
+/// that can put the message back ([`join_other_filings`]).
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn queue_marked(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+    filing: &Filing,
+    carry: bool,
+) -> Result<Filed, StoreError> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let filed = queue_filing(folder, summary, uid, filing, false, true)?;
+        if matches!(filed, Filed::Queued(_) | Filed::Rechained(_)) {
+            let row = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+            let marked = row.as_ref().filter(|_| carry).map(Owned::as_ptr);
             join_other_filings(walk, folder, uid, filing.into_mailbox(), marked);
         }
         Ok(filed)
@@ -1240,8 +1267,6 @@ pub(crate) unsafe fn join_other_filings(
         // SAFETY: the contract above.
         walk.cached = unsafe { cached_siblings(folder) }.ok();
     }
-    // SAFETY: the contract above.
-    let from_junk = unsafe { follow_junk_setting(folder) };
     for other in walk.cached.iter().flatten() {
         // SAFETY: the contract above. `walk` keeps the folder, thus also its summary,
         // alive. `Owned` releases the reference of the row.
@@ -1267,10 +1292,7 @@ pub(crate) unsafe fn join_other_filings(
                 }
                 rewrite_origin_row(folder, uid, origin, joined, None);
             } else if swap_pending_filing(info.as_ptr(), Some(&waiting), None).is_ok() {
-                // A junk mark on a copy brought that filing here, and gave the mark to this row.
-                if from_junk && junk_click(info.as_ptr()).is_none() {
-                    undo_junk_mark(info.as_ptr());
-                }
+                drop_carried_mark(other.as_ptr(), info.as_ptr());
                 clear_mark_unless_clicked(summary, info.as_ptr());
                 save_row(summary, info.as_ptr());
             }
@@ -1710,6 +1732,7 @@ unsafe fn rewrite_origin_row(
         if waits {
             camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
         } else {
+            drop_carried_mark(opened.as_ptr(), info.as_ptr());
             clear_mark_unless_clicked(summary, info.as_ptr());
         }
     }
@@ -1918,7 +1941,7 @@ pub(crate) unsafe fn deleted_in(
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn move_out_of(folder: *mut CamelFolder, uid: &CStr) -> Option<Filing> {
+pub(crate) unsafe fn move_out_of(folder: *mut CamelFolder, uid: &CStr) -> Option<Filing> {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         let summary = camel_folder_get_folder_summary(folder);
@@ -1936,19 +1959,31 @@ unsafe fn move_out_of(folder: *mut CamelFolder, uid: &CStr) -> Option<Filing> {
 /// The walks have no order, so the move can reach the server after the filing that
 /// brought the message back. It would then take the message out again.
 ///
+/// `origin` is for a Junk folder: the mailbox that the message came back from.
+///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn keep_returned(folder: *mut CamelFolder, uid: &CStr, own: &Filing) {
+pub(crate) unsafe fn keep_returned(
+    folder: *mut CamelFolder,
+    uid: &CStr,
+    own: &Filing,
+    origin: Option<Id>,
+) {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         let summary = camel_folder_get_folder_summary(folder);
         if summary.is_null() {
             return;
         }
-        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
-            && show_as_copy(summary, info.as_ptr(), own)
-        {
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
+            return;
+        };
+        if origin.is_some() {
+            set_junk_origin(info.as_ptr(), origin);
+            save_row(summary, info.as_ptr());
+        }
+        if show_as_copy(summary, info.as_ptr(), own) {
             keep_in_destination(folder, uid, own);
             // The copy is on the other row, and this row brings the message here again.
             if own.other_account().is_none()
@@ -2849,6 +2884,24 @@ pub(crate) unsafe fn junk_change(
         let change = permitted_by_rights(folder, KeywordChange::between(&before, &after));
         let marks = change.marks_junk() || change.marks_not_junk();
         marks.then_some((change, after))
+    }
+}
+
+/// Takes a junk mark with no click off a row that waits for no filing any more. The mark
+/// came with the filing, and without it the mark moves the row to Junk.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `info` at a live row of it.
+unsafe fn drop_carried_mark(folder: *mut CamelFolder, info: *mut CamelMessageInfo) {
+    // SAFETY: the contract above.
+    unsafe {
+        if junk_click(info).is_none()
+            && !follow_junk_setting(folder)
+            && junk_change(folder, info).is_some_and(|(change, _)| change.marks_junk())
+        {
+            undo_junk_mark(info);
+        }
     }
 }
 

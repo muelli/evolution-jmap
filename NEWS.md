@@ -726,6 +726,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The connection failed while a new contact went to the server, and you or another
   program then changed that contact. The next try put the old content back, with no
   message. Now the change stays.
+- A message was in Junk and in one more folder. While offline, you moved or copied it
+  more than one time, and marked it as junk or as not junk. After the reconnect it could
+  be in a wrong folder. Now it is where you last saw it.
 
 ## 0.8.2 (2026-12-28)
 
