@@ -7,7 +7,7 @@ mod common;
 
 use common::Fixture;
 use common::blob_faults::{BlobFault, blob_client};
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{Base, CalSync, Itip, OnConflict};
 use jmap_ical::{InlineAttachment, read_inline_attachments};
 use jmap_proto::Id;
 use serde_json::{Map, Value, json};
@@ -190,6 +190,37 @@ fn two_equal_files_count_two_times() {
         let sent = event.edited(|files| drop(files.pop()));
         event.store(&[left]);
         assert_eq!(event.after(&[sent]), files(&[left]));
+    }
+}
+
+/// The server has the other one of two equal files, or none. EDS shows "x (a1).txt".
+#[test]
+fn a_kept_file_does_not_get_its_name_in_eds_as_its_title() {
+    let (first, second) = (("a1", "x.txt", "one"), ("a2", "x.txt", "one"));
+    let other = ("a1", "z.txt", "two");
+    for stored in [&[second][..], &[other], &[other, second]] {
+        let event = Event::with(&[first, second]);
+        let sent = event.edited(|files| drop(files.pop()));
+        event.store(stored);
+        let text =
+            event
+                .sync
+                .version_after(event.id.as_str(), &event.base, std::slice::from_ref(&sent));
+        let base = Base {
+            icalendar: text.as_deref().unwrap_or(&event.base),
+            on_conflict: OnConflict::KeepServer,
+        };
+
+        let id = Some(event.id.as_str());
+        let saved = event
+            .sync
+            .save_component_since(Some(base), &sent, id, Itip::Send);
+
+        saved.unwrap();
+        let links = event.fixture.event(&event.id).links.unwrap_or_default();
+        let titles: Vec<_> = links.values().map(|link| link["title"].clone()).collect();
+        let expected: Vec<_> = stored.iter().map(|(_, title, _)| *title).collect();
+        assert_eq!(titles, expected);
     }
 }
 

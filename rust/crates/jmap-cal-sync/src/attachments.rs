@@ -400,19 +400,32 @@ pub(crate) fn files_after(
             continue;
         };
         let now = keys.len().clamp(least, most);
-        for _ in now..before {
-            let with_link = |other: &InlineAttachment| {
-                let key = other.key.as_ref();
-                key.is_some_and(|key| keys.contains(key))
+        let with_link = |other: &InlineAttachment| {
+            let key = other.key.as_ref();
+            key.is_some_and(|key| keys.contains(key))
+        };
+        // The next save knows a file by its name in EDS, so the copy that the user has stays.
+        let is_shown = |copy: &InlineAttachment| {
+            let same = |other: &InlineAttachment| {
+                other.filename == copy.filename && other.data == copy.data
             };
+            updates.first().is_some_and(|files| files.iter().any(same))
+        };
+        for _ in now..before {
             let copy = (0..after.len())
                 .filter(|&at| same_file(&after[at], file))
-                .min_by_key(|&at| with_link(&after[at]));
+                .min_by_key(|&at| (is_shown(&after[at]), with_link(&after[at])));
             if let Some(at) = copy {
                 after.remove(at);
             }
         }
+        let no_link: Vec<usize> = (0..after.len())
+            .filter(|&at| now < before && same_file(&after[at], file) && !with_link(&after[at]))
+            .collect();
         keys.retain(|key| !after.iter().any(|other| other.key.as_ref() == Some(key)));
+        for (at, key) in no_link.into_iter().zip(keys.iter()) {
+            after[at].key = Some(key.clone());
+        }
         for key in keys.into_iter().take(now.saturating_sub(before)) {
             let mut added = file.clone();
             added.key = Some(key);
