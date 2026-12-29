@@ -17,35 +17,36 @@ use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
     E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
     E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR,
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_DELETED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
-    ECalBackendSync, ECalCache, ECalCacheOfflineChange, ECalComponent, ECalComponentId,
-    ECalMetaBackend, ECalMetaBackendClass, ECalObjModType, ECalOperationFlags, EConflictResolution,
-    EDataCal, ENamedParameters, EOfflineState, ESourceAuthentication, ESourceAuthenticationResult,
-    GTlsCertificateFlags, I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY,
-    I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY,
-    I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT,
-    I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source,
-    e_cache_contains, e_cache_error_quark, e_cache_get_filename, e_cache_lock, e_cache_unlock,
-    e_cal_backend_get_registry, e_cal_backend_notify_error, e_cal_backend_set_writable,
-    e_cal_backend_sync_modify_objects, e_cal_backend_user_declined, e_cal_cache_get_component,
-    e_cal_cache_get_component_as_string, e_cal_cache_get_component_extra,
-    e_cal_cache_get_components_by_uid, e_cal_cache_get_components_by_uid_as_string,
-    e_cal_cache_get_offline_changes, e_cal_cache_get_offline_state,
-    e_cal_cache_offline_change_free, e_cal_cache_resolve_timezone_cb,
-    e_cal_cache_search_with_callback, e_cal_cache_set_component_extra, e_cal_client_error_create,
-    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
-    e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
-    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
-    e_cal_component_is_instance, e_cal_meta_backend_dup_sync_tag,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
-    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
-    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_OUT_OF_SYNC,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalCache,
+    ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
+    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
+    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
+    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
+    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
+    e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
+    e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
+    e_cal_cache_resolve_timezone_cb, e_cal_cache_search_with_callback,
+    e_cal_cache_set_component_extra, e_cal_client_error_create, e_cal_component_clone,
+    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_id,
+    e_cal_component_get_uid, e_cal_component_has_attachments, e_cal_component_id_free,
+    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_is_instance,
+    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
+    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_is_first_instance,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_client_error_quark,
     e_source_authentication_dup_user, e_source_authentication_get_type,
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
@@ -99,6 +100,8 @@ use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
 };
+
+const OUT_OF_SYNC: i32 = E_CLIENT_ERROR_OUT_OF_SYNC as i32;
 
 /// The JMAP calendar backend.
 #[repr(C)]
@@ -1260,6 +1263,14 @@ unsafe extern "C" fn save_component_sync(
                 saved
             },
         );
+        if saved == GFALSE
+            && ClientSave::runs()
+            && !error.is_null()
+            && g_error_matches(*error, e_client_error_quark(), OUT_OF_SYNC) != GFALSE
+        {
+            // The user tries again, and needs the version of the server for that.
+            e_cal_meta_backend_schedule_refresh(meta_backend);
+        }
         if saved != GFALSE
             && let Some(uid) = retry_uid
         {

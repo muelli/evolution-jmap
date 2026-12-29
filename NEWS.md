@@ -581,6 +581,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   message on to a third folder. Now the next refresh corrects this too.
 - You copied a message offline, and another program moved the original. The
   message then stayed in the list of the first folder. Now it goes away.
+- When another program moved an event to a second calendar and you moved it
+  back before the first calendar was up to date, the event was deleted on the
+  server. Now Evolution shows an error, the event stays, and you can try again.
 
 ## 0.8.2 (2026-12-28)
 

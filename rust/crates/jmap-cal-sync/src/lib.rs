@@ -551,6 +551,8 @@ fn names_guests(key: &str, value: &Value) -> bool {
 enum Update {
     /// It changes an event of this calendar.
     Edit,
+    /// As `Edit`, but it fails if the event is not in this calendar any more.
+    EditHere,
     /// It also adds the event to this calendar.
     Join,
 }
@@ -883,7 +885,24 @@ impl CalSync {
         existing_uid: Option<&str>,
         itip: Itip,
     ) -> Result<LoadedComponent, SyncError> {
-        self.save(base, icalendar, existing_uid, itip, &mut || ())
+        let how = Update::Edit;
+        self.save(base, icalendar, existing_uid, itip, how, &mut || ())
+    }
+
+    /// [`CalSync::save_component_since_status`] for a client that waits for the result.
+    ///
+    /// Fails with [`SyncError::OutOfSync`] if another client took the event `uid` out of this
+    /// calendar. Evolution can move the event here from its new calendar. It then changes the
+    /// old copy, and after a success it removes the event from the only calendar that has it.
+    pub fn save_shown_component_status(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        uid: &str,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
+        let how = Update::EditHere;
+        self.save(base, icalendar, Some(uid), itip, how, &mut || ())
     }
 
     /// [`CalSync::save_component_with`] for a new event whose earlier upload can have
@@ -918,7 +937,7 @@ impl CalSync {
             icalendar,
             on_conflict: OnConflict::KeepLocal,
         });
-        self.save(base, icalendar, None, itip, on_create)
+        self.save(base, icalendar, None, itip, Update::Edit, on_create)
     }
 
     fn save(
@@ -927,6 +946,7 @@ impl CalSync {
         icalendar: &str,
         existing_uid: Option<&str>,
         itip: Itip,
+        how: Update,
         on_create: &mut dyn FnMut(),
     ) -> Result<LoadedComponent, SyncError> {
         tracing::trace!(existing_uid, icalendar, "iCalendar text from EDS");
@@ -1105,7 +1125,6 @@ impl CalSync {
             };
         };
 
-        let how = Update::Edit;
         self.write_update(
             uid,
             base,
@@ -1166,9 +1185,13 @@ impl CalSync {
         tries: u32,
     ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
+        if how == Update::EditHere && !transfer::is_in(&current, &self.calendar_id) {
+            tracing::debug!(uid, "the event is not in this calendar any more");
+            return Err(SyncError::OutOfSync(uid.to_owned()));
+        }
         let given = event;
         let whole = match how {
-            Update::Edit => None,
+            Update::Edit | Update::EditHere => None,
             Update::Join => transfer::with_occurrences_of(&current, event),
         };
         let event = whole.as_ref().unwrap_or(event);

@@ -272,10 +272,16 @@ impl<R: Refuse> Fixture<R> {
 
     /// Runs the refresh of EDS that first uploads the offline changes, to its end.
     pub fn upload_and_refresh(&self) {
+        // SAFETY: a live backend.
+        unsafe { e_cal_meta_backend_schedule_refresh(self.backend.raw) };
+        self.wait();
+    }
+
+    /// Waits for the end of the operations that EDS has in its queue.
+    pub fn wait(&self) {
         let (done_tx, done_rx) = mpsc::channel::<()>();
-        // SAFETY: a live backend. The operation after the refresh takes the box one time.
+        // SAFETY: a live backend. The operation at the end of the queue takes the box one time.
         unsafe {
-            e_cal_meta_backend_schedule_refresh(self.backend.raw);
             e_cal_backend_schedule_custom_operation(
                 self.backend.raw.cast(),
                 ptr::null_mut(),
@@ -286,7 +292,7 @@ impl<R: Refuse> Fixture<R> {
         }
         done_rx
             .recv_timeout(Duration::from_secs(60))
-            .expect("the refresh ended");
+            .expect("the operations ended");
     }
 
     pub fn notices(&self) -> Vec<String> {

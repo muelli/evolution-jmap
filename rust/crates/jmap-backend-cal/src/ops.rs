@@ -18,7 +18,7 @@ use jmap_backend_core::i18n::{translate, translate_with};
 pub use jmap_backend_core::marshal::on_conflict;
 use jmap_backend_core::marshal::{dup_string, read_string, set_out_list, set_out_string};
 use jmap_backend_core::origin;
-use jmap_backend_core::refused_uploads::RefusedSave;
+use jmap_backend_core::refused_uploads::{ClientSave, RefusedSave};
 use jmap_cal_sync::color::hex_color;
 use jmap_cal_sync::{
     Base, CalSync, ComponentInfo, Itip, SyncError, Transfer, Unscheduled, Unsendable, edit_base,
@@ -608,6 +608,10 @@ pub(crate) unsafe fn save_component_with_retry(
 
     let sent_before = sent.clone();
     let saved = match &existing_uid {
+        // An upload has no client that removes the event from another calendar next.
+        Some(uid) if ClientSave::runs() && !matches!(itip, Itip::Received { .. }) => {
+            sync.save_shown_component_status(base, &icalendar, uid, itip)
+        }
         Some(uid) => sync.save_component_since_status(base, &icalendar, Some(uid), itip),
         None => {
             // The row of a new event has no server version, only the text of an upload with no answer.

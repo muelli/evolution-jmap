@@ -818,3 +818,53 @@ fn an_event_in_a_third_calendar_stays_there() {
         assert_eq!(calendars.messages(), []);
     }
 }
+
+impl Calendars {
+    /// Another client moves the event to the second calendar.
+    fn move_on_the_server(&self) {
+        let (client, server) = (&self.from.client, &self.from.server);
+        let patch = json!({"calendarIds": {"CAL2": true}});
+        client
+            .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+            .unwrap();
+    }
+}
+
+/// The first calendar still shows the event, so Evolution changes that row and creates nothing.
+#[test]
+fn an_event_does_not_go_when_it_moves_back_to_a_calendar_with_an_old_row() {
+    for more in [json!({}), series()] {
+        let calendars = Calendars::with_event(more);
+        calendars.move_on_the_server();
+        calendars.to.upload_and_refresh();
+        assert!(get(&calendars.from, ID).is_some());
+
+        let moved = move_event(&calendars.to, &calendars.from, ID);
+
+        let error = moved.unwrap_err();
+        assert!(error.contains("changed on the server"), "{error}");
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+        // The save asked for a refresh, so the second try is right.
+        calendars.from.wait();
+        assert!(get(&calendars.from, ID).is_none());
+        move_event(&calendars.to, &calendars.from, ID).unwrap();
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+    }
+}
+
+#[test]
+fn an_offline_edit_reaches_an_event_that_another_client_moved() {
+    let calendars = Calendars::with_event(json!({}));
+    calendars.from.set_online(false);
+    let rows = calendars.from.backend.cached_components();
+    let text = rows.values().next().unwrap();
+    let edited = text.replace("SUMMARY:Team", "SUMMARY:Board");
+    calendars.from.modify_all(&edited).unwrap();
+    calendars.move_on_the_server();
+
+    calendars.go_online(false);
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Board", "CAL2")]));
+    assert_eq!(calendars.rows(), [0, 1]);
+    assert_eq!(calendars.from.notices(), [""; 0]);
+}
