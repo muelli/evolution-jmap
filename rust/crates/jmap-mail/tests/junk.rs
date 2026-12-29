@@ -307,6 +307,22 @@ impl Fixture {
             })
     }
 
+    /// A new message that the server has in the inbox and in Junk.
+    fn message_in_inbox_and_junk(&self) -> Id {
+        let uid = self.deliver_with(&self.inbox_id, |seed| seed);
+        self.server
+            .with_account_mut(self.server.account_id(), |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(&uid).unwrap().clone();
+                    let mailboxes = email.mailbox_ids.get_or_insert_default();
+                    mailboxes.insert(self.junk_id.clone(), true);
+                    emails.update(&uid, email);
+                });
+            });
+        self.inbox.refresh();
+        uid
+    }
+
     /// A new message in the inbox, with a row.
     fn message(&self) -> Id {
         let uid = self.deliver_with(&self.inbox_id, |seed| seed);
@@ -1746,18 +1762,7 @@ fn not_junk_moves_the_message_after_the_spam_filter_learned_it() {
 fn two_marks_on_a_message_in_inbox_and_junk_do_not_hide_it() {
     for inbox_first in [true, false] {
         let fixture = Fixture::start();
-        let uid = fixture.deliver_with(&fixture.inbox_id, |seed| seed);
-        fixture
-            .server
-            .with_account_mut(fixture.server.account_id(), |account| {
-                account.emails.transaction(|emails| {
-                    let mut email = emails.get(&uid).unwrap().clone();
-                    let mailboxes = email.mailbox_ids.get_or_insert_default();
-                    mailboxes.insert(fixture.junk_id.clone(), true);
-                    emails.update(&uid, email);
-                });
-            });
-        fixture.inbox.refresh();
+        let uid = fixture.message_in_inbox_and_junk();
         let junk = fixture.open(JUNK);
         let writes = fixture.writes();
         fixture.go_offline();
@@ -1775,6 +1780,30 @@ fn two_marks_on_a_message_in_inbox_and_junk_do_not_hide_it() {
         assert!(fixture.inbox.shows(&uid));
         // `$seen` of Mark as Junk goes in its own update.
         assert!(fixture.writes() <= writes + 2);
+    }
+}
+
+/// A message is in the inbox and in Junk. Offline, the user marks it as junk in the
+/// inbox, and then drags it out of Junk. The drag is the last step, so it counts.
+#[test]
+fn a_drag_out_of_junk_ends_a_junk_mark_on_the_other_row() {
+    for inbox_first in [true, false] {
+        let fixture = Fixture::start();
+        let uid = fixture.message_in_inbox_and_junk();
+        let junk = fixture.open(JUNK);
+        let projects = fixture.open("Projects");
+        fixture.go_offline();
+        fixture.inbox.mark_junk(&uid);
+        fixture.inbox.synchronize().unwrap();
+        junk.drag(&uid, &projects);
+
+        fixture.go_online();
+        fixture.synchronize_both(&junk, inbox_first);
+        projects.synchronize().unwrap();
+
+        fixture.assert_only_in(&uid, &fixture.projects_id);
+        assert!(!fixture.has_keyword(&uid, "$junk"), "{inbox_first}");
+        fixture.assert_shows_as_good(&projects, &uid);
     }
 }
 

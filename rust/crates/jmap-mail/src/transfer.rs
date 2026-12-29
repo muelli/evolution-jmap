@@ -121,6 +121,10 @@
 //! If the message comes back to its first folder from a third one, the first move
 //! becomes a copy (`keep_returned`).
 //!
+//! The folder in the middle can have the message already. Its row then does not
+//! carry the first move, and the second move starts there as a move of its own.
+//! The first move still gets the new destination (`join_other_filings`).
+//!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
 //! order. The row keeps the move it waits for, and the new destination row
@@ -970,7 +974,9 @@ unsafe fn file_settled(
             return Err(StoreError::Disconnected);
         }
         if moving && matches!(filed, Filed::Queued(_) | Filed::Rechained(_)) {
-            withdraw_copies(walk, folder, uid);
+            let marked = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+            let marked = marked.as_ref().filter(|_| carry).map(Owned::as_ptr);
+            join_other_filings(walk, folder, uid, filing.into_mailbox(), marked);
         }
         Ok(filed)
     }
@@ -1073,18 +1079,28 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
     }
 }
 
-/// Takes back each queued copy of the message into `folder`, because a move out of
-/// there is queued now.
+/// Changes each queued filing of the message into `folder`, because a move from there
+/// into the mailbox `into` is queued now.
 ///
-/// The walks have no order, so such a copy could reach the server after the move
-/// and put the message back. The move does not need it: its request names both
-/// mailboxes. Before the move, the copy must wait also if `folder` shows the message:
-/// that row can be old, and a removal of the original would then destroy the message.
+/// The walks have no order, so such a filing could reach the server after the move
+/// and put the message back. A queued copy goes away: the request of the move names
+/// both mailboxes. A queued move goes into `into` instead, because its own mailbox must
+/// still lose the message.
+///
+/// Before the move, a filing must wait also if `folder` shows the message: that row can
+/// be old, and a removal of the original would then destroy the message.
 ///
 /// # Safety
 ///
-/// `folder` must point at a live `JmapFolder`.
-unsafe fn withdraw_copies(walk: &mut JunkWalk, folder: *mut CamelFolder, uid: &CStr) {
+/// `folder` must point at a live `JmapFolder`, and `marked` at a live row whose
+/// keywords go with the message.
+unsafe fn join_other_filings(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    uid: &CStr,
+    into: &Id,
+    marked: Option<*mut CamelMessageInfo>,
+) {
     if walk.cached.is_none() {
         // SAFETY: the contract above.
         walk.cached = unsafe { cached_siblings(folder) }.ok();
@@ -1101,10 +1117,15 @@ unsafe fn withdraw_copies(walk: &mut JunkWalk, folder: *mut CamelFolder, uid: &C
             else {
                 continue;
             };
-            let copy = pending_filing(info.as_ptr()).filter(|waiting| {
-                waiting.out_of_mailbox().is_none() && arrived_here(folder, waiting)
-            });
-            if copy.is_some() && swap_pending_filing(info.as_ptr(), copy.as_ref(), None).is_ok() {
+            let waiting = pending_filing(info.as_ptr());
+            let Some(waiting) = waiting.filter(|waiting| arrived_here(folder, waiting)) else {
+                continue;
+            };
+            if let Some(origin) = waiting.out_of_mailbox() {
+                let owner = waiting.origin_owner().cloned();
+                let joined = Filing::moved_from_account(origin.clone(), owner, into.clone());
+                rewrite_origin_row(folder, uid, origin, joined, marked);
+            } else if swap_pending_filing(info.as_ptr(), Some(&waiting), None).is_ok() {
                 clear_mark_unless_clicked(summary, info.as_ptr());
                 save_row(summary, info.as_ptr());
             }

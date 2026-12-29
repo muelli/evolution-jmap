@@ -3239,8 +3239,48 @@ fn an_offline_move_out_of_a_folder_takes_back_each_copy_into_it() {
     }
 }
 
+/// A folder has the message already. Offline, the user moves the original into it, and
+/// then moves the message on. The first move must not put it back there.
+#[test]
+fn an_offline_move_into_a_folder_with_the_message_goes_on_with_a_later_move() {
+    for back in [false, true] {
+        let fixture = Fixture::restartable();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        fixture.transfer(&[fixture.uid()], false).expect_ok();
+        fixture.refresh(fixture.archive);
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.transfer(&[fixture.uid()], true).expect_ok();
+        let (last, last_id) = match back {
+            true => (fixture.inbox, &fixture.inbox_id),
+            false => (projects, &fixture.projects_id),
+        };
+        fixture
+            .transfer_straight(fixture.archive, last, &[fixture.uid()], true)
+            .expect_ok();
+
+        // A crash now must not bring the first move back.
+        let restarted = Account::open_at(fixture.account.directory());
+        restarted.set_online(false);
+        let inbox = open(&restarted, "Inbox");
+        let waiting = filing_of(inbox, fixture.uid());
+        // SAFETY: the reference of `open`.
+        unsafe { g_object_unref(inbox.cast()) };
+        let joined = Filing::moved(fixture.inbox_id.clone(), last_id.clone());
+        assert_eq!(waiting, (!back).then_some(joined));
+        let hidden = fixture.flags_of(fixture.inbox, fixture.uid()) & CAMEL_MESSAGE_DELETED != 0;
+        assert_eq!(hidden, !back);
+
+        fixture.reconnect();
+        fixture.synchronize(fixture.archive).expect_ok();
+        let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        assert_eq!(mailboxes, std::slice::from_ref(last_id), "back: {back}");
+    }
+}
+
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.
-/// A waiting copy into a different folder stays too.
+/// It goes into the last folder. A waiting copy into a different folder stays.
 #[test]
 fn an_offline_move_out_of_a_folder_keeps_each_other_filing() {
     for moves in [false, true] {
@@ -3259,7 +3299,7 @@ fn an_offline_move_out_of_a_folder_keeps_each_other_filing() {
         let (into, expected) = match moves {
             true => (
                 fixture.archive,
-                Filing::moved(inbox_id, fixture.archive_id.clone()),
+                Filing::moved(inbox_id, fixture.projects_id.clone()),
             ),
             false => (later, Filing::copied_from(inbox_id, later_id)),
         };
