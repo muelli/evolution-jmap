@@ -1038,13 +1038,6 @@ fn a_refresh_during_a_create_keeps_the_event_with_the_id_of_the_new_one() {
     set_hold.release();
     let (dora, _) = creating.join().expect("the thread ends").expect("create");
 
-    // The backend asks for a refresh itself.
-    let end = std::time::Instant::now() + WAIT;
-    while backend.try_cached_component_ical(zoe.as_str()).is_none()
-        && std::time::Instant::now() < end
-    {
-        thread::sleep(Duration::from_millis(10));
-    }
     for (id, name) in [(zoe.as_str(), "Zoe"), (dora.as_str(), "Dora")] {
         let cached = backend.try_cached_component_ical(id).unwrap_or_default();
         assert!(cached.contains(name), "{name}: {cached:?}");
@@ -1763,4 +1756,32 @@ impl Drop for WriteLock {
         // SAFETY: `self.0` is open; closing it also rolls back the transaction.
         unsafe { sqlite3_close(self.0) };
     }
+}
+
+/// Stalwart gives no answer for a `UID` that is no id. A refresh would ask for it for good.
+#[test]
+fn a_refresh_during_a_create_does_not_ask_for_the_uid_of_the_new_event() {
+    let server = MockServer::builder().event_get_omits_foreign_ids().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id, |account| {
+        account.seed_calendar("Personal", true)
+    });
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
+    let row = "0123456789abcdef0123456789abcdef01234567";
+    let text = format!(
+        "BEGIN:VEVENT\r\nUID:{row}\r\nSUMMARY:Dora\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n"
+    );
+    let create_backend = Arc::clone(&backend);
+    let creating = thread::spawn(move || create_backend.create_event(&text));
+    set_hold.wait_until_held(WAIT);
+    backend.refresh();
+    set_hold.release();
+    let (dora, _) = creating.join().expect("the thread ends").expect("create");
+
+    let tag = backend.sync_tag().to_string_lossy().into_owned();
+    assert!(!tag.contains(row), "{tag}");
+    assert!(backend.try_cached_component_ical(&dora).is_some());
 }

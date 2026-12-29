@@ -3583,12 +3583,14 @@ unsafe fn with_reconcile(
         save();
         let saved = client_save.finish();
         if refresh_generation(meta_backend) != before {
-            reconcile_components(meta_backend, &saved.uids, new_components, cancellable);
-            if !saved.removed_rows.is_empty() {
-                // The refresh can have stored a different event in a row that EDS then removed.
-                note_retry_uids(meta_backend, &saved.removed_rows, false);
-                e_cal_meta_backend_schedule_refresh(meta_backend);
-            }
+            // The refresh can have stored a different event in a row that EDS then removed.
+            // Stalwart gives no answer for a `UID` that is no id, so a refresh cannot ask for it.
+            let other_events = saved.removed_rows.iter().filter(|row| {
+                let event = load_component_for_reconcile(meta_backend, row, cancellable);
+                !matches!(event, Ok(None))
+            });
+            let uids: Vec<String> = saved.uids.iter().chain(other_events).cloned().collect();
+            reconcile_components(meta_backend, &uids, new_components, cancellable);
         }
         note_retry_uids(meta_backend, &saved.uids, false);
         saved.uids
