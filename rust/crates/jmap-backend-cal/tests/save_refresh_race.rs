@@ -1006,6 +1006,51 @@ fn a_new_event_is_asked_for_until_the_next_refresh_only() {
     assert!(backend.try_cached_component_ical(&uid).is_some());
 }
 
+/// EDS removes the row of the `UID` that a new event has in its text. That `UID` can be the id
+/// of a different event that a refresh stored during the save.
+#[test]
+fn a_refresh_during_a_create_keeps_the_event_with_the_id_of_the_new_one() {
+    let server = MockServer::builder().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id.clone(), |account| {
+        account.seed_calendar("Personal", true)
+    });
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+    let client = Client::connect(server.origin(), Credentials::none()).expect("connect");
+    let zoe = CalendarEvent::simple(calendar_id, "Zoe", "2026-01-15T13:00:00", "PT30M");
+    let zoe = client
+        .event_create(&account_id, &zoe)
+        .expect("another client creates Zoe")
+        .id
+        .expect("an id");
+
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
+    let text = format!(
+        "BEGIN:VEVENT\r\nUID:{}\r\nSUMMARY:Dora\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n",
+        zoe.as_str()
+    );
+    let create_backend = Arc::clone(&backend);
+    let creating = thread::spawn(move || create_backend.create_event(&text));
+    set_hold.wait_until_held(WAIT);
+    backend.refresh();
+    assert!(backend.try_cached_component_ical(zoe.as_str()).is_some());
+    set_hold.release();
+    let (dora, _) = creating.join().expect("the thread ends").expect("create");
+
+    // The backend asks for a refresh itself.
+    let end = std::time::Instant::now() + WAIT;
+    while backend.try_cached_component_ical(zoe.as_str()).is_none()
+        && std::time::Instant::now() < end
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    for (id, name) in [(zoe.as_str(), "Zoe"), (dora.as_str(), "Dora")] {
+        let cached = backend.try_cached_component_ical(id).unwrap_or_default();
+        assert!(cached.contains(name), "{name}: {cached:?}");
+    }
+}
+
 #[test]
 fn create_and_modify_on_server_error_return_early_without_reconciling() {
     let server = MockServer::builder().start();

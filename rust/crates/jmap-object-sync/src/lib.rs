@@ -406,7 +406,7 @@ impl SyncTag {
 }
 
 /// Whether `text` has the form of an id (RFC 8620 section 1.2).
-fn is_id(text: &str) -> bool {
+pub fn is_id(text: &str) -> bool {
     (1..=255).contains(&text.len())
         && text
             .bytes()

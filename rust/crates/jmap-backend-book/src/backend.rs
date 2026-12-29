@@ -905,7 +905,8 @@ unsafe extern "C" fn save_contact_sync(
                     if !out_new_uid.is_null()
                         && let Some(uid) = read_string(*out_new_uid)
                     {
-                        ClientSave::saved(uid);
+                        let row = row.as_ref().map(|(_, row, _)| row.as_str());
+                        ClientSave::saved(uid, row);
                     }
                 }
                 saved
@@ -1895,9 +1896,14 @@ unsafe fn run_write_with_reconcile(
             };
             // A batch that fails can hold saved contacts. Its `out_contacts` is empty.
             if refresh_generation(meta_backend) != before {
-                reconcile_contacts(meta_backend, &saved, out_contacts, cancellable);
+                reconcile_contacts(meta_backend, &saved.uids, out_contacts, cancellable);
+                if !saved.removed_rows.is_empty() {
+                    // The refresh can have stored a different contact in a row that EDS then removed.
+                    note_retry_uids(meta_backend, &saved.removed_rows);
+                    e_book_meta_backend_schedule_refresh(meta_backend);
+                }
             }
-            note_retry_uids(meta_backend, &saved);
+            note_retry_uids(meta_backend, &saved.uids);
             ok
         })
     }

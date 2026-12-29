@@ -597,6 +597,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you added an event or a contact, and another program deleted or moved it
   before the next refresh, it stayed in Evolution for good. Now it goes at the
   next refresh.
+- When you imported or copied a contact or an event while Evolution loaded the
+  changes of the server, a different contact or event could disappear from the
+  list. It was still on the server. Now it stays in the list.
 
 ## 0.8.2 (2026-12-28)
 

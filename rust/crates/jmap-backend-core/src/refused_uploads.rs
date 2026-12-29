@@ -69,7 +69,28 @@ struct Refused {
 
 thread_local! {
     static CLIENT_SAVES: Cell<u32> = const { Cell::new(0) };
-    static SAVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static SAVED: RefCell<Saved> = const { RefCell::new(Saved::new()) };
+}
+
+/// What the saves of a client did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// The uid of each object that the server has.
+    pub uids: Vec<String>,
+    /// The rows that EDS removes because the saved object has a different uid.
+    ///
+    /// Such a row can be of a different object that a refresh stored during the save.
+    /// These are only the rows that have the form of a JMAP id.
+    pub removed_rows: Vec<String>,
+}
+
+impl Saved {
+    const fn new() -> Self {
+        Self {
+            uids: Vec::new(),
+            removed_rows: Vec::new(),
+        }
+    }
 }
 
 /// Marks the saves of this thread as saves of a client until the drop.
@@ -84,20 +105,27 @@ impl ClientSave {
         Self(())
     }
 
-    /// Notes that the server has the save of `uid`. Does nothing outside of a client save.
-    pub fn saved(uid: String) {
+    /// Notes that the server has the save of the row `row` as `uid`. Does nothing outside of
+    /// a client save.
+    pub fn saved(uid: String, row: Option<&str>) {
         if Self::runs() {
             SAVED.with_borrow_mut(|saved| {
-                if !saved.contains(&uid) {
-                    saved.push(uid);
+                if let Some(row) = row
+                    && row != uid
+                    && jmap_object_sync::is_id(row)
+                {
+                    saved.removed_rows.push(row.to_owned());
+                }
+                if !saved.uids.contains(&uid) {
+                    saved.uids.push(uid);
                 }
             });
         }
     }
 
-    /// Ends the save, and returns the uid of each object that the server has.
-    pub fn finish(self) -> Vec<String> {
-        SAVED.take()
+    /// Ends the save, and returns what it did.
+    pub fn finish(self) -> Saved {
+        SAVED.replace(Saved::new())
     }
 
     /// Whether this thread runs a save of a client.
@@ -109,7 +137,7 @@ impl ClientSave {
 impl Drop for ClientSave {
     fn drop(&mut self) {
         CLIENT_SAVES.set(CLIENT_SAVES.get() - 1);
-        SAVED.take();
+        SAVED.set(Saved::new());
     }
 }
 
@@ -312,16 +340,20 @@ mod tests {
 
     #[test]
     fn a_client_save_lists_only_its_own_objects() {
-        ClientSave::saved("before".to_owned());
+        ClientSave::saved("before".to_owned(), Some("old"));
         let save = ClientSave::start();
-        ClientSave::saved("C1".to_owned());
+        ClientSave::saved("C1".to_owned(), Some("old"));
         drop(save);
 
         let save = ClientSave::start();
-        ClientSave::saved("C2".to_owned());
-        ClientSave::saved("C3".to_owned());
-        ClientSave::saved("C2".to_owned());
-        assert_eq!(save.finish(), ["C2", "C3"]);
+        ClientSave::saved("C2".to_owned(), None);
+        ClientSave::saved("C3".to_owned(), Some("C3"));
+        ClientSave::saved("C2".to_owned(), Some("C9"));
+        ClientSave::saved("C4".to_owned(), Some("no-id@example.com"));
+        let saved = save.finish();
+        assert_eq!(saved.uids, ["C2", "C3", "C4"]);
+        assert_eq!(saved.removed_rows, ["C9"]);
         assert!(!ClientSave::runs());
+        assert_eq!(ClientSave::start().finish(), Saved::new());
     }
 }
