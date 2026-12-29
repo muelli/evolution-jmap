@@ -158,8 +158,9 @@ use crate::failures::Failures;
 use crate::folder::{JmapFolder, parent_store};
 use crate::junk::{JunkWalk, Marked, file_marked_row, has_junk_mark};
 use crate::message_info::{
-    junk_click, pending_append, pending_filing, removal_requested, row_keywords, server_keywords,
-    set_junk_click, set_server_keywords, undo_refused_change,
+    compared_keywords, junk_click, note_unsure_keywords, pending_append, pending_filing,
+    removal_requested, server_keywords, set_junk_click, set_server_keywords, undo_refused_change,
+    unsure_keywords,
 };
 use crate::refresh::{Origin, settle_origin};
 use crate::store::JmapStore;
@@ -749,7 +750,13 @@ unsafe fn push_batch(
             tracing::debug!(%problem, "the server refused the request, sending each change alone");
             batch.into_iter().filter_map(send_alone).collect()
         }
-        Err(problem) => vec![Unwritten { problem, row: None }],
+        Err(problem) => {
+            for row in &batch {
+                // SAFETY: the contract above.
+                unsafe { note_no_answer(row, &problem) };
+            }
+            vec![Unwritten { problem, row: None }]
+        }
     }
 }
 
@@ -872,9 +879,9 @@ unsafe fn filing_drops_keywords(summary: *mut CamelFolderSummary, uid: &CStr) ->
         let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
             return false;
         };
-        let before = server_keywords(info.as_ptr()).unwrap_or_default();
+        let (before, after) = compared_keywords(info.as_ptr());
         pending_filing(info.as_ptr()).is_some_and(|filing| filing.other_account().is_some())
-            && !KeywordChange::between(&before, &row_keywords(info.as_ptr())).is_empty()
+            && !KeywordChange::between(&before, &after).is_empty()
     }
 }
 
@@ -915,8 +922,7 @@ pub(crate) unsafe fn unsent(
         // after this point increments the stamp.
         camel_message_info_property_lock(info.as_ptr());
         let stamp = camel_message_info_get_folder_flagged_stamp(info.as_ptr());
-        let before = server_keywords(info.as_ptr()).unwrap_or_default();
-        let after = row_keywords(info.as_ptr());
+        let (before, after) = compared_keywords(info.as_ptr());
         let click = junk_click(info.as_ptr());
         camel_message_info_property_unlock(info.as_ptr());
         let change = KeywordChange::between(&before, &after);
@@ -1029,7 +1035,23 @@ unsafe fn settle(
             unsafe { camel_message_info_set_folder_flagged(row.info.as_ptr(), GFALSE) };
             Ok(())
         }
-        other => other,
+        Err(problem) => {
+            // SAFETY: the contract above.
+            unsafe { note_no_answer(row, &problem) };
+            Err(problem)
+        }
+    }
+}
+
+/// Remembers the keywords of `row` that the server can have in spite of `problem`.
+///
+/// # Safety
+///
+/// `row` must be a live row.
+unsafe fn note_no_answer(row: &Unsent, problem: &StoreError) {
+    if problem.can_have_landed() {
+        // SAFETY: the contract above.
+        unsafe { note_unsure_keywords(row.info.as_ptr(), &row.change.1) };
     }
 }
 
@@ -1050,7 +1072,7 @@ unsafe fn settle_written(
     unsafe {
         camel_folder_summary_lock(summary);
         camel_message_info_property_lock(info);
-        if server_keywords(info).as_ref() != Some(&after) {
+        if server_keywords(info).as_ref() != Some(&after) || unsure_keywords(info).is_some() {
             // Camel does not know this column, so nothing else marks the row for a save.
             set_server_keywords(info, after);
             camel_message_info_set_dirty(info, GTRUE);

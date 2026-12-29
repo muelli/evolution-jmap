@@ -34,8 +34,8 @@ use jmap_mail_sync::KeywordChange;
 
 use crate::junk::JunkWalk;
 use crate::message_info::{
-    pending_append, pending_filing, row_keywords, server_keywords, set_server_keywords,
-    set_start_keywords, start_keywords, take_clicks,
+    compared_keywords, note_sent_keywords, pending_append, pending_filing, row_keywords,
+    server_keywords, set_start_keywords, start_keywords, take_clicks, unsure_keywords,
 };
 use crate::transfer::{cached_siblings, save_row};
 
@@ -68,7 +68,7 @@ unsafe fn unsent_clicks(row: *mut CamelMessageInfo) -> Option<KeywordChange> {
     let (server, shown) = unsafe {
         locked(row, || {
             let waits = camel_message_info_get_folder_flagged(row) != GFALSE;
-            waits.then(|| (server_keywords(row).unwrap_or_default(), row_keywords(row)))
+            waits.then(|| compared_keywords(row))
         })
     }?;
     let change = KeywordChange::between(&server, &shown).without_junk();
@@ -244,16 +244,15 @@ pub(crate) unsafe fn tell_sent(
                 continue;
             };
             let server = server_keywords(row.as_ptr()).unwrap_or_default();
-            if server.patched(&change) != server {
+            if server.patched(&change) != server || unsure_keywords(row.as_ptr()).is_some() {
                 continue;
             }
             for (summary, other) in other_rows(walk, &uid) {
                 let other = other.as_ptr();
                 locked(other, || {
-                    let before = server_keywords(other).unwrap_or_default();
                     // A mark that this row does not show would look like one to remove.
                     let change = change.shown_by(&row_keywords(other));
-                    set_server_keywords(other, before.patched(&change));
+                    note_sent_keywords(other, &change);
                 });
                 save_row(summary, other);
             }

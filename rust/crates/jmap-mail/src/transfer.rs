@@ -260,10 +260,11 @@ use crate::folder::{
 use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    can_miss, copy_junk_mark, copy_keywords, got_no_answer, has_late_filing, junk_click,
-    pending_append, pending_filing, row_keywords, server_keywords, set_can_miss, set_junk_click,
-    set_junk_origin, set_late_filing, set_no_answer, set_pending_filing, set_server_keywords,
-    set_start_keywords, settle_junk_click, swap_pending_filing, undo_junk_mark,
+    can_miss, compared_keywords, copy_junk_mark, copy_keywords, copy_server_keywords,
+    got_no_answer, has_late_filing, junk_click, note_unsure_keywords, pending_append,
+    pending_filing, set_can_miss, set_junk_click, set_junk_origin, set_late_filing, set_no_answer,
+    set_pending_filing, set_server_keywords, set_start_keywords, settle_junk_click,
+    swap_pending_filing, undo_junk_mark,
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -912,7 +913,12 @@ unsafe fn file_settled(
                 Err(StoreError::Disconnected) => {
                     queue_filing(folder, summary, uid, filing, false, true)
                 }
-                Err(other) => Err(other),
+                Err(other) => {
+                    if other.can_have_landed() {
+                        note_unsure_keywords(info.as_ptr(), &change);
+                    }
+                    Err(other)
+                }
             };
         }
         // A transfer into a different account copies the keywords that the
@@ -2166,7 +2172,7 @@ unsafe fn settle_arrival(
             // The clone of the sent row. It has the origin already.
             Some(waiting) if waiting == *filing => {
                 set_pending_filing(row, None);
-                set_server_keywords(row, server_keywords(sent).unwrap_or_default());
+                copy_server_keywords(sent, row);
                 clear_mark_unless_clicked(target, row);
             }
             // An old move out of here, which the message has undone.
@@ -2175,7 +2181,7 @@ unsafe fn settle_arrival(
                 keep_in_destination(destination, uid, &waiting);
                 copy_keywords(sent, row);
                 set_junk_click(row, None);
-                set_server_keywords(row, server_keywords(sent).unwrap_or_default());
+                copy_server_keywords(sent, row);
                 camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
                 clear_mark_unless_clicked(target, row);
             }
@@ -2324,15 +2330,17 @@ pub(crate) unsafe fn replay_filing(
         (None, _) => Err(StoreError::Disconnected),
     };
     // With no answer, the server can have the message there too.
-    let refused = result.as_ref().is_err_and(|problem| {
-        problem.refuses_retry()
-            || matches!(problem, StoreError::NoMessage(_) | StoreError::Disconnected)
-    });
+    let refused = (result.as_ref()).is_err_and(|problem| !problem.can_have_landed());
     if let Some(store) = store.filter(|_| !crosses && !refused) {
         store.set_unlisted(&Id::new(text), filing.into_mailbox());
         if result.is_err() {
             // SAFETY: the contract above.
-            unsafe { note_no_answer(folder, uid, &filing) };
+            unsafe {
+                note_no_answer(folder, uid, &filing);
+                if let Some((change, _)) = &marked {
+                    note_unsure_keywords(info.as_ptr(), change);
+                }
+            }
         }
     }
     match result {
@@ -2735,8 +2743,7 @@ pub(crate) unsafe fn junk_change(
     // SAFETY: the contract above.
     unsafe {
         camel_message_info_property_lock(info);
-        let before = server_keywords(info).unwrap_or_default();
-        let after = row_keywords(info);
+        let (before, after) = compared_keywords(info);
         camel_message_info_property_unlock(info);
         let change = permitted_by_rights(folder, KeywordChange::between(&before, &after));
         let marks = change.marks_junk() || change.marks_not_junk();
@@ -2756,8 +2763,8 @@ unsafe fn clear_mark_unless_clicked(summary: *mut CamelFolderSummary, info: *mut
     unsafe {
         camel_folder_summary_lock(summary);
         camel_message_info_property_lock(info);
-        let written = server_keywords(info).unwrap_or_default();
-        let change = KeywordChange::between(&written, &row_keywords(info));
+        let (written, shown) = compared_keywords(info);
+        let change = KeywordChange::between(&written, &shown);
         if change.is_empty() && junk_click(info).is_none() {
             camel_message_info_set_folder_flagged(info, GFALSE);
         }

@@ -28,6 +28,7 @@ use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::role;
+use jmap_test_support::{Fault, FaultTransport};
 
 mod common;
 use common::Account;
@@ -513,5 +514,32 @@ fn a_click_during_a_refused_request_stays() {
 
     fixture.synchronize().expect("synchronised");
     assert_eq!(fixture.read_on_server(), fixture.all_but(1));
+    assert_eq!(fixture.waiting(), []);
+}
+
+/// One lost answer is for all rows of the request.
+#[test]
+fn marks_that_the_user_takes_back_after_a_lost_answer_are_gone() {
+    let transport = FaultTransport::new();
+    let faults = transport.handle();
+    let fixture = Fixture::with_client(3, |origin| {
+        (Client::builder().transport(transport))
+            .connect(origin, Credentials::none())
+            .expect("connected")
+    });
+    fixture.mark_all_read();
+    faults.on_next("Email/set", Fault::DropResponse);
+    assert!(fixture.synchronize().is_err());
+    assert_eq!(fixture.read_on_server(), fixture.uids);
+
+    for uid in &fixture.uids[1..] {
+        // SAFETY: a live row that `with_row` holds a reference to.
+        fixture.with_row(uid, |info| unsafe {
+            camel_message_info_set_flags(info, CAMEL_MESSAGE_SEEN, 0);
+        });
+    }
+    fixture.synchronize().expect("synchronized");
+
+    assert_eq!(fixture.read_on_server(), fixture.uids[..1]);
     assert_eq!(fixture.waiting(), []);
 }

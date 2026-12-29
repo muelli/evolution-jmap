@@ -257,6 +257,8 @@ struct RareColumns {
     can_miss: bool,
     /// See [`got_no_answer`].
     no_answer: bool,
+    /// See [`unsure_keywords`].
+    unsure: Option<KeywordNames>,
 }
 
 /// A click on Mark as Junk or on Not Junk that this provider has not settled.
@@ -499,6 +501,8 @@ unsafe fn user_tags(info: *mut CamelMessageInfo) -> Vec<String> {
 /// column), the function does nothing. That is the same as an empty set: the
 /// difference from nothing adds keywords and removes none.
 ///
+/// After this, the row has no [`unsure_keywords`].
+///
 /// # Safety
 ///
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
@@ -509,6 +513,103 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
     };
     if let Some(mut data) = row.data() {
         data.server = keywords.iter().map(Box::from).collect();
+    }
+    // SAFETY: the contract above.
+    unsafe { set_unsure_keywords(info, Keywords::default()) };
+}
+
+/// The keywords that the server can have or miss: a request changed them, and its
+/// answer was lost. A listing or an answer ends this.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn unsure_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) }?;
+    let data = row.data()?;
+    let names = data.rare.as_ref()?.unsure.as_deref()?;
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+/// Writes the column of [`unsure_keywords`]. The caller marks the row for a save.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn set_unsure_keywords(info: *mut CamelMessageInfo, unsure: Keywords) {
+    let names = (!unsure.is_empty()).then(|| unsure.iter().map(Box::from).collect());
+    // SAFETY: the contract above.
+    unsafe { change_rare(info, |rare| rare.unsure = names) };
+}
+
+/// Records that `change`, the full change of the row, was sent and got no answer. A
+/// change has the older unsure keywords too. A junk mark needs no record,
+/// because the next one always writes both of its keywords.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn note_unsure_keywords(info: *mut CamelMessageInfo, change: &KeywordChange) {
+    // SAFETY: the contract above. The lock is recursive.
+    unsafe {
+        camel_message_info_property_lock(info);
+        let change = change.without_junk();
+        set_unsure_keywords(info, change.names().map(str::to_owned).collect());
+        camel_message_info_property_unlock(info);
+        // Camel does not know this column, so nothing else marks the row for a save.
+        camel_message_info_set_dirty(info, GTRUE);
+    }
+}
+
+/// Records that the server has `change`, which a different row of the message sent.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn note_sent_keywords(info: *mut CamelMessageInfo, change: &KeywordChange) {
+    // SAFETY: the contract above.
+    unsafe {
+        let server = server_keywords(info).unwrap_or_default();
+        let unsure = unsure_keywords(info).unwrap_or_default();
+        let sent = |name: &&str| !change.names().any(|sent| sent.eq_ignore_ascii_case(name));
+        let unsure = unsure.iter().filter(sent).map(str::to_owned).collect();
+        set_server_keywords(info, server.patched(change));
+        set_unsure_keywords(info, unsure);
+    }
+}
+
+/// Gives what one row knows about the keywords on the server to another row of the
+/// message.
+///
+/// # Safety
+///
+/// `from` and `to` must be NULL or point at live message infos.
+pub(crate) unsafe fn copy_server_keywords(from: *mut CamelMessageInfo, to: *mut CamelMessageInfo) {
+    // SAFETY: the contract above.
+    unsafe {
+        set_server_keywords(to, server_keywords(from).unwrap_or_default());
+        set_unsure_keywords(to, unsure_keywords(from).unwrap_or_default());
+    }
+}
+
+/// The two ends of the change that the server must get: its keywords and those that the
+/// row shows. For each of the [`unsure_keywords`], the first end has the opposite of the
+/// second one, so that the change writes it.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`. Lock its properties if a click must
+/// not come between the two reads.
+pub(crate) unsafe fn compared_keywords(info: *mut CamelMessageInfo) -> (Keywords, Keywords) {
+    // SAFETY: the contract above.
+    unsafe {
+        let shown = row_keywords(info);
+        let server = server_keywords(info).unwrap_or_default();
+        match unsure_keywords(info) {
+            Some(unsure) => (server.opposed_to(&shown, &unsure), shown),
+            None => (server, shown),
+        }
     }
 }
 
@@ -1230,18 +1331,19 @@ unsafe extern "C" fn save(
             }
         }
 
-        // SAFETY: as above. The number of start keywords plus one, then the names.
-        // 0 is a row with no start.
-        unsafe {
-            if let Some(start) = start_keywords(info.cast_mut()) {
-                camel_util_bdata_put_number(bdata, start.len() as i64 + 1);
-                for name in start.iter() {
+        // The number of keywords plus one, then the names. 0 is a row with no set.
+        let put_names = |names: Option<Keywords>| {
+            // SAFETY: as above.
+            unsafe {
+                let count = names.as_ref().map_or(0, |names| names.len() as i64 + 1);
+                camel_util_bdata_put_number(bdata, count);
+                for name in names.iter().flat_map(Keywords::iter) {
                     camel_util_bdata_put_string(bdata, c_string(name).as_ptr());
                 }
-            } else {
-                camel_util_bdata_put_number(bdata, 0);
             }
-        }
+        };
+        // SAFETY: a live row.
+        put_names(unsafe { start_keywords(info.cast_mut()) });
 
         // SAFETY: as above. One bit for each of the three marks.
         unsafe {
@@ -1251,6 +1353,9 @@ unsafe extern "C" fn save(
             let marks = [late, can_miss, no_answer].into_iter().flatten();
             camel_util_bdata_put_number(bdata, marks.sum());
         }
+
+        // SAFETY: a live row.
+        put_names(unsafe { unsure_keywords(info.cast_mut()) });
         GTRUE
     })
 }
@@ -1264,7 +1369,7 @@ const OTHER_ACCOUNT_SHARED: i64 = 2;
 const CLICKED_JUNK: i64 = 1;
 const CLICKED_NOT_JUNK: i64 = 2;
 
-/// The bits of the last column: [`has_late_filing`], [`can_miss`] and [`got_no_answer`].
+/// The bits of the column of marks: [`has_late_filing`], [`can_miss`] and [`got_no_answer`].
 const LATE_FILING: i64 = 1;
 const CAN_MISS: i64 = 2;
 const NO_ANSWER: i64 = 4;
@@ -1399,12 +1504,18 @@ unsafe extern "C" fn load(
             set_start_keywords(info, start);
         }
 
-        // SAFETY: as above. The three marks are the last column.
+        // SAFETY: as above. The three marks are the next column.
         unsafe {
             let marks = camel_util_bdata_get_number(cursor, 0);
             set_late_filing(info, marks & LATE_FILING != 0);
             set_can_miss(info, marks & CAN_MISS != 0);
             set_no_answer(info, marks & NO_ANSWER != 0);
+        }
+
+        // SAFETY: as above. The unsure keywords are the last column.
+        unsafe {
+            let count = camel_util_bdata_get_number(cursor, 0);
+            set_unsure_keywords(info, read_names(cursor, count - 1));
         }
         GTRUE
     })
@@ -1585,9 +1696,7 @@ unsafe extern "C" fn clone(
         // SAFETY: `copy` is NULL or a live row, and both accessors check the
         // type.
         unsafe {
-            if let Some(keywords) = server_keywords(info.cast_mut()) {
-                set_server_keywords(copy, keywords);
-            }
+            copy_server_keywords(info.cast_mut(), copy);
             if let Some(thread_id) = server_thread_id(info.cast_mut()) {
                 set_server_thread_id(copy, Some(thread_id));
             }
@@ -2008,10 +2117,7 @@ unsafe fn outstanding_change(info: *mut CamelMessageInfo) -> Option<(Keywords, K
         if camel_message_info_get_folder_flagged(info) == GFALSE {
             return None;
         }
-        Some((
-            server_keywords(info).unwrap_or_default(),
-            row_keywords(info),
-        ))
+        Some(compared_keywords(info))
     }
 }
 

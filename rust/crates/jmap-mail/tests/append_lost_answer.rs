@@ -19,12 +19,13 @@ use std::sync::Arc;
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_SEEN,
     CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelDataWrapper, CamelFolder,
-    CamelFolderClass, CamelMessageInfo, CamelStoreClass,
+    CamelFolderClass, CamelMessageInfo, CamelOfflineStore, CamelStoreClass,
     camel_data_wrapper_construct_from_data_sync, camel_folder_expunge_sync,
     camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_refresh_info_sync,
     camel_folder_summary_check_uid, camel_folder_summary_get, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
-    camel_message_info_set_flags, camel_mime_message_new, camel_store_get_folder_sync,
+    camel_message_info_set_flags, camel_mime_message_new, camel_offline_store_set_online_sync,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, g_free, gchar, gssize};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -232,6 +233,20 @@ impl Queued {
     fn file_offline(&self, uid: &str, moves: glib_sys::gboolean) {
         let archive = open(&self.account, "Archive");
         self.account.jmap().drop_connection();
+        let store = self.account.store.cast::<CamelOfflineStore>();
+        // After a request that failed, Camel tries to connect a store that is online.
+        // SAFETY: a live store. NULL is a valid cancellable and error.
+        unsafe {
+            camel_offline_store_set_online_sync(store, GFALSE, ptr::null_mut(), ptr::null_mut());
+        }
+        assert!(self.file(uid, moves), "the filing is not queued");
+        // SAFETY: the reference that `open` returned.
+        unsafe { g_object_unref(archive.cast()) };
+    }
+
+    /// Moves or copies the message into the Archive.
+    fn file(&self, uid: &str, moves: glib_sys::gboolean) -> bool {
+        let archive = open(&self.account, "Archive");
         let uids = StringArray::of(&[uid]);
         let mut error: *mut GError = ptr::null_mut();
         // SAFETY: two live folders, a live array and a writable out-parameter.
@@ -245,8 +260,9 @@ impl Queued {
                 ptr::null_mut(),
                 &mut error,
             );
-            assert!(ok != GFALSE && error.is_null(), "the filing is not queued");
+            g_clear_error(&mut error);
             g_object_unref(archive.cast());
+            ok != GFALSE
         }
     }
 
@@ -298,6 +314,14 @@ impl Queued {
         self.reconnect();
         list_folders(&self.account);
         self.folder = open(&self.account, "Drafts");
+    }
+
+    /// Uses the folder at `path` from now on.
+    fn show(&mut self, path: &str) {
+        let folder = open(&self.account, path);
+        // SAFETY: the reference that `open` returned.
+        unsafe { g_object_unref(self.folder.cast()) };
+        self.folder = folder;
     }
 
     /// The names of the mailboxes that hold the only message on the server.
@@ -578,6 +602,211 @@ fn a_star_removed_after_a_crash_leaves_the_server() {
             [""; 0],
             "refresh: {fails}, copy: {copies}"
         );
+    }
+}
+
+#[test]
+fn a_mark_that_the_user_takes_back_after_a_lost_answer_is_gone() {
+    take_back_after_a_lost_answer(false);
+}
+
+#[test]
+fn a_mark_that_the_user_takes_back_after_a_lost_answer_and_a_crash_is_gone() {
+    take_back_after_a_lost_answer(true);
+}
+
+/// The server can have the change, although its answer was lost. The next click of the user
+/// must go out, also if the row then shows what the last listing had.
+fn take_back_after_a_lost_answer(crash: bool) {
+    let steps = [synchronize as fn(_) -> _, refresh];
+    for case in 0..32 {
+        let bit = |bit: u32| case >> bit & 1 == 1;
+        let (first, second) = (steps[usize::from(bit(0))], steps[usize::from(bit(1))]);
+        let (was_set, copied) = (bit(2), bit(3));
+        let lost = [Fault::DropResponse, Fault::DropRequest][usize::from(bit(4))].clone();
+        let (mut queued, uid) = uploaded();
+        if was_set {
+            queued.star(&uid, true);
+            assert!(synchronize(queued.folder));
+        }
+        // The disk has the star that waits, before the answer is lost.
+        queued.account.jmap().drop_connection();
+        queued.star(&uid, !was_set);
+        synchronize(queued.folder);
+        queued.reconnect();
+        queued.faults.on_next("Email/set", lost);
+        // Without the listing, the refresh would find the change.
+        queued.faults.on_next("Email/changes", Fault::DropRequest);
+        assert!(!first(queued.folder));
+        if crash {
+            queued.crash();
+        }
+        if copied {
+            queued.file_offline(&uid, GFALSE);
+        }
+        queued.star(&uid, was_set);
+        queued.reconnect();
+        assert!(second(queued.folder));
+        assert!(refresh(queued.folder) && synchronize(queued.folder));
+
+        let stars: &[&str] = if was_set { &["$flagged"] } else { &[] };
+        assert_eq!(queued.on_the_server().1, stars, "case {case:05b}");
+        assert_eq!(
+            queued.shows(CAMEL_MESSAGE_FLAGGED),
+            was_set,
+            "case {case:05b}"
+        );
+    }
+}
+
+/// A message whose star the user takes back after a lost answer.
+fn taken_back() -> (Queued, String) {
+    let (queued, uid) = uploaded();
+    queued.star(&uid, true);
+    queued.faults.on_next("Email/set", Fault::DropResponse);
+    assert!(!synchronize(queued.folder));
+    queued.star(&uid, false);
+    (queued, uid)
+}
+
+/// The refresh cannot send the click, but it gets the star that the server has.
+#[test]
+fn a_listing_does_not_bring_back_a_star_that_the_user_took_back() {
+    let (queued, _) = taken_back();
+    queued.faults.on_next("Email/set", Fault::DropRequest);
+    assert!(refresh(queued.folder));
+    assert!(!queued.shows(CAMEL_MESSAGE_FLAGGED));
+
+    assert!(synchronize(queued.folder));
+    assert_eq!(queued.on_the_server().1, [""; 0]);
+}
+
+/// The request of the keywords fails, and the request of the move does not.
+#[test]
+fn a_star_that_the_user_takes_back_before_a_move_is_gone() {
+    let (mut queued, uid) = taken_back();
+    queued.file_offline(&uid, GTRUE);
+    queued.reconnect();
+    queued.faults.on_next("Email/set", Fault::DropRequest);
+    synchronize(queued.folder);
+    assert_eq!(queued.mailboxes(), ["Archive"]);
+    assert_eq!(queued.on_the_server().1, ["$flagged"]);
+
+    queued.crash();
+    queued.show("Archive");
+    assert!(synchronize(queued.folder));
+    assert_eq!(queued.on_the_server().1, [""; 0]);
+}
+
+#[test]
+fn a_new_star_on_the_copy_of_a_message_stays() {
+    for first in ["Archive", "Drafts"] {
+        let (mut queued, uid) = taken_back();
+        queued.file_offline(&uid, GFALSE);
+        queued.show("Archive");
+        queued.star(&uid, true);
+        queued.reconnect();
+        queued.show(first);
+        assert!(synchronize(queued.folder));
+        queued.show(if first == "Drafts" {
+            "Archive"
+        } else {
+            "Drafts"
+        });
+        assert!(synchronize(queued.folder));
+
+        assert_eq!(queued.on_the_server().1, ["$flagged"], "{first} first");
+    }
+}
+
+/// The answer tells what the server has, so the row does not send the star again.
+#[test]
+fn a_later_click_does_not_undo_the_star_of_another_client() {
+    let (queued, uid) = taken_back();
+    assert!(synchronize(queued.folder));
+    let star: Keywords = ["$flagged".to_owned()].into_iter().collect();
+    let (other, _) = fault_sync(&queued.server);
+    let change = KeywordChange::between(&Keywords::default(), &star);
+    other
+        .set_keywords(&Id::new(&uid), &change)
+        .expect("written");
+
+    queued.set_flag(&uid, CAMEL_MESSAGE_SEEN, true);
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(queued.on_the_server().1, ["$flagged", "$seen"]);
+}
+
+#[test]
+fn a_star_that_the_user_takes_back_offline_makes_no_request() {
+    let (mut queued, uid) = uploaded();
+    queued.account.jmap().drop_connection();
+    for on in [true, false] {
+        queued.star(&uid, on);
+        synchronize(queued.folder);
+    }
+    queued.reconnect();
+    let before = calls_of(&queued.server, "Email/set");
+    assert!(synchronize(queued.folder));
+    assert_eq!(calls_of(&queued.server, "Email/set"), before);
+}
+
+/// The star goes out in one request with the move that the junk mark or the drag makes.
+#[test]
+fn a_star_that_the_user_takes_back_after_a_lost_move_is_gone() {
+    for (drags, crash) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut queued, uid) = uploaded();
+        queued.star(&uid, true);
+        queued.set_flag(&uid, CAMEL_MESSAGE_JUNK, true);
+        queued.faults.on_next("Email/set", Fault::DropResponse);
+        if drags {
+            assert!(!queued.file(&uid, GTRUE));
+        } else {
+            assert!(!synchronize(queued.folder));
+        }
+        assert_eq!(queued.on_the_server().1, ["$flagged", "$junk"]);
+        if crash {
+            synchronize_offline(&queued);
+            queued.crash();
+        }
+        queued.star(&uid, false);
+        queued.reconnect();
+        assert!(synchronize(queued.folder));
+
+        assert_eq!(queued.on_the_server().1, ["$junk"], "{drags} {crash}");
+    }
+}
+
+/// Saves the rows, as the timer of Camel does.
+fn synchronize_offline(queued: &Queued) {
+    queued.account.jmap().drop_connection();
+    synchronize(queued.folder);
+}
+
+/// The listing tells what the server has, so a later change of another client counts.
+#[test]
+fn another_client_changes_a_mark_after_a_lost_answer_and_a_listing() {
+    for set in [true, false] {
+        let (mut queued, uid) = uploaded();
+        queued.star(&uid, true);
+        queued.faults.on_next("Email/set", Fault::DropResponse);
+        assert!(!synchronize(queued.folder));
+        queued.star(&uid, set);
+        assert!(refresh(queued.folder) && synchronize(queued.folder));
+        queued.crash();
+
+        let star: Keywords = ["$flagged".to_owned()].into_iter().collect();
+        let none = Keywords::default();
+        let (before, after) = if set { (&star, &none) } else { (&none, &star) };
+        let (other, _) = fault_sync(&queued.server);
+        let change = KeywordChange::between(before, after);
+        other
+            .set_keywords(&Id::new(&uid), &change)
+            .expect("written");
+        assert!(refresh(queued.folder) && synchronize(queued.folder));
+
+        assert_eq!(queued.shows(CAMEL_MESSAGE_FLAGGED), !set);
+        assert_eq!(queued.on_the_server().1.len(), usize::from(!set));
     }
 }
 

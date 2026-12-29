@@ -691,6 +691,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   copied it back while offline and moved or copied it once more, it could be
   missing in its first folder. A message that you deleted offline could also stay
   in a folder. Now each step counts.
+- You set a star, a label or the read mark, and the network failed for a moment. If
+  you then removed it again, it could come back. Now it stays removed.
 
 ## 0.8.2 (2026-12-28)
 

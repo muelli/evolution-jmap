@@ -335,6 +335,12 @@ impl StoreError {
         }
     }
 
+    /// Whether the server can have the change of a request that failed so: it was sent,
+    /// and its answer did not arrive.
+    pub(crate) fn can_have_landed(&self) -> bool {
+        !self.refuses_retry() && !matches!(self, Self::NoMessage(_) | Self::Disconnected)
+    }
+
     /// Whether the server refused for a reason that no later retry changes.
     ///
     /// The offline queue of [`crate::transfer`] asks this. A queued change

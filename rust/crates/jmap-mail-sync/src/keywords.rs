@@ -149,6 +149,21 @@ impl Keywords {
         keywords
     }
 
+    /// This set, but with the opposite of what `shown` has for each keyword in `unsure`.
+    ///
+    /// The change from the result to `shown` then writes each of these keywords.
+    pub fn opposed_to(&self, shown: &Self, unsure: &Self) -> Self {
+        let mut opposed = self.clone();
+        for (folded, name) in &unsure.0 {
+            if shown.0.contains_key(folded) {
+                opposed.0.remove(folded);
+            } else {
+                (opposed.0.entry(folded.clone())).or_insert_with(|| name.clone());
+            }
+        }
+        opposed
+    }
+
     /// The keywords as they are spelled, in folded order.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.0.values().map(String::as_str)
@@ -226,6 +241,11 @@ impl KeywordChange {
 
     pub fn is_empty(&self) -> bool {
         self.set.is_empty() && self.cleared.is_empty()
+    }
+
+    /// The keywords that the change writes, set or cleared.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.set.iter().chain(&self.cleared).map(String::as_str)
     }
 
     /// The change as the `PatchObject` an `Email/set` update takes.
@@ -371,6 +391,18 @@ mod tests {
             assert_eq!(change.marks_junk(), junk, "{before:?} to {after:?}");
             assert_eq!(change.marks_not_junk(), not_junk, "{before:?} to {after:?}");
         }
+    }
+
+    #[test]
+    fn a_change_writes_each_keyword_that_the_server_can_have_or_miss() {
+        let set = |names: &[&str]| -> Keywords { names.iter().map(|n| (*n).to_owned()).collect() };
+        let (listed, shown) = (set(&["$seen", "Work"]), set(&["$seen", "$flagged"]));
+        let unsure = set(&["$SEEN", "$draft", "work"]);
+        let change = KeywordChange::between(&listed.opposed_to(&shown, &unsure), &shown);
+        let mut names: Vec<_> = change.names().collect();
+        names.sort_unstable();
+        assert_eq!(change.set, ["$flagged", "$seen"]);
+        assert_eq!(names, ["$draft", "$flagged", "$seen", "Work"]);
     }
 
     #[test]

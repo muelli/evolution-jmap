@@ -1718,9 +1718,9 @@ fn the_blob_id_survives_a_trip_through_the_summary_database() {
         assert_eq!(server_blob_id(restored), Some(Id::new("G-1 2")));
 
         let whole = std::ffi::CStr::from_ptr(record.bdata).to_str().unwrap();
-        let cut = whole
-            .strip_suffix(" 1 5-G-1 2 0 0 0 0 0 0")
-            .expect("only the removal, junk, start and late filing columns come after the blob id");
+        let cut = whole.strip_suffix(" 1 5-G-1 2 0 0 0 0 0 0 0").expect(
+            "only the removal, junk, start, mark and unsure columns come after the blob id",
+        );
         let cut = std::ffi::CString::new(cut).unwrap();
         record.bdata = cut.as_ptr().cast_mut();
         let mut cursor = record.bdata;
