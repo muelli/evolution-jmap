@@ -2511,12 +2511,19 @@ unsafe fn target_of(
         }
         // An occurrence of a pasted series comes after the series, with the same new `UID`.
         if plan.has_new_uid()
-            && let Some(id) = shown_row(backend, &plan.uid, cancellable, error)?
+            && let Some(id) = shown_row(backend, &plan.uid, |_| true, cancellable, error)?
         {
             set_jmap_uid(event.as_ptr(), &plan.uid);
             return Ok(Target::Other(with_uid(&event, &id)));
         }
-        if let Some(id) = shown_row(backend, plan.key(), cancellable, error)? {
+        // After an offline move or copy of a series, its occurrences come with the same `UID`.
+        let given = waiting_event(backend, &plan.uid).unwrap_or(plan.uid.clone());
+        let is_series = |row: Option<&str>| row == Some(&given);
+        let waiting = shown_row(backend, plan.key(), is_series, cancellable, error)?;
+        if let Some(id) = match waiting {
+            None => shown_row(backend, plan.key(), |_| true, cancellable, error)?,
+            waiting => waiting,
+        } {
             return Ok(Target::Other(with_uid(&event, &id)));
         }
         if !plan.taken {
@@ -2613,7 +2620,7 @@ unsafe fn target_of_new(
         if plan.has_new_uid() {
             let keys = BTreeSet::from([plan.key().to_owned()]);
             let is_here = !named_in_cache(backend, &keys, cancellable, error)?.is_empty()
-                || shown_row(backend, plan.key(), cancellable, error)?.is_some();
+                || shown_row(backend, plan.key(), |_| true, cancellable, error)?.is_some();
             if is_here {
                 tracing::debug!("a pasted event is a new event");
                 set_jmap_uid(event.as_ptr(), &plan.uid);
@@ -2630,9 +2637,11 @@ unsafe fn target_of_new(
         }
         // Online, the save finds the event on the server by its uid.
         let is_offline = instance(backend).is_some_and(|backend| !backend.state.is_connected());
+        // A copy that waits for its upload gets a uid of its own, so it is a different event.
+        let is_no_copy = |given: Option<&str>| !given.is_some_and(jmap_cal_sync::is_generated_uid);
         if is_offline
             && plan.master
-            && let Some(id) = shown_row(backend, plan.key(), cancellable, error)?
+            && let Some(id) = shown_row(backend, plan.key(), is_no_copy, cancellable, error)?
         {
             return Ok(Target::Other(with_uid(&event, &id)));
         }
@@ -2662,6 +2671,12 @@ unsafe fn waiting_event(backend: *mut ECalMetaBackend, row: &str) -> Option<Stri
     }
 }
 
+/// The [`X_JMAP_GIVEN_UID`] in the text of an event.
+fn given_uid(text: &CStr) -> Option<String> {
+    let (_, given) = edit_base::without_property(&text.to_string_lossy(), ops::GIVEN_UID);
+    given.map(|given| jmap_cal_sync::unescaped_text(&given))
+}
+
 /// Notes the new row `row` for the calendar that the event `text` comes from, if it moved
 /// here offline.
 ///
@@ -2669,9 +2684,7 @@ unsafe fn waiting_event(backend: *mut ECalMetaBackend, row: &str) -> Option<Stri
 ///
 /// As [`waiting_event`].
 unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &str) {
-    let text = text.to_string_lossy();
-    let (_, given) = edit_base::without_property(&text, ops::GIVEN_UID);
-    let Some(id) = given.map(|given| jmap_cal_sync::unescaped_text(&given)) else {
+    let Some(id) = given_uid(text) else {
         return;
     };
     // SAFETY: the contract of this function. This function owns the reference `cache`.
@@ -2689,12 +2702,15 @@ unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &st
 
 /// The `UID` of the only row that the calendar shows for the event with the uid `key`.
 ///
+/// `fits` gets the [`X_JMAP_GIVEN_UID`] of each row, and tells which rows count.
+///
 /// # Safety
 ///
 /// As for [`with_own_uids`].
 unsafe fn shown_row(
     backend: *mut ECalMetaBackend,
     key: &str,
+    fits: impl Fn(Option<&str>) -> bool,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
 ) -> Result<Option<String>, Failed> {
@@ -2712,6 +2728,15 @@ unsafe fn shown_row(
         if is_new {
             rows.insert(key.to_owned());
         }
+        let mut fitting = BTreeSet::new();
+        for row in rows {
+            let texts = cached_texts(backend, &row, cancellable, error)?;
+            let given = texts.iter().find_map(|text| given_uid(text));
+            if fits(given.as_deref()) {
+                fitting.insert(row);
+            }
+        }
+        let mut rows = fitting;
         Ok(rows.pop_first().filter(|_| rows.is_empty()))
     }
 }

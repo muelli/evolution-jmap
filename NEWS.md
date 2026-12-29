@@ -584,6 +584,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When another program moved an event to a second calendar and you moved it
   back before the first calendar was up to date, the event was deleted on the
   server. Now Evolution shows an error, the event stays, and you can try again.
+- When you copied an event to a second calendar offline, changed the copy and then
+  moved the original there too, the original replaced the copy. Now both stay.
 
 ## 0.8.2 (2026-12-28)
 

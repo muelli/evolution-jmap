@@ -868,3 +868,30 @@ fn an_offline_edit_reaches_an_event_that_another_client_moved() {
     assert_eq!(calendars.rows(), [0, 1]);
     assert_eq!(calendars.from.notices(), [""; 0]);
 }
+
+#[test]
+fn a_copy_that_waits_stays_when_its_original_moves_to_the_same_calendar() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.set_online(false);
+            copy_event(&calendars.from, &calendars.to).unwrap();
+            let copies = calendars.to.backend.cached_components();
+            let copy = copies.values().find(|text| !text.contains("RECURRENCE-ID"));
+            let edited = copy.unwrap().replace("SUMMARY:Team", "SUMMARY:Board");
+            calendars.to.modify_all(&edited).unwrap();
+
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            assert_eq!(calendars.rows(), [0, 2 * rows]);
+            calendars.go_online(target_first);
+
+            let expected = found(&[(FRESH, "Board", "CAL2"), (TEAM, "Team", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected);
+            assert_eq!(calendars.rows(), [0, 2 * rows]);
+            for event in calendars.events() {
+                let overrides = event["recurrenceOverrides"].as_object();
+                assert_eq!(overrides.map_or(0, |map| map.len()), 3 * (rows / 3));
+            }
+        }
+    }
+}
