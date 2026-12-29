@@ -42,7 +42,7 @@ jobs:
   package:
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:3eae2633cc0501e88d2f9d9296c64d6efb7326e69e11d438c1f7dad86003ccff
+      image: ghcr.io/muelli/evolution-jmap/ci-image@sha256:a08164ce2315be4fac4211b0e4e2b99c4f08c2e8935829623d24c099c568ab7e
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
