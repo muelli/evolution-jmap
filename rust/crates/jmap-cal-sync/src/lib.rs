@@ -1591,6 +1591,12 @@ impl CalSync {
         Ok((own, acting))
     }
 
+    /// Whether the event with the server id `id` is in this calendar.
+    pub fn has_event(&self, id: &str) -> Result<bool, SyncError> {
+        let event = self.fetch_calendars(id)?;
+        Ok(event.is_some_and(|(event, _)| transfer::is_in(&event, &self.calendar_id)))
+    }
+
     /// The JMAP id of the event in this calendar whose JSCalendar `uid` is
     /// `uid`, if such an event exists.
     ///

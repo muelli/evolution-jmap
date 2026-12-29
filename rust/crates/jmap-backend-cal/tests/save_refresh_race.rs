@@ -1785,3 +1785,38 @@ fn a_refresh_during_a_create_does_not_ask_for_the_uid_of_the_new_event() {
     assert!(!tag.contains(row), "{tag}");
     assert!(backend.try_cached_component_ical(&dora).is_some());
 }
+
+/// No event on the server has the `UID` of the text, because the event has a uid of its own.
+/// The next refresh must not list the whole calendar for this.
+#[test]
+fn a_refresh_during_a_create_keeps_the_sync_tag_for_an_event_with_its_own_uid() {
+    let server = MockServer::builder().event_get_omits_foreign_ids().start();
+    let account_id = server.account_id();
+    let calendar_id = server.with_account_mut(account_id, |account| {
+        account.seed_calendar("Personal", true)
+    });
+    let backend = Arc::new(LiveCalBackend::new(&server, &calendar_id));
+    backend.refresh();
+
+    let set_hold = server.hold_next_method_at("CalendarEvent/set", HoldPoint::BeforeResponse);
+    let text = "BEGIN:VEVENT\r\nUID:zz9\r\nX-JMAP-UID:dora@example.com\r\nSUMMARY:Dora\r\nDTSTART:20260119T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+    let create_backend = Arc::clone(&backend);
+    let creating = thread::spawn(move || create_backend.create_event(text));
+    set_hold.wait_until_held(WAIT);
+    backend.refresh();
+    set_hold.release();
+    let (dora, _) = creating.join().expect("the thread ends").expect("create");
+
+    let before = server.method_calls().len();
+    backend.refresh();
+    let calls = server.method_calls()[before..].to_vec();
+    assert!(
+        calls.contains(&"CalendarEvent/changes".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.contains(&"CalendarEvent/query".to_owned()),
+        "{calls:?}"
+    );
+    assert!(backend.try_cached_component_ical(&dora).is_some());
+}

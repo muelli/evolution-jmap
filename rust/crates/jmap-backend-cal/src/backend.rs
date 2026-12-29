@@ -3585,10 +3585,10 @@ unsafe fn with_reconcile(
         if refresh_generation(meta_backend) != before {
             // The refresh can have stored a different event in a row that EDS then removed.
             // Stalwart gives no answer for a `UID` that is no id, so a refresh cannot ask for it.
-            let other_events = saved.removed_rows.iter().filter(|row| {
-                let event = load_component_for_reconcile(meta_backend, row, cancellable);
-                !matches!(event, Ok(None))
-            });
+            let other_events = saved
+                .removed_rows
+                .iter()
+                .filter(|row| can_be_here(meta_backend, row, cancellable));
             let uids: Vec<String> = saved.uids.iter().chain(other_events).cloned().collect();
             reconcile_components(meta_backend, &uids, new_components, cancellable);
         }
@@ -3905,6 +3905,32 @@ unsafe fn reconcile_components(
 
         g_object_unref(cache.cast());
     }
+}
+
+/// Whether the calendar on the server has the event `id`. An error counts as yes.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance and `cancellable` valid or NULL.
+unsafe fn can_be_here(
+    meta_backend: *mut ECalMetaBackend,
+    id: &str,
+    cancellable: *mut GCancellable,
+) -> bool {
+    let (mut is_here, mut error) = (true, ptr::null_mut());
+    // SAFETY: the contract of this function. This function owns `error`.
+    unsafe {
+        let ask = |sync: &CalSync, error| match sync.has_event(id) {
+            Ok(answer) => {
+                is_here = answer;
+                GTRUE
+            }
+            Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+        };
+        with_connection("can_be_here", meta_backend, cancellable, &mut error, ask);
+        g_clear_error(&mut error);
+    }
+    is_here
 }
 
 /// Fetches the current server copy of `uid` for post-race reconciliation.
