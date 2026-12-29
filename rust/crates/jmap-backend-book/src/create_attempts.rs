@@ -237,7 +237,7 @@ fn sent_key(uid: &str) -> CString {
     cstring_lossy(&format!("jmap-create-sent:{uid}"))
 }
 
-/// The vCards that the creates of the row `uid` sent, for a contact with a `uid` of its own.
+/// The vCards that the creates of the row `uid` sent.
 ///
 /// # Safety
 ///
@@ -337,8 +337,6 @@ pub unsafe fn start(cache: *mut EBookCache, uid: &str, vcard: Option<&str>) -> C
 
 /// Notes that a create of the row `uid` sends `vcard`, and gives what the earlier ones sent.
 ///
-/// A contact with no `uid` of its own needs no note, because no older card has its `uid`.
-///
 /// # Safety
 ///
 /// As [`start`].
@@ -347,15 +345,14 @@ unsafe fn start_sent(cache: *mut ECache, uid: &str, vcard: Option<&str>) -> Vec<
     let Some(vcard) = vcard.map(|vcard| edit_base::unstamp(vcard).0) else {
         return Vec::new();
     };
-    let Some(own) = own_uid(&vcard) else {
-        return Vec::new();
-    };
     // SAFETY: the contract of this function.
     unsafe {
         let noted = sent(cache, uid);
         let mut earlier = noted.clone();
         // The user deleted this contact before. The server can still have its card.
-        if let Some(deleted) = deleted_creates::take(cache, &own) {
+        if let Some(own) = own_uid(&vcard)
+            && let Some(deleted) = deleted_creates::take(cache, &own)
+        {
             earlier.extend(deleted.sent);
         }
         let mut all = earlier.clone();
@@ -364,7 +361,8 @@ unsafe fn start_sent(cache: *mut ECache, uid: &str, vcard: Option<&str>) -> Vec<
             all.push(vcard);
         }
         let extra = all.len().saturating_sub(MAX_SENT);
-        all.drain(..extra);
+        // The server most likely has the first one.
+        all.drain(1..=extra);
         if all != noted {
             note_sent(cache, uid, &all);
         }

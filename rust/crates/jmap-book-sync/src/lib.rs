@@ -259,14 +259,30 @@ impl BookSync {
             false => Vec::new(),
         };
         for id in earlier {
-            if attempt.deleted.contains(&id) || (uid != attempt.uid && attempt.edited.contains(&id))
-            {
+            if attempt.deleted.contains(&id) || attempt.edited.contains(&id) {
                 continue;
             }
             // An imported contact can have the `uid` of an older card. Do not change such a card.
             // The earlier try sent all of this contact. A write could undo a later change.
             if uid == attempt.uid && attempt.same {
                 return self.load_contact(&id);
+            }
+            if uid == attempt.uid
+                && let [older @ .., last] = attempt.sent.as_slice()
+            {
+                // The server has one of these, and a user can have changed the card since then.
+                // So this writes only the properties that differ from one of them.
+                let write = |sent: &String| {
+                    let base = Base {
+                        vcard: sent,
+                        on_conflict: OnConflict::KeepLocal,
+                    };
+                    self.write_update(&id, Some(base), &card, known_members, WRITE_TRIES)
+                };
+                for sent in older {
+                    write(sent)?;
+                }
+                return write(last);
             }
             if uid == attempt.uid
                 || self
@@ -818,8 +834,8 @@ pub struct CreateAttempt {
     pub again: bool,
     /// Whether that earlier try sent the same contact.
     pub same: bool,
-    /// The vCards of the earlier tries, for a contact with a `uid` of its own. Only
-    /// their content tells the new card from an older one with that `uid`.
+    /// The vCards of the earlier tries. They show what is new in this try. For a contact with
+    /// a `uid` of its own, they also tell its card from an older one with that `uid`.
     pub sent: Vec<String>,
     /// The server ids that the user sees. None of them is the card of an earlier try.
     pub shown: BTreeSet<String>,

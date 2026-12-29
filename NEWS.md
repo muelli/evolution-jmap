@@ -723,6 +723,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A message was in the inbox and in Junk. While offline, you copied it to another folder,
   marked that copy as junk, and then moved the message out of Junk. After the reconnect
   it was in Junk and no longer in the inbox. Now it goes where you moved it.
+- The connection failed while a new contact went to the server, and you or another
+  program then changed that contact. The next try put the old content back, with no
+  message. Now the change stays.
 
 ## 0.8.2 (2026-12-28)
 

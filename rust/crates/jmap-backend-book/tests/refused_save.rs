@@ -3712,6 +3712,221 @@ fn the_deletion_of_a_new_contact_keeps_the_server_copy_that_the_user_sees() {
     assert_eq!(fixture.backend.cached_contacts().len(), 1);
 }
 
+/// Who edits the server copy of a new contact whose answer got lost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Editor {
+    UserOnline,
+    UserOffline,
+    OtherClient,
+}
+
+/// The next try must not write the old content of the new contact over that edit.
+#[test]
+fn a_new_contact_with_a_lost_answer_keeps_an_edit_of_its_server_copy() {
+    for editor in [Editor::UserOnline, Editor::UserOffline, Editor::OtherClient] {
+        for is_changed_here in [false, true] {
+            let (fixture, dora) = new_contact_with_a_lost_answer();
+            let account = fixture.server.account_id();
+            let copy = fixture.client.contact_cards(&account).unwrap()[0]
+                .id
+                .clone()
+                .unwrap();
+            if editor == Editor::OtherClient {
+                let title = json!({"titles": {"t": {"name": "Captain"}}});
+                fixture
+                    .client
+                    .contact_update(&account, &copy, title)
+                    .unwrap();
+            } else {
+                fixture.backend.refresh();
+                assert_eq!(fixture.backend.cached_contacts().len(), 2);
+            }
+            if editor == Editor::UserOnline {
+                let edited = fixture.with_line(copy.as_str(), "TITLE:Captain");
+                fixture.backend.modify_contact(&edited).unwrap();
+            }
+            if editor == Editor::UserOffline {
+                fixture.edit_offline(&copy, "TITLE:Captain");
+            }
+            if is_changed_here {
+                fixture.save_offline(&fixture.with_line(dora, "NICKNAME:Dodo"), None);
+            }
+            fixture.upload_and_refresh();
+            fixture.upload_and_refresh();
+
+            // EDS uploads the last change first. If the edit of the copy still waits, the new
+            // contact gets a card of its own.
+            let is_apart = editor == Editor::UserOffline && is_changed_here;
+            let cards = fixture.cards_on_the_server();
+            let case = format!("{editor:?} {is_changed_here}: {cards:#?}");
+            assert_eq!(cards.len(), 1 + usize::from(is_apart), "{case}");
+            assert_eq!(
+                fixture.backend.cached_contacts().len(),
+                cards.len(),
+                "{case}"
+            );
+            assert!(fixture.server_has(&["Captain"]), "{case}");
+            assert_eq!(fixture.server_has(&["Dodo"]), is_changed_here, "{case}");
+        }
+    }
+}
+
+/// The user edits both rows. Stalwart refuses a second card with the same `uid`, so the new
+/// contact waits until the edit of the first card is on the server.
+#[test]
+fn a_new_contact_whose_second_card_the_server_refuses_joins_the_first_card() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    fixture.backend.refresh();
+    let rows = fixture.backend.cached_contacts();
+    let copy = rows.keys().find(|uid| *uid != dora).expect("two rows");
+    fixture.edit_offline(&Id::from(copy.as_str()), "TITLE:Captain");
+    fixture.save_offline(&fixture.with_line(dora, "NICKNAME:Dodo"), None);
+    // This refuses each create here, because the new contact has the word in its note.
+    fixture
+        .refusal
+        .refuse("invalidProperties", "the UID exists");
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.refusal.answers(), 1);
+    fixture.upload_and_refresh();
+
+    let card = fixture.only_dora();
+    assert!(card.contains("Captain") && card.contains("Dodo"), "{card}");
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+}
+
+/// The user changes the new contact between the tries. The server can have each version.
+#[test]
+fn a_new_contact_with_two_lost_answers_gets_its_last_content() {
+    for second_arrives in [false, true] {
+        for last in ["Second", "First", ""] {
+            let (fixture, dora) = new_contact_with_a_lost_answer();
+            let with_title = |title: &str| {
+                let vcard = fixture.backend.cached_contact_vcard(dora);
+                let mut lines: Vec<_> = vcard.lines().collect();
+                lines.retain(|line| !line.starts_with("TITLE") && *line != "END:VCARD");
+                let title = match title {
+                    "" => String::new(),
+                    title => format!("TITLE:{title}\r\n"),
+                };
+                format!("{}\r\n{title}END:VCARD\r\n", lines.join("\r\n"))
+            };
+            let id = fixture
+                .client
+                .contact_cards(&fixture.server.account_id())
+                .unwrap()[0]
+                .id
+                .clone()
+                .unwrap();
+            let on_the_server = |title: &str| {
+                let title = json!({"titles": {"TITLE-1": {"name": title}}});
+                let account = fixture.server.account_id();
+                fixture.client.contact_update(&account, &id, title).unwrap();
+            };
+            // These tries do not arrive. Below, the server can get the text of one of them.
+            let tries: &[&str] = match last {
+                "" => &["Second"],
+                _ => &["First", "Second"],
+            };
+            fixture.refusal.be_down(true);
+            for title in tries {
+                fixture.save_offline(&with_title(title), None);
+                fixture.upload_and_refresh();
+            }
+            fixture.refusal.be_down(false);
+            on_the_server(if second_arrives { "Second" } else { tries[0] });
+
+            fixture.save_offline(&with_title(last), None);
+            fixture.upload_and_refresh();
+            fixture.upload_and_refresh();
+
+            let card = fixture.only_dora();
+            let title = serde_json::from_str::<Value>(&card).unwrap()["titles"].clone();
+            let names: Vec<_> = title
+                .as_object()
+                .into_iter()
+                .flat_map(|all| all.values())
+                .collect();
+            let wanted: Vec<_> = Some(last)
+                .filter(|last| !last.is_empty())
+                .into_iter()
+                .collect();
+            assert_eq!(
+                names
+                    .iter()
+                    .map(|title| title["name"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                wanted,
+                "{second_arrives}: {card}"
+            );
+            assert_eq!(fixture.backend.cached_contacts().len(), 1);
+        }
+    }
+}
+
+/// The cache keeps only some of the versions that the tries sent.
+#[test]
+fn a_new_contact_with_many_tries_keeps_an_early_change() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    fixture.refusal.be_down(true);
+    fixture.save_offline(&fixture.with_line(dora, "NICKNAME:Dodo"), None);
+    for number in 0..6 {
+        let phone = format!("TEL;TYPE=HOME:+49 30 {number}");
+        fixture.save_offline(&fixture.with_line(dora, &phone), None);
+        fixture.upload_and_refresh();
+    }
+    fixture.refusal.be_down(false);
+    fixture.upload_and_refresh();
+
+    let card = fixture.only_dora();
+    assert!(card.contains("Dodo"), "{card}");
+    assert!(
+        (0..6).all(|number| card.contains(&format!("+49 30 {number}"))),
+        "{card}"
+    );
+}
+
+/// The user adds a contact with a connection, and the answer gets lost. The contact shows,
+/// and the server refuses an edit of it. Then the user clicks Save in the first window again.
+#[test]
+fn a_second_try_to_add_a_contact_keeps_a_refused_edit_of_its_server_copy() {
+    let fixture = Fixture::start();
+    let dora = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Dora Dean\r\nEND:VCARD\r\n";
+    fixture.refusal.lose_create_answers(true);
+    fixture.backend.create_contact(dora).unwrap_err();
+    fixture.refusal.lose_create_answers(false);
+    fixture.upload_and_refresh();
+    let rows = fixture.backend.cached_contacts();
+    let copy = rows.keys().next().expect("the refresh shows the contact");
+    fixture.edit_offline(&Id::from(copy.as_str()), &format!("NOTE:{BAD}"));
+    fixture
+        .refusal
+        .refuse("forbidden", "the word is not permitted");
+    fixture.upload_and_refresh();
+
+    let (added, _) = fixture.backend.create_contact(dora).unwrap();
+
+    let shown = fixture.cached(copy);
+    assert!(shown.contains(BAD), "{added} {copy}: {shown}");
+}
+
+/// Another client changed the card, so it has not the content of the lost try.
+#[test]
+fn a_new_contact_that_the_user_deletes_goes_away_with_the_edit_of_another_client() {
+    let (fixture, dora) = new_contact_with_a_lost_answer();
+    let id = fixture
+        .client
+        .contact_cards(&fixture.server.account_id())
+        .unwrap()[0]
+        .id
+        .clone()
+        .unwrap();
+    change_on_the_server(&fixture, &id);
+
+    assert_eq!(fixture.delete(&[dora]), Ok(()));
+    fixture.upload_and_refresh();
+    fixture.assert_dora_is_gone();
+}
+
 #[test]
 fn a_deleted_contact_with_a_lost_answer_that_the_user_adds_again_stays() {
     let (fixture, dora) = new_contact_with_a_lost_answer();

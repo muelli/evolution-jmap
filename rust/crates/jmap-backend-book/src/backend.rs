@@ -1820,8 +1820,13 @@ unsafe fn note_deleted_create(
         let Some(uid) = create_attempts::unanswered(cache, &contact.uid) else {
             return;
         };
-        let sent = create_attempts::sent(cache, &contact.uid);
-        let uid = sent.last().and_then(|vcard| own_uid(vcard)).unwrap_or(uid);
+        let mut sent = create_attempts::sent(cache, &contact.uid);
+        let own = sent.last().and_then(|vcard| own_uid(vcard));
+        if own.is_none() {
+            // No other card has the uid of the try, so the content does not matter.
+            sent.clear();
+        }
+        let uid = own.unwrap_or(uid);
         let deleted = DeletedCreate {
             uid,
             title: contact.name.clone(),
