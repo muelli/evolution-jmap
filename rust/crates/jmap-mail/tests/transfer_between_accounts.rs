@@ -36,6 +36,7 @@ use glib_sys::{GError, GFALSE, GPtrArray, g_error_free, g_ptr_array_unref, gbool
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
+use jmap_mail::message_info::pending_filing;
 use jmap_mail::summary::clear_summary_state;
 use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer, MockServerBuilder};
@@ -1153,6 +1154,40 @@ fn a_held_copy_into_a_shared_mailbox_goes_first_when_the_row_is_filed_again() {
         listed(fixture.own_inbox).is_empty(),
         "the row of the moved message must leave the Inbox"
     );
+}
+
+/// A crash after that must not leave the copy on disk.
+#[test]
+fn a_held_copy_that_went_first_leaves_the_summary_database() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    assert!(fixture.account.jmap().drop_connection());
+    let file = |into| {
+        fixture
+            .transfer_straight(fixture.own_inbox, into, &fixture.own_uid, false)
+            .expect_ok();
+    };
+    file(fixture.shared_archive);
+    fixture.reconnect();
+    file(fixture.own_archive);
+
+    // The first store is still open, so nothing else has saved the row.
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let inbox = open(&restarted, "Inbox");
+    let uid = CString::new(fixture.own_uid.as_str()).unwrap();
+    // SAFETY: a live folder with its summary, a NUL-terminated uid, and the references
+    // that `open` and the get took.
+    let waiting = unsafe {
+        let summary = camel_folder_get_folder_summary(inbox);
+        let row = camel_folder_summary_get(summary, uid.as_ptr());
+        assert!(!row.is_null(), "the row of the message");
+        let waiting = pending_filing(row);
+        g_object_unref(row.cast());
+        g_object_unref(inbox.cast());
+        waiting
+    };
+    assert_eq!(waiting, None, "the next start would send the copy again");
 }
 
 /// The row in the Inbox is the only record of the filing for Bob. A move of

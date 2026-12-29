@@ -653,6 +653,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Offline, you copied a message into a folder, and then moved the original into the
   same folder, or copied it there again. When you then moved or deleted the message
   in that folder, it could come back there after the reconnect. Now it does not.
+- When Evolution crashed soon after a waiting move or copy reached the server, the
+  next start sent it again, and that could undo what you did with the message since
+  then. Now it is sent one time.
 
 ## 0.8.2 (2026-12-28)
 

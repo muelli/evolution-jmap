@@ -2422,6 +2422,49 @@ fn a_landed_copy_leaves_the_summary_database_of_the_source_folder() {
     assert_eq!(filing, None, "the next start would send the copy again");
 }
 
+/// The same for the row that sent the filing: in a walk of its folder, and before a copy
+/// back into the inbox.
+#[test]
+fn a_landed_filing_leaves_the_summary_database_of_its_own_folder() {
+    type Step = fn(&Fixture, *mut CamelFolder);
+    let steps: [(&str, bool, &str, Step); 3] = [
+        ("copy", false, "Inbox", |fixture, _| {
+            fixture.synchronize(fixture.inbox).expect_ok();
+        }),
+        ("move", true, "Projects", |fixture, projects| {
+            fixture.synchronize(projects).expect_ok();
+        }),
+        ("copy back", true, "Projects", |fixture, projects| {
+            fixture
+                .transfer_between(projects, fixture.inbox, &[fixture.uid()], false)
+                .expect_ok();
+        }),
+    ];
+    let left: Vec<_> = steps
+        .into_iter()
+        .filter_map(|(name, moves, path, step)| {
+            let fixture = Fixture::restartable();
+            let _no_push = fixture.server.hold_event_source();
+            let projects = queued_into_projects(&fixture, moves);
+            save_summary(fixture.inbox);
+            save_summary(projects);
+            step(&fixture, projects);
+
+            let restarted = Account::open_at(fixture.account.directory());
+            restarted.set_online(false);
+            let folder = open(&restarted, path);
+            let filing = filing_of(folder, fixture.uid());
+            // SAFETY: the references of `open` and `queued_into_projects`.
+            unsafe {
+                g_object_unref(folder.cast());
+                g_object_unref(projects.cast());
+            }
+            filing.map(|filing| (name, filing))
+        })
+        .collect();
+    assert_eq!(left, [], "the next start would send these again");
+}
+
 /// The same for the row in the destination, when the source folder lands the
 /// move and a different client then moves the message.
 #[test]

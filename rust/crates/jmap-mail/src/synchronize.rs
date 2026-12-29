@@ -290,6 +290,8 @@ unsafe extern "C" fn synchronize_sync(
                 }
             }
             let landed = std::mem::take(&mut walk.landed);
+            // After a crash, a landed filing on disk would undo a later change.
+            kept |= !landed.is_empty();
             // This saves and announces the other folders that got a row.
             drop(walk);
             settle_other_rows(folder, landed);

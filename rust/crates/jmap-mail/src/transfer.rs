@@ -1015,6 +1015,9 @@ pub(crate) unsafe fn send_waiting_first(
             _ => replay_filing(walk, folder, summary, uid, Mark::Send),
         }
     };
+    // After a crash, a landed filing on disk would go out again.
+    // SAFETY: the contract above.
+    unsafe { save_summary(summary) };
     if let Some(sent) = replay.landed {
         // SAFETY: the contract above.
         unsafe { settle_other_rows(folder, vec![(uid.to_owned(), sent)]) };
@@ -2237,6 +2240,8 @@ unsafe fn land_arrival_first(
         }
         let replay = replay_filing(walk, folder, summary, uid, Mark::Send);
         if let Some(sent) = replay.landed {
+            // After a crash, a landed filing on disk would undo the next step.
+            save_summary(summary);
             settle_other_rows(folder, vec![(uid.to_owned(), sent)]);
         }
         replay.failure.map_or(Ok(()), Err)
