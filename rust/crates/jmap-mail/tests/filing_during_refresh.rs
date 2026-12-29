@@ -83,6 +83,7 @@ impl Fixture {
             let own = state.account_mut(&server.account_id()).unwrap();
             let inbox = own.seed_mailbox("Inbox", Some(role::INBOX));
             own.seed_mailbox("Archive", None);
+            own.seed_mailbox("Plans", None);
             own.seed_email(EmailSeed::new(
                 inbox,
                 ("Alice", "alice@example.com"),
@@ -126,6 +127,10 @@ impl Fixture {
 
     /// Files the message from the Inbox into the Archive.
     fn file(&self, moves: bool) {
+        self.file_between(self.inbox, self.archive, moves);
+    }
+
+    fn file_between(&self, source: *mut CamelFolder, destination: *mut CamelFolder, moves: bool) {
         let uids = StringArray::of(&[&self.uid]);
         // SAFETY: the class reference installs the vfunc, and both folders are
         // instances of that class. The wrapper of Camel connects first.
@@ -133,9 +138,9 @@ impl Fixture {
             let class = g_type_class_ref(folder_type()).cast::<CamelFolderClass>();
             let transfer = (*class).transfer_messages_to_sync.unwrap();
             let ok = transfer(
-                self.inbox,
+                source,
                 uids.as_ptr(),
-                self.archive,
+                destination,
                 gboolean::from(moves),
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -294,4 +299,60 @@ fn a_deletion_in_the_destination_during_a_filing_stays() {
         let flags = archive.mark(&fixture.uid, 0);
         assert_ne!(flags & CAMEL_MESSAGE_DELETED, 0, "moves: {moves}");
     }
+}
+
+/// As above, but the user moves the message out of the Archive before the answer
+/// comes, and the connection is gone.
+#[test]
+fn a_move_out_of_the_destination_during_a_filing_stays_a_move() {
+    struct User<'a>(&'a Fixture, *mut CamelFolder);
+    // SAFETY: the store and the folders lock what the two threads share.
+    unsafe impl Send for User<'_> {}
+    impl User<'_> {
+        fn move_out(&self) {
+            assert!(self.0.account.jmap().drop_connection());
+            self.0.file_between(self.0.archive, self.1, true);
+        }
+    }
+
+    let fixture = Fixture::start();
+    fixture.file(false);
+    FolderPtr(fixture.archive).refresh();
+    // SAFETY: a live store and a NUL-terminated path.
+    let plans = unsafe {
+        camel_store_get_folder_sync(
+            fixture.account.store,
+            c"Plans".as_ptr(),
+            CAMEL_STORE_FOLDER_NONE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert!(!plans.is_null(), "the folder would not open");
+    let _push = fixture.server.hold_event_source();
+    let gate = Arc::new(Gate::default());
+    let client = Client::builder()
+        .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/set"))
+        .connect(fixture.server.origin(), Credentials::none())
+        .expect("connected");
+    fixture
+        .account
+        .connect(MailSync::new(client, fixture.server.account_id()));
+
+    let user = User(&fixture, plans);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let user = user;
+            gate.wait_for_start();
+            user.move_out();
+            gate.release();
+        });
+        fixture.file(false);
+    });
+
+    let archive = FolderPtr(fixture.archive);
+    let flags = archive.mark(&fixture.uid, 0);
+    assert_ne!(flags & CAMEL_MESSAGE_DELETED, 0, "the move is not hidden");
+    // SAFETY: the reference that the store gave.
+    unsafe { g_object_unref(plans.cast()) };
 }

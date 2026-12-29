@@ -199,7 +199,7 @@
 //! comes back. `FolderLock` closes that window, as the wrappers of the other
 //! three vfuncs do.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_int;
 use std::ptr;
@@ -383,8 +383,8 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut failure = None;
             let mut kept = false;
             let mut undeleted = false;
-            // Read before the first request: the user can also delete one of them there
-            // while a request runs, and that deletion stays.
+            // Read before the first request: the user can also delete or move one of them
+            // there while a request runs, and that change stays.
             let target = camel_folder_get_folder_summary(destination);
             let deleted_there: HashSet<&CStr> = uids
                 .iter()
@@ -393,6 +393,11 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 .filter(|uid| {
                     !target.is_null() && user_deletion(target, uid.as_ptr()) == Some(true)
                 })
+                .collect();
+            let moved_out: HashMap<&CStr, Filing> = uids
+                .iter()
+                .flatten()
+                .filter_map(|uid| Some((uid.as_c_str(), move_out_of(destination, uid)?)))
                 .collect();
             let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
             let mut together = Vec::new().into_iter();
@@ -491,7 +496,9 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     filed,
                     Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
                 ) {
-                    keep_returned(destination, uid);
+                    if let Some(own) = moved_out.get(uid) {
+                        keep_returned(destination, uid, own);
+                    }
                     undeleted |= deleted_there.contains(uid) && undelete(target, uid);
                 }
                 if leaves {
@@ -1480,8 +1487,25 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
     }
 }
 
-/// Changes a queued move of the message out of `folder` into a copy, because the
-/// message came back to `folder` from a third folder.
+/// The queued move of the message out of `folder`, if its row there waits for one.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn move_out_of(folder: *mut CamelFolder, uid: &CStr) -> Option<Filing> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        if summary.is_null() {
+            return None;
+        }
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
+        pending_filing(info.as_ptr()).filter(|own| left_here(folder, own))
+    }
+}
+
+/// Changes the queued move `own` of the message out of `folder` into a copy, because
+/// the message came back to `folder` from a third folder.
 ///
 /// The walks have no order, so the move can reach the server after the filing that
 /// brought the message back. It would then take the message out again.
@@ -1489,21 +1513,17 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn keep_returned(folder: *mut CamelFolder, uid: &CStr) {
+unsafe fn keep_returned(folder: *mut CamelFolder, uid: &CStr, own: &Filing) {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         let summary = camel_folder_get_folder_summary(folder);
         if summary.is_null() {
             return;
         }
-        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
-            return;
-        };
-        if let Some(own) = pending_filing(info.as_ptr())
-            && left_here(folder, &own)
-            && show_as_copy(summary, info.as_ptr(), &own)
+        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            && show_as_copy(summary, info.as_ptr(), own)
         {
-            keep_in_destination(folder, uid, &own);
+            keep_in_destination(folder, uid, own);
         }
     }
 }

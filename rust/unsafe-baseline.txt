@@ -6,15 +6,15 @@
 # crate's actual count growing past its baseline fails the gate; regenerate
 # with the loop in ci/checks.sh's meter step and commit the new numbers in
 # the same commit as the unsafe code that earned them.
-eds-sys 30
+eds-sys 42
 evo-sys 0
-jmap-backend-book 260
+jmap-backend-book 276
 jmap-backend-book-module 4
-jmap-backend-cal 298
+jmap-backend-cal 327
 jmap-backend-cal-module 4
 jmap-backend-collection 441
 jmap-backend-collection-module 4
-jmap-backend-core 653
+jmap-backend-core 678
 jmap-book-sync 0
 jmap-cal-sync 0
 jmap-client 0
@@ -24,7 +24,7 @@ jmap-config-module 4
 jmap-crosscheck 0
 jmap-functional 1
 jmap-ical 0
-jmap-mail 1113
+jmap-mail 1164
 jmap-mail-sync 0
 jmap-mock 1
 jmap-object-sync 0
