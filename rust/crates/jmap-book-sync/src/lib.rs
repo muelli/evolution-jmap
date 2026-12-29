@@ -259,6 +259,9 @@ impl BookSync {
             false => Vec::new(),
         };
         for id in earlier {
+            if attempt.deleted.contains(&id) {
+                continue;
+            }
             // An imported contact can have the `uid` of an older card. Do not change such a card.
             // The earlier try sent all of this contact. A write could undo a later change.
             if uid == attempt.uid && attempt.same {
@@ -807,6 +810,9 @@ pub struct CreateAttempt {
     pub sent: Vec<String>,
     /// The server ids that the user sees. None of them is the card of an earlier try.
     pub shown: BTreeSet<String>,
+    /// The server ids that the user deleted. Such a card goes away soon, so this contact
+    /// needs one of its own.
+    pub deleted: BTreeSet<String>,
 }
 
 impl CreateAttempt {
@@ -818,6 +824,7 @@ impl CreateAttempt {
             same: false,
             sent: Vec::new(),
             shown: BTreeSet::new(),
+            deleted: BTreeSet::new(),
         }
     }
 }

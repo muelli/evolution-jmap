@@ -872,6 +872,9 @@ unsafe extern "C" fn save_contact_sync(
                             create_attempts::shown_beside(cache.as_ptr(), &deleted.sent);
                         attempt.sent = deleted.sent;
                     }
+                    if attempt.again {
+                        attempt.deleted = refused_uploads::deletions(cache.as_ptr().cast());
+                    }
                     online_create = Some((creates, content));
                     Some(attempt)
                 })

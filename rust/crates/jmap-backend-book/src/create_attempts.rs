@@ -25,6 +25,7 @@ use jmap_backend_core::deleted_creates;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::poison::lock;
+use jmap_backend_core::refused_uploads;
 use jmap_book_sync::{CreateAttempt, edit_base, own_uid};
 
 use crate::marshal::{self, ListMember};
@@ -306,28 +307,29 @@ pub unsafe fn start(cache: *mut EBookCache, uid: &str, vcard: Option<&str>) -> C
     let cache = cache.cast();
     let key = key(uid);
     // SAFETY: the contract of this function.
-    if let Some(uid) = unsafe { unanswered(cache, uid) } {
-        return CreateAttempt {
-            uid,
-            again: true,
-            same: false,
-            sent: earlier,
-            shown,
-        };
-    }
-    let first = CreateAttempt {
-        again: !earlier.is_empty(),
+    let unanswered = unsafe { unanswered(cache, uid) };
+    let again = unanswered.is_some() || !earlier.is_empty();
+    let mut attempt = CreateAttempt {
+        again,
         sent: earlier,
         shown,
         ..CreateAttempt::first()
     };
-    let value = cstring_lossy(&first.uid);
+    if again {
+        // SAFETY: the contract of this function.
+        attempt.deleted = unsafe { refused_uploads::deletions(cache) };
+    }
+    if let Some(uid) = unanswered {
+        attempt.uid = uid;
+        return attempt;
+    }
+    let value = cstring_lossy(&attempt.uid);
     // SAFETY: a live cache and NUL-terminated strings.
     let stored = unsafe { e_cache_set_key(cache, key.as_ptr(), value.as_ptr(), ptr::null_mut()) };
     if stored == GFALSE {
         tracing::warn!(uid, "could not note the create of a contact");
     }
-    first
+    attempt
 }
 
 /// Notes that a create of the row `uid` sends `vcard`, and gives what the earlier ones sent.

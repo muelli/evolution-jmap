@@ -1180,6 +1180,60 @@ fn an_edited_copy_does_not_change_the_contact_that_the_user_copied() {
     assert!(cards.iter().any(|card| card.contains(BAD)), "{cards:#?}");
 }
 
+/// The user sees the same contact two times and deletes the original.
+#[test]
+fn a_copy_stays_when_the_user_deletes_the_original_before_the_next_upload() {
+    for (uid, edited) in LOCAL_UIDS
+        .into_iter()
+        .flat_map(|uid| [(uid, false), (uid, true)])
+    {
+        let fixture = Fixture::start();
+        fixture.create_offline_as(uid);
+        fixture.upload_and_refresh();
+        let id_of = |card: String| serde_json::from_str::<Value>(&card).unwrap()["id"].clone();
+        let original = id_of(fixture.only_dora());
+        fixture.create_offline_as(uid);
+        fixture.refusal.be_unavailable();
+        fixture.upload_and_refresh();
+        *fixture.refusal.0.lock().unwrap() = Refused::default();
+
+        if edited {
+            fixture.correct_offline(uid);
+        }
+        fixture.delete_offline(&Id::new(original.as_str().unwrap()));
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        let dora = fixture.only_dora();
+        assert_eq!(dora.contains("corrected"), edited, "{uid}: {dora}");
+        assert_ne!(id_of(dora), original, "{uid}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+    }
+}
+
+/// The upload of a new list first creates its member, which is the copy.
+#[test]
+fn a_copy_in_a_new_list_stays_when_the_user_deletes_the_original() {
+    let fixture = Fixture::start();
+    let copy = fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.upload_and_refresh();
+    let id_of = |card: &Value| Id::new(card["id"].as_str().unwrap());
+    let original = id_of(&fixture.card_with("Dora Dean"));
+    fixture.create_offline_as(copy);
+    fixture.refusal.be_unavailable();
+    fixture.upload_and_refresh();
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+
+    // EDS uploads the rows in no useful order, so the list can come before its member.
+    fixture.save_offline(&list_vcard("0-list", &[(copy, "")]), None);
+    fixture.delete_offline(&original);
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    assert_ne!(id_of(&fixture.card_with(BAD)), original);
+    assert_eq!(fixture.cards_on_the_server().len(), 2);
+}
+
 /// A list with `members`: the uid of each contact in the cache, and its address.
 fn list_vcard(uid: &str, members: &[(&str, &str)]) -> String {
     let members: String = members

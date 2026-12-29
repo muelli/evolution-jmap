@@ -603,6 +603,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You imported or copied a contact while offline, and the connection failed during
   its upload. When you then changed the contact, it was there two times. When
   you deleted it, it came back. Now neither happens.
+- You imported or copied a contact that was already there, while offline, and the
+  connection failed during its upload. When you then deleted the older one of the
+  two, both were lost. Now the new one stays.
 
 ## 0.8.2 (2026-12-28)
 
