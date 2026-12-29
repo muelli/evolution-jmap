@@ -41,8 +41,8 @@ use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, settled_elsewhere};
 use crate::synchronize::permitted_by_rights;
 use crate::transfer::{
-    Filed, Mark, arrive, arrived_here, join_other_filings, land_late_filings, left_here,
-    mailbox_of, open_folder, queue_filing, replay_filing, send_waiting_first,
+    Filed, Mark, arrive, arrived_here, deleted_in, join_other_filings, land_late_filings,
+    left_here, mailbox_of, open_folder, queue_filing, replay_filing, send_waiting_first,
 };
 
 /// What [`file_marked_row`] did with a row.
@@ -253,6 +253,25 @@ impl JunkWalk {
             }
         }
         true
+    }
+
+    /// Takes back a deletion of the user in the folder of `mailbox`, and with it a removal
+    /// that waits: a later mark brought the message there again.
+    ///
+    /// # Safety
+    ///
+    /// `folder` must point at a live `JmapFolder`.
+    unsafe fn undelete(&mut self, folder: *mut CamelFolder, uid: &CStr, mailbox: &Id) {
+        // SAFETY: the contract above, and an open folder is live for the walk.
+        unsafe {
+            let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+            if let Some((target, changes)) = self.other(folder, mailbox, owner.as_ref())
+                && let Some(row) = deleted_in(target, uid)
+            {
+                camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                changes.change(&uid.to_string_lossy());
+            }
+        }
     }
 
     /// Removes the row in the folder of `mailbox` that still carries `filing`.
@@ -700,10 +719,14 @@ unsafe fn refile(
                     // After the arrival, which ends a reverse mark in `target`.
                     join_other_filings(walk, folder, uid, target, Some(row));
                 }
+                if waits || replay.failure.is_none() {
+                    walk.undelete(folder, uid, target);
+                }
                 filed(replay.remove, replay.failure)
             }
             Filed::Rechained(joined) => {
                 walk.arrive(folder, summary, uid, &joined, true);
+                walk.undelete(folder, uid, target);
                 filed(true, None)
             }
             _ => Ok(Marked::Plain),

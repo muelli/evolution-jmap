@@ -23,7 +23,7 @@ use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_MESSAGE_NOTJUNK,
     CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelOfflineStore, CamelService, camel_folder_get_folder_summary,
+    CamelOfflineStore, CamelService, camel_folder_expunge_sync, camel_folder_get_folder_summary,
     camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_synchronize_sync,
     camel_folder_transfer_messages_to_sync, camel_message_info_get_flags,
     camel_message_info_set_flags, camel_offline_store_set_online_sync, camel_service_ref_settings,
@@ -139,6 +139,14 @@ impl Folder {
         answer(|error| unsafe {
             camel_folder_synchronize_sync(self.0, GFALSE, ptr::null_mut(), error)
         })
+    }
+
+    /// Deletes the message here and expunges the folder.
+    fn expunge(&self, uid: &Id) {
+        self.set_flags(uid, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DELETED);
+        // SAFETY: a live folder and a writable NULL error out-parameter.
+        answer(|error| unsafe { camel_folder_expunge_sync(self.0, ptr::null_mut(), error) })
+            .expect("an expunge");
     }
 
     fn refresh(&self) {
@@ -2168,5 +2176,131 @@ fn a_message_that_leaves_during_a_refresh_of_the_inbox_does_not_come_back() {
 
     fixture.assert_only_in(&uid, &fixture.junk_id);
     assert_eq!(fixture.inbox.uids(), [""; 0]);
+    assert!(junk.shows(&uid));
+}
+
+/// The message is in the inbox and in Junk, and the account has no trash. Offline, the user
+/// deletes it in one folder and expunges it, and then marks it in the other folder, so it
+/// goes into the first folder again. That is the last step, so the removal must not go out.
+#[test]
+fn a_mark_brings_a_message_back_into_the_folder_where_it_was_expunged() {
+    let mut wrong = Vec::new();
+    for into_junk in [false, true] {
+        for copied in [false, true] {
+            for marked_online in [false, true] {
+                for inbox_first in [false, true] {
+                    let fixture = Fixture::start();
+                    let uid = fixture.message_in_inbox_and_junk();
+                    let (junk, archive) = (fixture.open(JUNK), fixture.open("Archive"));
+                    junk.refresh();
+                    archive.refresh();
+                    let (expunged, marked, target) = match into_junk {
+                        true => (&junk, &fixture.inbox, &fixture.junk_id),
+                        false => (&fixture.inbox, &junk, &fixture.inbox_id),
+                    };
+                    fixture.go_offline();
+                    if copied {
+                        // The row then waits for this copy when the user expunges it.
+                        expunged.copy(&uid, &archive);
+                    }
+                    expunged.expunge(&uid);
+                    if marked_online {
+                        fixture.go_online();
+                    }
+                    match into_junk {
+                        true => marked.mark_junk(&uid),
+                        false => marked.mark_not_junk(&uid),
+                    }
+                    marked.synchronize().unwrap();
+                    if !marked_online {
+                        fixture.go_online();
+                    }
+                    fixture.synchronize_both(&junk, inbox_first);
+
+                    let mut wanted = BTreeSet::from([target.clone()]);
+                    if copied {
+                        wanted.insert(fixture.archive_id.clone());
+                    }
+                    let account = fixture.server.account_id();
+                    let found = fixture.server.with_account(account, |account| {
+                        let email = account.emails.get(&uid)?;
+                        Some(email.mailbox_ids.clone()?.into_keys().collect())
+                    });
+                    if found.as_ref() != Some(&wanted) || !expunged.shows(&uid) {
+                        wrong.push(format!(
+                            "into junk {into_junk}, copied {copied}, marked online {marked_online}, \
+                             inbox first {inbox_first}: {found:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The server refuses the move of "Not Junk" for good. It did not bring the message into the
+/// inbox, so the deletion there stays.
+#[test]
+fn a_refused_mark_does_not_take_a_deletion_back() {
+    let fixture = Fixture::start();
+    let uid = fixture.message_in_inbox_and_junk();
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+    let deleted = CAMEL_MESSAGE_DELETED;
+    fixture.inbox.set_flags(&uid, deleted, deleted);
+    junk.mark_not_junk(&uid);
+    for _ in 0..2 {
+        fixture
+            .server
+            .fail_next_email_set_update(uid.clone(), "forbidden");
+    }
+    junk.synchronize().unwrap_err();
+    assert!(!fixture.inbox.shows(&uid));
+}
+
+/// The network fails for a moment when "Not Junk" goes out. The move waits, so the message
+/// comes back into the inbox later, and the deletion there must not destroy it.
+#[test]
+fn a_mark_that_waits_after_a_failure_takes_the_deletion_back() {
+    let fixture = Fixture::start();
+    let uid = fixture.message_in_inbox_and_junk();
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+    fixture.go_offline();
+    fixture.inbox.expunge(&uid);
+    fixture.go_online();
+    junk.mark_not_junk(&uid);
+    fixture
+        .server
+        .fail_next_method_with_status("Email/set", 503);
+    junk.synchronize().unwrap_err();
+    fixture.synchronize_both(&junk, true);
+
+    assert_eq!(fixture.only_message(), uid);
+    fixture.assert_only_in(&uid, &fixture.inbox_id);
+    assert!(fixture.inbox.shows(&uid));
+}
+
+/// As above, but the mark is on a row that waits for a move: that move then goes into Junk.
+#[test]
+fn a_mark_on_a_moved_message_takes_the_deletion_in_junk_back() {
+    let fixture = Fixture::start();
+    let uid = fixture.message_in_inbox_and_junk();
+    let (junk, archive) = (fixture.open(JUNK), fixture.open("Archive"));
+    junk.refresh();
+    archive.refresh();
+    fixture.go_offline();
+    junk.expunge(&uid);
+    fixture.inbox.drag(&uid, &archive);
+    archive.mark_junk(&uid);
+    archive.synchronize().unwrap();
+    assert!(junk.shows(&uid) && !archive.shows(&uid));
+
+    fixture.go_online();
+    fixture.synchronize_both(&junk, false);
+    archive.synchronize().unwrap();
+    assert_eq!(fixture.only_message(), uid);
+    fixture.assert_only_in(&uid, &fixture.junk_id);
     assert!(junk.shows(&uid));
 }

@@ -697,6 +697,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   offline, deleted the original and used Expunge. After the reconnect the original
   stayed in its folder, marked as deleted. Now it goes when the copy is made. If the
   server refuses the copy, the message shows again.
+- In an account with no trash folder, a message was in the inbox and in Junk. Offline,
+  you copied and deleted it in one of the two folders, used Expunge, and then marked it
+  as junk or not junk in the other one. The message did not show there. Now it does.
 
 ## 0.8.2 (2026-12-28)
 
