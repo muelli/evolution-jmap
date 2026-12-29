@@ -12,6 +12,7 @@
 mod common;
 
 use std::ffi::{CStr, CString};
+use std::mem::ManuallyDrop;
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr;
@@ -289,13 +290,16 @@ impl Fixture {
 /// server before that refresh. Gives the client end of the view.
 fn refresh_while_the_view_sends(
     change: impl FnOnce(&Fixture),
-) -> (&'static Fixture, *mut GDBusConnection, u32) {
+) -> (ManuallyDrop<Box<Fixture>>, *mut GDBusConnection, u32) {
     /// The address of each fixture, so that the leak check does not report them.
     static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-    // A failed run leaves blocked threads: leak, so that no drop waits.
-    let fixture: &'static Fixture = Box::leak(Box::new(Fixture::start()));
-    KEPT.lock().unwrap().push(ptr::from_ref(fixture) as usize);
+    // A failed run leaves blocked threads: leak, so that no drop waits. A test that passes
+    // drops the fixture, and the mock server then waits for the end of its threads.
+    let fixture = ManuallyDrop::new(Box::new(Fixture::start()));
+    KEPT.lock()
+        .unwrap()
+        .push(ptr::from_ref::<Fixture>(&fixture) as usize);
     let client = fixture.open_contacts_view();
     let before = n_total(client);
 
@@ -309,7 +313,7 @@ fn refresh_while_the_view_sends(
     );
 
     // The next refresh holds the cache while the server works on its request.
-    change(fixture);
+    change(&fixture);
     let hold = fixture
         .server
         .hold_next_method_at("ContactCard/changes", HoldPoint::BeforeResponse);
@@ -354,6 +358,7 @@ fn a_push_refresh_that_adds_a_contact_ends_while_the_contacts_view_sends_its_cha
         "the cache has no Carol"
     );
     wait_for_n_total(client, before + 2);
+    drop(ManuallyDrop::into_inner(fixture));
 }
 
 #[test]
@@ -372,4 +377,5 @@ fn a_push_refresh_that_removes_a_contact_ends_while_the_contacts_view_sends_its_
         "the cache still has Alice"
     );
     wait_for_n_total(client, before);
+    drop(ManuallyDrop::into_inner(fixture));
 }
