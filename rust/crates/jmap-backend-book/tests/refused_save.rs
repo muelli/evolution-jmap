@@ -4098,3 +4098,43 @@ fn a_late_deletion_waits_as_long_as_the_server_is_unavailable() {
         assert_eq!(fixture.cards_on_the_server(), [""; 0], "{case}");
     }
 }
+
+/// The answer to the create of a new contact got lost, and a refresh shows it a second time.
+/// The user deletes the server copy offline and keeps the new contact.
+#[test]
+fn a_new_contact_stays_when_the_user_deletes_its_server_copy() {
+    for (edits_first, is_refused) in [(true, false), (false, false), (true, true), (false, true)] {
+        let fixture = Fixture::start();
+        let dora = fixture.import_with_a_lost_answer();
+        fixture.backend.refresh();
+        fixture.set_online(false);
+        let rows = fixture.backend.cached_contacts();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let copy = rows.keys().find(|row| *row != dora).unwrap();
+
+        if edits_first {
+            fixture.correct_offline(dora);
+        }
+        fixture.delete(&[copy]).unwrap();
+        if !edits_first {
+            fixture.correct_offline(dora);
+        }
+        if is_refused {
+            // Stalwart refuses a second card with the same uid.
+            fixture
+                .refusal
+                .refuse("invalidProperties", "the uid exists");
+        }
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        fixture.refusal.0.lock().unwrap().error = None;
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        assert!(
+            fixture.only_dora().contains("corrected"),
+            "{edits_first} {is_refused}"
+        );
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    }
+}
