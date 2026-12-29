@@ -712,6 +712,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied a contact while offline, changed the original, and the
   connection failed at the reconnect, your change could go with no message. Now
   it stays.
+- When the connection failed while a copied contact went to the server, and you
+  then deleted or moved the copy, it came back. Now it stays away.
 
 ## 0.8.2 (2026-12-28)
 

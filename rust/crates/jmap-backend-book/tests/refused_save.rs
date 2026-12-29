@@ -1642,6 +1642,35 @@ fn a_copy_with_a_lost_answer_does_not_undo_an_offline_edit_of_the_original() {
     }
 }
 
+/// The user sees a contact, adds a copy of it offline, and deletes the copy again after the
+/// answer to its create got lost.
+#[test]
+fn a_deleted_copy_with_a_lost_answer_does_not_come_back_beside_the_original() {
+    let fixture = Fixture::start();
+    let dora = exported("other", "Dora Dean", "dora@example.com");
+    let (original, _) = fixture.backend.create_contact(&dora).unwrap();
+    fixture.upload_and_refresh();
+    let copy = fixture.backend.cached_contact_vcard(&original);
+    let copy = copy.replace(&format!("UID:{original}\r"), "UID:waiting-copy-of-dora\r");
+    fixture.set_online(false);
+    let (copy, _) = fixture.backend.create_contact(&copy).unwrap();
+    fixture.refusal.lose_create_answers(true);
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    fixture.set_online(false);
+    fixture.refusal.lose_create_answers(false);
+    assert_eq!(fixture.cards_on_the_server().len(), 2);
+
+    fixture.delete(&[&copy]).unwrap();
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    fixture.upload_and_refresh();
+
+    fixture.only_dora();
+    let rows = fixture.backend.cached_contacts();
+    assert_eq!(rows.keys().collect::<Vec<_>>(), [&original]);
+}
+
 fn exported(uid: &str, name: &str, address: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{address}\r\nEND:VCARD\r\n"

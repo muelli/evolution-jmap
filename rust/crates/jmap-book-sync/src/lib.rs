@@ -374,10 +374,15 @@ impl BookSync {
     }
 
     /// The id of the card in this address book that has the JSContact `uid` and the
-    /// content of one of the vCards `sent`.
-    pub fn holding_one_of(&self, uid: &str, sent: &[String]) -> Result<Option<String>, SyncError> {
+    /// content of one of the vCards `sent`, and that `is_shown` does not take.
+    pub fn holding_one_of(
+        &self,
+        uid: &str,
+        sent: &[String],
+        is_shown: impl Fn(&str) -> bool,
+    ) -> Result<Option<String>, SyncError> {
         for id in self.cards_among(uid, self.ids_with_uid(uid)?)? {
-            if self.is_one_of(&id, sent, &BTreeSet::new())? {
+            if !is_shown(&id) && self.is_one_of(&id, sent, &BTreeSet::new())? {
                 return Ok(Some(id));
             }
         }

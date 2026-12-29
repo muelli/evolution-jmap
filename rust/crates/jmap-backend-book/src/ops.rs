@@ -692,7 +692,7 @@ pub(crate) fn remove_created(
     let held = if deleted.sent.is_empty() {
         sync.holding(&deleted.uid)
     } else {
-        sync.holding_one_of(&deleted.uid, &deleted.sent)
+        sync.holding_one_of(&deleted.uid, &deleted.sent, &is_shown)
     };
     let removed = held.and_then(|id| match id {
         Some(id) if !is_shown(&id) => sync.remove_contact(&id),
