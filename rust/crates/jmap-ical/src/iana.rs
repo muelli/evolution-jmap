@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! UTC offsets of an IANA time zone, for an `UNTIL` in UTC (RFC 5545 §3.3.10).
+//! UTC offsets of an IANA time zone, for an `UNTIL` in UTC (RFC 5545 §3.3.10), and the IANA
+//! time zone for given UTC offsets.
 //!
 //! The data comes from the zoneinfo files of the system, as for libical.
 //! The drawing side has only the name of the zone. The reading side uses this
 //! data when the document has no `VTIMEZONE`.
 
+use jiff::ToSpan;
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
+
+use crate::event::WINDOWS_TIME_ZONES;
 
 /// Parses a LocalDateTime and ignores a fraction of a second.
 fn civil(local: &str) -> Option<DateTime> {
@@ -34,4 +38,71 @@ pub(crate) fn offset_of_local(name: &str, local: &str) -> Option<i64> {
         AmbiguousOffset::Fold { before, after } => before.min(after),
     };
     Some(i64::from(offset.seconds()))
+}
+
+pub(crate) fn is_known(name: &str) -> bool {
+    TimeZone::get(name).is_ok()
+}
+
+/// The IANA time zone that has the same UTC offsets as `offset` at the time of day of `start`.
+///
+/// `offset` gives the UTC offset of a local time. The offsets must be equal on each day for five
+/// years if the event `repeats`, or else for one year. If no time zone does, one year or the
+/// start alone is sufficient.
+pub(crate) fn equivalent(
+    offset: impl Fn(&str) -> Option<i64>,
+    start: &str,
+    repeats: bool,
+) -> Option<String> {
+    const YEAR: i32 = 366;
+    let start = civil(start)?;
+    let main = WINDOWS_TIME_ZONES
+        .iter()
+        .map(|(_, name)| (*name).to_owned());
+    let mut names: Vec<String> = main.collect();
+    let mut others: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.to_string())
+        .collect();
+    others.retain(|name| name.contains('/'));
+    others.sort_unstable();
+    names.extend(others);
+
+    let periods = if repeats { [5 * YEAR, YEAR] } else { [YEAR, 1] };
+    let sample = |day: i32| {
+        let local = start.checked_add(day.days()).ok()?;
+        Some((local, offset(&local.to_string())?))
+    };
+    periods.into_iter().find_map(|days| {
+        let mut offsets = vec![sample(0)?];
+        for day in (7..=days).step_by(7) {
+            let next = sample(day)?;
+            // The calculation of an offset is slow, so look at each day only near a change.
+            if offsets.last().is_none_or(|(_, last)| *last != next.1) {
+                for between in day - 6..day {
+                    offsets.push(sample(between)?);
+                }
+            }
+            offsets.push(next);
+        }
+        let mut names = names.iter();
+        names.find(|name| has_offsets(name, &offsets)).cloned()
+    })
+}
+
+/// Returns true if zone `name` has each of the UTC offsets `offsets` at its local time.
+fn has_offsets(name: &str, offsets: &[(DateTime, i64)]) -> bool {
+    let Ok(zone) = TimeZone::get(name) else {
+        return false;
+    };
+    offsets.iter().all(|(local, expected)| {
+        let is_expected = |offset: jiff::tz::Offset| i64::from(offset.seconds()) == *expected;
+        match zone.to_ambiguous_timestamp(*local).offset() {
+            AmbiguousOffset::Unambiguous { offset } => is_expected(offset),
+            // Both offsets are correct for a skipped or a repeated time.
+            AmbiguousOffset::Gap { before, after } | AmbiguousOffset::Fold { before, after } => {
+                is_expected(before) || is_expected(after)
+            }
+        }
+    })
 }

@@ -23,6 +23,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   when Evolution replaces `DURATION` with `DTEND`. Across a change of the clock,
   `ical_to_event` reads that end as a different, exact duration.
   `occurrence_ends_after_on_the_wall_clock` tells the same for one occurrence.
+- `ical_to_event_with_iana_zones` reads an event as `ical_to_event` does, but gives
+  an equal IANA time zone to a time zone that the file defines itself. JSCalendar 2.0
+  permits only IANA names.
 
 ### Fixed
 - `event_to_ical_with_all_attachments` did not write an occurrence with an empty list of

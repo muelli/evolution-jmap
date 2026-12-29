@@ -1678,8 +1678,8 @@ fn the_first_moved_occurrence_keeps_a_custom_zone_that_the_server_no_longer_has(
         "standard": [{
             "@type": "TimeZoneRule",
             "start": "1970-10-25T03:00:00",
-            "offsetFrom": "+0200",
-            "offsetTo": "+0100",
+            "offsetFrom": "+0207",
+            "offsetTo": "+0107",
         }],
     });
     fixture.patch(

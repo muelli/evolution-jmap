@@ -2739,8 +2739,8 @@ fn a_new_event_in_a_zone_only_the_document_defines_carries_its_definition() {
     let zone = definitions
         .get(CUSTOM_TZID)
         .unwrap_or_else(|| panic!("no definition for {CUSTOM_TZID}: {definitions:?}"));
-    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0100"));
-    assert_eq!(zone["daylight"][0]["offsetTo"], json!("+0200"));
+    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0107"));
+    assert_eq!(zone["daylight"][0]["offsetTo"], json!("+0207"));
     // EDS receives the event with the definition beside it, because only that makes the
     // `TZID` resolvable.
     assert!(
@@ -2818,21 +2818,21 @@ fn a_new_events_unsendable_zone_keeps_the_definition_an_occurrence_still_names()
     let zone = definitions
         .get(CUSTOM_TZID)
         .unwrap_or_else(|| panic!("no definition for {CUSTOM_TZID}: {definitions:?}"));
-    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0100"));
+    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0107"));
 }
 
 /// The identifier that a server invents for a zone that no database names (RFC 8984
 /// §1.4.8's second form), and the `VTIMEZONE` that defines it. A document from elsewhere
-/// carries the pair.
+/// carries the pair. No IANA time zone has these offsets, so the save cannot send a name.
 const CUSTOM_TZID: &str = "/example.com/Europe-Berlin";
 
 const CUSTOM_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
 TZID:/example.com/Europe-Berlin\r\n\
 BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
-TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+TZOFFSETFROM:+0207\r\nTZOFFSETTO:+0107\r\n\
 RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nTZNAME:CET\r\nEND:STANDARD\r\n\
 BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\n\
-TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+TZOFFSETFROM:+0107\r\nTZOFFSETTO:+0207\r\n\
 RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\n\
 END:VTIMEZONE\r\n";
 
@@ -3064,8 +3064,8 @@ fn moving_one_occurrence_into_a_zone_only_the_document_defines_sends_the_definit
     let zone = definitions
         .get(CUSTOM_TZID)
         .unwrap_or_else(|| panic!("no definition for {CUSTOM_TZID}: {definitions:?}"));
-    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0100"));
-    assert_eq!(zone["daylight"][0]["offsetTo"], json!("+0200"));
+    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0107"));
+    assert_eq!(zone["daylight"][0]["offsetTo"], json!("+0207"));
 }
 
 /// The same move into an identifier that the **server** already defines, as in a second
@@ -3173,7 +3173,7 @@ fn moving_a_series_into_a_zone_only_the_document_defines_sends_the_definition() 
     let zone = definitions
         .get(CUSTOM_TZID)
         .unwrap_or_else(|| panic!("no definition for {CUSTOM_TZID}: {definitions:?}"));
-    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0100"));
+    assert_eq!(zone["standard"][0]["offsetTo"], json!("+0107"));
 }
 
 /// A second identifier for an event that already has a `timeZones` map: the case for the
@@ -3253,7 +3253,7 @@ fn a_second_zone_is_added_to_the_map_the_server_already_holds() {
     );
     assert_eq!(
         definitions[OTHER_CUSTOM_TZID]["standard"][0]["offsetTo"],
-        json!("-0500"),
+        json!("-0507"),
         "the zone the occurrence moved into did not reach the server: {definitions:?}"
     );
 }
@@ -3265,10 +3265,10 @@ const OTHER_CUSTOM_TZID: &str = "/example.com/America-New_York";
 const OTHER_CUSTOM_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
 TZID:/example.com/America-New_York\r\n\
 BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n\
-TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n\
+TZOFFSETFROM:-0407\r\nTZOFFSETTO:-0507\r\n\
 RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11\r\nTZNAME:EST\r\nEND:STANDARD\r\n\
 BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\n\
-TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n\
+TZOFFSETFROM:-0507\r\nTZOFFSETTO:-0407\r\n\
 RRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\r\nTZNAME:EDT\r\nEND:DAYLIGHT\r\n\
 END:VTIMEZONE\r\n";
 
@@ -7000,7 +7000,7 @@ fn a_new_custom_zone_still_brings_its_definition_when_saved_over_a_base() {
         .replace(
             "BEGIN:VEVENT",
             "BEGIN:VTIMEZONE\r\nTZID:/example.com/Office\r\nBEGIN:STANDARD\r\n\
-DTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\n\
+DTSTART:19700101T000000\r\nTZOFFSETFROM:+0107\r\nTZOFFSETTO:+0107\r\n\
 END:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT",
         );
     sync.save_component_since(

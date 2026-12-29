@@ -95,9 +95,10 @@ use jmap_ical::event::{
     known_privacy, normalize_keyword, override_fields, safe_param_name, uses_default_alerts,
 };
 use jmap_ical::{
-    description_content_type, ends_after_on_the_wall_clock, event_to_ical, ical_to_event,
-    maps_keyword, maps_locations, maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
+    description_content_type, ends_after_on_the_wall_clock, event_to_ical,
+    ical_to_event_with_iana_zones, maps_keyword, maps_locations, maps_recurrence_rule,
+    maps_time_zone, maps_virtual_locations, occurrence_ends_after_on_the_wall_clock,
+    sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{whole_set_for_star, without_unedited_text};
 use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
@@ -382,11 +383,11 @@ pub(crate) fn diff_mapped(current: &CalendarEvent, edited: &CalendarEvent) -> Ma
     // The baseline is what Evolution showed. If the server's event does not parse
     // back, no baseline is reliable, so send nothing.
     let drawn = event_to_ical(current);
-    let Ok(baseline) = ical_to_event(&drawn) else {
+    let Ok(baseline) = ical_to_event_with_iana_zones(&drawn) else {
         return Map::new();
     };
     let patch = diff_from(&baseline, current, edited);
-    match ical_to_event(&through_libical(&drawn)) {
+    match ical_to_event_with_iana_zones(&through_libical(&drawn)) {
         Ok(shown) if !patch.is_empty() && shown != baseline => {
             without_unedited_text(patch, &diff_from(&shown, current, edited))
         }

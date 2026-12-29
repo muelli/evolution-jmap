@@ -2864,7 +2864,7 @@ fn event_with_fractional_timestamps_loads_preserves_on_unrelated_edit_and_saves_
 /// Creating an event in a custom `/...` `VTIMEZONE` whose observances use
 /// `RDATE` transitions stores `recurrenceOverrides` on the server, loads the
 /// `RDATE` lines back through EDS, and keeps the server's `timeZones` on an
-/// unrelated edit.
+/// unrelated edit. No IANA time zone has these offsets, so the save sends no name.
 #[test]
 fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
     use eds_sys::{
@@ -2884,16 +2884,16 @@ fn custom_vtimezone_with_rdate_transitions_roundtrips_through_mock_server() {
          TZID:{tzid}\r\n\
          BEGIN:STANDARD\r\n\
          DTSTART:20241027T030000\r\n\
-         TZOFFSETFROM:+0200\r\n\
-         TZOFFSETTO:+0100\r\n\
+         TZOFFSETFROM:+0207\r\n\
+         TZOFFSETTO:+0107\r\n\
          RDATE:20251026T030000\r\n\
          RDATE:20261025T030000\r\n\
          TZNAME:HST\r\n\
          END:STANDARD\r\n\
          BEGIN:DAYLIGHT\r\n\
          DTSTART:20250330T020000\r\n\
-         TZOFFSETFROM:+0100\r\n\
-         TZOFFSETTO:+0200\r\n\
+         TZOFFSETFROM:+0107\r\n\
+         TZOFFSETTO:+0207\r\n\
          RDATE:20260329T020000\r\n\
          TZNAME:HDT\r\n\
          END:DAYLIGHT\r\n\

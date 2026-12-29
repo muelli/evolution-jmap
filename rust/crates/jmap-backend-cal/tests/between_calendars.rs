@@ -3324,8 +3324,8 @@ fn a_save_with_an_own_time_zone_does_not_stop_the_calendar() {
     let events = calendars.events();
     let sleigh = events.iter().find(|event| event["title"] == "Sleigh");
     let sleigh = sleigh.expect("the event is on the server");
-    assert_eq!(sleigh["timeZone"], OWN_ZONE);
-    assert!(sleigh["timeZones"][OWN_ZONE].is_object(), "{sleigh}");
+    // The definition is known: UTC+2 the whole year.
+    assert_eq!(sleigh["timeZone"], "Europe/Kaliningrad");
 }
 
 /// When another client changes the description of an event beside an open editor.

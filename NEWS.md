@@ -17,6 +17,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   again was lost, a file that you added and removed stayed on the server, and a
   new file did not always reach the server. Now the server has the files that
   you see.
+- An invitation can have a time zone of its own, for example "Customized Time
+  Zone" from Exchange. When you accepted or saved such an event, its time could
+  be wrong in other time zones, or the server refused the event. Now the event
+  gets a standard time zone with the same times.
 - You moved a new event offline two times, and the connection broke during an
   upload. The event could then stay in the calendar between the two moves. Now
   it is only in the last one.

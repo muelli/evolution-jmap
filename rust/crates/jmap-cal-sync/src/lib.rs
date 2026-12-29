@@ -34,8 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
-    creation_metadata, event_to_ical, event_to_ical_with_all_attachments, ical_to_event,
-    maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
+    creation_metadata, event_to_ical, event_to_ical_with_all_attachments,
+    ical_to_event_with_iana_zones, maps_recurrence_rule, maps_time_zone, prune_time_zones,
+    read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
@@ -204,7 +205,7 @@ pub fn is_cancellation(icalendar: &str) -> bool {
 
 /// The uid that a create of `icalendar` gives to the event, and the title of the event.
 pub fn created_name(icalendar: &str) -> Option<(String, String)> {
-    let event = ical_to_event(icalendar).ok()?;
+    let event = ical_to_event_with_iana_zones(icalendar).ok()?;
     let uid = event.uid.or_else(|| event.id.map(|id| id.to_string()))?;
     Some((uid, event.title.unwrap_or_default()))
 }
@@ -909,10 +910,10 @@ impl CalSync {
         }
         // The save reads the event again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
-        let old = ical_to_event(base).ok()?;
+        let old = ical_to_event_with_iana_zones(base).ok()?;
         let none = EventFiles::default();
         let shown = sent.iter().find_map(|text| {
-            let sent = ical_to_event(text).ok()?;
+            let sent = ical_to_event_with_iana_zones(text).ok()?;
             let event = jmap_object_sync::after_update::<Events>(&old, &current, &sent)?;
             let info = ComponentInfo::render_with_files(&event, &none, Kept::Held(&sent)).ok()?;
             Some(info.icalendar)
@@ -1026,7 +1027,7 @@ impl CalSync {
             }
         }
         let schedule = self.schedules(itip);
-        let mut event = ical_to_event(icalendar)?;
+        let mut event = ical_to_event_with_iana_zones(icalendar)?;
         tracing::trace!(event = ?event, "iCalendar text parsed as a CalendarEvent");
         // A create of a meeting that this calendar already holds: the
         // invitation that a guest accepts from their mail. Evolution sends it
@@ -1102,14 +1103,12 @@ impl CalSync {
             // floating wall-clock time shows correctly for the user who typed
             // it. An event that the server refused shows nothing.
             //
-            // This applies only when no spelling exists. An IANA name has a
-            // spelling. A zone that the document *defines* also has one: the
-            // RFC 8984 §1.4.8 custom identifier, sent with the §4.7.2
-            // `timeZones` entry that defines it. Thus an appointment with a
-            // zone from an Exchange invitation (not from a database) gets to
-            // the server as the correct event. See [`maps_time_zone`], and
-            // `read_time_zones` in `jmap_ical`, which reads the definition from
-            // the `VTIMEZONE`.
+            // This applies only when no spelling exists. A zone that the
+            // document *defines*, for example in an Exchange invitation, has
+            // the name of an equal IANA zone here. If no IANA zone is equal,
+            // the RFC 8984 §1.4.8 custom identifier goes with its §4.7.2
+            // `timeZones` entry, but a server for JSCalendar 2.0 refuses it.
+            // See [`maps_time_zone`] and `ical_to_event_with_iana_zones`.
             if !maps_time_zone(&event) {
                 event.time_zone = None;
                 prune_time_zones(&mut event);
@@ -1221,7 +1220,7 @@ impl CalSync {
         icalendar: &str,
         itip: Itip,
     ) -> Result<LoadedComponent, SyncError> {
-        let event = ical_to_event(icalendar)?;
+        let event = ical_to_event_with_iana_zones(icalendar)?;
         let schedule = self.schedules(itip);
         self.write_update(
             id,
@@ -1266,11 +1265,11 @@ impl CalSync {
         }
         let given = event;
         // With no base, the lines on the server are unknown.
-        let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
+        let kept_from = base.and_then(|base| ical_to_event_with_iana_zones(base.icalendar).ok());
         let whole = match (how, &kept_from) {
             (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
             (Update::Join, Some(moved_from)) => transfer::with_occurrences_of(moved_from, event),
-            (Update::Join, None) => ical_to_event(&event_to_ical(&current))
+            (Update::Join, None) => ical_to_event_with_iana_zones(&event_to_ical(&current))
                 .ok()
                 .and_then(|shown| transfer::with_occurrences_of(&shown, event)),
         };
@@ -1281,7 +1280,7 @@ impl CalSync {
         // A received message states each occurrence in full, so there an old value is meant.
         let edited_guest_overrides =
             if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-                let shown = ical_to_event(&event_to_ical(&current)).ok();
+                let shown = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
                 if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
                     patch::keep_unedited_occurrences(
                         &mut restated,
@@ -1306,7 +1305,7 @@ impl CalSync {
         };
         let mut patch = match base {
             Some(base) => jmap_object_sync::patch_since::<Events>(
-                ical_to_event(base.icalendar),
+                ical_to_event_with_iana_zones(base.icalendar),
                 base.on_conflict,
                 &current,
                 event,
@@ -1317,7 +1316,7 @@ impl CalSync {
         };
         let shown = kept_from
             .clone()
-            .or_else(|| ical_to_event(&event_to_ical(&current)).ok());
+            .or_else(|| ical_to_event_with_iana_zones(&event_to_ical(&current)).ok());
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
             patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);
@@ -2112,7 +2111,7 @@ impl ComponentInfo {
         let member = match kept {
             Kept::Held(sent) => sent.extra.get(ICALENDAR_MEMBER).cloned(),
             Kept::Earlier(earlier) => earlier
-                .and_then(|earlier| ical_to_event(earlier).ok())
+                .and_then(|earlier| ical_to_event_with_iana_zones(earlier).ok())
                 .and_then(|mut earlier| earlier.extra.remove(ICALENDAR_MEMBER)),
         };
         let Some(member) = member else {

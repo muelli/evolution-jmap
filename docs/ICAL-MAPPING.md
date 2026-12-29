@@ -795,6 +795,16 @@ identifier with a solidus prefix. The second form is legal only beside a
 | `RDATE` | `recurrenceOverrides` map (`LocalDateTime` -> `{}`; UTC `Z` values convert via `TZOFFSETFROM` on read; written as one local `RDATE` line per transition in chronological order) |
 | `TZNAME` | `names` set |
 
+JSCalendar 2.0 permits only IANA names, and a server can refuse a custom
+identifier. Thus the calendar backend saves with `ical_to_event_with_iana_zones`.
+That function replaces a zone that the document defines with an IANA zone that
+has the same UTC offsets at the time of day of the event:
+
+- For a series, the offsets must be equal for five years, or else for one year.
+- For one event or one occurrence, they must be equal for one year, or else at
+  the start.
+- If no IANA zone is equal, the zone stays as described above.
+
 A definition is all or nothing. The mapping drops the whole definition in
 these cases:
 

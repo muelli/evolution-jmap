@@ -3916,7 +3916,59 @@ pub fn param_text(value: &ICalendarParameterValue) -> String {
 /// components deeper than [`MAX_DEPTH`], or has no `VEVENT`.
 pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
     let calendar = parse_ical(text)?;
+    read_event(&calendar.components, &stated_zones(&calendar.components))
+}
+
+/// As [`ical_to_event`], with an IANA name for each time zone that the text defines itself.
+///
+/// JSCalendar 2.0 permits only IANA names in `timeZone`, but an invitation can have a time
+/// zone of its own, for example "Customized Time Zone" from Exchange. The event then gets an
+/// IANA time zone with the same UTC offsets. A time zone with no such equivalent stays.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`].
+pub fn ical_to_event_with_iana_zones(text: &str) -> Result<CalendarEvent, ICalError> {
+    let calendar = parse_ical(text)?;
     let components = &calendar.components;
+    let zones = stated_zones(components);
+    let mut event = read_event(components, &zones)?;
+    if name_own_zones(&mut event, &zones) {
+        event.time_zones = read_time_zones(components, &event);
+    }
+    Ok(event)
+}
+
+/// Gives an IANA name to each time zone of `event` that has none. Returns true after a change.
+fn name_own_zones(event: &mut CalendarEvent, zones: &Zones) -> bool {
+    let iana_name = |tzid: Option<&str>, start: Option<&str>, repeats: bool| {
+        let tzid = tzid.filter(|tzid| !is_utc(tzid) && !crate::iana::is_known(tzid))?;
+        let observances = &find_zone(tzid, zones)?.observances;
+        let offset = |local: &str| local_offset_in_zone(observances, local);
+        crate::iana::equivalent(offset, start?, repeats)
+    };
+    let mut changed = false;
+    let repeats = event.recurrence_rule.is_some();
+    let start = event.start.as_deref();
+    if let Some(name) = iana_name(event.time_zone.as_deref(), start, repeats) {
+        event.time_zone = Some(name);
+        changed = true;
+    }
+    for (id, patch) in event.recurrence_overrides.iter_mut().flatten() {
+        let start = patch.get("start").and_then(Value::as_str).unwrap_or(id);
+        let tzid = patch.get("timeZone").and_then(Value::as_str);
+        if let Some(name) = iana_name(tzid, Some(start), false) {
+            patch["timeZone"] = Value::String(name);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn read_event(
+    components: &[ICalendarComponent],
+    zones: &Zones,
+) -> Result<CalendarEvent, ICalError> {
     let vevents: Vec<&ICalendarComponent> = components
         .iter()
         .filter(|child| child.component_type.as_str().eq_ignore_ascii_case("VEVENT"))
@@ -3927,12 +3979,11 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
         .or_else(|| vevents.first())
         .ok_or(ICalError::NoEvent)?;
 
-    let zones = stated_zones(components);
-    let mut event = read_vevent(series, &zones, components);
+    let mut event = read_vevent(series, zones, components);
     // Top-level Event requires JSCalendar version "2.0" (jscalendarbis 3.1.2).
     // Embedded recurrence-override objects must not carry it.
     event.version = Some("2.0".to_owned());
-    event.recurrence_overrides = read_overrides(series, &vevents, &event, &zones, components);
+    event.recurrence_overrides = read_overrides(series, &vevents, &event, zones, components);
     // Read time zones referenced by the series and any recurrence overrides.
     event.time_zones = read_time_zones(components, &event);
     Ok(event)
