@@ -8,6 +8,7 @@ use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use eds_sys::{
@@ -32,14 +33,20 @@ use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
+/// Held while a directory comes or goes, because the last one takes its parent with it.
+static DIRS: Mutex<()> = Mutex::new(());
 
 pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new(label: &str) -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        // A backend reads the notes in the directories beside its own one. Those of a stopped
+        // test process can name the port of this one.
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("{label}-{}-{id}", std::process::id()));
+            .join(format!("{label}-{}", std::process::id()))
+            .join(id.to_string());
+        let _dirs = DIRS.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
@@ -52,7 +59,9 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        let _dirs = DIRS.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = self.0.parent().map(std::fs::remove_dir);
     }
 }
 
