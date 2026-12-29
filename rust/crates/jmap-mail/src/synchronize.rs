@@ -111,12 +111,11 @@
 //! writes the change. An online store with no connection reports
 //! `NOT_CONNECTED`, so that Camel connects again.
 //!
-//! The walk saves the summary when a keyword change, a removal or a change of a
-//! message that waits for its upload is not on disk. [`crate::expunge`] also saves
-//! the summary after a failure, because each failed change waits too. Camel's
-//! store-changes timer calls this vfunc, but no Camel code saves the summary
-//! after it. Thus without this save, a crash loses the offline change. A queued
-//! filing is on disk already: the thaw after a transfer saves the summary.
+//! The walk saves the summary when it had a changed row, also when all changes
+//! reached the server. [`crate::expunge`] saves it after a failure and for a
+//! removal. Camel's store-changes timer calls this vfunc, but no Camel code saves
+//! the summary after it. Thus without this save, a crash loses an offline change,
+//! or the record that the server has a change.
 //!
 //! ## Stopping a synchronisation
 //!
@@ -135,9 +134,9 @@ use eds_sys::{
     camel_folder_changed, camel_folder_get_folder_summary, camel_folder_get_full_name,
     camel_folder_get_parent_store, camel_folder_summary_get, camel_folder_summary_lock,
     camel_folder_summary_save, camel_folder_summary_unlock,
-    camel_message_info_freeze_notifications, camel_message_info_get_dirty,
-    camel_message_info_get_folder_flagged_stamp, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_folder_flagged,
+    camel_message_info_freeze_notifications, camel_message_info_get_folder_flagged_stamp,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_set_dirty, camel_message_info_set_folder_flagged,
     camel_message_info_thaw_notifications, camel_offline_store_get_online,
 };
 use gio_sys::GCancellable;
@@ -216,7 +215,6 @@ unsafe extern "C" fn synchronize_sync(
             let mut failures = Failures::default();
             let mut changes = Changes::new();
             let offline = taken_offline(folder);
-            let mut kept = false;
             let mut unsent_keywords = false;
             let mut refused = HashSet::new();
             let queued = queued_rows(summary);
@@ -225,20 +223,20 @@ unsafe extern "C" fn synchronize_sync(
                 unwritten.undo_if_final(summary);
                 match unwritten.problem {
                     // The row keeps its mark for the reconnect flush.
-                    StoreError::Disconnected if offline => kept = true,
+                    StoreError::Disconnected if offline => {}
                     problem => failures.add(problem),
                 }
             }
             let mut walk = JunkWalk::default();
-            for uid in queued {
+            for uid in &queued {
                 // The upload goes first: until it lands, the uid of the row names
                 // no message, so nothing can file or mark it. The new row takes
                 // the pending filing over.
                 let mut landed = None;
-                match replay_append(folder, summary, &uid) {
+                match replay_append(folder, summary, uid) {
                     Ok(Replayed::Landed(new_uid)) => {
                         // SAFETY: a live summary and a NUL-terminated uid.
-                        if remove_settled_row(summary, &uid)
+                        if remove_settled_row(summary, uid)
                             && let Ok(old_text) = uid.to_str()
                         {
                             changes.remove(old_text);
@@ -251,9 +249,8 @@ unsafe extern "C" fn synchronize_sync(
                     // The message stays, and the rest of the walk goes on.
                     Ok(Replayed::TooLarge { refusal, news }) => {
                         if news {
-                            announce_too_large(folder, summary, &uid, &refusal);
+                            announce_too_large(folder, summary, uid, &refusal);
                             changes.change(&uid.to_string_lossy());
-                            kept = true;
                         }
                     }
                     Ok(Replayed::Nothing) => {}
@@ -264,41 +261,32 @@ unsafe extern "C" fn synchronize_sync(
                         failures.add(problem);
                     }
                 }
-                // The keyword walk skips such a row, but the user can change it.
-                kept |= landed.is_none() && is_unsaved_in_queue(summary, &uid);
                 let landed_here = landed.is_some();
-                let uid = landed.unwrap_or(uid);
+                let uid = landed.as_deref().unwrap_or(uid);
                 // `push_rows` had the rows with no junk mark, but not a new row.
-                let sent = if landed_here || waits_for_a_move(summary, &uid) {
-                    send_row(&mut walk, folder, summary, &uid, &mut changes, true)
-                } else if unsent_keywords && filing_drops_keywords(summary, &uid) {
+                let failure = if landed_here || waits_for_a_move(summary, uid) {
+                    send_row(&mut walk, folder, summary, uid, &mut changes, true)
+                } else if unsent_keywords && filing_drops_keywords(summary, uid) {
                     // The next walk sends the keywords, then the filing.
                     continue;
                 } else {
-                    let replay = send_filing(&mut walk, folder, summary, &uid, &mut changes);
-                    Sent {
-                        waits: false,
-                        failure: replay.failure,
-                    }
+                    send_filing(&mut walk, folder, summary, uid, &mut changes).failure
                 };
-                kept |= sent.waits;
-                match sent.failure {
+                match failure {
                     // The row keeps its mark for the reconnect flush.
-                    Some(StoreError::Disconnected) if offline => kept = true,
+                    Some(StoreError::Disconnected) if offline => {}
                     Some(problem) => failures.add(problem),
                     None => {}
                 }
             }
             let landed = std::mem::take(&mut walk.landed);
-            // After a crash, a landed filing on disk would undo a later change.
-            kept |= !landed.is_empty();
             // This saves and announces the other folders that got a row.
             drop(walk);
             settle_other_rows(folder, landed);
 
-            // Write a kept change to disk now. Otherwise a crash before the
-            // next save loses a change that the user already sees.
-            if kept {
+            // Write to disk now what waits and what the server has. After a crash, an
+            // old row loses a change that the user sees, or undoes a later one.
+            if !queued.is_empty() {
                 save_rows(summary);
             }
 
@@ -410,43 +398,34 @@ pub(crate) unsafe fn push_queued_keywords(
 ) {
     let mut walk = JunkWalk::of_refresh();
     let mut changes = Changes::new();
-    let mut kept = false;
     // SAFETY: the contract above. `Changes` owns what `camel_folder_changed`
     // reads, and the error out-parameter is writable and NULL.
     unsafe {
         let queued = queued_rows(summary);
         let rows = not_removed(summary, &queued);
         for Unwritten { problem, .. } in push_rows(folder, summary, &rows) {
-            kept = true;
             tracing::debug!(%problem, "a queued keyword change waits");
         }
-        for uid in queued {
-            if !waits_for_a_move(summary, &uid) {
+        for uid in &queued {
+            if !waits_for_a_move(summary, uid) {
                 continue;
             }
-            let sent = send_row(&mut walk, folder, summary, &uid, &mut changes, false);
-            kept |= sent.waits;
-            if let Some(problem) = sent.failure {
+            let failure = send_row(&mut walk, folder, summary, uid, &mut changes, false);
+            if let Some(problem) = failure {
                 tracing::debug!(uid = ?uid, %problem, "a queued keyword change waits");
             }
         }
         let landed = std::mem::take(&mut walk.landed);
         drop(walk);
         settle_other_rows(folder, landed);
-        if kept {
+        // The refresh can fail before its own save.
+        if !queued.is_empty() {
             save_rows(summary);
         }
         if !changes.is_empty() {
             camel_folder_changed(folder, changes.as_ptr());
         }
     }
-}
-
-/// What [`send_row`] leaves for its caller.
-struct Sent {
-    /// Whether a new filing waits on the row and needs a save.
-    waits: bool,
-    failure: Option<StoreError>,
 }
 
 /// Sends the keyword change of one row, and with `filings` also a filing that
@@ -472,17 +451,14 @@ unsafe fn send_row(
     uid: &CStr,
     changes: &mut Changes,
     filings: bool,
-) -> Sent {
+) -> Option<StoreError> {
     // SAFETY: the contract above.
     let marked = unsafe { waits_for_a_move(summary, uid) };
     // Camel holds the name of a folder that opens for the first time. A move
     // opens the other folder, whose walk can wait for that name for ever.
     // SAFETY: the contract above.
     if marked && !filings && unsafe { summary_state(summary) }.is_none() {
-        return Sent {
-            waits: false,
-            failure: None,
-        };
+        return None;
     }
     // The code below reads the row again, after the turn of the other folder.
     // SAFETY: the contract above.
@@ -494,30 +470,18 @@ unsafe fn send_row(
     loop {
         // SAFETY: the contract above.
         match unsafe { file_marked_row(walk, folder, summary, uid) } {
-            Ok(Marked::Filed {
-                remove,
-                waits,
-                failure,
-            }) => {
+            Ok(Marked::Filed { remove, failure }) => {
                 if remove {
                     // SAFETY: the contract above.
                     unsafe { remove_row(summary, uid, changes) };
                 }
-                return Sent { waits, failure };
+                return failure;
             }
-            Err(problem) => {
-                return Sent {
-                    waits: false,
-                    failure: Some(problem),
-                };
-            }
+            Err(problem) => return Some(problem),
             Ok(Marked::Plain) => {}
         }
         if refused.is_some() {
-            return Sent {
-                waits: false,
-                failure: refused,
-            };
+            return refused;
         }
 
         // SAFETY: the contract above.
@@ -541,10 +505,7 @@ unsafe fn send_row(
                 failure.get_or_insert(problem);
             }
         }
-        return Sent {
-            waits: false,
-            failure,
-        };
+        return failure;
     }
 }
 
@@ -856,22 +817,6 @@ unsafe fn filing_drops_keywords(summary: *mut CamelFolderSummary, uid: &CStr) ->
     }
 }
 
-/// Whether the row `uid` waits for its upload or for a filing, and has a change
-/// that is not on disk. The walk of [`crate::expunge`] does not save such a row.
-///
-/// # Safety
-///
-/// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn is_unsaved_in_queue(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
-    // SAFETY: the contract above. `Owned` releases the reference of the row.
-    unsafe {
-        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
-            (pending_append(info.as_ptr()).is_some() || pending_filing(info.as_ptr()).is_some())
-                && camel_message_info_get_dirty(info.as_ptr()) != GFALSE
-        })
-    }
-}
-
 /// What [`unsent`] does with a row that has a junk mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Marks {
@@ -1044,7 +989,11 @@ unsafe fn settle_written(
     unsafe {
         camel_folder_summary_lock(summary);
         camel_message_info_property_lock(info);
-        set_server_keywords(info, after);
+        if server_keywords(info).as_ref() != Some(&after) {
+            // Camel does not know this column, so nothing else marks the row for a save.
+            set_server_keywords(info, after);
+            camel_message_info_set_dirty(info, GTRUE);
+        }
         // A click during the request incremented the stamp: keep its mark.
         // A queued filing keeps the mark too: `replay_filing` clears it when
         // the filing lands. A refresh sends keywords and never replays a filing.

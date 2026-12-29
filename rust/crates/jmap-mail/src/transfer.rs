@@ -380,7 +380,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut changes = Changes::new();
             let mut arrivals = Changes::new();
             let mut failure = None;
-            let mut kept = false;
+            let mut stays = false;
             let mut undeleted = false;
             // Read before the first request: the user can also delete or move one of them
             // there while a request runs, and that change stays.
@@ -523,7 +523,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                         changes.remove(text);
                     }
                 }
-                kept |= matches!(filed, Ok(Filed::Queued(_) | Filed::Held));
+                stays |= !leaves;
                 match filed {
                     Ok(Filed::Landed) | Ok(Filed::Queued(_)) | Ok(Filed::Rechained(_)) => {
                         reported.set(index, uid)
@@ -544,8 +544,9 @@ unsafe extern "C" fn transfer_messages_to_sync(
             }
 
             // Only the rows know of a queued filing, and a copy can be on one of
-            // the two rows only. A crash before the next save would lose it.
-            if kept {
+            // the two rows only. A crash before the next save would lose it. The
+            // same is true for a keyword change that went out before the filing.
+            if stays {
                 save_summary(summary);
             }
             if undeleted || !arrivals.is_empty() {

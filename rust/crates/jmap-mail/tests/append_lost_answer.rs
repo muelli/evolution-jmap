@@ -226,9 +226,13 @@ impl Queued {
 
     /// Moves the message that waits for its upload into the Archive, offline.
     fn move_offline(&self) {
+        self.file_offline(&self.local_uid, GTRUE);
+    }
+
+    fn file_offline(&self, uid: &str, moves: glib_sys::gboolean) {
         let archive = open(&self.account, "Archive");
         self.account.jmap().drop_connection();
-        let uids = StringArray::of(&[&self.local_uid]);
+        let uids = StringArray::of(&[uid]);
         let mut error: *mut GError = ptr::null_mut();
         // SAFETY: two live folders, a live array and a writable out-parameter.
         unsafe {
@@ -236,12 +240,12 @@ impl Queued {
                 self.folder,
                 uids.as_ptr(),
                 archive,
-                GTRUE,
+                moves,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 &mut error,
             );
-            assert!(ok != GFALSE && error.is_null(), "the move is not queued");
+            assert!(ok != GFALSE && error.is_null(), "the filing is not queued");
             g_object_unref(archive.cast());
         }
     }
@@ -538,6 +542,42 @@ fn a_mark_that_does_not_reach_the_server_survives_a_crash() {
                 assert_eq!(queued.on_the_server().1, ["$flagged"]);
             }
         }
+    }
+}
+
+/// The disk has a star that waits. The star reaches the server, and the process ends. The
+/// next process must know that, because it sends only the differences.
+#[test]
+fn a_star_removed_after_a_crash_leaves_the_server() {
+    for (walk, fails, copies) in [
+        (synchronize as fn(_) -> _, false, false),
+        (refresh, true, false),
+        (refresh, true, true),
+    ] {
+        let (mut queued, uid) = uploaded();
+        if copies {
+            queued.file_offline(&uid, GFALSE);
+        }
+        queued.account.jmap().drop_connection();
+        queued.star(&uid, true);
+        synchronize(queued.folder);
+        queued.reconnect();
+        if fails {
+            queued.faults.on_next("Email/changes", Fault::DropRequest);
+        }
+        assert_eq!(walk(queued.folder), !fails);
+        assert_eq!(queued.on_the_server().1, ["$flagged"]);
+
+        queued.crash();
+        assert!(queued.shows(CAMEL_MESSAGE_FLAGGED));
+        queued.star(&uid, false);
+        assert!(synchronize(queued.folder));
+
+        assert_eq!(
+            queued.on_the_server().1,
+            [""; 0],
+            "refresh: {fails}, copy: {copies}"
+        );
     }
 }
 

@@ -53,8 +53,6 @@ pub(crate) enum Marked {
     Filed {
         /// Whether the caller removes the row.
         remove: bool,
-        /// Whether the filing waits for a connection.
-        waits: bool,
         failure: Option<StoreError>,
     },
 }
@@ -602,7 +600,6 @@ pub(crate) unsafe fn file_marked_row(
             Marked::Filed {
                 remove: false,
                 failure: Some(problem),
-                ..
             } if problem.refuses_retry() => {
                 if refused.is_some() {
                     // SAFETY: a live row.
@@ -652,13 +649,7 @@ unsafe fn refile(
     row: *mut CamelMessageInfo,
     target: &Id,
 ) -> Result<Marked, StoreError> {
-    let filed = |remove, waits, failure| {
-        Ok(Marked::Filed {
-            remove,
-            waits,
-            failure,
-        })
-    };
+    let filed = |remove, failure| Ok(Marked::Filed { remove, failure });
     // SAFETY: the contract above.
     unsafe {
         let Some(mailbox) = mailbox_of(folder) else {
@@ -674,18 +665,18 @@ unsafe fn refile(
                 walk.landed.push((uid.to_owned(), sent));
             }
             if replay.failure.is_some() || replay.remove {
-                return filed(replay.remove, true, replay.failure);
+                return filed(replay.remove, replay.failure);
             }
             // A row that no folder shows would hide the message.
             if pending_filing(row).is_some() && walk.other(folder, target, owner.as_ref()).is_none()
             {
-                return filed(false, true, None);
+                return filed(false, None);
             }
         } else {
             // A filing that only this row carries goes first, or the new one
             // writes over it.
             match send_waiting_first(walk, folder, summary, uid, &filing) {
-                Err(StoreError::NoMessage(_)) => return filed(true, false, None),
+                Err(StoreError::NoMessage(_)) => return filed(true, None),
                 sent => sent?,
             }
         }
@@ -701,11 +692,11 @@ unsafe fn refile(
                 if waits && !walk.arrive(folder, summary, uid, &queued, true) {
                     camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
                 }
-                filed(replay.remove, waits, replay.failure)
+                filed(replay.remove, replay.failure)
             }
             Filed::Rechained(joined) => {
                 walk.arrive(folder, summary, uid, &joined, true);
-                filed(true, true, None)
+                filed(true, None)
             }
             _ => Ok(Marked::Plain),
         }

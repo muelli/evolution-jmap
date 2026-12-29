@@ -658,6 +658,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then. Now it is sent one time.
 - Offline, you copied a message into a folder, deleted the original, and then copied
   the message back. It was still deleted after the reconnect. Now it stays.
+- When Evolution ended without a normal close after it had sent a star or another
+  mark, and you then removed that mark, it could stay on the server. Now it goes.
 
 ## 0.8.2 (2026-12-28)
 

@@ -1880,6 +1880,37 @@ fn a_message_that_comes_back_beside_its_waiting_copy_survives_a_crash() {
     );
 }
 
+/// A move sends the star first. The server then refuses the move, and the process ends.
+#[test]
+fn a_star_that_a_refused_move_sent_is_on_disk() {
+    let fixture = Fixture::restartable();
+    let _no_push = fixture.server.hold_event_source();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.mark(fixture.inbox, fixture.uid(), eds_sys::CAMEL_MESSAGE_FLAGGED);
+    save_summary(fixture.inbox);
+    fixture.destination_destroyed_elsewhere();
+    fixture.reconnect();
+    assert!(!fixture.transfer(&[fixture.uid()], true).ok);
+
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let inbox = open(&restarted, "Inbox");
+    // SAFETY: a live folder, whose reference on the row is released here.
+    let known = unsafe {
+        let uid = CString::new(fixture.uid().as_str()).unwrap();
+        let info = camel_folder_summary_get(camel_folder_get_folder_summary(inbox), uid.as_ptr());
+        let known = jmap_mail::message_info::server_keywords(info).expect("a row");
+        g_object_unref(info.cast());
+        known
+    };
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(inbox.cast()) };
+    assert!(
+        known.iter().any(|name| *name == *"$flagged"),
+        "the star would go out again"
+    );
+}
+
 /// A row that was read offline and saved is not saved again for its mark only.
 #[test]
 fn an_offline_copy_of_a_read_message_survives_a_restart() {
