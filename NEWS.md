@@ -12,6 +12,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.
+- Before 08:00, `Snooze` > `Until Tomorrow Morning` hid a message only until
+  08:00 of the same day. Now it is 08:00 of the next day.
 - After the computer woke up from a suspend, the first save could wait for 30
   seconds and then fail, because the old connection to the server was dead.
   Now the save uses a new connection at once.

@@ -41,6 +41,9 @@ pub enum Preset {
     /// [`WORKDAY_HOUR`] on the next day that is not a Saturday or Sunday.
     /// Today is included if that hour is still ahead.
     NextWorkday,
+    /// [`MORNING_HOUR`] on the day after today. Snooze offers it; this menu
+    /// does not.
+    TomorrowMorning,
     /// [`WORKDAY_HOUR`] on the first Monday after today. Snooze offers it;
     /// this menu does not.
     NextMonday,
@@ -48,6 +51,9 @@ pub enum Preset {
 
 /// The times of day that the menu suggests.
 pub const TIMES_OF_DAY: &[i32] = &[8, 12, 18, 21];
+
+/// The hour of [`Preset::TomorrowMorning`].
+pub const MORNING_HOUR: i32 = 8;
 
 /// The hour at which a working day starts.
 pub const WORKDAY_HOUR: i32 = 9;
@@ -155,6 +161,7 @@ unsafe fn target_at(now: *mut GDateTime, preset: Preset) -> Option<*mut GDateTim
             Preset::InOneHour => None,
             Preset::TimeOfDay(hour) => next_at_hour(now, hour),
             Preset::NextWorkday => next_workday(now),
+            Preset::TomorrowMorning => at_hour(now, 1, MORNING_HOUR),
             Preset::NextMonday => next_monday(now),
         }
     }

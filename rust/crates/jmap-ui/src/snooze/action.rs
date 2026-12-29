@@ -143,6 +143,9 @@ const PRESETS: &[(&CStr, &CStr, ActivateFn)] = &[
     ),
 ];
 
+/// The preset of the "Tomorrow Morning" item.
+const TOMORROW: Preset = Preset::TomorrowMorning;
+
 /// The preset of the "Next Monday Morning" item.
 const NEXT_MONDAY: Preset = Preset::NextMonday;
 
@@ -574,7 +577,7 @@ unsafe extern "C" fn activate_tomorrow(
 ) {
     guard("snooze::tomorrow", (), || {
         // SAFETY: the same as `activate_hour`.
-        unsafe { defer_activate(owner.cast(), Preset::TimeOfDay(8)) };
+        unsafe { defer_activate(owner.cast(), TOMORROW) };
     });
 }
 
@@ -821,6 +824,15 @@ mod tests {
     fn next_monday_lands_on_a_monday() {
         let from_tuesday = lands_from((2026, 10, 20, 10), super::NEXT_MONDAY);
         assert_eq!(from_tuesday, (26, 1, 9, 0));
+    }
+
+    /// "Tomorrow Morning" is 08:00 on the next day, also before 08:00.
+    #[test]
+    fn tomorrow_morning_is_not_today() {
+        for hour in [0, 6, 10, 23] {
+            let landed = lands_from((2026, 10, 20, hour), super::TOMORROW);
+            assert_eq!(landed, (21, 3, 8, 0), "from {hour}:00");
+        }
     }
 
     #[test]
