@@ -419,8 +419,8 @@ pub unsafe fn store_db_rename_folder(
     }
 }
 
-/// Removes what a deleted folder that was open can leave: its header and its
-/// version table.
+/// Removes what a folder with no rows can leave: its header, its empty table and
+/// its version table. A folder that only opened leaves such a table.
 ///
 /// A rename to this path needs a free name. This function
 /// does nothing if `folder` has a table with rows, or if the version table is
@@ -445,19 +445,118 @@ unsafe fn drop_leftovers(db: *mut crate::CamelDB, folder: &core::ffi::CStr) {
     // `%q` of SQLite. SQLite compares table names without case.
     let name = folder.to_string_lossy().replace('\'', "''");
     let text = |statement: String| std::ffi::CString::new(statement).unwrap_or_default();
-    let select = text(format!(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{name}' COLLATE NOCASE \
-         UNION ALL SELECT 1 FROM folders WHERE folder_name = '{name}_version' COLLATE NOCASE"
+    let other = text(format!(
+        "SELECT 1 FROM folders WHERE folder_name = '{name}_version' COLLATE NOCASE"
     ));
+    let table = text(format!(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{name}' COLLATE NOCASE"
+    ));
+    let rows = text(format!("SELECT 1 FROM '{name}' LIMIT 1"));
     let drop = text(format!("DROP TABLE IF EXISTS '{name}_version'"));
-    let mut used = false;
     let error = core::ptr::null_mut();
-    // SAFETY: the contract above. The strings and `used` live for the calls.
+    // Whether the statement gives a row. `None` if it failed.
+    let finds = |statement: &core::ffi::CStr| {
+        let mut any = false;
+        // SAFETY: the contract above. The string and `any` live for the call.
+        let result = unsafe {
+            let data = (&raw mut any).cast();
+            crate::camel_db_select(db, statement.as_ptr(), Some(found), data, error)
+        };
+        (result == 0).then_some(any)
+    };
+    let is_free = finds(&other) == Some(false)
+        && match finds(&table) {
+            Some(true) => finds(&rows) == Some(false),
+            answer => answer == Some(false),
+        };
+    // SAFETY: the contract above. The strings live for the calls.
     unsafe {
-        let data = (&raw mut used).cast();
-        if crate::camel_db_select(db, select.as_ptr(), Some(found), data, error) == 0 && !used {
+        if is_free {
             crate::camel_db_delete_folder(db, folder.as_ptr(), error);
             crate::camel_db_command(db, drop.as_ptr(), error);
         }
+    }
+}
+
+/// Whether a row of `folder` in the summary database has a change that is not on the
+/// server. `None` if the read failed.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, and `folder` must have a header there
+/// ([`store_db_folders`]).
+pub unsafe fn store_db_folder_waits(
+    store: *mut crate::CamelStore,
+    folder: &core::ffi::CStr,
+) -> Option<bool> {
+    unsafe extern "C" fn found(
+        waits: glib_sys::gpointer,
+        _columns: core::ffi::c_int,
+        _values: *mut *mut gchar,
+        _names: *mut *mut gchar,
+    ) -> core::ffi::c_int {
+        // SAFETY: the `waits` below, which lives for the select.
+        unsafe { *waits.cast::<bool>() = true };
+        #[cfg(camel_summary_records)]
+        return 0;
+        #[cfg(not(camel_summary_records))]
+        return glib_sys::GTRUE;
+    }
+
+    // `%q` of SQLite.
+    #[cfg(camel_summary_records)]
+    let table = folder.to_string_lossy().replace('\'', "''");
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: a live store has a database, and the name lives for the call.
+    let table = match unsafe {
+        crate::camel_store_db_get_folder_id(crate::camel_store_get_db(store), folder.as_ptr())
+    } {
+        0 => return Some(false),
+        id => format!("messages_{id}"),
+    };
+    let mark = crate::CAMEL_MESSAGE_FOLDER_FLAGGED;
+    let statement = format!("SELECT 1 FROM '{table}' WHERE flags & {mark} LIMIT 1");
+    let statement = std::ffi::CString::new(statement).ok()?;
+    let mut waits = false;
+    let data = (&raw mut waits).cast();
+    let error = core::ptr::null_mut();
+    #[cfg(camel_summary_records)]
+    // SAFETY: a live store has a database. The string and `waits` live for the call.
+    let read = unsafe {
+        let db = crate::camel_store_get_db(store);
+        crate::camel_db_select(db, statement.as_ptr(), Some(found), data, error) == 0
+    };
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: as above. A `CamelStoreDB` is a `CamelDB`.
+    let read = unsafe {
+        let db = crate::camel_store_get_db(store).cast();
+        crate::camel_db_exec_select(db, statement.as_ptr(), Some(found), data, error)
+            != glib_sys::GFALSE
+    };
+    read.then_some(waits)
+}
+
+/// Removes the header and the rows of `folder` from the summary database. Returns
+/// whether that worked.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, and `folder` must not be open.
+pub unsafe fn store_db_delete_folder(
+    store: *mut crate::CamelStore,
+    folder: &core::ffi::CStr,
+) -> bool {
+    let error = core::ptr::null_mut();
+    #[cfg(camel_summary_records)]
+    // SAFETY: a live store has a database. The string lives for the call.
+    unsafe {
+        crate::camel_db_delete_folder(crate::camel_store_get_db(store), folder.as_ptr(), error) == 0
+    }
+
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: as above.
+    unsafe {
+        let db = crate::camel_store_get_db(store);
+        crate::camel_store_db_delete_folder(db, folder.as_ptr(), error) != glib_sys::GFALSE
     }
 }

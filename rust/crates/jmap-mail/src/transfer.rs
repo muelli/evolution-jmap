@@ -261,6 +261,7 @@ use crate::message_info::{
     set_pending_filing, set_server_keywords, set_start_keywords, settle_junk_click,
     swap_pending_filing, undo_junk_mark,
 };
+use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
 use crate::synchronize::{
@@ -1493,6 +1494,9 @@ unsafe fn rechain(
 /// of `folder`. `None` if the store does not list it, if it does not open, or if
 /// its rows are of a different server or account than the rows of `folder`.
 ///
+/// After a rename by another client, this is the folder that is still open under its
+/// old path, unless the new path is open too. A second folder would have no rows.
+///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
@@ -1503,6 +1507,25 @@ pub(crate) unsafe fn open_folder(
 ) -> Option<Owned<CamelFolder>> {
     // SAFETY: the contract above. The store outlives this vfunc call.
     let path = unsafe { parent_store(folder) }?.folder_path(mailbox, owner)?;
+    // SAFETY: as above.
+    let mut open = unsafe { open_folders(camel_folder_get_parent_store(folder)) };
+    let mut open = take_open(&mut open, mailbox, owner);
+    if !open.is_empty() {
+        let at_path = open.iter().position(|(open, _)| *open == path);
+        let (_, opened) = open.swap_remove(at_path.unwrap_or(0));
+        // SAFETY: the contract above, and `Owned` holds the other folder.
+        return unsafe { has_same_origin(folder, opened.as_ptr()) }.then_some(opened);
+    }
+    // SAFETY: the contract above.
+    unsafe { open_path(folder, &path) }
+}
+
+/// The part of [`open_folder`] for a mailbox that is not open.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn open_path(folder: *mut CamelFolder, path: &str) -> Option<Owned<CamelFolder>> {
     let path = CString::new(path).ok()?;
     let mut error: *mut GError = ptr::null_mut();
     // SAFETY: the contract above gives a live folder, thus a live store. The
@@ -1519,14 +1542,24 @@ pub(crate) unsafe fn open_folder(
         );
         g_clear_error(&mut error);
         let opened = Owned::from_raw(opened)?;
-        // The rows of a folder that was closed can be from another server. The
-        // same uid is a different message there.
-        let [ours, theirs] = [folder, opened.as_ptr()]
-            .map(|folder| summary_origin(camel_folder_get_folder_summary(folder)));
-        match (ours, theirs) {
-            (Some(ours), Some(theirs)) if !crate::origin::same(&ours, &theirs) => None,
-            _ => Some(opened),
-        }
+        has_same_origin(folder, opened.as_ptr()).then_some(opened)
+    }
+}
+
+/// Whether the rows of two folders can be from one server and account. The rows of a
+/// folder that was closed can be from another server. The same uid is a different
+/// message there.
+///
+/// # Safety
+///
+/// Both must point at live `CamelFolder`s.
+unsafe fn has_same_origin(folder: *mut CamelFolder, other: *mut CamelFolder) -> bool {
+    // SAFETY: the contract above.
+    let [ours, theirs] = [folder, other]
+        .map(|folder| unsafe { summary_origin(camel_folder_get_folder_summary(folder)) });
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) => crate::origin::same(&ours, &theirs),
+        _ => true,
     }
 }
 
@@ -2576,12 +2609,26 @@ pub(crate) unsafe fn cached_siblings(
     let store = unsafe { parent_store(folder) }.ok_or(StoreError::Disconnected)?;
     let tree = store.folders(0)?;
     // SAFETY: the contract above.
-    let open = |mailbox| unsafe { open_folder(folder, mailbox, owner.as_ref()) };
-    Ok(tree
+    let mut open = unsafe { open_folders(camel_folder_get_parent_store(folder)) };
+    let mut siblings = Vec::new();
+    for other in tree
         .iter()
         .filter(|other| other.account_id == owner && Some(&other.id) != mailbox.as_ref())
-        .filter_map(|other| from_cache(|| open(&other.id)))
-        .collect())
+    {
+        // After a rename by another client, a mailbox can be open under two paths.
+        let already = take_open(&mut open, &other.id, owner.as_ref());
+        // SAFETY: the contract above, and `Owned` holds the other folder.
+        unsafe {
+            match already.is_empty() {
+                true => siblings.extend(from_cache(|| open_path(folder, &other.path))),
+                false => siblings.extend(
+                    (already.into_iter().map(|(_, open)| open))
+                        .filter(|open| has_same_origin(folder, open.as_ptr())),
+                ),
+            }
+        }
+    }
+    Ok(siblings)
 }
 
 /// Whether the row waits for the filing that brings its message here.

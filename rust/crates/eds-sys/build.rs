@@ -522,7 +522,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // From 3.58 the calls are on `CamelStoreDB`.
     "camel_store_get_db",
     "camel_db_(select|exec_select|command|delete_folder|rename_folder)",
-    "camel_store_db_rename_folder",
+    "camel_store_db_(rename_folder|delete_folder|get_folder_id)",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and
     // that is necessary. A locally parsed message uses it, so it is the only

@@ -23,12 +23,19 @@
 //! path. Rows that want the path of an open folder wait at a path of their own,
 //! so that a new folder with their old path does not remove them. The next open
 //! of a folder tries again.
+//!
+//! While a folder is open under its old path, the user can open the new path too.
+//! The mailbox then has two sets of rows. Rows with no change that waits are only a
+//! copy of the server, so they go if the other set has such a change
+//! ([`drop_idle_copies`]).
 
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::sync::{Arc, Mutex};
 
-use eds_sys::compat::{store_db_folders, store_db_rename_folder};
+use eds_sys::compat::{
+    store_db_delete_folder, store_db_folder_waits, store_db_folders, store_db_rename_folder,
+};
 use eds_sys::{
     CamelFolder, CamelStore, camel_folder_dup_full_name, camel_store_dup_opened_folders,
 };
@@ -39,6 +46,7 @@ use jmap_backend_core::poison::lock;
 use jmap_mail_sync::FolderTree;
 use jmap_proto::Id;
 
+use crate::folder::JmapFolder;
 use crate::folder_info::c_string;
 use crate::store::JmapStore;
 use crate::summary::read_header;
@@ -170,7 +178,7 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
         return true;
     };
     // SAFETY: the contract above.
-    let Some(stored) = (unsafe { stored_folders(store, origin) }) else {
+    let Some(mut stored) = (unsafe { stored_folders(store, origin) }) else {
         return false;
     };
     let path_of = |mailbox: &str| {
@@ -187,6 +195,8 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
     // SAFETY: the contract above.
     let mut open = unsafe { open_paths(store) };
     open.extend(opening.iter().cloned());
+    // SAFETY: the contract above.
+    unsafe { drop_idle_copies(store, &mut stored, path_of, &open) };
     let (moves, blocked) = plan(&stored, path_of, &open);
     // SAFETY: the contract above. No open folder has one of the paths.
     let rename = |from: &str, to: &str| unsafe {
@@ -214,6 +224,47 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
         }
     }
     !blocked
+}
+
+/// Removes the rows at the path of a mailbox if none of them has a change that is
+/// not on the server, and if other rows of the mailbox have one. Those rows can then
+/// move to the path.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, and `open` must have the paths of its
+/// open folders.
+unsafe fn drop_idle_copies(
+    store: *mut CamelStore,
+    stored: &mut Vec<Stored>,
+    path_of: impl Fn(&str) -> Option<String>,
+    open: &BTreeSet<String>,
+) {
+    // SAFETY: the contract above. Each path is from a header.
+    let waits = |rows: &Stored| unsafe { store_db_folder_waits(store, &c_string(&rows.path)) };
+    let idle: Vec<String> = stored
+        .iter()
+        .filter(|rows| {
+            let path = rows.mailbox.as_deref().and_then(&path_of);
+            let others = stored.iter().filter(|other| {
+                other.mailbox == rows.mailbox
+                    && other.path != rows.path
+                    && !open.contains(&other.path)
+            });
+            path.as_ref() == Some(&rows.path)
+                && !open.contains(&rows.path)
+                && others.into_iter().any(|other| waits(other) == Some(true))
+                && waits(rows) == Some(false)
+        })
+        .map(|rows| rows.path.clone())
+        .collect();
+    for path in idle {
+        // SAFETY: the contract above. No folder is open at the path.
+        if unsafe { store_db_delete_folder(store, &c_string(&path)) } {
+            tracing::info!(path, "the rows at the old path of a folder replace these");
+            stored.retain(|rows| rows.path != path);
+        }
+    }
 }
 
 /// The path of rows that wait for their new path. It starts with `/`.
@@ -322,6 +373,22 @@ pub(crate) unsafe fn open_folders(store: *mut CamelStore) -> Vec<(String, Owned<
         g_ptr_array_free(folders, GTRUE);
         open
     }
+}
+
+/// The folders of `store` that are open for a mailbox. After a rename by another
+/// client, an open folder still has its old path.
+pub(crate) fn take_open(
+    open: &mut Vec<(String, Owned<CamelFolder>)>,
+    mailbox: &Id,
+    owner: Option<&Id>,
+) -> Vec<(String, Owned<CamelFolder>)> {
+    open.extract_if(.., |(_, folder)| {
+        // SAFETY: `Owned` holds a reference to the folder, and `borrow` checks its type.
+        unsafe { JmapFolder::borrow(folder.as_ptr()) }.is_some_and(|folder| {
+            folder.mailbox().as_ref() == Some(mailbox) && folder.owner().as_ref() == owner
+        })
+    })
+    .collect()
 }
 
 #[cfg(test)]

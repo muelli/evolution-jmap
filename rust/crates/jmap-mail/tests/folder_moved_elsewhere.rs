@@ -992,3 +992,172 @@ fn a_folder_with_the_name_of_a_version_table_keeps_its_offline_changes() {
     let starred = ("other".to_owned(), true);
     assert!(fixture.on_server().contains(&starred));
 }
+
+/// Reads the folder tree again, as a push of the server makes it.
+fn read_tree(account: &Account) {
+    account
+        .jmap()
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the folder tree");
+}
+
+/// Evolution still has the folder open under its old name. The user then clicks the
+/// new name, which has no rows on this computer yet.
+#[test]
+fn an_offline_message_arrives_after_the_new_name_was_opened_beside_the_old_one() {
+    for (online, starred) in [(false, false), (true, false), (true, true)] {
+        let fixture = Fixture::start();
+        let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+        let work = open(&account, "Work");
+        fixture.rename("Plans");
+        read_tree(&account);
+        if online {
+            open(&account, "Plans").refresh();
+        }
+        go_offline(&account);
+        drop(try_open(&account, "Plans"));
+        append_source(work.0, DRAFT);
+        if starred {
+            work.star(&fixture.uid);
+        }
+        work.synchronize();
+        let directory = account.directory();
+        drop((work, account));
+
+        let account = fixture.restart(directory);
+        let plans = open(&account, "Plans");
+        plans.refresh();
+        plans.synchronize();
+
+        assert_eq!(
+            fixture.on_server(),
+            [
+                ("listed".to_owned(), starred),
+                ("offline".to_owned(), false)
+            ],
+            "{online} {starred}"
+        );
+    }
+}
+
+/// The user sees the message in the folder that is open under its old name. A walk of
+/// the Inbox must settle that row, else it sends the move a second time.
+#[test]
+fn a_move_into_an_open_folder_that_is_renamed_goes_out_one_time() {
+    let fixture = Fixture::start();
+    let (inbox_id, mail) = fixture.on_account(|account| {
+        let inbox = account.mailboxes.iter().find(|(_, m)| m.name == "Inbox");
+        let inbox = inbox.unwrap().0.clone();
+        let mail = account.seed_email(EmailSeed::new(
+            inbox.clone(),
+            ("Eve", "eve@example.com"),
+            "moved",
+            "Body.",
+            "2026-01-15T09:30:00Z",
+        ));
+        (inbox, mail)
+    });
+    let account = fixture.restart(fixture.session(|_| {}));
+    let (work, inbox) = (open(&account, "Work"), open(&account, "Inbox"));
+    inbox.refresh();
+    work.refresh();
+    fixture.rename("Plans");
+    read_tree(&account);
+    go_offline(&account);
+    inbox.move_to(&mail, &work);
+
+    account.connect(sync_against(&fixture.server));
+    inbox.synchronize();
+    // Another client puts it back.
+    fixture.on_account(|account| {
+        account.emails.transaction(|emails| {
+            let mut email = emails.get(&mail).unwrap().clone();
+            email.mailbox_ids = Some([(inbox_id.clone(), true)].into_iter().collect());
+            emails.update(&mail, email);
+        });
+    });
+    work.synchronize();
+
+    let places = fixture.places();
+    let moved = places.iter().find(|(subject, _)| subject == "moved");
+    assert_eq!(moved.unwrap().1, BTreeSet::from(["Inbox".to_owned()]));
+}
+
+/// Both names of the folder have rows. A change that waits under the new name stays,
+/// also when the folder with the old name closes first.
+#[test]
+fn an_offline_change_under_the_new_name_stays_beside_one_under_the_old_name() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    fixture.on_account(|account| {
+        account.seed_email(EmailSeed::new(
+            fixture.work.clone(),
+            ("Eve", "eve@example.com"),
+            "unchanged",
+            "Body.",
+            "2026-01-15T09:30:00Z",
+        ))
+    });
+    let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+    let work = ManuallyDrop::new(open(&account, "Work"));
+    let inbox = ManuallyDrop::new(open(&account, "Inbox"));
+    inbox.refresh();
+    close(&context, inbox.0);
+    fixture.rename("Plans");
+    read_tree(&account);
+    let plans = open(&account, "Plans");
+    plans.refresh();
+    go_offline(&account);
+    append_source(work.0, DRAFT);
+    work.synchronize();
+    close(&context, work.0);
+    // This open looks at the rows of all folders again.
+    drop(open(&account, "Inbox"));
+    plans.star(&fixture.uid);
+    plans.synchronize();
+    let directory = account.directory();
+    drop((plans, account));
+
+    let account = fixture.restart(directory);
+    let plans = open(&account, "Plans");
+    plans.refresh();
+    plans.synchronize();
+
+    let subjects = plans.subjects();
+    assert!(subjects.contains(&"unchanged".to_owned()), "{subjects:?}");
+    let starred = ("listed".to_owned(), true);
+    assert!(fixture.on_server().contains(&starred));
+}
+
+/// The first move waits on a row of the folder that is open under its old name. The
+/// second move must find that row, else the first one puts the message back.
+#[test]
+fn a_later_move_finds_the_waiting_move_of_an_open_folder_that_is_renamed() {
+    let fixture = Fixture::start();
+    fixture.on_account(|account| {
+        let archive = account.create_mailbox("Archive", None, None);
+        account.emails.transaction(|emails| {
+            let mut email = emails.get(&fixture.uid).unwrap().clone();
+            let mailboxes = email.mailbox_ids.get_or_insert_default();
+            mailboxes.insert(archive, true);
+            emails.update(&fixture.uid, email);
+        });
+    });
+    let account = fixture.restart(fixture.session(|_| {}));
+    let [work, archive, inbox] = ["Work", "Archive", "Inbox"].map(|name| open(&account, name));
+    for folder in [&work, &archive, &inbox] {
+        folder.refresh();
+    }
+    fixture.rename("Plans");
+    read_tree(&account);
+    go_offline(&account);
+    work.move_to(&fixture.uid, &archive);
+    archive.move_to(&fixture.uid, &inbox);
+
+    account.connect(sync_against(&fixture.server));
+    archive.synchronize();
+    work.synchronize();
+
+    let inbox = BTreeSet::from(["Inbox".to_owned()]);
+    assert_eq!(fixture.places(), [("listed".to_owned(), inbox)]);
+}
