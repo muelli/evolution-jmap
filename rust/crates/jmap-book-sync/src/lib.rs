@@ -254,9 +254,11 @@ impl BookSync {
             Some(uid) if !is_eds_local_uid(&uid) => uid,
             _ => attempt.uid.clone(),
         };
-        if attempt.again
-            && let Some(id) = self.card_with_uid(&uid)?
-        {
+        let earlier = match attempt.again {
+            true => self.cards_with_uid(&uid)?,
+            false => Vec::new(),
+        };
+        for id in earlier {
             // An imported contact can have the `uid` of an older card. Do not change such a card.
             // The earlier try sent all of this contact. A write could undo a later change.
             if uid == attempt.uid && attempt.same {
@@ -267,6 +269,8 @@ impl BookSync {
                     .patch_for(&id, None, &card, known_members)?
                     .0
                     .is_empty()
+                || (!attempt.shown.contains(&id)
+                    && self.is_one_of(&id, &attempt.sent, known_members)?)
             {
                 return self.write_update(&id, None, &card, known_members, WRITE_TRIES);
             }
@@ -354,14 +358,51 @@ impl BookSync {
 
     /// The id of the card in this address book with the JSContact `uid`.
     pub fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
-        self.card_among(uid, self.ids_with_uid(uid)?)
+        let cards = self.cards_among(uid, self.ids_with_uid(uid)?)?;
+        Ok(cards.into_iter().next())
     }
 
-    /// As [`BookSync::holding`], but gives no card if the server cannot search by `uid`.
-    fn card_with_uid(&self, uid: &str) -> Result<Option<String>, SyncError> {
+    /// The id of the card in this address book that has the JSContact `uid` and the
+    /// content of one of the vCards `sent`.
+    pub fn holding_one_of(&self, uid: &str, sent: &[String]) -> Result<Option<String>, SyncError> {
+        for id in self.cards_among(uid, self.ids_with_uid(uid)?)? {
+            if self.is_one_of(&id, sent, &BTreeSet::new())? {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the card `id` has the content of one of the vCards `sent`.
+    ///
+    /// A server can refuse a vendor property, so one that the card does not have does not count.
+    fn is_one_of(
+        &self,
+        id: &str,
+        sent: &[String],
+        known_members: &BTreeSet<String>,
+    ) -> Result<bool, SyncError> {
+        for vcard in sent {
+            let mut card = vcard_to_card(vcard)?;
+            card.uid = None;
+            let (patch, _, current) = self.patch_for(id, None, &card, known_members)?;
+            let is_refused = |path: &String| {
+                let name = path.split('/').next().unwrap_or(path);
+                name.contains(':') && !current.extra.contains_key(name)
+            };
+            if patch.keys().all(is_refused) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The ids of the cards in this address book with the JSContact `uid`. Gives none
+    /// if the server cannot search by `uid`.
+    fn cards_with_uid(&self, uid: &str) -> Result<Vec<String>, SyncError> {
         match self.ids_with_uid(uid) {
-            Err(error) if is_lasting_refusal(&error) => Ok(None),
-            ids => self.card_among(uid, ids?),
+            Err(error) if is_lasting_refusal(&error) => Ok(Vec::new()),
+            ids => self.cards_among(uid, ids?),
         }
     }
 
@@ -370,10 +411,10 @@ impl BookSync {
         self.client.contact_query_every_id(&self.account_id, filter)
     }
 
-    /// The card of `ids` that is in this address book and has the JSContact `uid`.
-    fn card_among(&self, uid: &str, ids: Vec<Id>) -> Result<Option<String>, SyncError> {
+    /// The cards of `ids` that are in this address book and have the JSContact `uid`.
+    fn cards_among(&self, uid: &str, ids: Vec<Id>) -> Result<Vec<String>, SyncError> {
         if ids.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let response = self.client.contact_get(&self.account_id, &ids)?;
         // With no card for an id, a create could make a second card.
@@ -382,13 +423,16 @@ impl BookSync {
                 "ContactCard/get gave no usable card for {id}"
             )));
         }
-        let found = response.list.into_iter().find(|card| {
+        let found = response.list.into_iter().filter(|card| {
             let books = card.address_book_ids.as_ref();
             // A server can ignore the filter.
             card.uid.as_deref() == Some(uid)
                 && books.is_some_and(|books| books.get(&self.address_book_id) == Some(&true))
         });
-        Ok(found.and_then(|card| card.id).map(|id| id.to_string()))
+        Ok(found
+            .filter_map(|card| card.id)
+            .map(|id| id.to_string())
+            .collect())
     }
 
     /// The patch for an edit of `uid`, against the given `base`/`on_conflict`
@@ -758,6 +802,11 @@ pub struct CreateAttempt {
     pub again: bool,
     /// Whether that earlier try sent the same contact.
     pub same: bool,
+    /// The vCards of the earlier tries, for a contact with a `uid` of its own. Only
+    /// their content tells the new card from an older one with that `uid`.
+    pub sent: Vec<String>,
+    /// The server ids that the user sees. None of them is the card of an earlier try.
+    pub shown: BTreeSet<String>,
 }
 
 impl CreateAttempt {
@@ -767,8 +816,16 @@ impl CreateAttempt {
             uid: new_uid(),
             again: false,
             same: false,
+            sent: Vec::new(),
+            shown: BTreeSet::new(),
         }
     }
+}
+
+/// The JSContact `uid` that `vcard` brings with it, for example from a file.
+pub fn own_uid(vcard: &str) -> Option<String> {
+    let uid = vcard_to_card(vcard).ok()?.uid?;
+    (!is_eds_local_uid(&uid)).then_some(uid)
 }
 
 /// Equal for two vCards that differ only in their `UID` and `REV`. `None` for a

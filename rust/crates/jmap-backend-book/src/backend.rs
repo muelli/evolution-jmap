@@ -102,7 +102,7 @@ use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
 use jmap_book_sync::{
     BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_other_contact,
-    is_other_than_member,
+    is_other_than_member, own_uid,
 };
 use jmap_client::Credentials;
 
@@ -849,14 +849,29 @@ unsafe extern "C" fn save_contact_sync(
         let attempt = match &row {
             Some((cache, uid, Some(Pending::Created))) if !is_uploaded => {
                 guard("start_create_attempt", None, || {
-                    Some(create_attempts::start(cache.as_ptr().cast(), uid))
+                    let vcard = marshal::vcard_from_contact(contact);
+                    Some(create_attempts::start(
+                        cache.as_ptr(),
+                        uid,
+                        vcard.as_deref(),
+                    ))
                 })
             }
-            Some((_, _, None)) if overwrite_existing == GFALSE && !is_uploaded => {
+            Some((cache, _, None)) if overwrite_existing == GFALSE && !is_uploaded => {
                 guard("start_online_create", None, || {
-                    let content = content_key(&marshal::vcard_from_contact(contact)?)?;
+                    let vcard = marshal::vcard_from_contact(contact)?;
+                    let content = content_key(&vcard)?;
                     let creates = instance(meta_backend)?.online_creates.get()?;
-                    let attempt = creates.start(&content);
+                    let mut attempt = creates.start(&content);
+                    // The user deleted this contact before. The server can still have its card.
+                    if let Some(own) = own_uid(&vcard)
+                        && let Some(deleted) = deleted_creates::take(cache.as_ptr().cast(), &own)
+                    {
+                        attempt.again |= !deleted.sent.is_empty();
+                        attempt.shown =
+                            create_attempts::shown_beside(cache.as_ptr(), &deleted.sent);
+                        attempt.sent = deleted.sent;
+                    }
                     online_create = Some((creates, content));
                     Some(attempt)
                 })
@@ -1330,7 +1345,7 @@ unsafe fn create_member(
             return Ok(None);
         }
         let sent = marshal::vcard_from_contact(contact.as_ptr());
-        let mut attempt = create_attempts::start(cache.cast(), uid);
+        let mut attempt = create_attempts::start(cache, uid, sent.as_deref());
         let mut refused = None;
         let mut new_uid = ptr::null_mut();
         let saved = with_connection(
@@ -1775,12 +1790,15 @@ unsafe fn note_deleted_create(
         let Some(uid) = create_attempts::unanswered(cache, &contact.uid) else {
             return;
         };
+        let sent = create_attempts::sent(cache, &contact.uid);
+        let uid = sent.last().and_then(|vcard| own_uid(vcard)).unwrap_or(uid);
         let deleted = DeletedCreate {
             uid,
             title: contact.name.clone(),
             flags,
             tries: 0,
             id: None,
+            sent,
         };
         if !deleted_creates::note(cache, deleted) {
             tracing::warn!("could not note the deletion of a new contact");
@@ -1811,7 +1829,7 @@ unsafe fn remove_deleted_creates(
         for deleted in deleted_creates::all(cache.as_ptr().cast()) {
             // A card with a row is one that the user saw beside the new contact, and kept.
             let is_shown = |id: &str| create_attempts::row(cache.as_ptr(), id) != Row::Gone;
-            let refused = match ops::remove_created(sync, &deleted.uid, is_shown) {
+            let refused = match ops::remove_created(sync, &deleted, is_shown) {
                 Ok(refused) => refused,
                 Err(SyncError::Client(failure))
                     if deleted_creates::try_again(cache.as_ptr().cast(), &deleted, &failure) =>

@@ -32,6 +32,7 @@ jmap-proto = { workspace = true }
 gio-sys = { workspace = true }
 glib-sys = { workspace = true }
 gobject-sys = { workspace = true }
+serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -42,4 +43,3 @@ jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
 # Names the VCardError variant for error mapping tests.
 jmap-vcard = { workspace = true }
-serde_json = { workspace = true }

@@ -43,6 +43,9 @@ pub struct DeletedCreate {
     /// The JMAP id, if the client knows it. Then a different object with the same uid stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The texts that the client sent, if an older object can have the same `uid`.
+    #[serde(default)]
+    pub sent: Vec<String>,
 }
 
 /// Adds `deleted`. Returns false if the cache did not store it.
@@ -70,6 +73,21 @@ pub unsafe fn forget(cache: *mut ECache, uid: &str) {
     // SAFETY: the contract of this function.
     if !unsafe { update(cache, |notes| notes.retain(|note| note.uid != uid)) } {
         tracing::warn!("could not remove the note of a deleted object");
+    }
+}
+
+/// Takes the note of `uid`, because the user adds the object again.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn take(cache: *mut ECache, uid: &str) -> Option<DeletedCreate> {
+    // SAFETY: the contract of this function. A refresh holds the lock of the cache
+    // from its read of the notes to the last removal.
+    unsafe {
+        let note = all(cache).into_iter().find(|note| note.uid == uid)?;
+        forget(cache, uid);
+        Some(note)
     }
 }
 

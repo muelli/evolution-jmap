@@ -11,6 +11,7 @@ use eds_sys::{
     e_book_client_error_create,
 };
 use glib_sys::{GError, GFALSE, GSList, GTRUE, gboolean, gchar};
+use jmap_backend_core::deleted_creates::DeletedCreate;
 use jmap_backend_core::error::{
     fail_bool, fail_invalid, invalid_arg_gerror, message_cstring, out_of_sync_gerror, refusal,
     set_raw_gerror,
@@ -685,10 +686,15 @@ pub(crate) fn changed_after_deletion(name: &str) -> String {
 /// Gives the reason if the server refused the removal for good. An `Err` can go away later.
 pub(crate) fn remove_created(
     sync: &BookSync,
-    uid: &str,
+    deleted: &DeletedCreate,
     is_shown: impl Fn(&str) -> bool,
 ) -> Result<Option<String>, SyncError> {
-    let removed = sync.holding(uid).and_then(|id| match id {
+    let held = if deleted.sent.is_empty() {
+        sync.holding(&deleted.uid)
+    } else {
+        sync.holding_one_of(&deleted.uid, &deleted.sent)
+    };
+    let removed = held.and_then(|id| match id {
         Some(id) if !is_shown(&id) => sync.remove_contact(&id),
         _ => Ok(()),
     });

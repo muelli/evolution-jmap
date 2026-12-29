@@ -3730,6 +3730,7 @@ unsafe fn remove_uploaded_events(
                     flags: opflags,
                     tries: 0,
                     id,
+                    sent: Vec::new(),
                 };
                 if deleted_creates::note(cache.as_ptr().cast(), deleted) {
                     e_cal_meta_backend_schedule_refresh(meta_backend);

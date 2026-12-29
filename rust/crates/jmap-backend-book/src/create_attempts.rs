@@ -10,26 +10,30 @@
 //!
 //! A contact that the user adds online has no row, so [`OnlineCreates`] keeps its tries.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::CString;
 use std::ptr;
 use std::sync::Mutex;
 
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, EBookCache, ECache, e_book_cache_get_contact,
-    e_book_cache_get_contact_extra, e_book_cache_set_contact_extra, e_cache_contains,
-    e_cache_dup_key, e_cache_error_quark, e_cache_set_key,
+    e_book_cache_get_contact_extra, e_book_cache_search_uids, e_book_cache_set_contact_extra,
+    e_cache_contains, e_cache_dup_key, e_cache_error_quark, e_cache_set_key,
 };
-use glib_sys::{GFALSE, g_clear_error, g_error_matches};
+use glib_sys::{GFALSE, g_clear_error, g_error_matches, g_free, g_slist_free_full};
+use jmap_backend_core::deleted_creates;
 use jmap_backend_core::error::cstring_lossy;
-use jmap_backend_core::marshal::take_string;
+use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::poison::lock;
-use jmap_book_sync::CreateAttempt;
+use jmap_book_sync::{CreateAttempt, edit_base, own_uid};
 
 use crate::marshal::{self, ListMember};
 
 /// The most online creates that [`OnlineCreates`] keeps.
 const MAX_ONLINE_CREATES: usize = 64;
+
+/// The most vCards that [`sent`] gives for one contact.
+const MAX_SENT: usize = 4;
 
 /// The most contacts that [`ImportedContacts`] keeps.
 const MAX_IMPORTED: usize = 20_000;
@@ -197,6 +201,7 @@ impl OnlineCreates {
                 uid: uid.clone(),
                 again: true,
                 same: true,
+                ..CreateAttempt::first()
             };
         }
         let first = CreateAttempt::first();
@@ -227,6 +232,46 @@ pub unsafe fn unanswered(cache: *mut ECache, uid: &str) -> Option<String> {
     unsafe { take_string(e_cache_dup_key(cache, key(uid).as_ptr(), ptr::null_mut())) }
 }
 
+fn sent_key(uid: &str) -> CString {
+    cstring_lossy(&format!("jmap-create-sent:{uid}"))
+}
+
+/// The vCards that the creates of the row `uid` sent, for a contact with a `uid` of its own.
+///
+/// # Safety
+///
+/// As [`start`].
+pub unsafe fn sent(cache: *mut ECache, uid: &str) -> Vec<String> {
+    // SAFETY: a live cache; the call gives an owned string or NULL.
+    let text = unsafe {
+        take_string(e_cache_dup_key(
+            cache,
+            sent_key(uid).as_ptr(),
+            ptr::null_mut(),
+        ))
+    };
+    text.and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Notes `vcards` for [`sent`]. An empty list removes the note.
+///
+/// # Safety
+///
+/// As [`start`].
+unsafe fn note_sent(cache: *mut ECache, uid: &str, vcards: &[String]) {
+    let text = (!vcards.is_empty())
+        .then(|| serde_json::to_string(vcards).ok())
+        .flatten()
+        .map(|text| cstring_lossy(&text));
+    let value = text.as_ref().map_or(ptr::null(), |text| text.as_ptr());
+    // SAFETY: a live cache, a NUL-terminated key, and a NUL-terminated string or NULL.
+    let stored = unsafe { e_cache_set_key(cache, sent_key(uid).as_ptr(), value, ptr::null_mut()) };
+    if stored == GFALSE {
+        tracing::warn!(uid, "could not note the content of a new contact");
+    }
+}
+
 /// Removes the note of the create of the row `uid`.
 ///
 /// # Safety
@@ -239,14 +284,26 @@ pub unsafe fn forget(cache: *mut ECache, uid: &str) {
     if removed == GFALSE {
         tracing::warn!(uid, "could not remove the note of a create");
     }
+    // SAFETY: the contract of this function.
+    unsafe {
+        if !sent(cache, uid).is_empty() {
+            note_sent(cache, uid, &[]);
+        }
+    }
 }
 
-/// The next try for the row `uid`. The cache then knows that a try started.
+/// The next try for the row `uid` with the content `vcard`. The cache then knows that a
+/// try started.
 ///
 /// # Safety
 ///
-/// `cache` must be a live `ECache`.
-pub unsafe fn start(cache: *mut ECache, uid: &str) -> CreateAttempt {
+/// `cache` must be a live `EBookCache`.
+pub unsafe fn start(cache: *mut EBookCache, uid: &str, vcard: Option<&str>) -> CreateAttempt {
+    // SAFETY: the contract of this function.
+    let earlier = unsafe { start_sent(cache.cast(), uid, vcard) };
+    // SAFETY: the contract of this function.
+    let shown = unsafe { shown_beside(cache, &earlier) };
+    let cache = cache.cast();
     let key = key(uid);
     // SAFETY: the contract of this function.
     if let Some(uid) = unsafe { unanswered(cache, uid) } {
@@ -254,9 +311,16 @@ pub unsafe fn start(cache: *mut ECache, uid: &str) -> CreateAttempt {
             uid,
             again: true,
             same: false,
+            sent: earlier,
+            shown,
         };
     }
-    let first = CreateAttempt::first();
+    let first = CreateAttempt {
+        again: !earlier.is_empty(),
+        sent: earlier,
+        shown,
+        ..CreateAttempt::first()
+    };
     let value = cstring_lossy(&first.uid);
     // SAFETY: a live cache and NUL-terminated strings.
     let stored = unsafe { e_cache_set_key(cache, key.as_ptr(), value.as_ptr(), ptr::null_mut()) };
@@ -264,6 +328,71 @@ pub unsafe fn start(cache: *mut ECache, uid: &str) -> CreateAttempt {
         tracing::warn!(uid, "could not note the create of a contact");
     }
     first
+}
+
+/// Notes that a create of the row `uid` sends `vcard`, and gives what the earlier ones sent.
+///
+/// A contact with no `uid` of its own needs no note, because no older card has its `uid`.
+///
+/// # Safety
+///
+/// As [`start`].
+unsafe fn start_sent(cache: *mut ECache, uid: &str, vcard: Option<&str>) -> Vec<String> {
+    // The stamp never goes to the server.
+    let Some(vcard) = vcard.map(|vcard| edit_base::unstamp(vcard).0) else {
+        return Vec::new();
+    };
+    let Some(own) = own_uid(&vcard) else {
+        return Vec::new();
+    };
+    // SAFETY: the contract of this function.
+    unsafe {
+        let noted = sent(cache, uid);
+        let mut earlier = noted.clone();
+        // The user deleted this contact before. The server can still have its card.
+        if let Some(deleted) = deleted_creates::take(cache, &own) {
+            earlier.extend(deleted.sent);
+        }
+        let mut all = earlier.clone();
+        // A try that did not reach the server keeps the vCard of the try before it.
+        if !all.contains(&vcard) {
+            all.push(vcard);
+        }
+        let extra = all.len().saturating_sub(MAX_SENT);
+        all.drain(..extra);
+        if all != noted {
+            note_sent(cache, uid, &all);
+        }
+        earlier
+    }
+}
+
+/// The uids of the cache, or none if there is no earlier try that `sent` something.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+pub unsafe fn shown_beside(cache: *mut EBookCache, sent: &[String]) -> BTreeSet<String> {
+    if sent.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut list = ptr::null_mut();
+    // SAFETY: a live cache and a valid out pointer. NULL finds each contact. This
+    // function owns the list and its strings.
+    unsafe {
+        e_book_cache_search_uids(
+            cache,
+            ptr::null(),
+            &mut list,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let uids = std::iter::successors(list.as_ref(), |link| link.next.as_ref())
+            .filter_map(|link| read_string(link.data.cast()))
+            .collect();
+        g_slist_free_full(list, Some(g_free));
+        uids
+    }
 }
 
 fn server_id_key(uid: &str) -> CString {

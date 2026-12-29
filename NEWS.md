@@ -600,6 +600,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you imported or copied a contact or an event while Evolution loaded the
   changes of the server, a different contact or event could disappear from the
   list. It was still on the server. Now it stays in the list.
+- You imported or copied a contact while offline, and the connection failed during
+  its upload. When you then changed the contact, it was there two times. When
+  you deleted it, it came back. Now neither happens.
 
 ## 0.8.2 (2026-12-28)
 

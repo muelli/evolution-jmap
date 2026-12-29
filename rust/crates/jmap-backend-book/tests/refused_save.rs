@@ -1051,6 +1051,135 @@ fn the_first_create_of_an_offline_contact_does_not_look_for_a_card() {
     assert_eq!(fixture.refusal.0.lock().unwrap().uid_queries, 0);
 }
 
+impl Fixture {
+    /// Adds the contact of [`Fixture::create_offline_as`] with the `uid` that it brings
+    /// from a file, and loses the answer to its upload.
+    fn import_with_a_lost_answer(&self) -> &'static str {
+        let dora = self.create_offline_as(LOCAL_UIDS[1]);
+        self.refusal.lose_create_answers(true);
+        self.upload_and_refresh();
+        self.refusal.lose_create_answers(false);
+        self.only_dora();
+        assert_eq!(self.offline_state(dora), E_OFFLINE_STATE_LOCALLY_CREATED);
+        dora
+    }
+
+    /// Changes the note of the offline contact `uid`.
+    fn correct_offline(&self, uid: &str) {
+        let extra = self.backend.cached_extra(uid);
+        self.save_offline(
+            &self.cached(uid).replace(BAD, "corrected"),
+            extra.as_deref(),
+        );
+    }
+
+    /// The server gets a card of a different client with the `uid` of the import.
+    fn add_older(&self, name: &str) {
+        let older = ContactCard::simple(self.book_id.clone(), name, "old@example.com")
+            .with_uid(LOCAL_UIDS[1]);
+        self.client
+            .contact_create(&self.server.account_id(), &older)
+            .expect("the server made the card");
+    }
+}
+
+#[test]
+fn an_edit_of_an_import_after_a_lost_answer_makes_no_second_card() {
+    let fixture = Fixture::start();
+    let dora = fixture.import_with_a_lost_answer();
+
+    fixture.correct_offline(dora);
+    fixture.upload_and_refresh();
+
+    assert!(fixture.only_dora().contains("corrected"));
+    assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+    assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    // SAFETY: a live cache and a NUL-terminated string.
+    let sent = unsafe {
+        let key = CString::new(format!("jmap-create-sent:{dora}")).unwrap();
+        take_string(e_cache_dup_key(
+            fixture.backend.cache.cast(),
+            key.as_ptr(),
+            ptr::null_mut(),
+        ))
+    };
+    assert_eq!(sent, None);
+}
+
+/// The server drops the vendor property with the address, so its list is not what the client sent.
+#[test]
+fn an_edit_of_an_imported_list_finds_it_on_a_server_without_vendor_properties() {
+    let fixture = Fixture::start();
+    fixture.refusal.0.lock().unwrap().no_vendor_properties = true;
+    let list = list_vcard(LOCAL_UIDS[1], &[("gone", "eve@example.com")]);
+    fixture.save_offline(&list, None);
+    fixture.refusal.lose_create_answers(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.lose_create_answers(false);
+    assert_eq!(fixture.cards_on_the_server().len(), 1);
+
+    fixture.save_offline(&list.replace("Friends", "Colleagues"), None);
+    fixture.upload_and_refresh();
+
+    let cards = fixture.cards_on_the_server();
+    assert_eq!(cards.len(), 1, "{cards:#?}");
+    assert!(cards[0].contains("Colleagues"));
+}
+
+/// The second upload does not reach the server, so the card has the first text.
+#[test]
+fn an_import_that_changes_between_three_uploads_gets_one_card() {
+    let fixture = Fixture::start();
+    let dora = fixture.import_with_a_lost_answer();
+    fixture.correct_offline(dora);
+    fixture.refusal.be_down(true);
+    fixture.upload_and_refresh();
+    fixture.refusal.be_down(false);
+    let again = fixture.cached(dora).replace("corrected", "final");
+    fixture.save_offline(&again, None);
+
+    fixture.upload_and_refresh();
+
+    assert!(fixture.only_dora().contains("final"));
+}
+
+#[test]
+fn an_edit_of_an_import_keeps_an_older_card_and_finds_its_own() {
+    let fixture = Fixture::start();
+    fixture.add_older("Someone Older");
+    let dora = fixture.import_with_a_lost_answer();
+
+    fixture.correct_offline(dora);
+    fixture.upload_and_refresh();
+
+    assert!(fixture.server_has(&["Someone Older", "old@example.com"]));
+    assert!(fixture.only_dora().contains("corrected"));
+    assert_eq!(fixture.cards_on_the_server().len(), 2);
+}
+
+/// The user copies a contact and changes the copy. No upload reached the server before.
+#[test]
+fn an_edited_copy_does_not_change_the_contact_that_the_user_copied() {
+    let fixture = Fixture::start();
+    let original = format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{}\r\nFN:Dora Dean\r\nN:Dean;Dora;;;\r\nNOTE:{BAD}\r\nEND:VCARD\r\n",
+        LOCAL_UIDS[1]
+    );
+    fixture.backend.create_contact(&original).unwrap();
+    fixture.upload_and_refresh();
+    let copy = fixture.create_offline_as(LOCAL_UIDS[1]);
+    fixture.refusal.be_unavailable();
+    fixture.upload_and_refresh();
+    *fixture.refusal.0.lock().unwrap() = Refused::default();
+
+    fixture.correct_offline(copy);
+    fixture.upload_and_refresh();
+
+    let cards = fixture.cards_on_the_server();
+    assert_eq!(cards.len(), 2, "{cards:#?}");
+    assert!(cards.iter().any(|card| card.contains(BAD)), "{cards:#?}");
+}
+
 /// A list with `members`: the uid of each contact in the cache, and its address.
 fn list_vcard(uid: &str, members: &[(&str, &str)]) -> String {
     let members: String = members
@@ -3204,6 +3333,60 @@ fn a_new_contact_with_a_lost_answer_that_the_user_deletes_stays_deleted() {
         let before = queries();
         fixture.upload_and_refresh();
         assert_eq!(queries(), before, "down: {is_down}");
+    }
+}
+
+#[test]
+fn an_import_with_a_lost_answer_that_the_user_deletes_stays_deleted() {
+    for edited in [false, true] {
+        let fixture = Fixture::start();
+        fixture.add_older("Someone Older");
+        let dora = fixture.import_with_a_lost_answer();
+        if edited {
+            fixture.correct_offline(dora);
+        }
+
+        assert_eq!(fixture.delete(&[dora]), Ok(()));
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        assert!(fixture.server_has(&["Someone Older"]));
+        let cards = fixture.cards_on_the_server();
+        assert_eq!(cards.len(), 1, "edited: {edited}: {cards:#?}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    }
+}
+
+/// The deletion still waits when the user adds the contact again.
+#[test]
+fn a_deleted_import_that_the_user_adds_again_stays() {
+    for online in [false, true] {
+        let fixture = Fixture::start();
+        let dora = fixture.import_with_a_lost_answer();
+        let text = fixture.cached(dora);
+        let id_of = |card: String| serde_json::from_str::<Value>(&card).unwrap()["id"].clone();
+        let deleted = id_of(fixture.only_dora());
+        fixture.refusal.be_down(true);
+        assert_eq!(fixture.delete(&[dora]), Ok(()));
+        fixture.upload_and_refresh();
+
+        if online {
+            fixture.refusal.be_down(false);
+            // No refresh runs before this save.
+            fixture.backend.create_contact(&text).unwrap();
+        } else {
+            fixture.create_offline_as(dora);
+            fixture.refusal.be_down(false);
+        }
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        // A second card with the same text could go in place of the deleted one.
+        assert_eq!(id_of(fixture.only_dora()), deleted, "{online}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 1, "{online}");
+        // SAFETY: a live cache.
+        let notes = unsafe { deleted_creates::all(fixture.backend.cache.cast()) };
+        assert_eq!(notes, []);
     }
 }
 
