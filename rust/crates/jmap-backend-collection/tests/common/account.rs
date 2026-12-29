@@ -8,6 +8,8 @@
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use eds_sys::{
     EBackend, ECollectionBackend, ESource, ESourceRegistryServer,
@@ -16,8 +18,8 @@ use eds_sys::{
     g_file_new_for_path,
 };
 use gio_sys::{G_FILE_QUERY_INFO_NONE, g_file_query_file_type};
-use glib_sys::{GFALSE, g_list_free, gchar};
-use gobject_sys::{g_object_new, g_object_unref, g_type_class_ref};
+use glib_sys::{GFALSE, g_list_free, g_main_context_iteration, gchar};
+use gobject_sys::{GObject, g_object_new, g_object_unref, g_type_class_ref};
 use jmap_backend_collection::backend::{JmapCollectionBackend, JmapCollectionBackendClass};
 use jmap_backend_core::marshal::take_string;
 use jmap_backend_core::owned::Owned;
@@ -141,6 +143,23 @@ impl Account {
         children
     }
 
+    /// Waits until only this struct holds the backend. A worker holds a reference while it
+    /// runs, and it uses the registry server, which in EDS lives longer than each worker.
+    /// The worker of an undo window runs longer than any test, so the wait has a limit.
+    fn wait_for_the_workers(&self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: a live object of this struct. GLib changes the count with atomic operations.
+        let count =
+            unsafe { AtomicU32::from_ptr(&raw mut (*self.backend.cast::<GObject>()).ref_count) };
+        while count.load(Ordering::Acquire) > 1 && Instant::now() < end {
+            // A callback in the queue of the main context holds a reference too.
+            // SAFETY: NULL is the default main context. If another thread has it, the call
+            // does nothing.
+            while unsafe { g_main_context_iteration(ptr::null_mut(), GFALSE) } != GFALSE {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The names of the calendars.
     pub fn calendars(&self) -> Vec<String> {
         self.children().into_iter().map(|(name, _)| name).collect()
@@ -157,6 +176,7 @@ impl Account {
 
 impl Drop for Account {
     fn drop(&mut self) {
+        self.wait_for_the_workers();
         // SAFETY: the three references that `new` took. The account source goes last: the
         // server releases the children, and a child uses its parent when it ends.
         unsafe {
