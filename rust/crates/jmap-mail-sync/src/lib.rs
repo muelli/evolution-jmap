@@ -2153,7 +2153,7 @@ impl MailSync {
     }
 
     /// Whether the blob of the email `id` has the bytes of `source`. A blob that
-    /// the server does not give counts as different.
+    /// the server does not give counts as different. A busy server is an error.
     fn blob_is(&self, account: &Id, blob: &Id, id: &Id, source: &[u8]) -> Result<bool, SyncError> {
         let limit = source.len() as u64;
         match self.client.download_blob(account, blob, id.as_str(), limit) {
@@ -2161,7 +2161,15 @@ impl MailSync {
             Err(
                 error @ (jmap_client::Error::Http { .. }
                 | jmap_client::Error::ResponseTooLarge { .. }),
-            ) if !error.is_unauthorized() => {
+            ) if !error.is_unauthorized()
+                && !matches!(
+                    error,
+                    jmap_client::Error::Http {
+                        status: 502..=504,
+                        ..
+                    }
+                ) =>
+            {
                 tracing::debug!(uid = id.as_str(), %error, "an earlier copy did not read");
                 Ok(false)
             }
@@ -3600,6 +3608,57 @@ mod tests {
         assert_eq!(find(&second), None, "the server has only the first text");
         let id = import(&second);
         assert_eq!(find(&second), Some(id), "the first text does not hide it");
+    }
+
+    /// Gives HTTP `status` for each blob download.
+    struct NoDownloads {
+        inner: jmap_client::transport::UreqTransport,
+        status: u16,
+    }
+
+    impl jmap_client::transport::Transport for NoDownloads {
+        fn execute(
+            &self,
+            request: jmap_client::transport::HttpRequest<'_>,
+        ) -> Result<jmap_client::transport::HttpResponse, jmap_client::transport::TransportError>
+        {
+            let is_download = request.url.contains("/download/");
+            let mut response = self.inner.execute(request)?;
+            if is_download {
+                response.status = self.status;
+            }
+            Ok(response)
+        }
+    }
+
+    /// A busy server says nothing about the bytes. The message must wait, because a
+    /// second import makes a second copy.
+    #[test]
+    fn find_import_as_waits_for_a_busy_server() {
+        for (status, waits) in [(503, true), (429, true), (404, false)] {
+            let server = MockServer::builder().start();
+            let account_id = server.account_id();
+            let mailbox = {
+                let state = server.state();
+                let mut state = state.lock().unwrap();
+                let account = state.account_mut(&account_id).unwrap();
+                account.seed_mailbox("Inbox", None)
+            };
+            let inner = jmap_client::transport::UreqTransport::default();
+            let client = Client::builder()
+                .transport(NoDownloads { inner, status })
+                .connect(server.origin(), Credentials::none())
+                .unwrap();
+            let sync = MailSync::new(client, account_id);
+            let source = b"Subject: disk 1\r\n\r\nHi\r\n".to_vec();
+            let received = Some(1_768_000_000);
+            sync.import_message(&mailbox, source.clone(), &Keywords::default(), received)
+                .unwrap();
+
+            let found = sync.find_import_as(&sync.account_id, &mailbox, &source, received);
+
+            assert_eq!(found.is_err(), waits, "{status}: {found:?}");
+        }
     }
 
     #[test]
