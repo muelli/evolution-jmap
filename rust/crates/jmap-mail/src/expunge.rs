@@ -561,7 +561,10 @@ unsafe fn rows(summary: *mut CamelFolderSummary) -> Vec<(CString, bool)> {
 ///
 /// `summary` must point at a live `CamelFolderSummary` and `uid` be
 /// NUL-terminated.
-unsafe fn user_deletion(summary: *mut CamelFolderSummary, uid: *const gchar) -> Option<bool> {
+pub(crate) unsafe fn user_deletion(
+    summary: *mut CamelFolderSummary,
+    uid: *const gchar,
+) -> Option<bool> {
     // SAFETY: the contract above. `summary_get` returns a reference that this
     // function owns. The drop of `info` at the end of the scope releases it.
     unsafe {

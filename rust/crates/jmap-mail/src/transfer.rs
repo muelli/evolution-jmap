@@ -196,7 +196,7 @@
 //! comes back. `FolderLock` closes that window, as the wrappers of the other
 //! three vfuncs do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_int;
 use std::ptr;
@@ -232,7 +232,7 @@ use jmap_proto::Id;
 use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::expunge::undelete;
+use crate::expunge::{undelete, user_deletion};
 use crate::folder::{
     JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
 };
@@ -380,6 +380,17 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut failure = None;
             let mut kept = false;
             let mut undeleted = false;
+            // Read before the first request: the user can also delete one of them there
+            // while a request runs, and that deletion stays.
+            let target = camel_folder_get_folder_summary(destination);
+            let deleted_there: HashSet<&CStr> = uids
+                .iter()
+                .flatten()
+                .map(CString::as_c_str)
+                .filter(|uid| {
+                    !target.is_null() && user_deletion(target, uid.as_ptr()) == Some(true)
+                })
+                .collect();
             let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
             let mut together = Vec::new().into_iter();
             let mut walk = JunkWalk::default();
@@ -472,12 +483,13 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     arrivals.add(text);
                 }
                 // The user deleted the message there before, and now puts it back.
-                if matches!(
-                    filed,
-                    Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
-                ) {
-                    let target = camel_folder_get_folder_summary(destination);
-                    undeleted |= !target.is_null() && undelete(target, uid);
+                if deleted_there.contains(uid)
+                    && matches!(
+                        filed,
+                        Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
+                    )
+                {
+                    undeleted |= undelete(target, uid);
                 }
                 if leaves {
                     // No listing confirms a notFound refusal. With no state,

@@ -4,7 +4,8 @@
 //! A queued filing lands through one folder while the other folder refreshes.
 //!
 //! The answer of the refresh is older than the filing. It must not undo the
-//! change of the filing in the other folder.
+//! change of the filing in the other folder. The last test holds the answer of
+//! the filing instead.
 
 mod common;
 
@@ -17,8 +18,10 @@ use common::array::StringArray;
 use common::race::{DelayedDeliveryTransport, Gate};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, camel_folder_get_folder_summary,
-    camel_folder_refresh_info_sync, camel_folder_synchronize_sync, camel_store_get_folder_sync,
+    CAMEL_MESSAGE_DELETED, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
+    camel_folder_get_folder_summary, camel_folder_refresh_info_sync, camel_folder_summary_get,
+    camel_folder_synchronize_sync, camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_store_get_folder_sync,
 };
 use glib_sys::{GFALSE, gboolean};
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
@@ -44,6 +47,21 @@ impl FolderPtr {
         let ok =
             unsafe { camel_folder_refresh_info_sync(self.0, ptr::null_mut(), ptr::null_mut()) };
         assert_ne!(ok, GFALSE, "the folder would not refresh");
+    }
+
+    /// Sets the flags `set` of the message, as a click does, and gives all its flags.
+    fn mark(self, uid: &Id, set: u32) -> u32 {
+        let uid = CString::new(uid.as_str()).unwrap();
+        // SAFETY: the summary of a live folder, and the owned reference of its row.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(self.0);
+            let info = camel_folder_summary_get(summary, uid.as_ptr());
+            assert!(!info.is_null(), "the folder has no row for the message");
+            camel_message_info_set_flags(info, set, set);
+            let flags = camel_message_info_get_flags(info);
+            g_object_unref(info.cast());
+            flags
+        }
     }
 }
 
@@ -103,6 +121,11 @@ impl Fixture {
     /// Files the message from the Inbox into the Archive with no connection.
     fn file_offline(&self, moves: bool) {
         assert!(self.account.jmap().drop_connection());
+        self.file(moves);
+    }
+
+    /// Files the message from the Inbox into the Archive.
+    fn file(&self, moves: bool) {
         let uids = StringArray::of(&[&self.uid]);
         // SAFETY: the class reference installs the vfunc, and both folders are
         // instances of that class. The wrapper of Camel connects first.
@@ -119,7 +142,7 @@ impl Fixture {
                 ptr::null_mut(),
             );
             g_type_class_unref(class.cast());
-            assert_ne!(ok, GFALSE, "the filing was not queued");
+            assert_ne!(ok, GFALSE, "the filing failed");
         }
     }
 
@@ -237,5 +260,38 @@ fn a_move_that_lands_during_a_refresh_does_not_come_back_to_the_source() {
         assert_eq!(fixture.rows(), expected, "lists: {lists}");
         FolderPtr(fixture.inbox).refresh();
         assert_eq!(fixture.rows(), expected, "lists: {lists}, later");
+    }
+}
+
+/// The message is in both folders. The user files it into the Archive again, and
+/// deletes it there before the answer comes.
+#[test]
+fn a_deletion_in_the_destination_during_a_filing_stays() {
+    for moves in [false, true] {
+        let fixture = Fixture::start();
+        fixture.file(false);
+        FolderPtr(fixture.archive).refresh();
+        let _push = fixture.server.hold_event_source();
+        let gate = Arc::new(Gate::default());
+        let client = Client::builder()
+            .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/set"))
+            .connect(fixture.server.origin(), Credentials::none())
+            .expect("connected");
+        fixture
+            .account
+            .connect(MailSync::new(client, fixture.server.account_id()));
+
+        let archive = FolderPtr(fixture.archive);
+        let uid = fixture.uid.clone();
+        let user = std::thread::spawn(move || {
+            gate.wait_for_start();
+            archive.mark(&uid, CAMEL_MESSAGE_DELETED);
+            gate.release();
+        });
+        fixture.file(moves);
+        user.join().expect("the deletion");
+
+        let flags = archive.mark(&fixture.uid, 0);
+        assert_ne!(flags & CAMEL_MESSAGE_DELETED, 0, "moves: {moves}");
     }
 }
