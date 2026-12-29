@@ -165,7 +165,7 @@ use crate::message_info::{
 use crate::refresh::{Origin, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_state};
-use crate::transfer::{Mark, Replay, replay_filing, settle_other_rows};
+use crate::transfer::{Mark, Replay, queue_undeleted, replay_filing, settle_other_rows};
 
 /// Installs the write vfunc of the folder on a class whose first member is a
 /// `CamelFolderClass`.
@@ -220,6 +220,7 @@ unsafe extern "C" fn synchronize_sync(
             let mut unsent_keywords = false;
             let mut refused = HashSet::new();
             let queued = queued_rows(summary);
+            queue_undeleted(folder, summary, &queued);
             let mut walk = JunkWalk::default();
             // Without a connection, nothing goes out. The mode of the store does
             // not tell this: it can still be offline just after a connect.
@@ -412,6 +413,8 @@ pub(crate) unsafe fn push_queued_keywords(
     // reads, and the error out-parameter is writable and NULL.
     unsafe {
         let queued = queued_rows(summary);
+        // The listing would remove these rows.
+        queue_undeleted(folder, summary, &queued);
         // Camel holds the name of a folder that opens for the first time, so this
         // walk must open no other folder then.
         let mut shared = Vec::new();

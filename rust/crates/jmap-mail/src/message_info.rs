@@ -182,7 +182,7 @@ use jmap_backend_core::owned::Owned;
 use jmap_backend_core::subclass::{self, ObjectSubclass, register_static};
 use jmap_backend_core::trampoline::{guard, log_critical};
 use jmap_mail_sync::{Filing, KeywordChange, Keywords, MessageFlags, MessageSummary, OtherAccount};
-use jmap_proto::mail::EmailAddress;
+use jmap_proto::mail::{EmailAddress, keyword};
 use jmap_proto::{Id, State};
 
 use crate::folder_info::c_string;
@@ -255,6 +255,8 @@ struct RareColumns {
     late: bool,
     /// See [`can_miss`].
     can_miss: bool,
+    /// See [`was_undeleted`].
+    undeleted: bool,
     /// See [`got_no_answer`].
     no_answer: bool,
     /// See [`unsure_keywords`].
@@ -562,6 +564,22 @@ pub(crate) unsafe fn note_unsure_keywords(info: *mut CamelMessageInfo, change: &
     }
 }
 
+/// Records that the server can have or miss the two junk keywords. The user took back a junk
+/// mark that got no answer, and the row can have the keywords of before the mark again.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn note_unsure_junk(info: *mut CamelMessageInfo) {
+    let junk = [keyword::JUNK, keyword::NOT_JUNK].map(str::to_owned);
+    // SAFETY: the contract above.
+    unsafe {
+        let unsure = unsure_keywords(info).unwrap_or_default();
+        set_unsure_keywords(info, unsure.iter().map(str::to_owned).chain(junk).collect());
+        camel_message_info_set_dirty(info, GTRUE);
+    }
+}
+
 /// Records that the server has `change`, which a different row of the message sent.
 ///
 /// # Safety
@@ -680,14 +698,60 @@ pub(crate) unsafe fn can_miss(info: *mut CamelMessageInfo) -> bool {
         .unwrap_or(false)
 }
 
-/// Writes the column of [`can_miss`]. The caller marks the row for a save.
+/// Writes the column of [`can_miss`], and ends an older [`was_undeleted`]. The caller marks
+/// the row for a save.
 ///
 /// # Safety
 ///
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
 pub(crate) unsafe fn set_can_miss(info: *mut CamelMessageInfo, can_miss: bool) {
+    let change = |rare: &mut RareColumns| {
+        rare.can_miss = can_miss;
+        rare.undeleted = false;
+    };
     // SAFETY: the contract above.
-    unsafe { change_rare(info, |rare| rare.can_miss = can_miss) };
+    unsafe { change_rare(info, change) };
+}
+
+/// Whether the user undeleted a row that [`can_miss`] its message. The server then needs a
+/// filing into the folder, or the next refresh removes the row.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn was_undeleted(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    unsafe { JmapMessageInfo::borrow(info) }
+        .and_then(JmapMessageInfo::data)
+        .and_then(|data| Some(data.rare.as_ref()?.undeleted))
+        .unwrap_or(false)
+}
+
+/// Shows a row that this provider hid, or that the user deleted before a later step. Returns
+/// whether the row changed. It is no undelete of the user ([`was_undeleted`]).
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn take_deletion_off(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above. Camel can take the lock of the summary in the call, so this
+    // holds no lock of the row.
+    unsafe {
+        let before = was_undeleted(info);
+        let changed = camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0) != GFALSE;
+        change_rare(info, |rare| rare.undeleted = before);
+        changed
+    }
+}
+
+/// Writes the column of [`was_undeleted`], if the row [`can_miss`] its message.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+unsafe fn note_undeleted(info: *mut CamelMessageInfo) {
+    // SAFETY: the contract above.
+    unsafe { change_rare(info, |rare| rare.undeleted = rare.can_miss) };
 }
 
 /// Whether the filing into the folder of this row was sent and got no answer, so the
@@ -890,7 +954,7 @@ pub(crate) unsafe fn drop_pending_filing(info: *mut CamelMessageInfo) -> bool {
         };
         set_pending_filing(info, None);
         if filing.out_of_mailbox().is_some() {
-            camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+            take_deletion_off(info);
         }
         camel_message_info_set_dirty(info, GTRUE);
         true
@@ -1363,12 +1427,13 @@ unsafe extern "C" fn save(
         // SAFETY: a live row.
         put_names(unsafe { start_keywords(info.cast_mut()) });
 
-        // SAFETY: as above. One bit for each of the three marks.
+        // SAFETY: as above. One bit for each of the four marks.
         unsafe {
             let late = has_late_filing(info.cast_mut()).then_some(LATE_FILING);
             let can_miss = can_miss(info.cast_mut()).then_some(CAN_MISS);
             let no_answer = got_no_answer(info.cast_mut()).then_some(NO_ANSWER);
-            let marks = [late, can_miss, no_answer].into_iter().flatten();
+            let undeleted = was_undeleted(info.cast_mut()).then_some(UNDELETED);
+            let marks = [late, can_miss, no_answer, undeleted].into_iter().flatten();
             camel_util_bdata_put_number(bdata, marks.sum());
         }
 
@@ -1387,10 +1452,12 @@ const OTHER_ACCOUNT_SHARED: i64 = 2;
 const CLICKED_JUNK: i64 = 1;
 const CLICKED_NOT_JUNK: i64 = 2;
 
-/// The bits of the column of marks: [`has_late_filing`], [`can_miss`] and [`got_no_answer`].
+/// The bits of the column of marks: [`has_late_filing`], [`can_miss`], [`got_no_answer`] and
+/// [`was_undeleted`].
 const LATE_FILING: i64 = 1;
 const CAN_MISS: i64 = 2;
 const NO_ANSWER: i64 = 4;
+const UNDELETED: i64 = 8;
 
 /// `CamelMessageInfoClass.load`: reads our columns back from the stored
 /// data.
@@ -1522,12 +1589,15 @@ unsafe extern "C" fn load(
             set_start_keywords(info, start);
         }
 
-        // SAFETY: as above. The three marks are the next column.
+        // SAFETY: as above. The four marks are the next column.
         unsafe {
             let marks = camel_util_bdata_get_number(cursor, 0);
             set_late_filing(info, marks & LATE_FILING != 0);
             set_can_miss(info, marks & CAN_MISS != 0);
             set_no_answer(info, marks & NO_ANSWER != 0);
+            if marks & UNDELETED != 0 {
+                note_undeleted(info);
+            }
         }
 
         // SAFETY: as above. The unsure keywords are the last column.
@@ -1737,7 +1807,7 @@ unsafe extern "C" fn clone(
 }
 
 /// `CamelMessageInfoClass.set_flags`: also records a junk click. An undelete
-/// takes a waiting removal back.
+/// takes a waiting removal back, and the row remembers it ([`was_undeleted`]).
 ///
 /// Without that, a message that the user undeletes and deletes again would be
 /// destroyed, although a delete alone destroys nothing.
@@ -1750,13 +1820,21 @@ unsafe extern "C" fn clone(
 /// Camel calls this with a live row of this type, and holds its property lock.
 unsafe extern "C" fn set_flags(info: *mut CamelMessageInfo, mask: u32, set: u32) -> gboolean {
     guard_row("set_flags", info, GFALSE, || {
+        // SAFETY: a live row. The property lock of Camel is recursive.
+        let was_deleted =
+            unsafe { camel_message_info_get_flags(info) } & CAMEL_MESSAGE_DELETED != 0;
         // SAFETY: a chain-up with the arguments from Camel.
         let changed = unsafe { parent_class() }
             .and_then(|class| class.set_flags)
             .map_or(GFALSE, |set_flags| unsafe { set_flags(info, mask, set) });
         if mask & !set & CAMEL_MESSAGE_DELETED != 0 {
             // SAFETY: a live row of this type.
-            unsafe { set_removal(info, None) };
+            unsafe {
+                set_removal(info, None);
+                if was_deleted {
+                    note_undeleted(info);
+                }
+            }
         }
         let new = mask & set;
         let click = match new & (CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK) {

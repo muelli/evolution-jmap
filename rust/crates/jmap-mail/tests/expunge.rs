@@ -2749,3 +2749,172 @@ fn an_expunge_destroys_a_message_that_stays_deleted_after_a_lost_answer() {
         assert!(!fixture.holds(fixture.uid()), "trash: {with_trash}");
     }
 }
+
+/// The answer of an "Expunge" of the inbox is lost, the user undeletes the messages there, and
+/// nothing else is expunged. The next refresh must not take the messages off the inbox.
+#[test]
+fn an_undelete_after_a_lost_answer_brings_the_message_back() {
+    let mut wrong = Vec::new();
+    for with_trash in [false, true] {
+        for landed in [true, false] {
+            for (count, restarts, refresh_first) in [
+                (1, false, false),
+                (1, false, true),
+                (2, false, true),
+                (1, true, true),
+            ] {
+                let case = format!(
+                    "trash {with_trash}, landed {landed}, count {count}, restart {restarts}, \
+                     refresh first {refresh_first}"
+                );
+                let fixture = match with_trash {
+                    true => Fixture::with_trash(),
+                    false => Fixture::start(),
+                };
+                let _no_push = fixture.server.hold_event_source();
+                let uids = &fixture.uids[..count];
+                if !with_trash {
+                    uids.iter()
+                        .for_each(|uid| fixture.also_file_into_archive(uid));
+                }
+                let expected: Vec<_> = uids
+                    .iter()
+                    .map(|uid| fixture.mailboxes_on_server(uid))
+                    .collect();
+                let fault = match landed {
+                    true => Fault::DropResponse,
+                    false => Fault::DropRequest,
+                };
+                fail_next_write(&fixture, fault);
+                uids.iter().for_each(|uid| fixture.mark_deleted(uid));
+                assert!(!fixture.expunge().ok, "{case}: no failure was reported");
+                uids.iter().for_each(|uid| undelete_in(fixture.inbox, uid));
+
+                let restarted = restarts.then(|| {
+                    save_summary(fixture.inbox);
+                    let restarted = Account::open_at(fixture._account.directory());
+                    restarted.connect(sync_against(&fixture.server));
+                    let inbox = Opened(open(&restarted, "Inbox"));
+                    (inbox, restarted)
+                });
+                let inbox = restarted
+                    .as_ref()
+                    .map_or(fixture.inbox, |(inbox, _)| inbox.0);
+                if refresh_first {
+                    refresh(inbox);
+                }
+                synchronize_of(inbox, false).expect_ok();
+                refresh(inbox);
+
+                for (uid, expected) in std::iter::zip(uids, expected) {
+                    if !fixture.holds(uid) {
+                        wrong.push(format!("{case}: the message is lost"));
+                    } else if fixture.mailboxes_on_server(uid) != expected {
+                        wrong.push(format!("{case}: in other folders than before"));
+                    }
+                }
+                if rows_of(inbox) != 2 {
+                    wrong.push(format!("{case}: {} rows", rows_of(inbox)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but the lost request destroyed the message. Its row goes away.
+#[test]
+fn an_undelete_of_a_destroyed_message_leaves_no_row() {
+    for refresh_first in [false, true] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fail_next_write(&fixture, Fault::DropResponse);
+        fixture.mark_deleted(fixture.uid());
+        assert!(!fixture.expunge().ok, "no failure was reported");
+        undelete_in(fixture.inbox, fixture.uid());
+        if refresh_first {
+            refresh(fixture.inbox);
+        }
+        fixture.synchronize(false).expect_ok();
+        refresh(fixture.inbox);
+        assert!(!fixture.holds(fixture.uid()));
+        assert_eq!(fixture.rows(), 1, "refresh first: {refresh_first}");
+    }
+}
+
+/// The user takes one more step after the undelete, and that step wins.
+#[test]
+fn a_later_step_wins_over_an_undelete_after_a_lost_answer() {
+    let mut wrong = Vec::new();
+    for landed in [true, false] {
+        for step in ["delete", "move", "move with a lost answer"] {
+            let case = format!("landed {landed}, {step}");
+            let fixture = Fixture::with_trash();
+            let _no_push = fixture.server.hold_event_source();
+            let archive = Opened(open(&fixture._account, "Archive"));
+            let uid = fixture.uid();
+            let fault = match landed {
+                true => Fault::DropResponse,
+                false => Fault::DropRequest,
+            };
+            fail_next_write(&fixture, fault);
+            fixture.mark_deleted(uid);
+            assert!(!fixture.expunge().ok, "{case}: no failure was reported");
+            undelete_in(fixture.inbox, uid);
+            match step {
+                "delete" => {
+                    fixture.mark_deleted(uid);
+                    fixture.expunge().expect_ok();
+                }
+                "move" => {
+                    let uids = [uid];
+                    file_all(fixture.inbox, archive.0, &uids, true).expect_ok();
+                }
+                _ => {
+                    fail_next_write(&fixture, Fault::DropResponse);
+                    let uids = [uid];
+                    assert!(!file_all(fixture.inbox, archive.0, &uids, true).ok);
+                }
+            }
+            for _ in 0..2 {
+                fixture.synchronize(false).expect_ok();
+                refresh(fixture.inbox);
+            }
+            let there = fixture.mailboxes_on_server(uid);
+            if there.contains_key(&fixture.inbox_id) || fixture.rows() != 1 {
+                wrong.push(format!("{case}: in {there:?}, {} rows", fixture.rows()));
+            }
+            if (step == "delete") != there.contains_key(fixture.trash_id()) && !landed {
+                wrong.push(format!("{case}: trash, in {there:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same in the trash itself: the message also is in the archive, so nothing destroys it.
+#[test]
+fn an_undelete_in_the_trash_after_a_lost_answer_brings_the_message_back() {
+    for landed in [true, false] {
+        let fixture = Fixture::with_trash();
+        let _no_push = fixture.server.hold_event_source();
+        let uid = fixture.seed_into_trash("In the trash and in the archive");
+        fixture.also_file_into_archive(&uid);
+        let before = fixture.mailboxes_on_server(&uid);
+        let trash = fixture.open_trash();
+        refresh(trash.0);
+        let fault = match landed {
+            true => Fault::DropResponse,
+            false => Fault::DropRequest,
+        };
+        fail_next_write(&fixture, fault);
+        mark_deleted_in(trash.0, &uid);
+        assert!(!expunge_of(trash.0).ok, "no failure was reported");
+        undelete_in(trash.0, &uid);
+        refresh(trash.0);
+        synchronize_of(trash.0, false).expect_ok();
+        refresh(trash.0);
+        assert_eq!(fixture.mailboxes_on_server(&uid), before, "{landed}");
+        assert!(listed(trash.0).contains(&uid.to_string()), "{landed}");
+    }
+}

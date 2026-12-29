@@ -166,6 +166,7 @@ use crate::folder::{JmapFolder, parent_store};
 use crate::junk::JunkWalk;
 use crate::message_info::{
     move_removal_state, pending_filing, removal_requested, removal_state, request_removal,
+    take_deletion_off,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
@@ -734,9 +735,8 @@ unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
         if user_deletion(summary, uid.as_ptr()) != Some(true) {
             return false;
         }
-        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())).is_some_and(|info| {
-            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0) != GFALSE
-        })
+        Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            .is_some_and(|info| take_deletion_off(info.as_ptr()))
     }
 }
 

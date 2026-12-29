@@ -727,6 +727,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then undeleted the message, and emptied the trash or expunged the message in another
   folder, the message was gone, although the first folder still showed it. Now it stays
   in the first folder.
+- You used Expunge, and the connection failed before the answer. If you then undeleted
+  the message, it could go from the folder again at the next refresh. Now it stays.
+- You marked a message as junk or as not junk, and the connection failed before the
+  answer. If you showed the deleted messages and took the mark back there, the message
+  could still move to the other folder. Now it stays where you see it.
 - A message was in the inbox and in Junk. While offline, you copied it to another folder,
   marked that copy as junk, and then moved the message out of Junk. After the reconnect
   it was in Junk and no longer in the inbox. Now it goes where you moved it.

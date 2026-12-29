@@ -19,7 +19,7 @@ use eds_sys::{
     CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_JUNK, CAMEL_STORE_FOLDER_INFO_REFRESH, CamelFolder,
     CamelFolderSummary, CamelMessageInfo, camel_folder_changed, camel_folder_get_folder_summary,
     camel_folder_summary_get, camel_folder_summary_save, camel_folder_summary_touch,
-    camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_message_info_get_flags,
 };
 use glib_sys::{GError, g_clear_error};
 use jmap_backend_core::owned::Owned;
@@ -32,8 +32,9 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, follow_junk_setting, parent_store};
 use crate::message_info::{
-    JunkClick, has_late_filing, junk_click, junk_origin, pending_append, pending_filing,
-    row_keywords, server_keywords, swap_pending_filing, undo_junk_mark,
+    JunkClick, can_miss, has_late_filing, junk_click, junk_origin, note_unsure_junk,
+    pending_append, pending_filing, row_keywords, server_keywords, set_can_miss,
+    swap_pending_filing, take_deletion_off, undo_junk_mark,
 };
 use crate::refresh::forget_saved_state;
 use crate::settings::JunkFolders;
@@ -283,7 +284,7 @@ impl JunkWalk {
             if let Some((target, changes)) = self.other(folder, mailbox, owner.as_ref())
                 && let Some(row) = deleted_in(target, uid)
             {
-                camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                take_deletion_off(row.as_ptr());
                 changes.change(&uid.to_string_lossy());
             }
         }
@@ -392,7 +393,7 @@ impl JunkWalk {
             if let Some((summary, row)) = row_with(other, uid, filing) {
                 settled_elsewhere(summary, uid);
                 if swap_pending_filing(row.as_ptr(), Some(filing), None).is_ok() {
-                    camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                    take_deletion_off(row.as_ptr());
                     forget_saved_state(summary);
                 }
             }
@@ -469,6 +470,15 @@ unsafe fn row_with(
     }
 }
 
+/// The move back, for a move in one account.
+fn reverse_of(filing: &Filing) -> Option<Filing> {
+    Some(Filing::moved_from_account(
+        filing.into_mailbox().clone(),
+        filing.origin_owner().cloned(),
+        filing.out_of_mailbox()?.clone(),
+    ))
+}
+
 /// Ends an older move of the row in `folder`, if it is the reverse of
 /// `filing`. The message is in both mailboxes, so each folder has its own row.
 ///
@@ -476,14 +486,9 @@ unsafe fn row_with(
 ///
 /// `folder` must point at a live `CamelFolder`.
 unsafe fn drop_reverse(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) {
-    let Some(out_of) = filing.out_of_mailbox() else {
+    let Some(reverse) = reverse_of(filing) else {
         return;
     };
-    let reverse = Filing::moved_from_account(
-        filing.into_mailbox().clone(),
-        filing.origin_owner().cloned(),
-        out_of.clone(),
-    );
     // SAFETY: the contract above. `row_with` gives a live row.
     unsafe {
         if let Some((_, row)) = row_with(folder, uid, &reverse)
@@ -491,7 +496,7 @@ unsafe fn drop_reverse(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) {
         {
             // The newer move carries the newer mark.
             undo_junk_mark(row.as_ptr());
-            camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+            take_deletion_off(row.as_ptr());
         }
     }
 }
@@ -699,7 +704,8 @@ pub(crate) unsafe fn file_marked_row(
 }
 
 /// Takes back a queued move out of this folder: the row shows again, and the
-/// row in the other folder goes away.
+/// row in the other folder goes away. If the move got no answer, the server can
+/// have it, so the row then waits for the move back.
 ///
 /// # Safety
 ///
@@ -713,8 +719,17 @@ unsafe fn cancel_filing(
 ) {
     // SAFETY: the contract above.
     unsafe {
-        if swap_pending_filing(row, Some(filing), None).is_ok() {
-            camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
+        let back = match can_miss(row) && filing.other_account().is_none() {
+            true => reverse_of(filing),
+            false => None,
+        };
+        let waits = back.is_some();
+        if swap_pending_filing(row, Some(filing), back).is_ok() {
+            if waits {
+                set_can_miss(row, false);
+                note_unsure_junk(row);
+            }
+            take_deletion_off(row);
             walk.drop_twin(folder, uid, filing, filing.into_mailbox());
         }
     }
@@ -783,7 +798,7 @@ unsafe fn refile(
                 let replay = replay_filing(walk, folder, summary, uid, mark);
                 let waits = pending_filing(row).is_some();
                 if waits && !walk.arrive(folder, summary, uid, &queued, true) {
-                    camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
+                    take_deletion_off(row);
                 }
                 if waits && has_late_filing(row) {
                     // After the arrival, which ends a reverse mark in `target`.

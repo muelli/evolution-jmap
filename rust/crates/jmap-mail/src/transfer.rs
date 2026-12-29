@@ -266,7 +266,7 @@ use crate::message_info::{
     got_no_answer, has_late_filing, junk_click, note_unsure_keywords, pending_append,
     pending_filing, removal_requested, set_can_miss, set_junk_click, set_junk_origin,
     set_late_filing, set_no_answer, set_pending_filing, set_server_keywords, set_start_keywords,
-    settle_junk_click, swap_pending_filing, undo_junk_mark,
+    settle_junk_click, swap_pending_filing, take_deletion_off, undo_junk_mark, was_undeleted,
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -539,7 +539,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     if deleted_there.contains(uid)
                         && let Some(row) = deleted_in(destination, uid)
                     {
-                        camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                        take_deletion_off(row.as_ptr());
                         undeleted = true;
                     }
                 }
@@ -1725,7 +1725,7 @@ unsafe fn rewrite_origin_row(
             // Undo the hide first: `camel_message_info_set_flags` sets
             // `CAMEL_MESSAGE_FOLDER_FLAGGED` again on any change it makes,
             // so the clear below must come after it.
-            camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+            take_deletion_off(info.as_ptr());
         }
         if waits {
             camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
@@ -1798,27 +1798,69 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
             return Some(as_copy(waiting));
         }
         // That row brings the message there again, so the copy is only on the other row.
-        wait_for_copy_into(summary, info.as_ptr(), origin.clone());
+        wait_for_return(summary, info.as_ptr(), Filing::copied_into(origin.clone()));
         Some(Filing::copied_into(waiting.into_mailbox().clone()))
     }
 }
 
-/// Lets the row wait for a copy into its own folder, which shows `mailbox`.
+/// Lets the row wait for `filing`, which brings its message into its own folder again.
 ///
 /// # Safety
 ///
 /// `summary` must be a live summary and `info` a live row of it.
-unsafe fn wait_for_copy_into(
+unsafe fn wait_for_return(
     summary: *mut CamelFolderSummary,
     info: *mut CamelMessageInfo,
-    mailbox: Id,
+    filing: Filing,
 ) {
     // SAFETY: the contract above.
     unsafe {
-        set_pending_filing(info, Some(Filing::copied_into(mailbox)));
+        set_pending_filing(info, Some(filing));
         set_can_miss(info, false);
         camel_message_info_set_folder_flagged(info, GTRUE);
         save_row(summary, info);
+    }
+}
+
+/// Lets each row of `uids` that the user undeleted after a removal with no answer wait for
+/// a filing into `folder` ([`was_undeleted`]). A refresh keeps a row that waits.
+///
+/// The server can have moved the message into the trash, so the filing takes it out of there.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+pub(crate) unsafe fn queue_undeleted(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uids: &[CString],
+) {
+    for uid in uids {
+        // SAFETY: the contract above. `Owned` releases the reference of the row.
+        unsafe {
+            let row = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+            let Some(row) = row.filter(|row| {
+                was_undeleted(row.as_ptr())
+                    && pending_filing(row.as_ptr()).is_none()
+                    && camel_message_info_get_flags(row.as_ptr()) & CAMEL_MESSAGE_DELETED == 0
+            }) else {
+                continue;
+            };
+            let (Some(here), Some(store)) = (mailbox_of(folder), parent_store(folder)) else {
+                return;
+            };
+            let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+            let tree = store.folders(CAMEL_STORE_FOLDER_NONE).ok();
+            let trash = tree.as_ref().and_then(|tree| match &owner {
+                Some(owner) => tree.shared_role(owner, FolderRole::Trash),
+                None => tree.role(FolderRole::Trash),
+            });
+            let filing = match trash.map(|trash| &trash.id).filter(|id| **id != here) {
+                Some(trash) => Filing::moved_from_account(trash.clone(), owner, here),
+                None => Filing::copied_into(here),
+            };
+            wait_for_return(summary, row.as_ptr(), filing);
+        }
     }
 }
 
@@ -1995,7 +2037,7 @@ pub(crate) unsafe fn keep_returned(
                 && can_miss(info.as_ptr())
                 && let Some(here) = mailbox_of(folder)
             {
-                wait_for_copy_into(summary, info.as_ptr(), here);
+                wait_for_return(summary, info.as_ptr(), Filing::copied_into(here));
             }
         }
     }
@@ -2034,7 +2076,7 @@ unsafe fn show_as_copy(
         }
         // The click asked for the move that does not take place now.
         set_junk_click(info, None);
-        camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        take_deletion_off(info);
         camel_message_info_set_folder_flagged(info, GTRUE);
         save_row(summary, info);
     }
@@ -2313,7 +2355,7 @@ unsafe fn settle_arrival(
                 copy_keywords(sent, row);
                 set_junk_click(row, None);
                 copy_server_keywords(sent, row);
-                camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
+                take_deletion_off(row);
                 clear_mark_unless_clicked(target, row);
             }
             Some(_) => return,
@@ -2607,7 +2649,7 @@ pub(crate) unsafe fn replay_filing(
                 // mark never reached. A removal that waited for the filing must
                 // not destroy a message that has no copy.
                 if moving || removal_requested(info.as_ptr()) {
-                    camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                    take_deletion_off(info.as_ptr());
                 }
                 clear_mark_unless_clicked(summary, info.as_ptr());
             }

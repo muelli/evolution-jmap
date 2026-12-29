@@ -37,6 +37,7 @@ use jmap_mail_sync::MailSync;
 use jmap_mock::{EmailSeed, MockServer};
 use jmap_proto::Id;
 use jmap_proto::mail::{MailboxRights, role};
+use jmap_test_support::{Fault, FaultTransport};
 
 /// A folder that this test holds a reference to.
 struct Folder(*mut CamelFolder);
@@ -1340,6 +1341,64 @@ fn junk_again_on_a_row_that_waits_to_leave_junk_cancels_the_move() {
     fixture.assert_only_in(&uid, &fixture.junk_id);
     assert!(fixture.has_keyword(&uid, "$junk"));
     assert!(junk.shows(&uid));
+}
+
+/// As the two tests above, but the first try of the move got no answer. The server can have moved
+/// the message, so the row that shows again needs a filing back.
+#[test]
+fn a_mark_that_the_user_takes_back_after_a_lost_answer_moves_the_message_back() {
+    let mut wrong = Vec::new();
+    for into_junk in [true, false] {
+        for (fault, landed) in [(Fault::DropResponse, true), (Fault::DropRequest, false)] {
+            for refresh_first in [false, true] {
+                let case = format!("into junk {into_junk}, landed {landed}, {refresh_first}");
+                let fixture = Fixture::start();
+                let _no_push = fixture.server.hold_event_source();
+                let (uid, here) = match into_junk {
+                    true => (fixture.message(), fixture.open("Inbox")),
+                    false => {
+                        let (uid, junk, _) = marked_in_projects(&fixture);
+                        (uid, junk)
+                    }
+                };
+                let home = fixture.mailboxes(&uid);
+                let transport = FaultTransport::new();
+                let faults = transport.handle();
+                let client = Client::builder()
+                    .transport(transport)
+                    .connect(fixture.server.origin(), Credentials::none())
+                    .expect("connected");
+                let account_id = fixture.server.account_id();
+                fixture.account.connect(MailSync::new(client, account_id));
+                faults.on_next("Email/set", fault.clone());
+                match into_junk {
+                    true => here.mark_junk(&uid),
+                    false => here.mark_not_junk(&uid),
+                }
+                assert!(here.synchronize().is_err(), "{case}: no failure");
+                assert!(!here.shows(&uid), "{case}: the row is not hidden");
+                match into_junk {
+                    true => here.mark_not_junk(&uid),
+                    false => here.mark_junk(&uid),
+                }
+                if refresh_first {
+                    here.refresh();
+                }
+                here.synchronize().unwrap();
+                here.refresh();
+                if fixture.mailboxes(&uid) != home {
+                    wrong.push(format!("{case}: in {:?}", fixture.mailboxes(&uid)));
+                }
+                if !here.shows(&uid) {
+                    wrong.push(format!("{case}: no row"));
+                }
+                if fixture.has_keyword(&uid, "$junk") == into_junk {
+                    wrong.push(format!("{case}: a wrong junk mark"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The drag is the last action of the user, so the older mark moves nothing.
