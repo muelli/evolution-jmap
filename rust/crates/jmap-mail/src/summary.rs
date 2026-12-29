@@ -155,6 +155,13 @@ const HEADER_VERSION_STATE_ONLY: i64 = 1;
 /// number after the origin is 1 if a listing gave the rows.
 const HEADER_VERSION_ORIGIN_ONLY: i64 = 3;
 
+/// The mailbox that the rows of a summary are from, as the header stores it: the
+/// account that shares the mailbox (empty for the account itself), `/`, and the
+/// id. An `Id` has no `/` (RFC 8620 §1.2).
+pub(crate) fn mailbox_key(mailbox: &Id, owner: Option<&Id>) -> String {
+    format!("{}/{mailbox}", owner.map_or("", Id::as_str))
+}
+
 /// What the summary records about its rows: the state and the origin of the
 /// listing that gave them.
 ///
@@ -164,6 +171,10 @@ pub struct Recorded {
     state: Option<State>,
     /// The server and account that gave the rows (see [`adopt_origin`]).
     origin: Option<String>,
+    /// The [`mailbox_key`] of the rows. Camel keys them by the path, and another
+    /// client can give the path to a different mailbox. `None` in the header of
+    /// an earlier version.
+    mailbox: Option<String>,
     /// Whether the last load of the rows from the disk failed (see [`load_missed_rows`]).
     not_loaded: bool,
     /// Whether a listing gave the rows. It stays when the state goes, so that a
@@ -302,6 +313,17 @@ pub unsafe fn summary_origin(summary: *mut CamelFolderSummary) -> Option<String>
     recorded.origin.clone()
 }
 
+/// The [`mailbox_key`] of the rows of `summary`, if it is known.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live `CamelFolderSummary`.
+unsafe fn summary_mailbox(summary: *mut CamelFolderSummary) -> Option<String> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let summary = unsafe { JmapSummary::borrow(summary) }?;
+    lock(summary.state.get()?).mailbox.clone()
+}
+
 /// The result of [`adopt_origin`].
 pub enum Adopted {
     /// The rows are from this origin.
@@ -327,6 +349,10 @@ pub enum Adopted {
 /// upload stays, because no server has it. It then waits for `mailbox`, which
 /// is the mailbox of the folder on the new server.
 ///
+/// The same occurs when the rows are from a different mailbox. Another client
+/// can delete a folder and make a new one with its path. See
+/// `crate::moved_folders` for a mailbox that only has a new path.
+///
 /// If a row stays, the summary keeps the old origin, and the next call tries
 /// again.
 ///
@@ -341,7 +367,9 @@ pub unsafe fn adopt_origin(
     summary: *mut CamelFolderSummary,
     origin: &str,
     mailbox: &Id,
+    owner: Option<&Id>,
 ) -> Adopted {
+    let key = mailbox_key(mailbox, owner);
     // SAFETY: the contract above, and `borrow` checks the type.
     let Some(slot) = (unsafe { JmapSummary::borrow(summary) }).and_then(|s| s.state.get()) else {
         return Adopted::Same;
@@ -355,18 +383,27 @@ pub unsafe fn adopt_origin(
     // into Camel runs while `recorded` is locked.
     unsafe {
         camel_folder_summary_lock(summary);
-        let (known, not_loaded) = {
+        let (known, rows_of, not_loaded) = {
             let recorded = recorded();
-            (recorded.origin.clone(), recorded.not_loaded)
+            (
+                recorded.origin.clone(),
+                recorded.mailbox.clone(),
+                recorded.not_loaded,
+            )
         };
-        let adopted = match known {
-            Some(known) if crate::origin::same(&known, origin) => Adopted::Same,
-            None => {
-                recorded().origin = Some(origin.to_owned());
+        let same_origin = known.is_none_or(|known| crate::origin::same(&known, origin));
+        let adopted = match (same_origin, rows_of) {
+            (true, Some(rows_of)) if rows_of == key => Adopted::Same,
+            (true, None) => {
+                {
+                    let mut recorded = recorded();
+                    recorded.origin.get_or_insert_with(|| origin.to_owned());
+                    recorded.mailbox = Some(key);
+                }
                 camel_folder_summary_touch(summary);
                 Adopted::Same
             }
-            Some(_) => {
+            _ => {
                 {
                     let mut recorded = recorded();
                     recorded.state = None;
@@ -375,10 +412,12 @@ pub unsafe fn adopt_origin(
                 let changes = remove_foreign_rows(summary, mailbox);
                 camel_folder_summary_touch(summary);
                 if not_loaded || !changes.kept().is_empty() {
-                    tracing::warn!("could not remove the rows of another server from the cache");
+                    tracing::warn!("could not remove the rows of another mailbox from the cache");
                     Adopted::Refused(changes)
                 } else {
-                    recorded().origin = Some(origin.to_owned());
+                    let mut recorded = recorded();
+                    recorded.origin = Some(origin.to_owned());
+                    recorded.mailbox = Some(key);
                     Adopted::Replaced(changes)
                 }
             }
@@ -729,6 +768,10 @@ unsafe fn store_state(summary: *mut CamelFolderSummary, record: *mut CamelSummar
         if only_origin {
             camel_util_bdata_put_number(bdata, i64::from(was_listed(summary)));
         }
+        // An earlier version ignores what comes after the fields that it knows.
+        if let Some(mailbox) = summary_mailbox(summary) {
+            camel_util_bdata_put_string(bdata, c_string(&mailbox).as_ptr());
+        }
         g_free((*record).bdata.cast());
         (*record).bdata = g_string_free(bdata, GFALSE);
     }
@@ -756,34 +799,10 @@ unsafe extern "C" fn summary_header_load(
             return chained;
         }
 
-        // SAFETY: the record is live for the call, and the cursor is a copy of
-        // its `bdata` pointer that the reads below move through the string
-        // without taking ownership of it; `get_string` gives a `g_malloc`ed
-        // copy that this function frees.
-        let (stored, origin, listed) = unsafe {
-            let mut cursor = (*record).bdata;
-            if cursor.is_null() {
-                return GTRUE;
-            }
-            let version = camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0);
-            let state = match version {
-                HEADER_VERSION | HEADER_VERSION_STATE_ONLY => {
-                    let Some(state) = take_string(ptr::addr_of_mut!(cursor)) else {
-                        return GTRUE;
-                    };
-                    Some(state)
-                }
-                HEADER_VERSION_ORIGIN_ONLY => None,
-                _ => return GTRUE,
-            };
-            let origin = if version == HEADER_VERSION_STATE_ONLY {
-                None
-            } else {
-                take_string(ptr::addr_of_mut!(cursor)).filter(|origin| !origin.is_empty())
-            };
-            let listed = version == HEADER_VERSION_ORIGIN_ONLY
-                && camel_util_bdata_get_number(ptr::addr_of_mut!(cursor), 0) == 1;
-            (state, origin, listed)
+        // SAFETY: the record is live for the call, and its `bdata` is NULL or a
+        // NUL-terminated string.
+        let Some(header) = (unsafe { read_header((*record).bdata) }) else {
+            return GTRUE;
         };
 
         // SAFETY: `summary` is of this type, by the guard above.
@@ -792,15 +811,61 @@ unsafe extern "C" fn summary_header_load(
                 let mut recorded = slot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                recorded.origin = origin;
-                recorded.listed = listed;
+                recorded.origin = header.origin;
+                recorded.mailbox = header.mailbox;
+                recorded.listed = header.listed;
             }
-            if let Some(stored) = stored {
+            if let Some(stored) = header.state {
                 set_summary_state(summary, State::new(stored));
             }
         }
         GTRUE
     })
+}
+
+/// The `bdata` of a stored header.
+pub(crate) struct Header {
+    state: Option<String>,
+    pub(crate) origin: Option<String>,
+    pub(crate) mailbox: Option<String>,
+    listed: bool,
+}
+
+/// Reads the `bdata` that [`store_state`] wrote. `None` if it is from a
+/// different provider or a later version.
+///
+/// # Safety
+///
+/// `bdata` must be NULL or a NUL-terminated string.
+pub(crate) unsafe fn read_header(bdata: *const gchar) -> Option<Header> {
+    if bdata.is_null() {
+        return None;
+    }
+    let mut cursor = bdata.cast_mut();
+    let cursor = ptr::addr_of_mut!(cursor);
+    // SAFETY: the contract above. The reads move the cursor through the string
+    // and take no ownership of it.
+    unsafe {
+        let version = camel_util_bdata_get_number(cursor, 0);
+        let state = match version {
+            HEADER_VERSION | HEADER_VERSION_STATE_ONLY => Some(take_string(cursor)?),
+            HEADER_VERSION_ORIGIN_ONLY => None,
+            _ => return None,
+        };
+        let mut header = Header {
+            state,
+            origin: None,
+            mailbox: None,
+            listed: false,
+        };
+        if version != HEADER_VERSION_STATE_ONLY {
+            header.origin = take_string(cursor).filter(|origin| !origin.is_empty());
+            header.listed = version == HEADER_VERSION_ORIGIN_ONLY
+                && camel_util_bdata_get_number(cursor, 0) == 1;
+            header.mailbox = take_string(cursor).filter(|mailbox| !mailbox.is_empty());
+        }
+        Some(header)
+    }
 }
 
 /// Reads one string at `cursor` and moves the cursor past it. `None` if the

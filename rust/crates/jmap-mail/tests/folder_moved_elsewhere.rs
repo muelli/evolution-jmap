@@ -1,0 +1,489 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Another client renames, moves or replaces a folder. Camel stores the rows of
+//! a folder under its path, but JMAP names a mailbox by its id.
+
+mod common;
+
+use std::ffi::CString;
+use std::ptr;
+
+use common::append::append_source;
+use common::signals::{Context, close};
+use common::{Account, sync_against};
+use eds_sys::compat::{folder_dup_uids, folder_free_uids};
+use eds_sys::{
+    CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
+    CamelOfflineStore, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
+    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_subject,
+    camel_offline_store_set_online_sync, camel_store_get_folder_sync,
+};
+use glib_sys::{GError, GFALSE, g_clear_error, gboolean, gchar};
+use gobject_sys::g_object_unref;
+use jmap_mock::{AccountState, EmailSeed, MockServer};
+use jmap_proto::Id;
+use jmap_proto::mail::role;
+
+// The call for a flag change from the message list. `eds-sys` leaves it out.
+unsafe extern "C" {
+    fn camel_folder_set_message_flags(
+        folder: *mut CamelFolder,
+        uid: *const gchar,
+        mask: u32,
+        set: u32,
+    ) -> gboolean;
+}
+
+const DRAFT: &[u8] = b"From: a@example.com\r\nTo: b@example.com\r\nMessage-ID: <draft@x>\r\n\
+Date: Thu, 15 Jan 2026 09:00:00 +0000\r\nSubject: offline\r\n\r\nbody\r\n";
+
+/// An open folder that holds one reference.
+struct Folder(*mut CamelFolder);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // SAFETY: the reference that `open` took.
+        unsafe { g_object_unref(self.0.cast()) };
+    }
+}
+
+/// Work Offline.
+fn go_offline(account: &Account) {
+    // SAFETY: a live store, which is a `CamelOfflineStore`; NULL is a valid
+    // cancellable and error.
+    let offline = unsafe {
+        camel_offline_store_set_online_sync(
+            account.store.cast::<CamelOfflineStore>(),
+            GFALSE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(offline, GFALSE, "the store did not go offline");
+    account.jmap().drop_connection();
+}
+
+fn open(account: &Account, path: &str) -> Folder {
+    try_open(account, path).unwrap_or_else(|| panic!("the folder {path:?} did not open"))
+}
+
+fn try_open(account: &Account, path: &str) -> Option<Folder> {
+    let path = CString::new(path).unwrap();
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store, a path that lives across the call, and a writable
+    // NULL out-parameter.
+    let folder = unsafe {
+        camel_store_get_folder_sync(
+            account.store,
+            path.as_ptr(),
+            CAMEL_STORE_FOLDER_NONE,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    // SAFETY: NULL or an error that this call owns.
+    unsafe { g_clear_error(&mut error) };
+    (!folder.is_null()).then_some(Folder(folder))
+}
+
+impl Folder {
+    fn refresh(&self) {
+        // SAFETY: a live folder; NULL is a valid cancellable and error.
+        let ok =
+            unsafe { camel_folder_refresh_info_sync(self.0, ptr::null_mut(), ptr::null_mut()) };
+        assert_ne!(ok, GFALSE, "the refresh failed");
+    }
+
+    fn synchronize(&self) {
+        let mut error: *mut GError = ptr::null_mut();
+        // SAFETY: a live folder and a writable NULL out-parameter.
+        unsafe {
+            camel_folder_synchronize_sync(self.0, GFALSE, ptr::null_mut(), &mut error);
+            g_clear_error(&mut error);
+        }
+    }
+
+    fn star(&self, uid: &Id) {
+        let uid = CString::new(uid.as_str()).unwrap();
+        // SAFETY: a live folder and a uid that lives across the call.
+        let set = unsafe {
+            camel_folder_set_message_flags(
+                self.0,
+                uid.as_ptr(),
+                CAMEL_MESSAGE_FLAGGED,
+                CAMEL_MESSAGE_FLAGGED,
+            )
+        };
+        assert_ne!(set, GFALSE, "no star on {uid:?}");
+    }
+
+    fn subjects(&self) -> Vec<String> {
+        let mut subjects = Vec::new();
+        // SAFETY: a live folder; the array and each row are released here.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(self.0);
+            let uids = folder_dup_uids(self.0);
+            for index in 0..(*uids).len as usize {
+                let row = camel_folder_summary_get(summary, (*uids).pdata.add(index).read().cast());
+                let subject = camel_message_info_get_subject(row);
+                subjects.push(
+                    std::ffi::CStr::from_ptr(subject)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                g_object_unref(row.cast());
+            }
+            folder_free_uids(self.0, uids);
+        }
+        subjects.sort();
+        subjects
+    }
+}
+
+struct Fixture {
+    server: MockServer,
+    work: Id,
+    uid: Id,
+}
+
+impl Fixture {
+    fn start() -> Self {
+        let server = MockServer::builder().without_event_source().start();
+        let (work, uid) = server.with_account_mut(server.account_id(), |account| {
+            account.seed_mailbox("Inbox", Some(role::INBOX));
+            let work = account.seed_mailbox("Work", None);
+            let uid = account.seed_email(EmailSeed::new(
+                work.clone(),
+                ("Bob", "bob@example.com"),
+                "listed",
+                "Body.",
+                "2026-01-15T09:30:00Z",
+            ));
+            (work, uid)
+        });
+        Self { server, work, uid }
+    }
+
+    /// Lists "Work", does `offline` in it without a connection, and quits.
+    fn session(&self, offline: impl FnOnce(&Folder)) -> std::path::PathBuf {
+        self.session_in("Work", offline)
+    }
+
+    fn session_in(&self, path: &str, offline: impl FnOnce(&Folder)) -> std::path::PathBuf {
+        let account = Account::open().keep_directory();
+        account.connect(sync_against(&self.server));
+        account
+            .jmap()
+            .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+            .expect("the folder tree");
+        let work = open(&account, path);
+        work.refresh();
+        go_offline(&account);
+        offline(&work);
+        work.synchronize();
+        account.directory()
+    }
+
+    /// The next start, with a connection.
+    fn restart(&self, directory: std::path::PathBuf) -> Account {
+        let account = Account::open_at(directory);
+        account.connect(sync_against(&self.server));
+        account
+            .jmap()
+            .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+            .expect("the folder tree");
+        account
+    }
+
+    /// Changes the account as another client does.
+    fn on_account<T>(&self, change: impl FnOnce(&mut AccountState) -> T) -> T {
+        self.server
+            .with_account_mut(self.server.account_id(), change)
+    }
+
+    fn rename(&self, name: &str) {
+        self.on_account(|account| assert!(account.rename_mailbox(&self.work, name)));
+    }
+
+    /// The subjects and stars of the messages on the server.
+    fn on_server(&self) -> Vec<(String, bool)> {
+        self.server
+            .with_account_mut(self.server.account_id(), |account| {
+                let mut found: Vec<_> = account
+                    .emails
+                    .iter()
+                    .map(|(_, email)| {
+                        let starred = email
+                            .keywords
+                            .as_ref()
+                            .is_some_and(|keywords| keywords.contains_key("$flagged"));
+                        (email.subject.clone().unwrap_or_default(), starred)
+                    })
+                    .collect();
+                found.sort();
+                found
+            })
+    }
+}
+
+#[test]
+fn offline_changes_of_a_renamed_folder_reach_the_server() {
+    let fixture = Fixture::start();
+    let directory = fixture.session(|work| {
+        work.star(&fixture.uid);
+        append_source(work.0, DRAFT);
+    });
+    fixture.rename("Plans");
+
+    let account = fixture.restart(directory);
+    let plans = open(&account, "Plans");
+    plans.refresh();
+    plans.synchronize();
+
+    assert_eq!(
+        fixture.on_server(),
+        [("listed".to_owned(), true), ("offline".to_owned(), false)]
+    );
+}
+
+#[test]
+fn a_new_folder_with_an_old_name_does_not_show_the_old_messages() {
+    let fixture = Fixture::start();
+    let directory = fixture.session(|_| {});
+    fixture.rename("Old work");
+    fixture.on_account(|account| account.create_mailbox("Work", None, None));
+
+    let account = fixture.restart(directory);
+    let work = open(&account, "Work");
+    work.refresh();
+
+    assert_eq!(work.subjects(), Vec::<String>::new());
+}
+
+/// Without a connection, the listing on disk already has the new names, but no
+/// folder was open since then.
+#[test]
+fn a_renamed_folder_keeps_its_rows_at_an_offline_start() {
+    let fixture = Fixture::start();
+    let directory = fixture.session(|work| work.star(&fixture.uid));
+    fixture.rename("Plans");
+    drop(fixture.restart(directory.clone()).keep_directory());
+
+    let account = Account::open_at(directory);
+    account.set_online(false);
+    let plans = open(&account, "Plans");
+    assert_eq!(plans.subjects(), ["listed"]);
+
+    account.connect(sync_against(&fixture.server));
+    plans.synchronize();
+    assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+}
+
+#[test]
+fn a_subfolder_of_a_renamed_folder_keeps_its_offline_changes() {
+    let fixture = Fixture::start();
+    let parent = fixture.on_account(|account| {
+        let parent = account.create_mailbox("Projects", None, None);
+        account.mailboxes.transaction(|mailboxes| {
+            let mut work = mailboxes.get(&fixture.work).unwrap().clone();
+            work.parent_id = Some(parent.clone());
+            mailboxes.update(&fixture.work, work);
+        });
+        parent
+    });
+    let directory = fixture.session_in("Projects/Work", |work| work.star(&fixture.uid));
+    fixture.on_account(|account| assert!(account.rename_mailbox(&parent, "Plans")));
+
+    let account = fixture.restart(directory);
+    open(&account, "Plans/Work").synchronize();
+
+    assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+}
+
+/// The offline changes of both folders go to the correct message.
+#[test]
+fn two_folders_that_exchange_their_names_keep_their_offline_changes() {
+    let fixture = Fixture::start();
+    let (home, other) = fixture.on_account(|account| {
+        let home = account.create_mailbox("Home", None, None);
+        let other = account.seed_email(EmailSeed::new(
+            home.clone(),
+            ("Eve", "eve@example.com"),
+            "other",
+            "Body.",
+            "2026-01-15T09:30:00Z",
+        ));
+        (home, other)
+    });
+    let directory = fixture.session(|work| work.star(&fixture.uid));
+    let account = fixture.restart(directory.clone()).keep_directory();
+    {
+        let folder = open(&account, "Home");
+        go_offline(&account);
+        folder.star(&other);
+        folder.synchronize();
+    }
+    drop(account);
+    fixture.on_account(|account| {
+        assert!(account.rename_mailbox(&fixture.work, "swap"));
+        assert!(account.rename_mailbox(&home, "Work"));
+        assert!(account.rename_mailbox(&fixture.work, "Home"));
+    });
+
+    let account = Account::open_at(directory);
+    account.connect(sync_against(&fixture.server));
+    let (work, home) = (open(&account, "Work"), open(&account, "Home"));
+    assert_eq!(work.subjects(), ["other"]);
+    assert_eq!(home.subjects(), ["listed"]);
+    work.synchronize();
+    home.synchronize();
+    assert_eq!(
+        fixture.on_server(),
+        [("listed".to_owned(), true), ("other".to_owned(), true)]
+    );
+}
+
+/// Only the message that no server has goes into the new folder.
+#[test]
+fn an_offline_message_goes_to_the_new_folder_with_the_path_of_a_deleted_one() {
+    let fixture = Fixture::start();
+    let directory = fixture.session(|work| {
+        append_source(work.0, DRAFT);
+    });
+    fixture.on_account(|account| {
+        account.destroy_email(&fixture.uid);
+        assert!(account.destroy_mailbox(&fixture.work));
+        account.create_mailbox("Work", None, None);
+    });
+
+    let account = fixture.restart(directory);
+    let work = open(&account, "Work");
+    work.synchronize();
+    work.refresh();
+
+    assert_eq!(fixture.on_server(), [("offline".to_owned(), false)]);
+    assert_eq!(work.subjects(), ["offline"]);
+}
+
+/// The folder tree on disk has the new folder, but the rows are from the old one.
+#[test]
+fn a_new_folder_with_the_path_of_a_deleted_one_shows_no_old_message_offline() {
+    let fixture = Fixture::start();
+    let directory = fixture.session(|_| {});
+    fixture.on_account(|account| {
+        assert!(account.destroy_mailbox(&fixture.work));
+        account.create_mailbox("Work", None, None);
+    });
+    drop(fixture.restart(directory.clone()).keep_directory());
+
+    let account = Account::open_at(directory);
+    account.set_online(false);
+    let opened = try_open(&account, "Work");
+    assert!(opened.is_none(), "{:?}", opened.unwrap().subjects());
+}
+
+/// The open folder writes to its old path, so its rows move only after it closes.
+#[test]
+fn the_rows_of_an_open_folder_move_after_it_closes() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let directory = fixture.session(|_| {});
+    let account = fixture.restart(directory);
+    let inbox = open(&account, "Inbox");
+    let work = open(&account, "Work");
+    fixture.rename("Plans");
+    account
+        .jmap()
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the folder tree");
+    go_offline(&account);
+    // This open cannot move the rows of "Work" yet.
+    let inbox = std::mem::ManuallyDrop::new(inbox);
+    close(&context, inbox.0);
+    drop(open(&account, "Inbox"));
+    work.star(&fixture.uid);
+    work.synchronize();
+    let work = std::mem::ManuallyDrop::new(work);
+    close(&context, work.0);
+
+    let plans = open(&account, "Plans");
+    assert_eq!(plans.subjects(), ["listed"]);
+    account.connect(sync_against(&fixture.server));
+    plans.synchronize();
+    assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+}
+
+/// The ids of a different server name different mailboxes, so there the path
+/// of the folder counts.
+#[test]
+fn an_offline_message_keeps_its_folder_on_another_server_with_the_same_ids() {
+    let mut fixture = Fixture::start();
+    let directory = fixture.session(|work| {
+        append_source(work.0, DRAFT);
+    });
+    fixture.server = MockServer::builder().without_event_source().start();
+    let work = fixture.on_account(|account| {
+        account.seed_mailbox("Inbox", Some(role::INBOX));
+        assert_eq!(account.seed_mailbox("Plans", None), fixture.work);
+        account.seed_mailbox("Work", None)
+    });
+
+    let account = fixture.restart(directory);
+    open(&account, "Plans").synchronize();
+    open(&account, "Work").synchronize();
+
+    let mailboxes = fixture.on_account(|account| {
+        let (_, email) = account.emails.iter().next().expect("the message is lost");
+        email.mailbox_ids.clone().unwrap()
+    });
+    assert_eq!(mailboxes.into_keys().collect::<Vec<_>>(), [work]);
+}
+
+/// The folder of the account and the shared folder have the same id.
+#[test]
+fn a_shared_folder_and_an_own_folder_with_one_id_keep_their_rows() {
+    let fixture = Fixture::start();
+    let sharer = Id::new("agent-shared-owner");
+    {
+        let state = fixture.server.state();
+        let mut state = state.lock().unwrap();
+        let sharer = state.add_account(sharer.clone(), "Bob");
+        sharer.is_personal = false;
+        sharer.seed_mailbox("First", None);
+        let shared = sharer.seed_mailbox("Team", None);
+        assert_eq!(shared, fixture.work);
+        sharer.seed_email(EmailSeed::new(
+            shared,
+            ("Eve", "eve@example.com"),
+            "shared",
+            "Body.",
+            "2026-01-15T09:30:00Z",
+        ));
+    }
+    let directory = fixture.session(|_| {});
+    let path = |account: &Account, name: &str| {
+        let tree = account.jmap().folders(0).expect("the folder tree");
+        let folder = tree.iter().find(|folder| folder.display_name == name);
+        folder
+            .unwrap_or_else(|| panic!("no {name} in {tree:?}"))
+            .path
+            .clone()
+    };
+    let account = fixture.restart(directory.clone()).keep_directory();
+    open(&account, &path(&account, "Team")).refresh();
+    drop(account);
+    fixture.rename("Plans");
+    fixture.server.with_account_mut(sharer, |account| {
+        account.rename_mailbox(&fixture.work, "Crew")
+    });
+
+    drop(fixture.restart(directory.clone()).keep_directory());
+    let account = Account::open_at(directory);
+    account.set_online(false);
+    assert_eq!(open(&account, "Plans").subjects(), ["listed"]);
+    assert_eq!(
+        open(&account, &path(&account, "Crew")).subjects(),
+        ["shared"]
+    );
+}

@@ -380,13 +380,15 @@ pub(crate) unsafe fn settle_origin(
             tracing::debug!(?failure, "the folder has no mailbox on this server yet");
             return Origin::Unsettled;
         }
-        let Some(mailbox) = JmapFolder::borrow(folder).and_then(JmapFolder::mailbox) else {
+        let jmap_folder = JmapFolder::borrow(folder);
+        let Some(mailbox) = jmap_folder.and_then(JmapFolder::mailbox) else {
             return Origin::Unsettled;
         };
+        let owner = jmap_folder.and_then(JmapFolder::owner);
         if let Some(cache) = JmapFolder::borrow(folder).and_then(JmapFolder::cache) {
             cache.adopt_origin(&origin);
         }
-        let (dropped, settled) = match adopt_origin(summary, &origin, &mailbox) {
+        let (dropped, settled) = match adopt_origin(summary, &origin, &mailbox, owner.as_ref()) {
             Adopted::Same => return Origin::Same,
             Adopted::Replaced(dropped) => (dropped, Origin::Changed),
             Adopted::Refused(dropped) => (dropped, Origin::Unsettled),

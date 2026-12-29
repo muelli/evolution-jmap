@@ -61,6 +61,8 @@
 //!   rows already in it, and the flag that lets Camel ask a folder how much it
 //!   holds. A subclass for one field's sake — the row type Camel instantiates
 //!   when it reads the folder back off disk.
+//! - `moved_folders` keeps the stored rows with their mailbox when another
+//!   client changes its path, because Camel stores them under the path.
 //! - [`changes`] is the other half of that answer: the uids one listing moved,
 //!   in the `CamelFolderChangeInfo` Camel's `changed` signal carries — which is
 //!   how a message list that is already on screen learns about new mail.
@@ -169,6 +171,7 @@ pub mod manage;
 pub mod message;
 pub mod message_info;
 pub mod module;
+mod moved_folders;
 pub mod oauth2;
 pub mod offline_sync;
 pub use jmap_backend_core::origin;

@@ -637,7 +637,7 @@ fn an_unsent_message_stays_when_a_read_of_its_row_fails() {
                 }
                 Removal::OtherServer => {
                     let origin = "https://new.example/jmap A1";
-                    adopt_origin(summary, origin, &Id::new("Mbx0001"));
+                    adopt_origin(summary, origin, &Id::new("Mbx0001"), None);
                 }
             }
         }

@@ -114,9 +114,10 @@ use jmap_mail_sync::{FolderInfo, FolderRole, FolderTree};
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, new_folder};
 use crate::folder_info::{FolderInfoChain, c_string};
+use crate::moved_folders::open_at;
 use crate::refresh::refresh_info_sync;
 use crate::store::JmapStore;
-use crate::summary::{summary_rows, summary_state, was_listed};
+use crate::summary::{adopt_origin, summary_origin, summary_rows, summary_state, was_listed};
 
 /// The part of the store's folder tree that one `get_folder_info_sync` call
 /// asks for.
@@ -503,6 +504,7 @@ unsafe extern "C" fn get_folder_sync(
                 return fail(error, &StoreError::NoFolder(path), StoreError::to_gerror);
             };
 
+            let _opening = open_at(store, instance, &path);
             // SAFETY: `store` is the live `CamelStore` borrowed above, which is
             // what `new_folder` asks for. The pointer that it returns is
             // transfer-full, which is what `Owned::from_raw` takes.
@@ -519,6 +521,13 @@ unsafe extern "C" fn get_folder_sync(
             // (`forget_saved_state`). Refresh the folder at the open, so that
             // the first view shows messages.
             let summary = camel_folder_get_folder_summary(folder.as_ptr());
+            // Another client can give the path of a deleted folder to a new one.
+            // The old rows must not show, also not without a connection.
+            if let (Some(rows), Some(tree)) = (summary_origin(summary), tree.origin())
+                && crate::origin::same(&rows, tree)
+            {
+                adopt_origin(summary, tree, &mailbox.id, mailbox.account_id.as_ref());
+            }
             if summary_state(summary).is_none() && CACHE_ONLY.get() {
                 if summary_rows(summary) == 0 && !was_listed(summary) {
                     return fail(error, &StoreError::NoFolder(path), StoreError::to_gerror);

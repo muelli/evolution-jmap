@@ -502,6 +502,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // and chains them through the public `next` field. A test frees the chain
     // with `_free`, as it frees a `GError`. Not `_clone`: nothing here needs a
     // second reference to a chain it owns.
+    "camel_folder_dup_full_name",
     "camel_folder_get_quota_info_sync",
     "camel_folder_quota_info_(new|free)",
     "camel_folder_change_info_.*",
@@ -516,6 +517,12 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // The same file from 3.60, which has no `CamelObject`: the calls are on the
     // folder. `compat::folder_read_state` and `folder_write_state` select one.
     "camel_folder_(take_state_filename|get_state_filename|save_state|load_state)",
+    // The database with the rows of all folders of a store. A table has the path
+    // of its folder, and `compat::store_db_rename_folder` changes that path.
+    // From 3.58 the calls are on `CamelStoreDB`.
+    "camel_store_get_db",
+    "camel_db_(select|exec_select|rename_folder)",
+    "camel_store_db_rename_folder",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and
     // that is necessary. A locally parsed message uses it, so it is the only

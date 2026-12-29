@@ -627,6 +627,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you moved a message to the trash while offline, copied it from there to
   another folder, and then emptied the trash after the reconnect, the message
   could be gone from both folders. Now the copy stays.
+- When somebody renamed a mail folder with another program while Evolution did
+  not run, the changes that you had made in it offline were lost, for example
+  drafts and stars. Now they go to the server. A new folder with the old name no
+  longer shows the messages of the renamed one.
 
 ## 0.8.2 (2026-12-28)
 

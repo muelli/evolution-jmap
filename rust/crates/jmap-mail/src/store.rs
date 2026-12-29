@@ -62,6 +62,7 @@ use jmap_proto::methods::Filter;
 use jmap_proto::{Id, State};
 
 use crate::connect::StoreError;
+use crate::moved_folders::RowPaths;
 use crate::oauth2;
 use crate::push::FolderRefresh;
 use crate::service::Connected;
@@ -220,6 +221,8 @@ pub struct JmapStore {
     /// The writes of the connections to the last account. It stays with no
     /// connection, for [`JmapStore::state_after_own_writes`].
     own_writes: Slot<Mutex<Option<AccountWrites>>>,
+    /// Where the rows of the folders are (see [`crate::moved_folders`]).
+    row_paths: Slot<Mutex<RowPaths>>,
 }
 
 /// The writes to one account of one server, and to the accounts shared with it.
@@ -1119,6 +1122,11 @@ impl JmapStore {
     /// the first refresh of a folder, inside that open, takes no turn.
     pub(crate) fn junk_turn(&self) -> Option<MutexGuard<'_, ()>> {
         self.junk_turn.get().map(lock)
+    }
+
+    /// Where the rows of the folders are, for [`crate::moved_folders`].
+    pub(crate) fn row_paths(&self) -> Option<&Mutex<RowPaths>> {
+        self.row_paths.get()
     }
 
     /// The held folder tree, if the account has a listing.
@@ -2385,6 +2393,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).unfinished_transfers.init(Mutex::default());
             (*instance).junk_turn.init(Mutex::new(()));
             (*instance).own_writes.init(Mutex::default());
+            (*instance).row_paths.init(Mutex::default());
         };
 
         // On a JMAP account, trash and junk are mailboxes of the account, not
@@ -2442,6 +2451,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).unfinished_transfers.clear();
             (*instance).junk_turn.clear();
             (*instance).own_writes.clear();
+            (*instance).row_paths.clear();
         };
     }
 }

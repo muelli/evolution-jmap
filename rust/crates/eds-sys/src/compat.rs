@@ -322,3 +322,92 @@ pub unsafe fn summary_free_uids(array: *mut GPtrArray) {
         glib_sys::g_ptr_array_unref(array);
     }
 }
+
+/// Calls `each` with the name and the `bdata` of each folder header in the
+/// summary database of `store`. Returns whether the read worked.
+///
+/// From 3.58, the callback of a select returns `TRUE` to go on, not 0.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`. `each` must not use the database.
+pub unsafe fn store_db_folders(
+    store: *mut crate::CamelStore,
+    each: &mut dyn FnMut(&core::ffi::CStr, &core::ffi::CStr),
+) -> bool {
+    type Each<'a> = &'a mut dyn FnMut(&core::ffi::CStr, &core::ffi::CStr);
+
+    unsafe extern "C" fn row(
+        each: glib_sys::gpointer,
+        columns: core::ffi::c_int,
+        values: *mut *mut gchar,
+        _names: *mut *mut gchar,
+    ) -> core::ffi::c_int {
+        // SAFETY: `each` is the reference below. SQLite gives `columns` values,
+        // each NULL or a NUL-terminated string that lives for this call.
+        unsafe {
+            if columns == 2 && !(*values).is_null() && !(*values.add(1)).is_null() {
+                (*each.cast::<Each<'_>>())(
+                    core::ffi::CStr::from_ptr(*values),
+                    core::ffi::CStr::from_ptr(*values.add(1)),
+                );
+            }
+        }
+        #[cfg(camel_summary_records)]
+        return 0;
+        #[cfg(not(camel_summary_records))]
+        return glib_sys::GTRUE;
+    }
+
+    let statement = c"SELECT folder_name, bdata FROM folders".as_ptr();
+    let mut each: Each<'_> = each;
+    let data = (&raw mut each).cast();
+    let error = core::ptr::null_mut();
+    #[cfg(camel_summary_records)]
+    // SAFETY: a live store has a database, and `data` lives for the call.
+    unsafe {
+        crate::camel_db_select(
+            crate::camel_store_get_db(store),
+            statement,
+            Some(row),
+            data,
+            error,
+        ) == 0
+    }
+
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: as above. A `CamelStoreDB` is a `CamelDB`.
+    unsafe {
+        let db = crate::camel_store_get_db(store).cast();
+        crate::camel_db_exec_select(db, statement, Some(row), data, error) != glib_sys::GFALSE
+    }
+}
+
+/// Gives the rows of the folder `old` the path `new` in the summary database.
+/// Returns whether that worked. It fails if `new` has rows.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, and no open folder may have one of
+/// the two paths.
+pub unsafe fn store_db_rename_folder(
+    store: *mut crate::CamelStore,
+    old: &core::ffi::CStr,
+    new: &core::ffi::CStr,
+) -> bool {
+    let error = core::ptr::null_mut();
+    #[cfg(camel_summary_records)]
+    // SAFETY: a live store has a database. The strings live for the call.
+    unsafe {
+        let db = crate::camel_store_get_db(store);
+        crate::camel_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error) == 0
+    }
+
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: as above.
+    unsafe {
+        let db = crate::camel_store_get_db(store);
+        crate::camel_store_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error)
+            != glib_sys::GFALSE
+    }
+}
