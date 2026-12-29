@@ -194,6 +194,8 @@ In the composer, open `File`, then `Send Later`. The menu offers these presets, 
 - The next local `08:00`, `12:00`, `18:00` and `21:00`. The menu labels each one Today, Tomorrow or a weekday name.
 - The next workday (Monday to Friday) at `09:00`
 
+If a time in the menu is out of date because the composer was open for a long time, Evolution does not schedule the message. It updates the menu and asks you to choose again.
+
 The menu is enabled only if both conditions are true:
 
 - The selected From account is a JMAP account.

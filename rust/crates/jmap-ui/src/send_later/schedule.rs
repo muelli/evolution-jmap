@@ -66,11 +66,22 @@ pub fn offered() -> Vec<Preset> {
     presets
 }
 
+impl Occurrence {
+    /// Whether `self` and `other` name the same moment with the same label.
+    ///
+    /// After midnight, the moment of "Tomorrow, 08:00" is "Today, 08:00".
+    pub fn is_same_moment(&self, other: &Self) -> bool {
+        self.at == other.at && self.label == other.label
+    }
+}
+
 /// A resolved preset: how long to hold, and the current name of that moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occurrence {
     /// Seconds from now: the unit of the RFC 4865 `HOLDFOR`.
     pub hold: u64,
+    /// The moment as Unix time. `None` for the relative preset.
+    pub at: Option<i64>,
     /// The menu label, for example `Today, 18:00`, `Tomorrow, 08:00`,
     /// `Monday, 09:00`, or `In One _Hour` for the relative preset.
     pub label: String,
@@ -130,6 +141,7 @@ unsafe fn resolve_from(now: *mut GDateTime, preset: Preset) -> Option<Occurrence
     if preset == Preset::InOneHour {
         return Some(Occurrence {
             hold: 3600,
+            at: None,
             label: translate(N_(c"In One _Hour")),
         });
     }
@@ -137,14 +149,19 @@ unsafe fn resolve_from(now: *mut GDateTime, preset: Preset) -> Option<Occurrence
     // SAFETY: the contract makes `now` live. The code releases the target.
     unsafe {
         let target = target_at(now, preset)?;
-        let hold = g_date_time_to_unix(target) - g_date_time_to_unix(now);
+        let at = g_date_time_to_unix(target);
+        let hold = at - g_date_time_to_unix(now);
         let label = day_label(now, target);
         g_date_time_unref(target);
         u64::try_from(hold)
             .ok()
             .filter(|seconds| *seconds > 0)
             .zip(label)
-            .map(|(hold, label)| Occurrence { hold, label })
+            .map(|(hold, label)| Occurrence {
+                hold,
+                at: Some(at),
+                label,
+            })
     }
 }
 

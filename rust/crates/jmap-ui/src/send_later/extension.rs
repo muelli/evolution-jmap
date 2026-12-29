@@ -85,7 +85,7 @@ use crate::hold::Hold;
 use crate::link::{self, AccountLink, SendSource};
 use crate::send_identity::account::jmap_connect_source;
 use crate::send_identity::{self, Settled};
-use crate::send_later::schedule::{self, Preset};
+use crate::send_later::schedule::{self, Occurrence, Preset};
 use crate::send_later::submit::{self, Scheduled};
 use crate::widget;
 
@@ -109,6 +109,8 @@ const NO_RECIPIENTS: &CStr = N_(c"The message names no recipients.");
 const NO_FROM: &CStr = N_(c"The message has no From address.");
 const TOO_FAR: &CStr = N_(c"The chosen time is further ahead than the server accepts.");
 const NO_CLOCK: &CStr = N_(c"The local calendar could not name the chosen time.");
+const STALE: &CStr =
+    N_(c"The times in the menu are out of date. Open the menu again and choose a time.");
 const NOT_FUTURE: &CStr = N_(c"That time has already passed. Choose one in the future.");
 const SEND_TIME_NAME: &CStr = N_(c"Send time");
 const SCHEDULING: &CStr = N_(c"Scheduling the message…");
@@ -119,6 +121,9 @@ type MenuAction = *mut EUIAction;
 /// The group that holds the preset actions. The code uses it to update their
 /// labels later: "Today, 18:00" is correct only until 18:00.
 type MenuActionGroup = *mut EUIActionGroup;
+
+/// The preset and the moment of each menu item, from the top of the menu.
+type Shown = Vec<(Preset, Occurrence)>;
 
 /// The state of one composer, kept in a box as qdata on the composer.
 struct SendState {
@@ -142,7 +147,7 @@ struct SendState {
     /// The group that holds the preset actions, used to update their labels.
     action_group: MenuActionGroup,
     /// The preset of each menu item, as the labels show them.
-    presets: Vec<Preset>,
+    presets: Shown,
 }
 
 impl SendState {
@@ -280,7 +285,7 @@ const GROUP_NAME: &CStr = c"jmap-send-later";
 unsafe fn build_menu(
     composer: *mut EMsgComposer,
     editor: *mut EHTMLEditor,
-) -> Option<(MenuAction, MenuActionGroup, Vec<Preset>)> {
+) -> Option<(MenuAction, MenuActionGroup, Shown)> {
     // SAFETY: the contract of this function makes the editor live.
     let ui_manager = unsafe { e_html_editor_get_ui_manager(editor) };
     if ui_manager.is_null() {
@@ -667,33 +672,32 @@ unsafe fn apply_gate(
 }
 
 /// Sets the label of each preset item from the current clock, in the order of
-/// time. Returns the preset of each item.
+/// time. Returns the preset and the moment of each item.
 ///
 /// The menu build and each gate run call this function. A composer that stays
-/// open past one of its suggestions keeps a stale label. Thus
-/// [`schedule::resolve`] runs again at click time. A stale *label* is only
-/// cosmetic. A stale *target* would schedule into the past.
+/// open past one of its suggestions keeps a stale label until [`hold_of_item`]
+/// finds it at a click.
 ///
 /// # Safety
 ///
 /// `action_group` must be a live `EUIActionGroup` that holds the actions of
 /// this submenu, on the main loop.
-unsafe fn refresh_labels(action_group: MenuActionGroup) -> Vec<Preset> {
+unsafe fn refresh_labels(action_group: MenuActionGroup) -> Shown {
     let mut presets = Vec::new();
     if action_group.is_null() {
         return presets;
     }
     for (name, (preset, occurrence)) in action_names().zip(schedule::upcoming()) {
-        presets.push(preset);
         // SAFETY: the contract makes the group live. The group owns the action
         // (the code skips NULL), and the setter copies the label.
         unsafe {
             let action = group_action(action_group, &name);
             if !action.is_null() {
-                let label = CString::new(occurrence.label).unwrap_or_default();
+                let label = CString::new(occurrence.label.as_str()).unwrap_or_default();
                 e_ui_action_set_label(action, label.as_ptr());
             }
         }
+        presets.push((preset, occurrence));
     }
     presets
 }
@@ -953,24 +957,42 @@ struct PendingSchedule {
     open: WeakBackend,
 }
 
-/// A preset click. The function calculates the moment *here*, not from the
-/// menu label. Thus a composer that stays open past its suggestion schedules
-/// to the next occurrence, not into the past.
+/// The hold for a click on the item at `position`, or the reason for a refusal.
+///
+/// The menu can be older than the clock. The message must not go out at a moment that the
+/// label does not name, so a click on a stale item only updates the labels.
+///
+/// # Safety
+///
+/// The action group of `state` must be NULL or live, on the main loop.
+unsafe fn hold_of_item(state: &mut SendState, position: usize) -> Result<u64, &'static CStr> {
+    let (preset, shown) = state.presets.get(position).ok_or(NO_CLOCK)?;
+    let occurrence = schedule::resolve(*preset).ok_or(NO_CLOCK)?;
+    if occurrence.is_same_moment(shown) {
+        return Ok(occurrence.hold);
+    }
+    // SAFETY: the contract of this function.
+    state.presets = unsafe { refresh_labels(state.action_group) };
+    Err(STALE)
+}
+
+/// A preset click.
 ///
 /// # Safety
 ///
 /// `composer` must be a live decorated composer, on the main loop.
 unsafe fn activate(composer: *mut GObject, position: usize) {
-    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
-    let preset =
-        unsafe { state(composer) }.and_then(|state| state.borrow().presets.get(position).copied());
-    let Some(occurrence) = preset.and_then(schedule::resolve) else {
-        // SAFETY: the contract of this function makes the composer live.
-        unsafe { refuse_send(composer, translate(NO_CLOCK)) };
-        return;
-    };
-    // SAFETY: as above.
-    unsafe { schedule_hold(composer, occurrence.hold) };
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract. The
+    // borrow ends before the dialog runs.
+    unsafe {
+        let hold = state(composer).map_or(Err(NO_CLOCK), |state| {
+            hold_of_item(&mut state.borrow_mut(), position)
+        });
+        match hold {
+            Ok(hold) => schedule_hold(composer, hold),
+            Err(reason) => refuse_send(composer, translate(reason)),
+        }
+    }
 }
 
 /// Holds for `hold` seconds: checks the value against the server limit, then
@@ -1356,6 +1378,7 @@ mod tests {
             NO_FROM,
             TOO_FAR,
             NO_CLOCK,
+            STALE,
             NOT_FUTURE,
         ] {
             let text = message.to_str().unwrap();
@@ -1422,6 +1445,7 @@ mod tests {
             action_name: *const std::ffi::c_char,
             parameter_type: *const glib_sys::GVariantType,
         ) -> MenuAction;
+        fn e_ui_action_get_label(action: MenuAction) -> *const std::ffi::c_char;
         fn e_ui_action_get_sensitive(action: MenuAction) -> glib_sys::gboolean;
         fn e_ui_action_get_tooltip(action: MenuAction) -> *const std::ffi::c_char;
     }
@@ -1480,6 +1504,51 @@ mod tests {
                 g_object_unref(object.cast());
             }
             g_object_unref(group.cast());
+        }
+    }
+
+    /// A composer can stay open past a suggestion, or past midnight.
+    #[test]
+    fn a_click_on_a_stale_item_sends_nothing_and_updates_the_labels() {
+        type Age = fn(&mut Occurrence);
+        let passed: Age = |shown| shown.at = shown.at.map(|at| at - 86_400);
+        let before_midnight: Age = |shown| shown.label = "Another Day, 08:00".to_owned();
+        let server = jmap_mock::MockServer::builder()
+            .max_delayed_send(86_400)
+            .start();
+        for age in [passed, before_midnight] {
+            // SAFETY: the test owns the new objects until the end.
+            unsafe {
+                let group = e_ui_action_group_new(GROUP_NAME.as_ptr());
+                let actions: Vec<_> = action_names()
+                    .map(|name| {
+                        let action =
+                            e_ui_action_new(GROUP_NAME.as_ptr(), name.as_ptr(), ptr::null());
+                        e_ui_action_set_label(action, c"Another Day, 08:00".as_ptr());
+                        e_ui_action_group_add(group, action);
+                        action
+                    })
+                    .collect();
+                let mut state = linked_state(&server);
+                state.action_group = group;
+                state.presets = schedule::upcoming();
+                let last = state.presets.len() - 1;
+                age(&mut state.presets[last].1);
+
+                assert_eq!(hold_of_item(&mut state, last), Err(STALE));
+                let label = read_string(e_ui_action_get_label(actions[last])).unwrap();
+                assert_eq!(label, state.presets[last].1.label);
+                for position in 0..=last {
+                    let hold = hold_of_item(&mut state, position).unwrap();
+                    assert!(hold.abs_diff(state.presets[position].1.hold) < 60);
+                }
+                assert_eq!(hold_of_item(&mut state, last + 1), Err(NO_CLOCK));
+
+                for action in actions {
+                    g_object_unref(action.cast());
+                }
+                g_object_unref(group.cast());
+            }
         }
     }
 
