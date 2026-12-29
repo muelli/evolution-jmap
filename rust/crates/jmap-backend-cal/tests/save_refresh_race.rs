@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Once, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -16,7 +16,8 @@ use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_NONE, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY, EBackend, ECalBackend,
     ECalBackendSync, ECalCache, ECalComponent, ECalMetaBackend, ESource, ESourceClass,
-    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cache_dup_key, e_cal_backend_set_writable,
+    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cache_dup_key,
+    e_cal_backend_schedule_custom_operation, e_cal_backend_set_writable,
     e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
     e_cal_cache_get_component_as_string, e_cal_cache_get_component_extra, e_cal_cache_new,
     e_cal_component_get_as_string, e_cal_meta_backend_info_free, e_cal_meta_backend_refresh_sync,
@@ -45,6 +46,52 @@ use jmap_proto::calendars::CalendarEvent;
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(30);
+
+/// Runs the default main context in one thread for the life of the process.
+///
+/// EDS ends an operation there, and only then starts the next one.
+fn run_main_loop() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                // SAFETY: NULL is the default main context.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
+            }
+        });
+    });
+}
+
+unsafe extern "C" fn tell_the_test(
+    _backend: *mut ECalBackend,
+    user_data: gpointer,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) {
+    // SAFETY: `user_data` is the boxed sender that `wait_for_the_first_refresh` gave.
+    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
+    let _ = done.send(());
+}
+
+/// Waits for the end of the refresh that `LiveCalBackend::new` starts on another thread.
+///
+/// Until then the server counts the requests of that refresh too, and EDS ignores a request for a refresh.
+fn wait_for_the_first_refresh(backend: &LiveCalBackend) {
+    run_main_loop();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let data = Box::into_raw(Box::new(done_tx));
+    // SAFETY: a live backend. The operation goes to the end of its queue and takes the box once.
+    unsafe {
+        e_cal_backend_schedule_custom_operation(
+            backend.raw.cast(),
+            ptr::null_mut(),
+            Some(tell_the_test),
+            data.cast(),
+            None,
+        );
+    }
+    done_rx.recv_timeout(WAIT).expect("the first refresh ends");
+}
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
 
 struct TempDir(PathBuf);
@@ -932,6 +979,7 @@ fn create_objects_without_a_concurrent_refresh_succeeds_without_reconcile() {
     });
 
     let backend = LiveCalBackend::new(&server, &calendar_id);
+    wait_for_the_first_refresh(&backend);
     backend.refresh();
 
     let requests = server.api_requests();
@@ -1059,6 +1107,7 @@ fn create_and_modify_on_server_error_return_early_without_reconciling() {
     });
 
     let backend = LiveCalBackend::new(&server, &calendar_id);
+    wait_for_the_first_refresh(&backend);
     backend.refresh();
     let cached_ical = backend.cached_component_ical(event_id.as_str());
 

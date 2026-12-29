@@ -6,7 +6,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Once, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,13 +16,14 @@ use eds_sys::{
     E_OFFLINE_STATE_UNKNOWN, E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend, EBookBackendSync, EBookCache,
     EBookMetaBackend, EContact, ESource, ESourceClass, e_backend_set_online,
-    e_book_backend_set_writable, e_book_backend_sync_modify_contacts, e_book_cache_get_contact,
-    e_book_cache_new, e_book_cache_put_contact, e_book_cache_remove_contact,
-    e_book_meta_backend_dup_sync_tag, e_book_meta_backend_info_free,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_schedule_refresh,
-    e_book_meta_backend_set_cache, e_book_meta_backend_set_connected_writable,
-    e_book_meta_backend_set_ever_connected, e_cache_get_offline_state, e_contact_get_const,
-    e_contact_set, e_source_authentication_set_host, e_source_authentication_set_method,
+    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
+    e_book_backend_sync_modify_contacts, e_book_cache_get_contact, e_book_cache_new,
+    e_book_cache_put_contact, e_book_cache_remove_contact, e_book_meta_backend_dup_sync_tag,
+    e_book_meta_backend_info_free, e_book_meta_backend_refresh_sync,
+    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_cache,
+    e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
+    e_cache_get_offline_state, e_contact_get_const, e_contact_set,
+    e_source_authentication_set_host, e_source_authentication_set_method,
     e_source_authentication_set_port, e_source_get_extension, e_source_get_type, e_source_get_uid,
     e_source_security_set_secure,
 };
@@ -48,6 +49,52 @@ mod common;
 use common::live::{LiveBookBackend, TempDir, assert_no_gerror, init_gio_defaults};
 
 const WAIT: Duration = Duration::from_secs(30);
+
+/// Runs the default main context in one thread for the life of the process.
+///
+/// EDS ends an operation there, and only then starts the next one.
+fn run_main_loop() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                // SAFETY: NULL is the default main context.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
+            }
+        });
+    });
+}
+
+unsafe extern "C" fn tell_the_test(
+    _backend: *mut EBookBackend,
+    user_data: gpointer,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) {
+    // SAFETY: `user_data` is the boxed sender that `wait_for_the_first_refresh` gave.
+    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
+    let _ = done.send(());
+}
+
+/// Waits for the end of the refresh that `LiveBookBackend::new` starts on another thread.
+///
+/// Until then the server counts the requests of that refresh too, and EDS ignores a request for a refresh.
+fn wait_for_the_first_refresh(backend: *mut EBookMetaBackend) {
+    run_main_loop();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let data = Box::into_raw(Box::new(done_tx));
+    // SAFETY: a live backend. The operation goes to the end of its queue and takes the box once.
+    unsafe {
+        e_book_backend_schedule_custom_operation(
+            backend.cast(),
+            ptr::null_mut(),
+            Some(tell_the_test),
+            data.cast(),
+            None,
+        );
+    }
+    done_rx.recv_timeout(WAIT).expect("the first refresh ends");
+}
 
 fn with_field(vcard: &str, field: eds_sys::EContactField, value: &str) -> String {
     let c_vcard = CString::new(vcard).expect("vcard cstring");
@@ -889,6 +936,7 @@ fn a_refresh_during_a_create_keeps_the_contact_with_the_id_of_the_new_one() {
         account.seed_address_book("Personal", true)
     });
     let backend = Arc::new(LiveBookBackend::new(&server, &book_id));
+    wait_for_the_first_refresh(backend.raw);
     backend.refresh();
     let client = Client::connect(server.origin(), Credentials::none()).expect("connect");
     let zoe = ContactCard::simple(book_id, "Zoe Zane", "zoe@example.com");
@@ -1453,6 +1501,7 @@ fn a_copy_stays_when_its_upload_needs_a_new_token_and_the_original_goes() {
             &book_id,
             OLD_TOKEN,
         );
+        wait_for_the_first_refresh(backend.raw);
         backend.refresh();
         let vcard = backend
             .try_cached_contact_vcard(original.as_str())
