@@ -2168,6 +2168,73 @@ fn a_second_import_of_the_same_contact_makes_no_second_card() {
     assert_eq!(fixture.cards_on_the_server().len(), 1);
 }
 
+/// Another client moves a contact to a second address book, and the user moves it back.
+/// Evolution then adds the contact here and deletes the one in the second address book.
+#[test]
+fn a_contact_that_comes_back_before_the_refresh_is_added_again() {
+    let fixture = Fixture::start();
+    let account_id = fixture.server.account_id();
+    let dora = exported("other", "Dora Dean", "dora@example.com");
+    let (id, _) = fixture.backend.create_contact(&dora).unwrap();
+    fixture.run_queued_refreshes();
+    let moved = fixture.backend.cached_contact_vcard(&id);
+    let second = fixture
+        .server
+        .with_account_mut(fixture.server.account_id(), |account| {
+            account.seed_address_book("Second", false)
+        });
+    let books = json!({ "addressBookIds": { second.as_str(): true } });
+    let first = Id::from(id.as_str());
+    let client = &fixture.client;
+    client.contact_update(&account_id, &first, books).unwrap();
+
+    let (new_id, _) = fixture.backend.create_contact(&moved).unwrap();
+    client.contact_destroy(&account_id, &first).unwrap();
+    fixture.upload_and_refresh();
+
+    let dora: Value = serde_json::from_str(&fixture.only_dora()).unwrap();
+    assert_eq!(dora["id"], new_id.as_str());
+    assert_eq!(
+        dora["addressBookIds"],
+        json!({ fixture.book_id.as_str(): true })
+    );
+    let rows = fixture.backend.cached_contacts();
+    assert_eq!(rows.keys().collect::<Vec<_>>(), [&new_id]);
+}
+
+/// The server does not know a contact that it refused, but the contact is here.
+#[test]
+fn a_refused_new_contact_is_not_added_again_with_the_same_uid() {
+    let fixture = Fixture::start();
+    fixture
+        .refusal
+        .refuse("forbidden", "the word is not permitted");
+    let uid = fixture.create_offline();
+    fixture.upload_and_refresh();
+    let copy = fixture.cached(uid).replace(BAD, "goodword");
+
+    let again = fixture.backend.create_contact(&copy);
+
+    assert_eq!(again.unwrap_err(), "Contact ID already exists");
+    assert_eq!(fixture.cards_on_the_server(), [""; 0]);
+}
+
+/// With no answer from the server, the contact counts as one that is here.
+#[test]
+fn a_contact_that_is_here_is_not_added_again_when_the_server_does_not_answer() {
+    let fixture = Fixture::start();
+    let dora = exported("other", "Dora Dean", "dora@example.com");
+    let (id, _) = fixture.backend.create_contact(&dora).unwrap();
+    let copy = fixture.backend.cached_contact_vcard(&id);
+
+    fixture.refusal.be_down(true);
+    let again = fixture.backend.create_contact(&copy);
+    fixture.refusal.be_down(false);
+
+    assert_eq!(again.unwrap_err(), "Contact ID already exists");
+    assert_eq!(fixture.cards_on_the_server().len(), 1);
+}
+
 impl Fixture {
     /// Imports a list with `members`, and gives its server id.
     fn import_list(&self, members: &[(&str, &str)]) -> Id {

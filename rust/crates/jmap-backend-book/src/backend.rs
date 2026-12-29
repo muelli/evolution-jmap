@@ -80,7 +80,7 @@ use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::deleted_creates::{self, DeletedCreate};
 use jmap_backend_core::error::{
-    cstring_lossy, fail_invalid, message_cstring, set_raw_gerror, visible_text,
+    cstring_lossy, fail_bool, fail_invalid, message_cstring, set_raw_gerror, visible_text,
 };
 use jmap_backend_core::instance::Slot;
 #[cfg(feature = "testing")]
@@ -1522,8 +1522,9 @@ unsafe extern "C" fn create_contacts_sync(
             cancellable,
             error,
             |parent, vcards| {
-                let renamed =
-                    marshal::with_changes(vcards, |vcard| with_free_uid(backend.cast(), vcard));
+                let renamed = marshal::with_changes(vcards, |vcard| {
+                    with_free_uid(backend.cast(), vcard, cancellable)
+                });
                 let vcards = renamed.as_ref().map_or(vcards, marshal::VcardArray::as_ptr);
                 parent
                     .create_contacts_sync
@@ -1537,11 +1538,17 @@ unsafe extern "C" fn create_contacts_sync(
 /// contact in the cache. `None` if nothing changes.
 ///
 /// A list then names each contact of the file by the new `UID` of that contact.
+/// The new `UID` also lets EDS add a contact whose row is old, because another client
+/// moved or deleted the contact on the server.
 ///
 /// # Safety
 ///
-/// `meta_backend` must be a live instance of this type.
-unsafe fn with_free_uid(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Option<String> {
+/// `meta_backend` must be a live instance of this type, and `cancellable` valid or NULL.
+unsafe fn with_free_uid(
+    meta_backend: *mut EBookMetaBackend,
+    vcard: &str,
+    cancellable: *mut GCancellable,
+) -> Option<String> {
     // SAFETY: the contract of this function. This function owns `cache` and `contact`.
     unsafe {
         let backend = instance(meta_backend)?;
@@ -1561,9 +1568,25 @@ unsafe fn with_free_uid(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Opt
             .collect();
         marshal::replace_member_uids(contact.as_ptr(), &new_uids);
         let mut changed = !new_uids.is_empty();
+        // With an offline change or no answer from the server, the contact counts as one that is here.
+        let is_gone = |id: &str| {
+            let (mut gone, mut error) = (false, ptr::null_mut());
+            if refused_uploads::pending(cache.as_ptr().cast(), id).is_none() {
+                let ask = |sync: &BookSync, error| match sync.has_card(id) {
+                    Ok(is_here) => {
+                        gone = !is_here;
+                        GTRUE
+                    }
+                    Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+                };
+                with_connection("is_gone", meta_backend, cancellable, &mut error, ask);
+                g_clear_error(&mut error);
+            }
+            gone
+        };
         let uid = marshal::contact_uid(contact.as_ptr()).filter(|uid| {
             match create_attempts::content(cache.as_ptr(), uid) {
-                Some(known) => is_other_contact(&known, vcard),
+                Some(known) => is_other_contact(&known, vcard) || is_gone(uid),
                 // The contact can wait for its upload. If the server gives this id to a
                 // different contact in the meantime, EDS replaces the row that waits.
                 None => !backend.is_connected() && marshal::can_be_server_id(uid),

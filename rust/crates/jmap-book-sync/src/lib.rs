@@ -359,6 +359,13 @@ impl BookSync {
         }
     }
 
+    /// Whether the card with the server id `id` is in this address book.
+    pub fn has_card(&self, id: &str) -> Result<bool, SyncError> {
+        let card = self.fetch_books(&Id::from(id))?;
+        let books = card.and_then(|(card, _)| card.address_book_ids);
+        Ok(books.is_some_and(|books| books.get(&self.address_book_id) == Some(&true)))
+    }
+
     /// The id of the card in this address book with the JSContact `uid`.
     pub fn holding(&self, uid: &str) -> Result<Option<String>, SyncError> {
         let cards = self.cards_among(uid, self.ids_with_uid(uid)?)?;

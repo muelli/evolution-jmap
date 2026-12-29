@@ -606,6 +606,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You imported or copied a contact that was already there, while offline, and the
   connection failed during its upload. When you then deleted the older one of the
   two, both were lost. Now the new one stays.
+- When another program moved a contact to a different address book, and you moved
+  it back before Evolution showed the change, Evolution said that the contact
+  already exists. With "Cancel" at that question, the contact was lost. Now the
+  contact moves back, without the question.
 
 ## 0.8.2 (2026-12-28)
 
