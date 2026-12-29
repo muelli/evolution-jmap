@@ -14,23 +14,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
 use eds_sys::{
-    E_CACHE_ERROR_NOT_FOUND, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT,
-    E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL,
-    E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR,
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_OUT_OF_SYNC,
-    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
-    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache,
-    ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
-    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
-    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
-    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL,
-    I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST,
-    I_CAL_RECURRENCEID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
-    I_CAL_X_PROPERTY, ICalComponent, e_backend_get_source, e_cache_contains, e_cache_error_quark,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_registry,
-    e_cal_backend_notify_error, e_cal_backend_set_writable, e_cal_backend_sync_modify_objects,
-    e_cal_backend_user_declined, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_EXCLUDE_DELETED, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE,
+    E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
+    E_CAL_OBJ_MOD_THIS_AND_PRIOR, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CLIENT_ERROR_OUT_OF_SYNC, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_DELETED,
+    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_SOURCE_EXTENSION_AUTHENTICATION,
+    EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache, ECalCacheOfflineChange,
+    ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
+    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, EOfflineState,
+    ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT,
+    I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE,
+    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
+    I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
+    e_backend_get_source, e_cache_contains, e_cache_error_quark, e_cache_get_filename,
+    e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
+    e_cal_backend_set_writable, e_cal_backend_sync_modify_objects, e_cal_backend_user_declined,
+    e_cal_cache_contains, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
     e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
@@ -38,16 +39,17 @@ use eds_sys::{
     e_cal_cache_set_component_extra, e_cal_client_error_create, e_cal_client_error_quark,
     e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
     e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
-    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
-    e_cal_component_is_instance, e_cal_meta_backend_dup_sync_tag,
-    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
-    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
-    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
-    e_client_error_quark, e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_cal_component_id_copy, e_cal_component_id_free, e_cal_component_id_get_rid,
+    e_cal_component_id_get_uid, e_cal_component_id_new, e_cal_component_is_instance,
+    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
+    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
+    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
+    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
+    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_is_first_instance,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_client_error_quark,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_method, i_cal_component_get_next_component,
@@ -63,8 +65,9 @@ use gio_sys::{
 };
 use glib_sys::{
     GError, GFALSE, GSList, GTRUE, GType, g_clear_error, g_error_free, g_error_matches, g_free,
-    g_propagate_error, g_slist_concat, g_slist_free, g_slist_free_full, g_slist_length,
-    g_slist_prepend, g_slist_reverse, gboolean, gchar, gpointer, guint16,
+    g_propagate_error, g_slist_concat, g_slist_copy_deep, g_slist_free, g_slist_free_full,
+    g_slist_length, g_slist_nth, g_slist_prepend, g_slist_reverse, gboolean, gchar, gconstpointer,
+    gpointer, guint16,
 };
 use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
@@ -3710,7 +3713,8 @@ unsafe extern "C" fn modify_objects_sync(
 /// Wraps `ECalMetaBackend::remove_objects_sync`, which saves the series when the
 /// user deletes one occurrence. A refusal goes to the client, and a refresh that ran
 /// at the same time causes a reconcile. For a new event, EDS removes only the row, so
-/// this function removes the copy that an upload sent in the meantime.
+/// this function removes the copy that an upload sent in the meantime. If the upload
+/// replaced the row already, this function deletes the new row.
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
 unsafe extern "C" fn remove_objects_sync(
     backend: *mut ECalBackendSync,
@@ -3731,23 +3735,52 @@ unsafe extern "C" fn remove_objects_sync(
             else {
                 return;
             };
-            let new_events = new_events_in(backend.cast(), ids);
+            let mut new_events = new_events_in(backend.cast(), ids);
+            let rows = g_slist_copy_deep(ids.cast_mut(), Some(copy_component_id), ptr::null_mut());
+            let mut replaced = Vec::new();
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
-                parent(
-                    backend,
-                    cal,
-                    cancellable,
-                    ids,
-                    mod_type,
-                    opflags,
-                    old_components,
-                    new_components,
-                    error,
-                );
+                let mut link = rows;
+                let mut place = 0;
+                loop {
+                    let (mut old, mut new) = (ptr::null_mut(), ptr::null_mut());
+                    let mut failure = ptr::null_mut();
+                    parent(
+                        backend,
+                        cal,
+                        cancellable,
+                        link,
+                        mod_type,
+                        opflags,
+                        &mut old,
+                        &mut new,
+                        &mut failure,
+                    );
+                    // Each deletion adds one entry, and EDS stops at the first failure.
+                    let deleted = g_slist_length(new);
+                    *old_components = g_slist_concat(*old_components, old);
+                    *new_components = g_slist_concat(*new_components, new);
+                    if failure.is_null() {
+                        return;
+                    }
+                    place += deleted as usize;
+                    link = g_slist_nth(link, deleted);
+                    if link.is_null()
+                        || replaced.contains(&place)
+                        || !name_uploaded_row(backend.cast(), link)
+                    {
+                        g_propagate_error(error, failure);
+                        return;
+                    }
+                    g_clear_error(&mut failure);
+                    replaced.push(place);
+                }
             });
+            // The deletion of a new row reached the server, or waits for the upload.
+            new_events.retain(|event| !replaced.contains(&event.index));
             guard("note_waiting_deletions", (), || {
-                note_waiting_deletions(backend.cast(), ids);
+                note_waiting_deletions(backend.cast(), rows);
             });
+            g_slist_free_full(rows, Some(e_cal_component_id_free));
             remove_uploaded_events(
                 backend.cast(),
                 &new_events,
@@ -3760,6 +3793,62 @@ unsafe extern "C" fn remove_objects_sync(
                 error,
             );
         })
+    }
+}
+
+/// Copies an `ECalComponentId` or NULL.
+unsafe extern "C" fn copy_component_id(id: gconstpointer, _data: gpointer) -> gpointer {
+    if id.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the list has only valid ids.
+    unsafe { e_cal_component_id_copy(id.cast()).cast() }
+}
+
+/// Puts the id of the server into `link`, the name of a new event, if an upload replaced
+/// the row of the event. Gives `false` for "no change".
+///
+/// EDS stores the new row before it removes the old one.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance, and `link` must own a valid `ECalComponentId` or NULL.
+unsafe fn name_uploaded_row(meta_backend: *mut ECalMetaBackend, link: *mut GSList) -> bool {
+    // SAFETY: the contract of this function. `link` takes the new id in place of the old one.
+    unsafe {
+        let old = (*link).data.cast::<ECalComponentId>();
+        if old.is_null() {
+            return false;
+        }
+        let row = read_string(e_cal_component_id_get_uid(old)).unwrap_or_default();
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
+            return false;
+        };
+        if has_row(cache.as_ptr(), &row) {
+            return false;
+        }
+        // As in `remove_uploaded_events`, an event that the server had before stays.
+        let Some(copy) = uploaded_event(meta_backend, &row).filter(|copy| !copy.is_older) else {
+            return false;
+        };
+        let id = cstring_lossy(&copy.id);
+        if e_cal_cache_contains(
+            cache.as_ptr(),
+            id.as_ptr(),
+            ptr::null(),
+            E_CACHE_EXCLUDE_DELETED,
+        ) == GFALSE
+        {
+            return false;
+        }
+        tracing::debug!(
+            row,
+            id = copy.id,
+            "an upload replaced the row of this deletion"
+        );
+        (*link).data = e_cal_component_id_new(id.as_ptr(), e_cal_component_id_get_rid(old)).cast();
+        e_cal_component_id_free(old.cast());
+        true
     }
 }
 

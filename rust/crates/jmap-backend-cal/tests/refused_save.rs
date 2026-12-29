@@ -28,7 +28,10 @@ use eds_sys::{
     e_cal_component_new_from_string, e_cal_meta_backend_save_component_sync,
     e_cal_meta_backend_set_sync_tag, e_util_free_nullable_object_slist,
 };
-use glib_sys::{GError, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_prepend, gchar};
+use glib_sys::{
+    GError, GSList, GTRUE, g_error_free, g_free, g_slist_free, g_slist_free_full, g_slist_prepend,
+    gchar,
+};
 use gobject_sys::{g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::marshal::{read_string, take_string};
@@ -1489,11 +1492,18 @@ fn a_new_event_with_the_uid_of_an_earlier_upload_goes_to_the_server() {
 impl Fixture {
     /// Deletes the event `id` as a client does it, with a connection.
     fn delete(&self, id: &Id) -> Result<(), String> {
-        let uid = CString::new(id.as_str()).unwrap();
-        // SAFETY: as `remove_occurrence`, with an id that has no recurrence id.
+        self.delete_all(&[id])
+    }
+
+    /// Deletes the events `ids` with one call of a client.
+    fn delete_all(&self, ids: &[&Id]) -> Result<(), String> {
+        // SAFETY: as `remove_occurrence`, with ids that have no recurrence id.
         unsafe {
-            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
-            let ids = g_slist_prepend(ptr::null_mut(), id.cast());
+            let ids = ids.iter().rev().fold(ptr::null_mut(), |list, id| {
+                let uid = CString::new(id.as_str()).unwrap();
+                let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
+                g_slist_prepend(list, id.cast())
+            });
             let (mut old, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             e_cal_backend_sync_remove_objects(
                 self.backend.raw.cast::<ECalBackendSync>(),
@@ -1508,8 +1518,7 @@ impl Fixture {
             );
             e_util_free_nullable_object_slist(old);
             e_util_free_nullable_object_slist(new);
-            g_slist_free(ids);
-            e_cal_component_id_free(id.cast());
+            g_slist_free_full(ids, Some(e_cal_component_id_free));
             result(error)
         }
     }
@@ -1533,6 +1542,112 @@ fn a_new_event_that_the_user_deletes_during_its_upload_stays_deleted() {
     let cached = fixture.backend.cached_components();
     assert!(cached.is_empty(), "{cached:?}");
     assert_eq!(fixture.events_on_the_server(), [""; 0]);
+}
+
+/// The upload replaces the row of the event. A deletion in that moment finds the new row.
+#[test]
+fn a_deletion_while_the_upload_replaces_the_row_works() {
+    for wait in 0..12 {
+        let (fixture, dinner, _) = new_event_with_an_open_editor();
+        fixture.connect(true);
+
+        let deleted = thread::scope(|scope| {
+            scope.spawn(|| fixture.upload_and_refresh());
+            while fixture.events_on_the_server().is_empty() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(3 * wait));
+            fixture.delete(&dinner)
+        });
+        fixture.upload_and_refresh();
+
+        assert_eq!(deleted, Ok(()), "{wait}");
+        let cached = fixture.backend.cached_components();
+        assert!(cached.is_empty(), "{wait}: {cached:?}");
+        assert_eq!(fixture.events_on_the_server(), [""; 0], "{wait}");
+    }
+}
+
+/// The question "delete this event?" stays open until EDS replaced the row.
+#[test]
+fn a_deletion_with_the_old_uid_after_the_upload_deletes_the_uploaded_event() {
+    for is_online in [true, false] {
+        let fixture = Fixture::start();
+        let dinner = fixture.create_offline();
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.offline_state(&dinner), E_OFFLINE_STATE_UNKNOWN);
+        fixture.set_online(is_online);
+
+        let deleted = fixture.delete(&dinner);
+        let again = fixture.delete(&dinner);
+
+        assert_eq!(deleted, Ok(()), "{is_online}");
+        assert!(again.is_err(), "{is_online}");
+        let cached = fixture.backend.cached_components();
+        assert!(cached.is_empty(), "{is_online}: {cached:?}");
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        assert_eq!(fixture.events_on_the_server(), [""; 0], "{is_online}");
+    }
+}
+
+#[test]
+fn a_deletion_of_one_occurrence_with_the_old_uid_keeps_the_uploaded_series() {
+    let fixture = Fixture::start();
+    let dinner = fixture.create_offline();
+    let ical = fixture.cached(dinner.as_str()).replace(BAD, "good");
+    fixture.save_offline(&with_line(&ical, "RRULE:FREQ=DAILY;COUNT=5"), None);
+    fixture.upload_and_refresh();
+
+    let deleted = fixture.remove_occurrence(&dinner, "20261231T100000Z");
+    fixture.upload_and_refresh();
+
+    assert_eq!(deleted, Ok(()));
+    let events = fixture.events_on_the_server();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert!(events[0].contains("excluded"), "{events:#?}");
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+#[test]
+fn a_deletion_of_several_events_goes_on_after_an_uploaded_one() {
+    let fixture = Fixture::start();
+    let [first, last, kept] = ["First", "Last", "Kept"].map(|title| {
+        fixture.create(&CalendarEvent::simple(
+            fixture.calendar_id.clone(),
+            title,
+            "2026-12-30T10:00:00",
+            "PT1H",
+        ))
+    });
+    let dinner = fixture.create_offline();
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.backend.cached_components().len(), 4);
+
+    let gone = Id::from("gone");
+    let deleted = fixture.delete_all(&[&first, &dinner, &last, &gone, &kept]);
+    fixture.upload_and_refresh();
+
+    // EDS stops at the first event that it does not know.
+    assert!(deleted.is_err(), "{deleted:?}");
+    let events = fixture.events_on_the_server();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert!(events[0].contains("Kept"), "{events:#?}");
+    assert_eq!(fixture.backend.cached_components().len(), 1);
+}
+
+/// The upload changed an invitation that the server had already.
+#[test]
+fn a_deletion_with_the_old_uid_keeps_an_event_that_the_server_had_before() {
+    let (fixture, dinner) = new_event_that_the_server_has();
+    fixture.upload_and_refresh();
+
+    let deleted = fixture.delete(&dinner);
+    fixture.upload_and_refresh();
+
+    assert!(deleted.is_err(), "{deleted:?}");
+    assert_eq!(fixture.events_on_the_server().len(), 1);
+    assert_eq!(fixture.backend.cached_components().len(), 1);
 }
 
 /// The save sent the event, and EDS did not remove its row yet.
