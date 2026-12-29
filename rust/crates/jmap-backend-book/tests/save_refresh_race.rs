@@ -8,21 +8,23 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
-    E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NOTE, E_CONTACT_UID,
-    E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
+    E_CACHE_IS_OFFLINE, E_CONTACT_EMAIL_1, E_CONTACT_FULL_NAME, E_CONTACT_NOTE, E_CONTACT_UID,
+    E_OFFLINE_STATE_UNKNOWN, E_SOURCE_EXTENSION_ADDRESS_BOOK, E_SOURCE_EXTENSION_AUTHENTICATION,
     E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend, EBookBackendSync, EBookCache,
     EBookMetaBackend, EContact, ESource, ESourceClass, e_backend_set_online,
     e_book_backend_set_writable, e_book_backend_sync_modify_contacts, e_book_cache_get_contact,
-    e_book_cache_new, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_info_free,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
-    e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
-    e_contact_get_const, e_contact_set, e_source_authentication_set_host,
-    e_source_authentication_set_method, e_source_authentication_set_port, e_source_get_extension,
-    e_source_get_type, e_source_get_uid, e_source_security_set_secure,
+    e_book_cache_new, e_book_cache_put_contact, e_book_cache_remove_contact,
+    e_book_meta_backend_dup_sync_tag, e_book_meta_backend_info_free,
+    e_book_meta_backend_refresh_sync, e_book_meta_backend_schedule_refresh,
+    e_book_meta_backend_set_cache, e_book_meta_backend_set_connected_writable,
+    e_book_meta_backend_set_ever_connected, e_cache_get_offline_state, e_contact_get_const,
+    e_contact_set, e_source_authentication_set_host, e_source_authentication_set_method,
+    e_source_authentication_set_port, e_source_get_extension, e_source_get_type, e_source_get_uid,
+    e_source_security_set_secure,
 };
 use gio_sys::{G_IO_ERROR_CONNECTION_REFUSED, GCancellable, g_initable_new, g_io_error_quark};
 use glib_sys::{
@@ -33,6 +35,7 @@ use gobject_sys::{
     GObject, g_object_new, g_object_ref, g_object_unref, g_type_register_static_simple,
 };
 use jmap_backend_book::backend::JmapBookBackend;
+use jmap_backend_book::marshal;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::register_static;
 use jmap_book_sync::edit_base;
@@ -42,7 +45,7 @@ use jmap_proto::contacts::ContactCard;
 use serde_json::json;
 
 mod common;
-use common::live::{LiveBookBackend, TempDir, assert_no_gerror};
+use common::live::{LiveBookBackend, TempDir, assert_no_gerror, init_gio_defaults};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -457,6 +460,7 @@ unsafe impl Sync for ScriptedLiveBookBackend {}
 
 impl ScriptedLiveBookBackend {
     fn new(uid: &str, server: &MockServer, book_id: &jmap_proto::Id, token: &str) -> Self {
+        init_gio_defaults();
         let dir = TempDir::new("book-race-oauth2");
         let port: u16 = server
             .origin()
@@ -581,6 +585,64 @@ impl ScriptedLiveBookBackend {
             g_object_unref(contact.cast());
             vcard
         }
+    }
+
+    fn save_offline(&self, vcard: &str) {
+        let contact = marshal::contact_from_vcard(vcard);
+        // SAFETY: a live cache, and a contact that this function owns.
+        let ok = unsafe {
+            let ok = e_book_cache_put_contact(
+                self.cache,
+                contact,
+                ptr::null(),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            marshal::contact_unref(contact);
+            ok
+        };
+        assert_eq!(ok, GTRUE);
+    }
+
+    /// Runs the refresh of EDS that first uploads the offline changes of `uids`.
+    fn upload(&self, uids: &[&str]) {
+        // SAFETY: a live backend.
+        unsafe { e_book_meta_backend_schedule_refresh(self.raw) };
+        let end = Instant::now() + WAIT;
+        for uid in uids {
+            let uid = CString::new(*uid).unwrap();
+            // SAFETY: a live cache and a NUL-terminated string.
+            while unsafe {
+                e_cache_get_offline_state(
+                    self.cache.cast(),
+                    uid.as_ptr(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } != E_OFFLINE_STATE_UNKNOWN
+            {
+                assert!(Instant::now() < end, "{uid:?} still waits");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn delete_offline(&self, uid: &str) {
+        let uid = CString::new(uid).unwrap();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let ok = unsafe {
+            e_book_cache_remove_contact(
+                self.cache,
+                uid.as_ptr(),
+                0,
+                E_CACHE_IS_OFFLINE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(ok, GTRUE);
     }
 
     fn cached_contact_fields(&self, uid: &str) -> (Option<String>, Option<String>) {
@@ -1268,6 +1330,56 @@ fn modify_race_refreshes_oauth2_token_when_reconcile_load_hits_401() {
         Some("Remote v3 after token rotation"),
         "cache did not receive reconciled v3 after OAuth2 refresh"
     );
+}
+
+/// The server refuses the old token at the first upload of the copy.
+#[test]
+fn a_copy_stays_when_its_upload_needs_a_new_token_and_the_original_goes() {
+    for deletes in [false, true] {
+        let server = MockServer::builder().bearer_token(OLD_TOKEN).start();
+        let account_id = server.account_id();
+        let (book_id, original) = server.with_account_mut(account_id.clone(), |account| {
+            let book = account.seed_address_book("Personal", true);
+            let id = account.contact_cards.alloc_id();
+            let mut card = ContactCard::simple(book.clone(), "Dora Dean", "d@example.com");
+            card.id = Some(id.clone());
+            card.uid = Some("dora@example.com".to_owned());
+            account.contact_cards.seed_with_id(id.clone(), card);
+            (book, id)
+        });
+        let backend = ScriptedLiveBookBackend::new(
+            &format!("fresh:copy-{deletes}"),
+            &server,
+            &book_id,
+            OLD_TOKEN,
+        );
+        backend.refresh();
+        let vcard = backend
+            .try_cached_contact_vcard(original.as_str())
+            .expect("the contact is in the cache");
+        let copy = vcard.replace(&format!("UID:{}\r\n", original.as_str()), "UID:0-copy\r\n");
+        assert!(copy.contains("X-JMAP-UID"), "{copy}");
+        backend.save_offline(&copy);
+        let mut waiting = vec!["0-copy"];
+        if deletes {
+            backend.delete_offline(original.as_str());
+            waiting.push(original.as_str());
+        }
+
+        server.set_bearer_token(FRESH_TOKEN);
+        backend.upload(&waiting);
+
+        let ids = server.with_account(account_id, |account| {
+            account
+                .contact_cards
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(server.unauthorized_responses() >= 1);
+        assert_eq!(ids.len(), if deletes { 1 } else { 2 }, "{ids:?}");
+        assert_eq!(ids.contains(&original), !deletes, "{ids:?}");
+    }
 }
 
 #[test]

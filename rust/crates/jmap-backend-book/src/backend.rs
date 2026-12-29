@@ -846,7 +846,7 @@ unsafe extern "C" fn save_contact_sync(
             },
         };
         let mut online_create = None;
-        let mut attempt = match &row {
+        let attempt = match &row {
             Some((cache, uid, Some(Pending::Created))) if !is_uploaded => {
                 guard("start_create_attempt", None, || {
                     Some(create_attempts::start(cache.as_ptr().cast(), uid))
@@ -867,6 +867,7 @@ unsafe extern "C" fn save_contact_sync(
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
+        // A refused sign-in makes no card, so the second run of this does not look for one.
         let saved = with_connection(
             "save_contact_sync",
             meta_backend,
@@ -899,8 +900,6 @@ unsafe extern "C" fn save_contact_sync(
                     &mut refused,
                     error,
                 );
-                // A new sign-in runs this one more time.
-                attempt.again = true;
                 if saved != GFALSE {
                     note_saved_answer(meta_backend, out_new_uid, out_new_extra, before);
                     if !out_new_uid.is_null()
