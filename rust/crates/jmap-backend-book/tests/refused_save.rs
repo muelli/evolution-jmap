@@ -4447,3 +4447,51 @@ fn a_second_offline_edit_of_an_added_entry_after_a_lost_answer_changes_that_entr
         }
     }
 }
+
+/// The base of the second edit names the members of the list as the first edit does.
+#[test]
+fn a_second_offline_edit_of_a_list_after_a_lost_answer_changes_its_members() {
+    let edits = [
+        ("Friends", &["Ann", "Ben"][..]),
+        ("Pals", &["Ann", "Ben"]),
+        ("Friends", &["Ann", "Ben", "Cid"]),
+        ("Friends", &["Ann"]),
+        ("Friends", &["Cid"]),
+    ];
+    let start = edits[0];
+    for first in &edits[1..] {
+        for second in edits.iter().filter(|edit| *edit != first) {
+            let fixture = Fixture::start();
+            let people = ["Ann", "Ben", "Cid"].map(|name| (name, fixture.add_contact(name)));
+            let vcard = |uid: &str, (title, names): (&str, &[&str])| {
+                let people = people.iter().filter(|(name, _)| names.contains(name));
+                let members: Vec<_> = people
+                    .map(|(_, id)| (id.as_str(), "a@example.com"))
+                    .collect();
+                list_vcard(uid, &members).replace("FN:Friends", &format!("FN:{title}"))
+            };
+            let created = fixture.backend.create_contact(&vcard("new", start));
+            let (list, _) = created.expect("the server made the list");
+            let edit_offline = |edit| {
+                let extra = fixture.backend.cached_extra(&list);
+                fixture.save_offline(&vcard(&list, edit), extra.as_deref());
+            };
+            edit_offline(*first);
+            fixture.lose_the_update();
+
+            edit_offline(*second);
+            fixture.upload_and_refresh();
+
+            let card = fixture.card_with(r#""kind":"group""#);
+            let members = card["members"].as_object().unwrap();
+            let is_member = |name: &str| {
+                let person = fixture.card_with(&format!(r#""full":"{name}""#));
+                members.contains_key(person["uid"].as_str().unwrap())
+            };
+            let context = format!("{first:?}, then {second:?}: {card}");
+            assert_eq!(card["name"]["full"], second.0, "{context}");
+            assert_eq!(members.len(), second.1.len(), "{context}");
+            assert!(second.1.iter().all(|name| is_member(name)), "{context}");
+        }
+    }
+}

@@ -241,15 +241,23 @@ impl BookSync {
         // The save reads the card again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
         let (current, _) = resolve_inline_photos(&self.client, &self.account_id, &current).ok()?;
-        let mut base = vcard_to_card(base).ok()?;
-        take_member_card_uids(&mut base);
+        let parse = |vcard: &str| {
+            let mut card = vcard_to_card(vcard).ok()?;
+            take_member_card_uids(&mut card);
+            Some(card)
+        };
+        let mut base = parse(base)?;
+        let mut sent: Vec<_> = sent.iter().filter_map(|vcard| parse(vcard)).collect();
+        // A vCard names each member by its id, and the server by its `uid`.
+        let keys = sent.iter().chain([&base]).flat_map(member_keys).collect();
+        let uids = MemberUids::look_up(&self.client, &self.account_id, &keys).ok()?;
+        uids.rekey(&mut base);
         patch::rekey_to_base(&current, &mut base);
-        sent.iter().find_map(|vcard| {
-            let mut sent = vcard_to_card(vcard).ok()?;
-            take_member_card_uids(&mut sent);
+        sent.iter_mut().find_map(|sent| {
+            uids.rekey(sent);
             // The server can have an added entry under a different key.
-            patch::rekey_to_base(&current, &mut sent);
-            let card = jmap_object_sync::after_update::<Cards>(&base, &current, &sent)?;
+            patch::rekey_to_base(&current, sent);
+            let card = jmap_object_sync::after_update::<Cards>(&base, &current, sent)?;
             let info = ContactInfo::render(&self.client, &self.account_id, &card).ok()?;
             Some(info.vcard)
         })
