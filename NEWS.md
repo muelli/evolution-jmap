@@ -650,6 +650,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Evolution removed it together with your changes that were not on the server
   yet. Now it stays and a message tells why, and you can delete it from this
   computer without a request to the server.
+- Offline, you copied a message into a folder, and then moved the original into the
+  same folder, or copied it there again. When you then moved or deleted the message
+  in that folder, it could come back there after the reconnect. Now it does not.
 
 ## 0.8.2 (2026-12-28)
 

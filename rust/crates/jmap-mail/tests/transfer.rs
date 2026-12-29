@@ -2926,6 +2926,85 @@ fn a_move_out_of_a_folder_with_the_copy_and_the_original_takes_both() {
     }
 }
 
+/// Offline, the user copies a message and then moves the original into the same folder.
+/// A later step out of that folder must not be undone by the walk of the inbox.
+#[test]
+fn a_move_after_a_copy_into_the_same_folder_is_sent_one_time() {
+    for deletes in [false, true] {
+        let fixture = Fixture::start();
+        let trash_id = fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.seed_mailbox("Trash", Some(role::TRASH))
+            });
+        let projects = open(&fixture.account, "Projects");
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        for moves in [false, true] {
+            fixture.transfer(&[fixture.uid()], moves).expect_ok();
+        }
+
+        fixture.reconnect();
+        let expected = if deletes {
+            fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_DELETED);
+            fixture.synchronize(fixture.archive).expect_ok();
+            fixture.synchronize(fixture.archive).expect_ok();
+            trash_id
+        } else {
+            fixture
+                .transfer_between(fixture.archive, projects, &[fixture.uid()], true)
+                .expect_ok();
+            fixture.projects_id.clone()
+        };
+
+        let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        assert_eq!(mailboxes, vec![expected], "deletes: {deletes}");
+        assert!(listed(fixture.inbox).is_empty(), "deletes: {deletes}");
+    }
+}
+
+/// Offline, the user copies a message into a folder that has it, and then moves it out
+/// of that folder. The copy asks for nothing, so it must not go out after the move.
+#[test]
+fn an_offline_copy_into_a_folder_with_the_message_does_not_undo_a_later_move() {
+    let fixture = Fixture::start();
+    let projects = open(&fixture.account, "Projects");
+    fixture.list_folders();
+    fixture.transfer(&[fixture.uid()], false).expect_ok();
+    fixture.refresh(fixture.archive);
+    assert!(fixture.account.jmap().drop_connection());
+    let again = fixture.transfer(&[fixture.uid()], false);
+    again.expect_ok();
+    assert_eq!(again.reported(), [Some(fixture.uid().to_string())]);
+    fixture
+        .transfer_between(fixture.archive, projects, &[fixture.uid()], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.archive).expect_ok();
+    let mut expected = vec![fixture.inbox_id.clone(), fixture.projects_id.clone()];
+    expected.sort();
+    assert_eq!(mailboxes_after_all_walks(&fixture, projects), expected);
+}
+
+/// The user deleted the message in the folder before, so there the copy is still
+/// necessary: the deletion can reach the server first.
+#[test]
+fn an_offline_copy_into_a_folder_where_the_message_is_deleted_waits() {
+    let fixture = Fixture::start();
+    fixture.list_folders();
+    fixture.transfer(&[fixture.uid()], false).expect_ok();
+    fixture.refresh(fixture.archive);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_DELETED);
+    fixture.transfer(&[fixture.uid()], false).expect_ok();
+
+    let copy = Filing::copied_from(fixture.inbox_id.clone(), fixture.archive_id.clone());
+    assert_eq!(filing_of(fixture.inbox, fixture.uid()), Some(copy));
+    let flags = fixture.flags_of(fixture.archive, fixture.uid());
+    assert_eq!(flags & CAMEL_MESSAGE_DELETED, 0);
+}
+
 /// Offline, the user moves a message out of the inbox, and puts it back there from a
 /// third folder. The first move must not take it out again.
 #[test]

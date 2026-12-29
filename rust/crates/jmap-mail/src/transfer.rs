@@ -1058,6 +1058,24 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
     }
 }
 
+/// Whether the destination of the copy `filing` shows the message already, and no
+/// change of the user waits on the row there.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn is_settled_there(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) -> bool {
+    // SAFETY: the contract above. The opened folder keeps its summary alive.
+    unsafe {
+        let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+        let Some(opened) = open_folder(folder, filing.into_mailbox(), owner.as_ref()) else {
+            return false;
+        };
+        let target = camel_folder_get_folder_summary(opened.as_ptr());
+        !target.is_null() && user_deletion(target, uid.as_ptr()) == Some(false)
+    }
+}
+
 /// Records a filing into a different account on the row, for
 /// [`replay_filing`] to send after the reconnect.
 ///
@@ -1217,6 +1235,11 @@ pub(crate) unsafe fn queue_filing(
                 return Ok(filed);
             }
         }
+    }
+    // SAFETY: the contract above.
+    if filing.out_of_mailbox().is_none() && unsafe { is_settled_there(folder, uid, filing) } {
+        // The walks have no order: this copy could undo a later move out of there.
+        return Ok(Filed::Landed);
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
@@ -1720,10 +1743,33 @@ pub(crate) unsafe fn arrive(
         }
     }
     if !added {
+        if waits && filing.out_of_mailbox().is_some() {
+            // The user copied the message there first. With two different filings, each
+            // row sends its own, and the second one can undo a later step.
+            // SAFETY: the contract above.
+            unsafe { join_arrival(target, uid, filing) };
+        }
         return false;
     }
     tracing::trace!(uid = uid.to_string_lossy().as_ref(), "arrival");
     true
+}
+
+/// Gives the queued move `moved` to the row of its destination, if that row waits for
+/// a copy from the same folder.
+///
+/// # Safety
+///
+/// `target` must point at the live summary of the destination.
+unsafe fn join_arrival(target: *mut CamelFolderSummary, uid: &CStr, moved: &Filing) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        if let Some(row) = Owned::from_raw(camel_folder_summary_get(target, uid.as_ptr()))
+            && swap_pending_filing(row.as_ptr(), Some(&as_copy(moved)), Some(moved.clone())).is_ok()
+        {
+            save_row(target, row.as_ptr());
+        }
+    }
 }
 
 /// Brings the row that the destination already has in line with a filing that
