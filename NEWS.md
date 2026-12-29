@@ -669,6 +669,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Offline, you moved or copied a message into a folder that had it already. If you
   then deleted it there, emptied the trash, marked it as junk, or moved it on after
   the reconnect, it could come back to that folder. Now it does not.
+- You read or starred a message, deleted it and used "Expunge" at once, or the network
+  failed for a moment. The message was in the trash without the star or the read mark.
+  Now it keeps them.
 - Offline, you put a copy of a message into a folder, moved that copy on and then
   back. The copy could vanish from the folder, and if you deleted the original too,
   the message was lost. Now the copy stays.

@@ -60,7 +60,8 @@ use eds_sys::{
     camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_get_message_count,
     camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
     camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync,
-    camel_message_info_get_flags, camel_message_info_set_flags,
+    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
+    camel_message_info_set_flags,
 };
 use gio_sys::{G_IO_ERROR_CANCELLED, g_cancellable_cancel, g_cancellable_new, g_io_error_quark};
 use glib_sys::{GError, GFALSE, GTRUE};
@@ -301,6 +302,14 @@ impl Fixture {
         account
             .emails
             .transaction(|transaction| transaction.update(uid, email));
+    }
+
+    fn is_starred_on_server(&self, uid: &Id) -> bool {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let keywords = account.emails.get(uid).unwrap().keywords.clone();
+        keywords.unwrap_or_default().contains_key("$flagged")
     }
 
     /// Files a message into the inbox and the trash, as another client does.
@@ -1755,6 +1764,109 @@ fn a_deletion_with_no_trash_is_not_undone_by_a_move_that_waits() {
 
         assert!(!fixture.holds(fixture.uid()), "{step}: the message is back");
         assert_eq!([rows_of(archive.0), rows_of(fixture.inbox)], [0, 1]);
+    }
+}
+
+/// The user stars a message, deletes it and expunges the folder at once, so no synchronisation
+/// ran before. The star goes with the message into the trash.
+#[test]
+fn an_expunge_sends_a_star_before_the_message_moves_into_the_trash() {
+    let fixture = Fixture::with_trash();
+    let _no_push = fixture.server.hold_event_source();
+    let marks = CAMEL_MESSAGE_FLAGGED | CAMEL_MESSAGE_DELETED;
+    for uid in [fixture.uid(), fixture.second()] {
+        set_flags_in(fixture.inbox, uid, marks, marks);
+    }
+    let before = common::calls_of(&fixture.server, "Email/set");
+    fixture.expunge().expect_ok();
+    for uid in [fixture.uid(), fixture.second()] {
+        assert_eq!(
+            fixture.mailboxes_on_server(uid),
+            BTreeMap::from([(fixture.trash_id().clone(), true)])
+        );
+        assert!(fixture.is_starred_on_server(uid));
+    }
+    assert_eq!(fixture.rows(), 0);
+    // One request for all stars, and one for all moves.
+    let sent = common::calls_of(&fixture.server, "Email/set") - before;
+    assert_eq!(sent, 2);
+}
+
+/// The server cannot take the star now. The message then stays, because its row is the only
+/// record of the star.
+#[test]
+fn a_message_with_a_star_that_did_not_land_does_not_move_into_the_trash_yet() {
+    for step in ["expunge", "synchronize"] {
+        let fixture = Fixture::with_trash();
+        let _no_push = fixture.server.hold_event_source();
+        let marks = CAMEL_MESSAGE_FLAGGED | CAMEL_MESSAGE_DELETED;
+        set_flags_in(fixture.inbox, fixture.uid(), marks, marks);
+        mark_deleted_in(fixture.inbox, fixture.second());
+        // The synchronisation tries the star first, and then the removal does.
+        let tries = if step == "expunge" { 1 } else { 2 };
+        for _ in 0..tries {
+            fixture
+                .server
+                .fail_next_method_with_status("Email/set", 503);
+        }
+        let done = match step {
+            "expunge" => fixture.expunge(),
+            _ => fixture.synchronize(false),
+        };
+        assert!(!done.ok, "{step}: the failure was not reported");
+        let in_trash = |uid| {
+            let mailboxes = fixture.mailboxes_on_server(uid);
+            mailboxes.contains_key(fixture.trash_id())
+        };
+        assert!(!in_trash(fixture.uid()), "{step}");
+        assert!(in_trash(fixture.second()), "{step}");
+        assert!(is_deleted_in(fixture.inbox, fixture.uid()), "{step}");
+
+        fixture.synchronize(false).expect_ok();
+        assert!(in_trash(fixture.uid()), "{step}");
+        assert!(fixture.is_starred_on_server(fixture.uid()), "{step}");
+        assert_eq!(fixture.rows(), 0, "{step}");
+    }
+}
+
+/// The server refuses the star for good. The user gets the reason, and the message moves.
+#[test]
+fn a_refused_star_does_not_keep_a_message_out_of_the_trash() {
+    let fixture = Fixture::with_trash();
+    let _no_push = fixture.server.hold_event_source();
+    let marks = CAMEL_MESSAGE_FLAGGED | CAMEL_MESSAGE_DELETED;
+    set_flags_in(fixture.inbox, fixture.uid(), marks, marks);
+    fixture
+        .server
+        .fail_next_email_set_update(fixture.uid().clone(), "forbidden");
+    let done = fixture.expunge();
+    assert!(!done.ok, "the refusal was not reported");
+    assert!(
+        done.message().contains("forbidden"),
+        "got {}",
+        done.message()
+    );
+    assert_eq!(
+        fixture.mailboxes_on_server(fixture.uid()),
+        BTreeMap::from([(fixture.trash_id().clone(), true)])
+    );
+    assert!(!fixture.is_starred_on_server(fixture.uid()));
+}
+
+/// Without a connection, an "Expunge" leaves the mark that tells that the row waits.
+#[test]
+fn an_offline_expunge_keeps_the_mark_of_a_deleted_row() {
+    let fixture = Fixture::with_trash();
+    fixture.mark_deleted(fixture.uid());
+    assert!(fixture._account.jmap().drop_connection());
+    fixture.expunge().expect_ok();
+    let uid = CString::new(fixture.uid().as_str()).unwrap();
+    // SAFETY: a live summary with a row for the uid, and a reference that this releases.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(fixture.inbox);
+        let row = camel_folder_summary_get(summary, uid.as_ptr());
+        assert_ne!(camel_message_info_get_folder_flagged(row), GFALSE);
+        g_object_unref(row.cast());
     }
 }
 

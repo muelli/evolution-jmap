@@ -110,6 +110,13 @@
 //! After an offline "Empty Trash", the walk of the other folder can send the move first.
 //! That is a change after the request, so the message shows again and is not destroyed.
 //!
+//! ## A keyword change of a message that moves into the trash
+//!
+//! "Expunge" can come before a synchronisation, and a synchronisation can fail to send a
+//! star. So this walk sends the keywords first (`push_before_removal`). If they do not
+//! land, the message stays until the next walk. A walk that can destroy sends none: the
+//! write would look like a change by another client.
+//!
 //! ## A row that is `CAMEL_MESSAGE_DELETED` for a different reason
 //!
 //! [`crate::transfer`] also sets this mark, to hide the source row of a
@@ -147,7 +154,7 @@ use crate::message_info::{pending_filing, removal_requested, removal_state, requ
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
-use crate::synchronize::{one_change_can_cause, save_rows};
+use crate::synchronize::{one_change_can_cause, push_before_removal, save_rows};
 use crate::transfer::{land_late_filings, land_other_arrivals, waits_for_upload};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
@@ -384,6 +391,18 @@ unsafe fn walk_rows(
         };
     };
     let limit = store.changes_per_request();
+    // The row goes with the message, and it is the only record of an unsent keyword.
+    let mut unsent = HashSet::new();
+    if move_into.is_some() && !store.is_connected() {
+        offline = true;
+    } else if move_into.is_some() {
+        let uids: Vec<_> = (work.iter())
+            .filter(|(uid, marked)| wanted(uid, *marked))
+            .map(|(uid, _)| uid.clone())
+            .collect();
+        // SAFETY: `folder` is live by the contract above, with its live summary.
+        unsent = unsafe { push_before_removal(folder, summary, &uids, failures) };
+    }
     let mut copies = match walk {
         Walk::Requested => JunkWalk::of_refresh(),
         _ => JunkWalk::default(),
@@ -405,6 +424,10 @@ unsafe fn walk_rows(
             // after the server write.
             let Ok(text) = uid.to_str() else { continue };
             if !wanted(&uid, marked) {
+                continue;
+            }
+            if unsent.contains(&uid) {
+                wait(&uid, marked);
                 continue;
             }
             // SAFETY: a live summary and a NUL-terminated uid.

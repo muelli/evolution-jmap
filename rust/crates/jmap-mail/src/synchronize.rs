@@ -665,6 +665,50 @@ pub(crate) unsafe fn push_rows(
     }
 }
 
+/// Sends the keyword changes of the rows `uids`, before their messages move into the trash
+/// and the rows go. Returns the rows that still have a change to send.
+///
+/// A change that the server refuses for good is undone, and `failures` gets each failure.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`, and `summary` at its summary.
+pub(crate) unsafe fn push_before_removal(
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uids: &[CString],
+    failures: &mut Failures,
+) -> HashSet<CString> {
+    let mut add = |problem: StoreError| {
+        let waits = !problem.refuses_retry();
+        if !matches!(problem, StoreError::Disconnected) {
+            failures.add(problem);
+        }
+        waits
+    };
+    let mut fails = false;
+    let mut waiting = HashSet::new();
+    // SAFETY: the contract above.
+    unsafe {
+        for unwritten in push_rows(folder, summary, uids) {
+            unwritten.undo_if_final(summary);
+            fails |= add(unwritten.problem);
+        }
+        for uid in uids {
+            // A junk mark is not in the requests above.
+            if unsent(folder, summary, uid, Marks::Send).is_none() {
+                continue;
+            }
+            // Without the server, one try is enough for all rows.
+            fails = fails || push_one(folder, summary, uid, true).is_err_and(&mut add);
+            if fails {
+                waiting.insert(uid.clone());
+            }
+        }
+    }
+    waiting
+}
+
 /// Sends the changes of `batch` with one request and settles the rows.
 ///
 /// # Safety
