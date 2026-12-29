@@ -21,14 +21,19 @@ pub const KEPT: usize = 4;
 
 /// Adds the stamp `revision` to each `kind` component (`VEVENT`, `VCARD`) of `text`.
 pub fn stamp(text: &str, kind: &str, revision: &str) -> String {
+    with_property(text, kind, STAMP, revision)
+}
+
+/// Adds the property `name` with `value` to each `kind` component of `text`.
+pub fn with_property(text: &str, kind: &str, name: &str, value: &str) -> String {
     let end = format!("END:{kind}");
     let mut stamped = String::with_capacity(text.len() + 32);
     for line in text.split_inclusive('\n') {
         let content = line.trim_end_matches(['\r', '\n']);
         if content.eq_ignore_ascii_case(&end) {
-            stamped.push_str(STAMP);
+            stamped.push_str(name);
             stamped.push(':');
-            stamped.push_str(revision);
+            stamped.push_str(value);
             stamped.push_str(&line[content.len()..]);
             if line.len() == content.len() {
                 stamped.push_str("\r\n");
@@ -41,16 +46,21 @@ pub fn stamp(text: &str, kind: &str, revision: &str) -> String {
 
 /// Removes each stamp line from `text`. Also returns the first stamp.
 pub fn unstamp(text: &str) -> (String, Option<String>) {
+    without_property(text, STAMP)
+}
+
+/// Removes each property `name` from `text`. Also returns the first value.
+pub fn without_property(text: &str, name: &str) -> (String, Option<String>) {
     let mut kept = String::with_capacity(text.len());
     let mut found = None;
-    let mut in_stamp = false;
+    let mut in_property = false;
     for line in text.split_inclusive('\n') {
         // A folded line continues the line before it (RFC 5545 section 3.1).
-        if in_stamp && line.starts_with([' ', '\t']) {
+        if in_property && line.starts_with([' ', '\t']) {
             continue;
         }
-        in_stamp = is_stamp(line);
-        if in_stamp {
+        in_property = is_property(line, name);
+        if in_property {
             if found.is_none() {
                 found = line
                     .split_once(':')
@@ -63,10 +73,10 @@ pub fn unstamp(text: &str) -> (String, Option<String>) {
     (kept, found)
 }
 
-fn is_stamp(line: &str) -> bool {
-    line.get(..STAMP.len())
-        .is_some_and(|name| name.eq_ignore_ascii_case(STAMP))
-        && matches!(line.as_bytes().get(STAMP.len()), Some(b':' | b';'))
+fn is_property(line: &str, name: &str) -> bool {
+    line.get(..name.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(name))
+        && matches!(line.as_bytes().get(name.len()), Some(b':' | b';'))
 }
 
 /// The extra for the server version `current`, after the extra `previous`.

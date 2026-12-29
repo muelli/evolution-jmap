@@ -13,12 +13,22 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use eds_sys::{
-    ECalBackend, EOfflineState, e_cache_get_offline_state, e_cal_backend_schedule_custom_operation,
-    e_cal_meta_backend_schedule_refresh,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackend, ECalBackendSync, ECalObjModType,
+    ECalOperationFlags, EOfflineState, e_backend_get_source, e_backend_set_online,
+    e_cache_get_offline_state, e_cal_backend_schedule_custom_operation,
+    e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
+    e_cal_backend_sync_remove_objects, e_cal_component_id_free, e_cal_component_id_new,
+    e_cal_meta_backend_disconnect_sync, e_cal_meta_backend_schedule_refresh,
+    e_source_authentication_set_port, e_source_get_extension, e_util_free_nullable_object_slist,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, g_idle_add, gboolean, gchar, gpointer};
+use glib_sys::{
+    GError, GFALSE, GSList, g_error_free, g_free, g_idle_add, g_slist_free, g_slist_free_full,
+    g_slist_length, g_slist_prepend, gboolean, gchar, gpointer,
+};
 use jmap_backend_cal::backend::JmapCalBackend;
+use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
 use jmap_cal_sync::CalSync;
 use jmap_client::transport::{
@@ -113,7 +123,7 @@ unsafe extern "C" fn tell_the_test(
 }
 
 pub struct Fixture<R> {
-    pub server: MockServer,
+    pub server: Arc<MockServer>,
     pub client: Client,
     pub calendar_id: Id,
     pub backend: LiveCalBackend,
@@ -123,9 +133,17 @@ pub struct Fixture<R> {
 
 impl<R: Refuse> Fixture<R> {
     pub fn start() -> Self {
-        let server = MockServer::builder().start();
+        Self::of_calendar(Arc::new(MockServer::builder().start()), "Personal")
+    }
+
+    /// The backend of a second calendar of the same account.
+    pub fn second_calendar(&self) -> Self {
+        Self::of_calendar(Arc::clone(&self.server), "Work")
+    }
+
+    fn of_calendar(server: Arc<MockServer>, name: &str) -> Self {
         let calendar_id = server.with_account_mut(server.account_id(), |account| {
-            account.seed_calendar("Personal", true)
+            account.seed_calendar(name, name == "Personal")
         });
         let backend = LiveCalBackend::new(&server, &calendar_id);
         let notices = Arc::new(Mutex::new(Vec::new()));
@@ -242,5 +260,151 @@ impl<R: Refuse> Fixture<R> {
 
     pub fn notices(&self) -> Vec<String> {
         self.notices.lock().unwrap().clone()
+    }
+
+    /// Runs `modify_objects`, or `create_objects` if `scope` is `None`.
+    /// Gives the number of old and new components.
+    pub fn save(&self, ical: &str, scope: Option<ECalObjModType>) -> Result<(u32, u32), String> {
+        const FLAGS: ECalOperationFlags = E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
+        let ical = CString::new(ical).unwrap();
+        let backend = self.backend.raw.cast::<ECalBackendSync>();
+        let none = ptr::null_mut();
+        // SAFETY: a live backend, a list of one live string and writable out-parameters.
+        // Each object that the call gives is freed one time.
+        unsafe {
+            let objects = g_slist_prepend(ptr::null_mut(), ical.as_ptr().cast_mut().cast());
+            let mut uids: *mut GSList = ptr::null_mut();
+            let mut old: *mut GSList = ptr::null_mut();
+            let mut new: *mut GSList = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            match scope {
+                Some(scope) => e_cal_backend_sync_modify_objects(
+                    backend,
+                    none,
+                    ptr::null_mut(),
+                    objects,
+                    scope,
+                    FLAGS,
+                    &mut old,
+                    &mut new,
+                    &mut error,
+                ),
+                None => e_cal_backend_sync_create_objects(
+                    backend,
+                    none,
+                    ptr::null_mut(),
+                    objects,
+                    FLAGS,
+                    &mut uids,
+                    &mut new,
+                    &mut error,
+                ),
+            }
+            let counts = (g_slist_length(old), g_slist_length(new));
+            if scope.is_none() {
+                assert_eq!(g_slist_length(uids), counts.1, "one uid for each new event");
+            }
+            g_slist_free_full(uids, Some(g_free));
+            e_util_free_nullable_object_slist(old);
+            e_util_free_nullable_object_slist(new);
+            g_slist_free(objects);
+            result(error).map(|()| counts)
+        }
+    }
+
+    pub fn remove(&self, id: &str) {
+        let uid = CString::new(id).unwrap();
+        // SAFETY: as in `save`, with a list of one live id.
+        unsafe {
+            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
+            let ids = g_slist_prepend(ptr::null_mut(), id.cast());
+            let mut old: *mut GSList = ptr::null_mut();
+            let mut new: *mut GSList = ptr::null_mut();
+            let mut error: *mut GError = ptr::null_mut();
+            e_cal_backend_sync_remove_objects(
+                self.backend.raw.cast(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ids,
+                E_CAL_OBJ_MOD_ALL,
+                E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+                &mut old,
+                &mut new,
+                &mut error,
+            );
+            e_util_free_nullable_object_slist(old);
+            e_util_free_nullable_object_slist(new);
+            g_slist_free(ids);
+            e_cal_component_id_free(id.cast());
+            result(error).unwrap();
+        }
+    }
+
+    pub fn modify_all(&self, ical: &str) -> Result<(u32, u32), String> {
+        self.save(ical, Some(E_CAL_OBJ_MOD_ALL))
+    }
+
+    /// The uid and the title of each event on the server.
+    pub fn titles(&self) -> Vec<(String, String)> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let mut titles: Vec<_> = account
+            .calendar_events
+            .iter()
+            .map(|(_, event)| {
+                let text = |value: &Option<String>| value.clone().unwrap_or_default();
+                (text(&event.uid), text(&event.title))
+            })
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    /// The overrides of the event `uid` on the server.
+    pub fn overrides(&self, uid: &str) -> BTreeMap<String, serde_json::Value> {
+        let state = self.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.server.account_id()).unwrap();
+        let mut events = account.calendar_events.iter();
+        let found = events.find(|(_, event)| event.uid.as_deref() == Some(uid));
+        let (_, event) = found.expect("the event is on the server");
+        event.recurrence_overrides.clone().unwrap_or_default()
+    }
+
+    /// Goes online or offline, and waits until the backend knows it.
+    pub fn set_online(&self, online: bool) {
+        // EDS goes online again at once if it can reach the port of the server.
+        let address = self.server.origin();
+        let port = address.rsplit(':').next().unwrap();
+        let port = if online { port.parse().unwrap() } else { 1 };
+        // SAFETY: a live backend, which owns its source.
+        unsafe {
+            let source = e_backend_get_source(self.backend.raw.cast());
+            let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
+            e_source_authentication_set_port(e_source_get_extension(source, name).cast(), port);
+            e_backend_set_online(self.backend.raw.cast(), online.into());
+            if online {
+                self.connect(false);
+            } else {
+                let mut error = ptr::null_mut();
+                e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
+                result(error).unwrap();
+            }
+        }
+        self.upload_and_refresh();
+    }
+}
+
+/// The text of the error in `error`, which this function frees.
+pub fn result(error: *mut GError) -> Result<(), String> {
+    if error.is_null() {
+        return Ok(());
+    }
+    // SAFETY: the caller gives an owned `GError`.
+    unsafe {
+        let message = read_string((*error).message).unwrap_or_default();
+        g_error_free(error);
+        Err(message)
     }
 }

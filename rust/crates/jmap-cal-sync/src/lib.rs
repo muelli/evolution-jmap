@@ -26,6 +26,7 @@ pub mod error;
 mod file_merge;
 pub mod freebusy;
 pub mod patch;
+mod transfer;
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +49,7 @@ use serde_json::{Map, Value};
 pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base};
+pub use transfer::{Transfer, is_generated_uid};
 
 /// One event in the form that the meta backend uses: an identifier, a change
 /// token and the object.
@@ -544,6 +546,15 @@ fn names_guests(key: &str, value: &Value) -> bool {
     }
 }
 
+/// What [`CalSync::write_update`] does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Update {
+    /// It changes an event of this calendar.
+    Edit,
+    /// It also adds the event to this calendar.
+    Join,
+}
+
 /// The tries of a save, an answer or a removal. The state covers all events of the account,
 /// so each event that another client writes between the read and the write uses one try.
 const WRITE_TRIES: u32 = 5;
@@ -679,9 +690,9 @@ impl CalSync {
 
     /// Returns one event by identifier (`load_component_sync`).
     ///
-    /// This does not check that the event is in this calendar. EDS asks by the
-    /// identifier that it has. [`CalSync::get_changes`] reports an event that
-    /// moved out as removed, so loads do not fail for it.
+    /// An event that is only in another calendar is [`SyncError::NotFound`]. Evolution asks
+    /// for the id of a moved event here first. If it gets the event, it does not create it
+    /// here, and then deletes the original.
     ///
     /// When the server gives no event with `uid` as its id, this loads the event of this calendar
     /// with `uid` as its JSCalendar `uid`. Evolution looks up the event of an
@@ -692,6 +703,9 @@ impl CalSync {
     }
 
     /// [`CalSync::load_component`], with `earlier`, the component that EDS shows now.
+    ///
+    /// With `earlier`, the event can also be in another calendar: [`CalSync::get_changes`]
+    /// reports an event that moved out as removed.
     pub fn load_component_with_earlier(
         &self,
         uid: &str,
@@ -709,7 +723,14 @@ impl CalSync {
         earlier: Option<&str>,
     ) -> Result<LoadedComponent, SyncError> {
         tracing::trace!(uid, "load_component_sync");
-        let event = match self.fetch(uid) {
+        let here = |event: CalendarEvent| {
+            if earlier.is_some() || transfer::is_in(&event, &self.calendar_id) {
+                Ok(event)
+            } else {
+                Err(SyncError::NotFound(uid.to_owned()))
+            }
+        };
+        let event = match self.fetch(uid).and_then(here) {
             // Stalwart and Cyrus do not name an iCalendar `UID` in `notFound`.
             Err(
                 missing @ (SyncError::NotFound(_)
@@ -1084,7 +1105,40 @@ impl CalSync {
             };
         };
 
-        self.write_update(uid, base, &event, icalendar, itip, schedule, WRITE_TRIES)
+        let how = Update::Edit;
+        self.write_update(
+            uid,
+            base,
+            &event,
+            icalendar,
+            itip,
+            schedule,
+            how,
+            WRITE_TRIES,
+        )
+    }
+
+    /// Adds the event `id` of another calendar to this one, with the text that the user moved.
+    ///
+    /// See [`CalSync::transfer`]. The event stays in the other calendar.
+    pub fn save_joined_component_status(
+        &self,
+        id: &str,
+        icalendar: &str,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
+        let event = ical_to_event(icalendar)?;
+        let schedule = self.schedules(itip);
+        self.write_update(
+            id,
+            None,
+            &event,
+            icalendar,
+            itip,
+            schedule,
+            Update::Join,
+            WRITE_TRIES,
+        )
     }
 
     /// Computes and sends the update for `uid`, guarded by `ifInState`.
@@ -1108,9 +1162,16 @@ impl CalSync {
         icalendar: &str,
         itip: Itip,
         default_schedule: bool,
+        how: Update,
         tries: u32,
     ) -> Result<LoadedComponent, SyncError> {
         let (current, state) = self.fetch_with_state(uid)?;
+        let given = event;
+        let whole = match how {
+            Update::Edit => None,
+            Update::Join => transfer::with_occurrences_of(&current, event),
+        };
+        let event = whole.as_ref().unwrap_or(event);
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| ical_to_event(base.icalendar).ok());
         let mut restated =
@@ -1135,7 +1196,7 @@ impl CalSync {
                 BTreeSet::new()
             };
         // The retry below starts from the text again.
-        let (stated, event) = (event, &restated);
+        let (stated, event) = (given, &restated);
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {
             (Some((lines, _)), _) => Kept::Held(lines),
@@ -1190,6 +1251,9 @@ impl CalSync {
             if let Some(acting) = acting {
                 patch::mark_delegated_answers(&mut patch, &current, own, acting);
             }
+        }
+        if how == Update::Join {
+            self.join_calendar(&mut patch, &current);
         }
         let schedule = match itip {
             Itip::Received { reply } => {
@@ -1271,6 +1335,7 @@ impl CalSync {
                 icalendar,
                 itip,
                 default_schedule,
+                how,
                 tries - 1,
             ),
             Err(error) => {

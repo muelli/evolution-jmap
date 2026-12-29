@@ -21,7 +21,7 @@ use jmap_backend_core::origin;
 use jmap_backend_core::refused_uploads::RefusedSave;
 use jmap_cal_sync::color::hex_color;
 use jmap_cal_sync::{
-    Base, CalSync, ComponentInfo, Itip, SyncError, Unscheduled, Unsendable, edit_base,
+    Base, CalSync, ComponentInfo, Itip, SyncError, Transfer, Unscheduled, Unsendable, edit_base,
 };
 use jmap_client::Error;
 use jmap_proto::State;
@@ -545,6 +545,7 @@ pub(crate) unsafe fn save_component_with_retry(
 
     // The stamp never goes to the server.
     let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
+    let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
     let existing_uid = if !is_overwrite {
         // Local UID is ignored on create; server assigns identifier.
@@ -614,8 +615,33 @@ pub(crate) unsafe fn save_component_with_retry(
                 Itip::Received { .. } => None,
                 Itip::Send | Itip::Suppress => extra.take(),
             };
-            sync.save_new_component_status(earlier.as_deref(), &icalendar, itip, &mut || {
-                *sent = Some(icalendar.clone());
+            let earlier = earlier.map(|text| edit_base::without_property(&text, GIVEN_UID).0);
+            let transfer = match itip {
+                Itip::Received { .. } => Ok(Transfer::Create),
+                Itip::Send | Itip::Suppress => {
+                    transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.is_some())
+                }
+            };
+            let joined = match transfer {
+                Err(failure) => Some(Err(failure)),
+                Ok(Transfer::Create) => None,
+                Ok(Transfer::Copy(uid)) => {
+                    let (text, _) = edit_base::without_property(&icalendar, "X-JMAP-UID");
+                    icalendar = edit_base::with_property(&text, "VEVENT", "X-JMAP-UID", &uid);
+                    None
+                }
+                Ok(Transfer::Join(id)) => {
+                    match sync.save_joined_component_status(&id, &icalendar, itip) {
+                        // The original is gone since the query, so this is a new event.
+                        Err(failure) if failure.is_not_found() => None,
+                        joined => Some(joined),
+                    }
+                }
+            };
+            joined.unwrap_or_else(|| {
+                sync.save_new_component_status(earlier.as_deref(), &icalendar, itip, &mut || {
+                    *sent = Some(icalendar.clone());
+                })
             })
         }
     };
@@ -660,6 +686,24 @@ pub(crate) unsafe fn save_component_with_retry(
         );
     }
     GTRUE
+}
+
+/// The property that `backend.rs` adds to an event that Evolution moves or copies here.
+pub(crate) const GIVEN_UID: &str = "X-JMAP-GIVEN-UID";
+
+/// How the new event `icalendar` gets into the calendar, if Evolution moved or copied it.
+fn transfer_of(
+    sync: &CalSync,
+    icalendar: &str,
+    given_uid: Option<&str>,
+    is_retry: bool,
+) -> Result<Transfer, SyncError> {
+    match (given_uid, jmap_cal_sync::created_name(icalendar)) {
+        (Some(given), Some((uid, _))) => {
+            sync.transfer(&uid, &jmap_cal_sync::unescaped_text(given), is_retry)
+        }
+        _ => Ok(Transfer::Create),
+    }
 }
 
 /// Destroys a component for `remove_component_sync`.

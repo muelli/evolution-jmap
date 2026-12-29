@@ -6,27 +6,14 @@
 //! For a copy or a move to this calendar, Evolution looks for the `UID` here. If it finds
 //! one, it calls `modify_objects`, else `create_objects`.
 
-use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
-    E_CAL_OBJ_MOD_THIS_AND_PRIOR, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_OFFLINE_STATE_LOCALLY_CREATED, E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackendSync,
-    ECalObjModType, ECalOperationFlags, e_backend_get_source, e_backend_set_online,
-    e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
-    e_cal_backend_sync_remove_objects, e_cal_component_id_free, e_cal_component_id_new,
-    e_cal_meta_backend_disconnect_sync, e_cal_meta_backend_set_sync_tag,
-    e_source_authentication_set_port, e_source_get_extension, e_util_free_nullable_object_slist,
+    E_CAL_OBJ_MOD_THIS_AND_PRIOR, E_OFFLINE_STATE_LOCALLY_CREATED, e_cal_meta_backend_set_sync_tag,
 };
-use glib_sys::{
-    GError, GSList, g_error_free, g_free, g_slist_free, g_slist_free_full, g_slist_length,
-    g_slist_prepend,
-};
-use jmap_backend_core::marshal::read_string;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
 
@@ -72,19 +59,6 @@ fn series(id: &str, uid: &str) -> (String, String) {
     (master, moved)
 }
 
-/// The text of the error in `error`, which this function frees.
-fn result(error: *mut GError) -> Result<(), String> {
-    if error.is_null() {
-        return Ok(());
-    }
-    // SAFETY: the caller gives an owned `GError`.
-    unsafe {
-        let message = read_string((*error).message).unwrap_or_default();
-        g_error_free(error);
-        Err(message)
-    }
-}
-
 impl Fixture {
     /// A calendar with one event, `TEAM`, whose id is `JMAP_ID`.
     fn with_team_event() -> Self {
@@ -102,121 +76,11 @@ impl Fixture {
         fixture
     }
 
-    /// Runs `modify_objects`, or `create_objects` if `scope` is `None`.
-    /// Gives the number of old and new components.
-    fn save(&self, ical: &str, scope: Option<ECalObjModType>) -> Result<(u32, u32), String> {
-        const FLAGS: ECalOperationFlags = E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE;
-        let ical = CString::new(ical).unwrap();
-        let backend = self.backend.raw.cast::<ECalBackendSync>();
-        let none = ptr::null_mut();
-        // SAFETY: a live backend, a list of one live string and writable out-parameters.
-        // Each object that the call gives is freed one time.
-        unsafe {
-            let objects = g_slist_prepend(ptr::null_mut(), ical.as_ptr().cast_mut().cast());
-            let mut uids: *mut GSList = ptr::null_mut();
-            let mut old: *mut GSList = ptr::null_mut();
-            let mut new: *mut GSList = ptr::null_mut();
-            let mut error: *mut GError = ptr::null_mut();
-            match scope {
-                Some(scope) => e_cal_backend_sync_modify_objects(
-                    backend,
-                    none,
-                    ptr::null_mut(),
-                    objects,
-                    scope,
-                    FLAGS,
-                    &mut old,
-                    &mut new,
-                    &mut error,
-                ),
-                None => e_cal_backend_sync_create_objects(
-                    backend,
-                    none,
-                    ptr::null_mut(),
-                    objects,
-                    FLAGS,
-                    &mut uids,
-                    &mut new,
-                    &mut error,
-                ),
-            }
-            let counts = (g_slist_length(old), g_slist_length(new));
-            if scope.is_none() {
-                assert_eq!(g_slist_length(uids), counts.1, "one uid for each new event");
-            }
-            g_slist_free_full(uids, Some(g_free));
-            e_util_free_nullable_object_slist(old);
-            e_util_free_nullable_object_slist(new);
-            g_slist_free(objects);
-            result(error).map(|()| counts)
-        }
-    }
-
-    fn remove(&self, id: &str) {
-        let uid = CString::new(id).unwrap();
-        // SAFETY: as in `save`, with a list of one live id.
-        unsafe {
-            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
-            let ids = g_slist_prepend(ptr::null_mut(), id.cast());
-            let mut old: *mut GSList = ptr::null_mut();
-            let mut new: *mut GSList = ptr::null_mut();
-            let mut error: *mut GError = ptr::null_mut();
-            e_cal_backend_sync_remove_objects(
-                self.backend.raw.cast(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ids,
-                E_CAL_OBJ_MOD_ALL,
-                E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-                &mut old,
-                &mut new,
-                &mut error,
-            );
-            e_util_free_nullable_object_slist(old);
-            e_util_free_nullable_object_slist(new);
-            g_slist_free(ids);
-            e_cal_component_id_free(id.cast());
-            result(error).unwrap();
-        }
-    }
-
     fn destroy_on_the_server(&self) {
         let account_id = self.server.account_id();
         self.client
             .event_destroy(&account_id, &Id::new(JMAP_ID))
             .unwrap();
-    }
-
-    fn modify(&self, ical: &str) -> Result<(u32, u32), String> {
-        self.save(ical, Some(E_CAL_OBJ_MOD_ALL))
-    }
-
-    /// The uid and the title of each event on the server.
-    fn titles(&self) -> Vec<(String, String)> {
-        let state = self.server.state();
-        let state = state.lock().unwrap();
-        let account = state.account(&self.server.account_id()).unwrap();
-        let mut titles: Vec<_> = account
-            .calendar_events
-            .iter()
-            .map(|(_, event)| {
-                let text = |value: &Option<String>| value.clone().unwrap_or_default();
-                (text(&event.uid), text(&event.title))
-            })
-            .collect();
-        titles.sort();
-        titles
-    }
-
-    /// The overrides of the event `uid` on the server.
-    fn overrides(&self, uid: &str) -> BTreeMap<String, serde_json::Value> {
-        let state = self.server.state();
-        let state = state.lock().unwrap();
-        let account = state.account(&self.server.account_id()).unwrap();
-        let mut events = account.calendar_events.iter();
-        let found = events.find(|(_, event)| event.uid.as_deref() == Some(uid));
-        let (_, event) = found.expect("the event is on the server");
-        event.recurrence_overrides.clone().unwrap_or_default()
     }
 
     /// The recurrence rule of the event `uid` on the server.
@@ -232,29 +96,6 @@ impl Fixture {
             .get("recurrenceRule")
             .cloned()
     }
-
-    /// Goes online or offline, and waits until the backend knows it.
-    fn set_online(&self, online: bool) {
-        // EDS goes online again at once if it can reach the port of the server.
-        let address = self.server.origin();
-        let port = address.rsplit(':').next().unwrap();
-        let port = if online { port.parse().unwrap() } else { 1 };
-        // SAFETY: a live backend, which owns its source.
-        unsafe {
-            let source = e_backend_get_source(self.backend.raw.cast());
-            let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
-            e_source_authentication_set_port(e_source_get_extension(source, name).cast(), port);
-            e_backend_set_online(self.backend.raw.cast(), online.into());
-            if online {
-                self.connect(false);
-            } else {
-                let mut error = ptr::null_mut();
-                e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
-                result(error).unwrap();
-            }
-        }
-        self.upload_and_refresh();
-    }
 }
 
 fn owned((uid, title): (&str, &str)) -> (String, String) {
@@ -266,7 +107,7 @@ fn a_copied_event_does_not_replace_the_event_with_its_id() {
     let fixture = Fixture::with_team_event();
     let before = fixture.backend.cached_component_ical(JMAP_ID);
 
-    let counts = fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+    let counts = fixture.modify_all(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
 
     // EDS reads the two lists in pairs.
     assert_eq!(counts, (1, 1));
@@ -282,7 +123,7 @@ fn a_copied_event_updates_the_event_with_its_uid() {
     fixture.save(&event("a", LUNCH, "Lunch"), None).unwrap();
 
     fixture
-        .modify(&event(JMAP_ID, LUNCH, "Late lunch"))
+        .modify_all(&event(JMAP_ID, LUNCH, "Late lunch"))
         .unwrap();
 
     let expected = [(LUNCH, "Late lunch"), (TEAM, "Team")].map(owned);
@@ -310,7 +151,7 @@ fn an_edit_still_changes_its_event() {
 
     for (text, title) in [(cached, "One"), (without_uid, "Two")] {
         let edited = text.replace("SUMMARY:Team", &format!("SUMMARY:{title}"));
-        fixture.modify(&edited).unwrap();
+        fixture.modify_all(&edited).unwrap();
         assert_eq!(fixture.titles(), [(TEAM, title)].map(owned));
     }
 }
@@ -339,7 +180,7 @@ fn an_edit_of_an_event_with_special_characters_in_its_uid_still_changes_it() {
         let cached = fixture.backend.cached_component_ical(id.as_str());
 
         fixture
-            .modify(&cached.replace("SUMMARY:Team", "SUMMARY:New"))
+            .modify_all(&cached.replace("SUMMARY:Team", "SUMMARY:New"))
             .unwrap();
 
         assert_eq!(fixture.titles(), [(uid, "New")].map(owned), "{cached}");
@@ -396,7 +237,9 @@ fn an_occurrence_of_an_unknown_series_changes_no_other_event() {
 fn an_edit_of_an_event_that_is_gone_makes_no_new_event() {
     let fixture = Fixture::with_team_event();
 
-    fixture.modify(&event("CE9", LUNCH, "Lunch")).unwrap_err();
+    fixture
+        .modify_all(&event("CE9", LUNCH, "Lunch"))
+        .unwrap_err();
 
     assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
 }
@@ -418,7 +261,7 @@ fn an_edit_of_one_of_two_events_with_one_uid_changes_that_event() {
     fixture.upload_and_refresh();
     assert_eq!(fixture.backend.cached_components().len(), 2);
 
-    fixture.modify(&event(JMAP_ID, TEAM, "New")).unwrap();
+    fixture.modify_all(&event(JMAP_ID, TEAM, "New")).unwrap();
 
     assert_eq!(fixture.titles(), [(TEAM, "New"), (TEAM, "Twin")].map(owned));
 }
@@ -435,7 +278,7 @@ fn events_that_are_copied_offline_all_reach_the_server() {
     fixture
         .save(&event("CE2", "b@example.com", "B"), None)
         .unwrap();
-    fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+    fixture.modify_all(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
     assert_eq!(fixture.titles(), [(TEAM, "Team")].map(owned));
     let waiting = fixture.backend.cached_components();
     assert_eq!(waiting.len(), 4);
@@ -537,7 +380,7 @@ fn an_event_that_is_changed_offline_goes_if_the_server_deleted_it() {
     fixture.set_online(false);
     let text = fixture.backend.cached_component_ical(JMAP_ID);
     fixture
-        .modify(&text.replace("SUMMARY:Team", "SUMMARY:New"))
+        .modify_all(&text.replace("SUMMARY:Team", "SUMMARY:New"))
         .unwrap();
     fixture.destroy_on_the_server();
 
@@ -558,7 +401,7 @@ fn an_event_that_comes_back_offline_with_the_id_of_another_stays() {
     fixture.remove("CE3");
     fixture.remove("CE2");
 
-    fixture.modify(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
+    fixture.modify_all(&event(JMAP_ID, LUNCH, "Lunch")).unwrap();
     fixture.set_online(true);
 
     let expected = [(LUNCH, "Lunch"), (TEAM, "Team")].map(owned);
@@ -750,7 +593,9 @@ fn a_copy_to_another_account_keeps_the_uid() {
         fixture.set_online(true);
 
         // An editor from before the upload still has the old `UID`.
-        fixture.modify(&event(FRESH, LUNCH, "Late lunch")).unwrap();
+        fixture
+            .modify_all(&event(FRESH, LUNCH, "Late lunch"))
+            .unwrap();
 
         let expected = [(LUNCH, "Late lunch"), (TEAM, "Team")].map(owned);
         assert_eq!(fixture.titles(), expected, "online: {online}");

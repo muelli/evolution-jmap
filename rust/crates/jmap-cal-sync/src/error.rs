@@ -186,6 +186,17 @@ impl SyncError {
         matches!(self, Self::Client(error) if error.is_unauthorized())
     }
 
+    /// Whether the server does not have the event, in the read or in the write of a save.
+    pub fn is_not_found(&self) -> bool {
+        match self {
+            Self::NotFound(_) => true,
+            Self::Client(jmap_client::Error::Set(refusal)) => {
+                refusal.error_type == jmap_proto::error::set::NOT_FOUND
+            }
+            _ => false,
+        }
+    }
+
     /// A protocol violation, as a client error so that it maps the same way.
     pub(crate) fn protocol(message: impl Into<String>) -> Self {
         Self::Client(jmap_client::Error::Protocol(message.into()))

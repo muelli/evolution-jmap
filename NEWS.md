@@ -55,6 +55,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   calendar deleted the event. Now a pasted event is a new event. The same is true
   for "Edit as New", for a copy with the mouse and for "Make this Occurrence
   Movable", which replaced the whole series with one event.
+- "Move to Calendar", Cut and Paste, and a new calendar in the event editor
+  deleted the event if both calendars were in the same account. A copy to the
+  other calendar showed there, but the server did not have it. Now the event
+  moves, and a copy is a new event.
 - When you changed "This and Future" occurrences of a series, the occurrences
   before them disappeared. Now they stay.
 - When you copied an event while offline to a calendar that already had it, the

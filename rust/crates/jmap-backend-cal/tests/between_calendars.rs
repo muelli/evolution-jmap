@@ -1,0 +1,563 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Evolution moves or copies an event from one calendar to another one of the same account.
+
+use std::ffi::CString;
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+use eds_sys::{
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, ECalBackendSync, EDataCal, e_cal_backend_set_cache_dir,
+};
+use gio_sys::GCancellable;
+use glib_sys::{GError, g_free, gchar};
+use jmap_backend_core::marshal::read_string;
+use jmap_proto::calendars::CalendarEvent;
+use serde_json::{Value, json};
+
+mod common;
+#[path = "common/offline_upload.rs"]
+mod offline_upload;
+
+use common::live::TempDir;
+
+/// How the server treats the requests with a text in their body.
+#[derive(Clone, Default)]
+struct Faults {
+    /// A text and the answer that these requests get in place of the one of the mock server.
+    answered: Arc<Mutex<Option<(String, Value)>>>,
+    /// Requests that the server obeys, but whose answer does not arrive.
+    unanswered: Arc<Mutex<Option<String>>>,
+    /// The bodies of all requests.
+    bodies: Arc<Mutex<Vec<String>>>,
+}
+
+impl offline_upload::Refuse for Faults {
+    fn answer(&self, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        let body = String::from_utf8_lossy(body).into_owned();
+        let answered = self.answered.lock().unwrap();
+        let answer = answered.as_ref().filter(|(text, _)| body.contains(text));
+        let answer = answer.map(|(_, answer)| {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let [name, _, call] = request["methodCalls"][0].as_array().unwrap().as_slice() else {
+                panic!("{body}");
+            };
+            let all = json!({"methodResponses": [[name, answer, call]], "sessionState": "1"});
+            (200, all.to_string().into_bytes())
+        });
+        self.bodies.lock().unwrap().push(body);
+        answer
+    }
+
+    fn loses_the_answer(&self, body: &[u8]) -> bool {
+        let unanswered = self.unanswered.lock().unwrap();
+        let body = String::from_utf8_lossy(body);
+        unanswered.as_ref().is_some_and(|text| body.contains(text))
+    }
+}
+
+type Fixture = offline_upload::Fixture<Faults>;
+
+const TEAM: &str = "team@example.com";
+/// The mock server gives this id to its first event.
+const ID: &str = "CE1";
+/// The `UID` that Evolution gives to a copy.
+const FRESH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+unsafe extern "C" {
+    fn e_cal_backend_sync_get_object(
+        backend: *mut ECalBackendSync,
+        cal: *mut EDataCal,
+        cancellable: *mut GCancellable,
+        uid: *const gchar,
+        rid: *const gchar,
+        calobj: *mut *mut gchar,
+        error: *mut *mut GError,
+    );
+}
+
+/// Two calendars of one account.
+struct Calendars {
+    from: Fixture,
+    to: Fixture,
+    _files: [TempDir; 2],
+}
+
+impl Calendars {
+    /// The first calendar has the event `TEAM` with the properties `more`.
+    fn with_event(more: Value) -> Self {
+        let from = Fixture::start();
+        let to = from.second_calendar();
+        let files = [&from, &to].map(|calendar| {
+            let dir = TempDir::new("between-calendars");
+            let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+            // SAFETY: a live backend and a valid string.
+            unsafe { e_cal_backend_set_cache_dir(calendar.backend.raw.cast(), path.as_ptr()) };
+            dir
+        });
+        let calendar = from.calendar_id.clone();
+        let event = CalendarEvent::simple(calendar, "Team", "2026-12-28T10:00:00", "PT1H");
+        let mut event = serde_json::to_value(event).unwrap();
+        event["uid"] = json!(TEAM);
+        event["timeZone"] = json!("Etc/UTC");
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let id = from.create(&serde_json::from_value(event).unwrap());
+        assert_eq!(id.as_str(), ID);
+        from.upload_and_refresh();
+        to.upload_and_refresh();
+        assert_eq!(to.backend.cached_components().len(), 0);
+        Self {
+            from,
+            to,
+            _files: files,
+        }
+    }
+
+    fn set_online(&self, online: bool) {
+        self.from.set_online(online);
+        self.to.set_online(online);
+    }
+
+    /// Goes online. The order of the two uploads is not certain.
+    fn go_online(&self, target_first: bool) {
+        let order = if target_first {
+            [&self.to, &self.from]
+        } else {
+            [&self.from, &self.to]
+        };
+        for calendar in order {
+            calendar.set_online(true);
+        }
+        self.from.upload_and_refresh();
+        self.to.upload_and_refresh();
+    }
+
+    /// The uid, the title and the calendars of each event on the server.
+    fn on_server(&self) -> Vec<(String, String, String)> {
+        let events = self.events();
+        let mut events: Vec<_> = events
+            .iter()
+            .map(|event| {
+                let calendars = event["calendarIds"].as_object().unwrap();
+                let calendars: Vec<_> = calendars.keys().map(String::as_str).collect();
+                let text = |name: &str| event[name].as_str().unwrap().to_owned();
+                (text("uid"), text("title"), calendars.join("+"))
+            })
+            .collect();
+        events.sort();
+        events
+    }
+
+    fn events(&self) -> Vec<Value> {
+        let state = self.from.server.state();
+        let state = state.lock().unwrap();
+        let account = state.account(&self.from.server.account_id()).unwrap();
+        let events = account.calendar_events.iter();
+        events
+            .map(|(_, event)| serde_json::to_value(event).unwrap())
+            .collect()
+    }
+
+    fn rows(&self) -> [usize; 2] {
+        [&self.from, &self.to].map(|calendar| calendar.backend.cached_components().len())
+    }
+}
+
+fn get(calendar: &Fixture, uid: &str) -> Option<String> {
+    let uid = CString::new(uid).unwrap();
+    let (mut text, mut error) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live backend and valid out-parameters. The text is freed one time.
+    unsafe {
+        e_cal_backend_sync_get_object(
+            calendar.backend.raw.cast(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            uid.as_ptr(),
+            ptr::null(),
+            &mut text,
+            &mut error,
+        );
+        let found = read_string(text);
+        g_free(text.cast());
+        offline_upload::result(error).ok().and(found)
+    }
+}
+
+/// Changes the texts that Evolution moves.
+type Edit = fn(&str) -> String;
+
+/// Does what `cal_comp_transfer_item_to_sync` of Evolution does, without the removal.
+fn put(from: &Fixture, to: &Fixture, uid: &str, copy: bool, edit: Edit) -> Result<(), String> {
+    let rows = from.backend.cached_components();
+    let texts: Vec<_> = rows
+        .iter()
+        .filter(|(key, _)| key.split(' ').next() == Some(uid))
+        .map(|(_, text)| match copy {
+            true => text.replace(&format!("\nUID:{uid}\r"), &format!("\nUID:{FRESH}\r")),
+            false => edit(text),
+        })
+        .collect();
+    assert!(!texts.is_empty(), "{rows:?}");
+    if get(to, uid).is_some() {
+        return to.save(&texts[0], Some(E_CAL_OBJ_MOD_ALL)).map(drop);
+    }
+    to.save(&texts[0], None)?;
+    for text in &texts[1..] {
+        to.save(text, Some(E_CAL_OBJ_MOD_THIS))?;
+    }
+    Ok(())
+}
+
+fn move_event(from: &Fixture, to: &Fixture, uid: &str) -> Result<(), String> {
+    put(from, to, uid, false, str::to_owned)?;
+    from.remove(uid);
+    Ok(())
+}
+
+fn copy_event(from: &Fixture, to: &Fixture) -> Result<(), String> {
+    put(from, to, ID, true, str::to_owned)
+}
+
+fn found(events: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    let owned =
+        |(a, b, c): &(&str, &str, &str)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned());
+    events.iter().map(owned).collect()
+}
+
+/// A daily series with a changed occurrence, a removed one, and one with a property that
+/// iCalendar cannot have.
+fn series() -> Value {
+    json!({
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+        "recurrenceOverrides": {
+            "2026-12-29T10:00:00": {"title": "Sauna", "example.com:room": "7"},
+            "2026-12-30T10:00:00": {"excluded": true},
+            "2026-12-31T10:00:00": {"title": "Run"},
+        },
+    })
+}
+
+#[test]
+fn a_moved_event_stays_on_the_server() {
+    let calendars = Calendars::with_event(json!({"example.com:room": "7"}));
+
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+    // It is the same event, so it keeps what iCalendar cannot have.
+    assert_eq!(calendars.events()[0]["example.com:room"], "7");
+    assert_eq!(calendars.rows(), [0, 1]);
+    calendars.go_online(true);
+    assert_eq!(calendars.rows(), [0, 1]);
+    assert!(get(&calendars.from, ID).is_none());
+}
+
+#[test]
+fn an_event_that_moves_offline_stays_on_the_server() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        assert_eq!(calendars.rows(), [0, 1]);
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+        assert_eq!(calendars.rows(), [0, 1]);
+        assert_eq!(calendars.to.notices(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_copied_event_is_a_new_event() {
+    for online in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(online);
+
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        calendars.go_online(true);
+
+        let expected = found(&[(FRESH, "Team", "CAL2"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "online: {online}");
+        assert_eq!(calendars.rows(), [1, 1]);
+        assert_eq!(calendars.to.notices(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_moved_series_keeps_its_occurrences() {
+    for (online, target_first) in [(true, true), (false, true), (false, false)] {
+        let calendars = Calendars::with_event(series());
+        calendars.set_online(online);
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.go_online(target_first);
+
+        let which = format!("online: {online}, target first: {target_first}");
+        assert_eq!(
+            calendars.on_server(),
+            found(&[(TEAM, "Team", "CAL2")]),
+            "{which}"
+        );
+        let event = calendars.events().remove(0);
+        assert_eq!(event["recurrenceRule"]["count"], 6);
+        let overrides = &event["recurrenceOverrides"];
+        assert_eq!(
+            overrides.as_object().unwrap().len(),
+            3,
+            "{which}: {overrides}"
+        );
+        assert_eq!(overrides["2026-12-29T10:00:00"]["title"], "Sauna");
+        assert_eq!(overrides["2026-12-30T10:00:00"], json!({"excluded": true}));
+        if target_first {
+            assert_eq!(
+                overrides["2026-12-29T10:00:00"]["example.com:room"], "7",
+                "{which}"
+            );
+        }
+        assert_eq!(calendars.rows(), [0, 3], "{which}");
+    }
+}
+
+/// Evolution first gives the series alone. The original must not lose its occurrences then.
+#[test]
+fn a_series_whose_move_stops_keeps_its_occurrences() {
+    let calendars = Calendars::with_event(series());
+    let rows = calendars.from.backend.cached_components();
+    let master = rows.values().find(|text| text.contains("RRULE")).unwrap();
+    assert!(get(&calendars.to, ID).is_none());
+
+    calendars.to.save(master, None).unwrap();
+
+    let events = calendars.events();
+    assert_eq!(
+        events[0]["recurrenceOverrides"],
+        series()["recurrenceOverrides"]
+    );
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1+CAL2")]));
+    // The removal from one of the two calendars leaves the event in the other one.
+    calendars.to.remove(ID);
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+}
+
+#[test]
+fn a_copied_series_keeps_its_occurrences() {
+    for online in [true, false] {
+        let calendars = Calendars::with_event(series());
+        calendars.set_online(online);
+
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        calendars.go_online(true);
+
+        let expected = found(&[(FRESH, "Team", "CAL2"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "online: {online}");
+        for event in calendars.events() {
+            let overrides = &event["recurrenceOverrides"];
+            assert_eq!(overrides.as_object().unwrap().len(), 3, "{overrides}");
+            assert_eq!(overrides["2026-12-29T10:00:00"]["title"], "Sauna");
+        }
+        assert_eq!(calendars.rows(), [3, 3]);
+    }
+}
+
+#[test]
+fn an_event_can_move_back() {
+    for online in [true, false] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(json!({}));
+            calendars.set_online(online);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            let rows = calendars.to.backend.cached_components();
+            let row = rows.keys().next().unwrap().trim().to_owned();
+
+            move_event(&calendars.to, &calendars.from, &row).unwrap();
+            calendars.go_online(target_first);
+
+            assert_eq!(
+                calendars.on_server(),
+                found(&[(TEAM, "Team", "CAL1")]),
+                "{online}"
+            );
+            assert_eq!(calendars.rows(), [1, 0], "online: {online}");
+        }
+    }
+}
+
+/// The editor changes the event and its calendar in one step.
+#[test]
+fn an_edit_that_also_changes_the_calendar_keeps_both() {
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    for online in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(online);
+
+        put(&calendars.from, &calendars.to, ID, false, edit).unwrap();
+        calendars.from.remove(ID);
+        calendars.go_online(true);
+
+        assert_eq!(
+            calendars.on_server(),
+            found(&[(TEAM, "Board", "CAL2")]),
+            "{online}"
+        );
+    }
+}
+
+/// With a new time, the old dates of the series do not exist any more.
+#[test]
+fn a_moved_series_with_a_new_time_gets_no_old_occurrences() {
+    let calendars = Calendars::with_event(json!({
+        "recurrenceRule": series()["recurrenceRule"],
+        "recurrenceOverrides": {"2026-12-29T10:00:00": {"title": "Sauna"}},
+    }));
+    let rows = calendars.from.backend.cached_components();
+    let master = rows.values().find(|text| text.contains("RRULE")).unwrap();
+    let later = master
+        .replace("20261228T100000", "20261228T120000")
+        .replace("20261228T110000", "20261228T130000");
+
+    calendars.to.save(&later, None).unwrap();
+
+    let event = calendars.events().remove(0);
+    assert_eq!(event["start"], "2026-12-28T12:00:00");
+    let overrides = event["recurrenceOverrides"].as_object();
+    assert!(overrides.is_none_or(|map| map.is_empty()), "{event}");
+}
+
+#[test]
+fn a_refused_move_changes_nothing() {
+    let calendars = Calendars::with_event(json!({}));
+    let answer = json!({"accountId": "A1", "newState": "9",
+        "notUpdated": {"CE1": {"type": "forbidden"}}});
+    *calendars.to.refusal.answered.lock().unwrap() = Some(("calendarIds/CAL2".to_owned(), answer));
+
+    let result = move_event(&calendars.from, &calendars.to, ID);
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+    assert_eq!(calendars.rows(), [1, 0]);
+}
+
+#[test]
+fn a_lost_answer_makes_no_second_event() {
+    let copied = found(&[(FRESH, "Team", "CAL2"), (TEAM, "Team", "CAL1")]);
+    let moved = found(&[(TEAM, "Team", "CAL2")]);
+    for (is_copy, request, expected) in [
+        (true, r#""create":{"#, copied),
+        (false, "calendarIds/CAL2", moved),
+    ] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+        put(&calendars.from, &calendars.to, ID, is_copy, str::to_owned).unwrap();
+        *calendars.to.refusal.unanswered.lock().unwrap() = Some(request.to_owned());
+        calendars.to.set_online(true);
+        assert_eq!(calendars.on_server().len(), if is_copy { 2 } else { 1 });
+        *calendars.to.refusal.unanswered.lock().unwrap() = None;
+        if !is_copy {
+            calendars.from.remove(ID);
+        }
+
+        calendars.go_online(true);
+
+        assert_eq!(calendars.on_server(), expected);
+        assert_eq!(calendars.rows(), [usize::from(is_copy), 1]);
+    }
+}
+
+/// The copy is on the server, but its answer got lost and the original is gone since then.
+#[test]
+fn a_lost_answer_after_cut_and_paste_makes_no_second_event() {
+    let calendars = Calendars::with_event(json!({}));
+    calendars.set_online(false);
+    copy_event(&calendars.from, &calendars.to).unwrap();
+    *calendars.to.refusal.unanswered.lock().unwrap() = Some(r#""create":{"#.to_owned());
+    calendars.to.set_online(true);
+    *calendars.to.refusal.unanswered.lock().unwrap() = None;
+    calendars.from.set_online(true);
+    calendars.from.remove(ID);
+
+    calendars.go_online(true);
+
+    assert_eq!(calendars.on_server(), found(&[(FRESH, "Team", "CAL2")]));
+    assert_eq!(calendars.rows(), [0, 1]);
+}
+
+/// Another client deletes the original after this one asked for it.
+#[test]
+fn a_moved_event_whose_original_just_went_is_created() {
+    let calendars = Calendars::with_event(json!({}));
+    let server = &calendars.from.server;
+    let id = jmap_proto::Id::from(ID);
+    calendars
+        .from
+        .client
+        .event_destroy(&server.account_id(), &id)
+        .unwrap();
+    let answer = json!({"accountId": "A1", "queryState": "1", "canCalculateChanges": false,
+        "position": 0, "ids": [ID]});
+    let query = format!(r#"[["CalendarEvent/query",{{"accountId":"A1","filter":{{"uid":"{TEAM}""#);
+    *calendars.to.refusal.answered.lock().unwrap() = Some((query, answer));
+
+    put(&calendars.from, &calendars.to, ID, false, str::to_owned).unwrap();
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+    assert_eq!(calendars.rows()[1], 1);
+}
+
+/// The name of the property that tells a move from a copy is only for this computer.
+#[test]
+fn the_server_gets_no_private_property() {
+    for online in [true, false] {
+        for is_copy in [true, false] {
+            let calendars = Calendars::with_event(json!({}));
+            calendars.set_online(online);
+            put(&calendars.from, &calendars.to, ID, is_copy, str::to_owned).unwrap();
+            calendars.go_online(true);
+            let bodies = calendars.to.refusal.bodies.lock().unwrap().join("\n");
+            assert!(bodies.contains("CalendarEvent/set"));
+            assert!(!bodies.to_uppercase().contains("GIVEN"), "{bodies}");
+            let rows = calendars.to.backend.cached_components();
+            assert!(!format!("{rows:?}").contains("GIVEN"), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_event_keeps_its_file() {
+    for online in [true, false] {
+        for is_copy in [true, false] {
+            let calendars = Calendars::with_event(json!({}));
+            let server = &calendars.from.server;
+            let blob = server.with_account_mut(server.account_id(), |account| {
+                account.add_blob("text/plain", b"one two".to_vec())
+            });
+            let link = json!({"@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+                "title": "numbers.txt", "contentType": "text/plain", "size": 7});
+            let patch = json!({"links": {"a1": link}});
+            let id = jmap_proto::Id::from(ID);
+            calendars
+                .from
+                .client
+                .event_update(&server.account_id(), &id, patch)
+                .unwrap();
+            calendars.from.upload_and_refresh();
+            calendars.set_online(online);
+
+            put(&calendars.from, &calendars.to, ID, is_copy, str::to_owned).unwrap();
+            if !is_copy {
+                calendars.from.remove(ID);
+            }
+            calendars.go_online(true);
+
+            for event in calendars.events() {
+                let links = event["links"].as_object().cloned().unwrap_or_default();
+                let names: Vec<_> = links.values().map(|link| &link["title"]).collect();
+                assert_eq!(names, ["numbers.txt"], "online: {online}, copy: {is_copy}");
+            }
+        }
+    }
+}

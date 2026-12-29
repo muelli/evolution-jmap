@@ -2303,8 +2303,7 @@ impl Plan {
     /// keeps `X-JMAP-UID`, which it does not know.
     fn has_new_uid(&self) -> bool {
         self.named.as_ref().is_some_and(|named| *named != self.uid)
-            && self.uid.len() == 40
-            && self.uid.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && jmap_cal_sync::is_generated_uid(&self.uid)
     }
 }
 
@@ -2541,7 +2540,7 @@ unsafe fn text_for_split(
                 return None;
             }
         }
-        remove_jmap_uids(event.as_ptr());
+        remove_x_properties(event.as_ptr(), X_JMAP_UID);
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }
@@ -2579,8 +2578,12 @@ unsafe fn target_of_new(
                 return Ok(Target::New(with_uid(&event, &plan.uid)));
             }
         }
-        if plan.named.is_none() {
-            set_jmap_uid(event.as_ptr(), &plan.uid);
+        match &plan.named {
+            Some(named) if *named != plan.uid => {
+                set_x_property(event.as_ptr(), X_JMAP_GIVEN_UID, &plan.uid);
+            }
+            Some(_) => {}
+            None => set_jmap_uid(event.as_ptr(), &plan.uid),
         }
         // Online, the save finds the event on the server by its uid.
         let is_offline = instance(backend).is_some_and(|backend| !backend.state.is_connected());
@@ -2880,6 +2883,12 @@ unsafe extern "C" fn collect_named(
 /// The property that has the uid of an event when `UID` has its JMAP id.
 const X_JMAP_UID: &CStr = c"X-JMAP-UID";
 
+/// The `UID` that Evolution gave to an event that it moves or copies here.
+///
+/// It tells a move from a copy when the event goes to the server, also after a restart. The
+/// server never gets it.
+const X_JMAP_GIVEN_UID: &CStr = c"X-JMAP-GIVEN-UID";
+
 /// The uid of the event itself, when `UID` has its JMAP id.
 ///
 /// libical gives an `X-` value with its TEXT escapes, and `UID` without them.
@@ -2904,20 +2913,30 @@ unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
 ///
 /// `event` must point to a valid `ICalComponent`.
 unsafe fn set_jmap_uid(event: *mut ICalComponent, uid: &str) {
-    let value = cstring_lossy(uid);
-    // SAFETY: `event` is valid by contract, and the strings are NUL-terminated.
-    unsafe {
-        remove_jmap_uids(event);
-        e_cal_util_component_set_x_property(event, X_JMAP_UID.as_ptr(), value.as_ptr());
-    }
+    // SAFETY: the contract of this function.
+    unsafe { set_x_property(event, X_JMAP_UID, uid) }
 }
 
-/// Removes each `X-JMAP-UID` of `event`. The save reads the name in any case.
+/// Makes `value` the only value of the property `name` of `event`.
 ///
 /// # Safety
 ///
 /// `event` must point to a valid `ICalComponent`.
-unsafe fn remove_jmap_uids(event: *mut ICalComponent) {
+unsafe fn set_x_property(event: *mut ICalComponent, name: &CStr, value: &str) {
+    let value = cstring_lossy(value);
+    // SAFETY: `event` is valid by contract, and the strings are NUL-terminated.
+    unsafe {
+        remove_x_properties(event, name);
+        e_cal_util_component_set_x_property(event, name.as_ptr(), value.as_ptr());
+    }
+}
+
+/// Removes each property `name` of `event`. The save reads the name in any case.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn remove_x_properties(event: *mut ICalComponent, name: &CStr) {
     // SAFETY: `event` is valid by contract; each property is freed once, after the walk.
     unsafe {
         let mut found = Vec::new();
@@ -2927,8 +2946,8 @@ unsafe fn remove_jmap_uids(event: *mut ICalComponent) {
             property = i_cal_component_get_next_property(event, I_CAL_X_PROPERTY);
         }
         for property in found {
-            let name = read_string(i_cal_property_get_x_name(property)).unwrap_or_default();
-            if name.eq_ignore_ascii_case("X-JMAP-UID") {
+            let found = read_string(i_cal_property_get_x_name(property)).unwrap_or_default();
+            if found.as_bytes().eq_ignore_ascii_case(name.to_bytes()) {
                 i_cal_component_remove_property(event, property);
             }
             g_object_unref(property.cast());
