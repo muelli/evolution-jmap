@@ -91,7 +91,7 @@ use std::time::Duration;
 
 use common::Account;
 use common::array::StringArray;
-use common::signals::{Context, Emission, emissions, watch};
+use common::signals::{Context, Emission, close, emissions, watch};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FOLDER_FLAGGED,
@@ -3007,7 +3007,7 @@ fn a_move_after_a_copy_into_the_same_folder_is_sent_one_time() {
 }
 
 /// Offline, the user copies a message into a folder that has it, and then moves it out
-/// of that folder. The copy asks for nothing, so it must not go out after the move.
+/// of that folder. The copy must not go out after the move.
 #[test]
 fn an_offline_copy_into_a_folder_with_the_message_does_not_undo_a_later_move() {
     let fixture = Fixture::start();
@@ -3028,6 +3028,157 @@ fn an_offline_copy_into_a_folder_with_the_message_does_not_undo_a_later_move() {
     let mut expected = vec![fixture.inbox_id.clone(), fixture.projects_id.clone()];
     expected.sort();
     assert_eq!(mailboxes_after_all_walks(&fixture, projects), expected);
+}
+
+/// Another client took the message out of the folder, and no refresh has shown that yet.
+/// The copy must still reach the server, or the removal of the original destroys it.
+#[test]
+fn an_offline_copy_into_a_folder_with_an_old_row_keeps_the_message() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    fixture
+        .transfer_straight(fixture.inbox, projects, &[fixture.uid()], false)
+        .expect_ok();
+    fixture.refresh(projects);
+    // A refresh of the inbox also refreshes each open folder.
+    close(&context, projects);
+    let account_id = fixture.server.account_id().clone();
+    fixture.server.with_account_mut(account_id, |account| {
+        let mut email = account.emails.get(fixture.uid()).unwrap().clone();
+        email.mailbox_ids = Some([(fixture.inbox_id.clone(), true)].into());
+        account
+            .emails
+            .transaction(|all| all.update(fixture.uid(), email));
+    });
+    fixture.refresh(fixture.inbox);
+
+    assert!(fixture.account.jmap().drop_connection());
+    let projects = open(&fixture.account, "Projects");
+    assert_eq!(listed(projects).len(), 1, "the row must be old");
+    fixture
+        .transfer_straight(fixture.inbox, projects, &[fixture.uid()], false)
+        .expect_ok();
+    fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_DELETED);
+    fixture.expunge(fixture.inbox).expect_ok();
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+    // SAFETY: the reference of `open`.
+    unsafe { g_object_unref(projects.cast()) };
+
+    let kept = fixture
+        .server
+        .with_account_mut(fixture.server.account_id().clone(), |account| {
+            let email = account.emails.get(fixture.uid());
+            email.and_then(|email| email.mailbox_ids.clone())
+        });
+    let kept = kept.expect("the message must not be destroyed");
+    assert!(kept.contains_key(&fixture.projects_id));
+}
+
+/// Offline, two folders have a copy that waits for the same folder. A move out of there
+/// takes both back, also when the user deleted the message there before.
+#[test]
+fn an_offline_move_out_of_a_folder_takes_back_each_copy_into_it() {
+    for deleted in [false, true] {
+        let fixture = Fixture::restartable();
+        let _no_push = fixture.server.hold_event_source();
+        let account_id = fixture.server.account_id().clone();
+        let later_id = fixture.server.with_account_mut(account_id, |account| {
+            account.create_mailbox("Later", None, None)
+        });
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        let later = open(&fixture.account, "Later");
+        let copy = |from, to, moves| {
+            fixture
+                .transfer_straight(from, to, &[fixture.uid()], moves)
+                .expect_ok();
+        };
+        copy(fixture.inbox, later, false);
+        fixture.refresh(later);
+        if deleted {
+            copy(fixture.inbox, fixture.archive, false);
+            fixture.refresh(fixture.archive);
+        }
+        assert!(fixture.account.jmap().drop_connection());
+        if deleted {
+            fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_DELETED);
+        }
+        copy(fixture.inbox, fixture.archive, false);
+        copy(later, fixture.archive, false);
+        copy(fixture.archive, projects, true);
+
+        // A crash now must not bring the copy back.
+        let restarted = Account::open_at(fixture.account.directory());
+        restarted.set_online(false);
+        let inbox = open(&restarted, "Inbox");
+        let waiting = filing_of(inbox, fixture.uid());
+        // SAFETY: the reference of `open`.
+        unsafe { g_object_unref(inbox.cast()) };
+        if deleted {
+            assert_eq!(waiting, None);
+        }
+
+        fixture.reconnect();
+        fixture.synchronize(fixture.archive).expect_ok();
+        fixture.synchronize(later).expect_ok();
+        // SAFETY: the reference of `open`.
+        unsafe { g_object_unref(later.cast()) };
+        let mut expected = vec![
+            fixture.inbox_id.clone(),
+            fixture.projects_id.clone(),
+            later_id,
+        ];
+        expected.sort();
+        let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+        assert_eq!(mailboxes, expected, "deleted: {deleted}");
+    }
+}
+
+/// A waiting move is not taken back: its row is hidden, and with no move it is a removal.
+/// A waiting copy into a different folder stays too.
+#[test]
+fn an_offline_move_out_of_a_folder_keeps_each_other_filing() {
+    for moves in [false, true] {
+        let fixture = Fixture::start();
+        let account_id = fixture.server.account_id().clone();
+        let later_id = fixture.server.with_account_mut(account_id, |account| {
+            account.create_mailbox("Later", None, None)
+        });
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        let later = open(&fixture.account, "Later");
+        fixture.transfer(&[fixture.uid()], false).expect_ok();
+        fixture.refresh(fixture.archive);
+        assert!(fixture.account.jmap().drop_connection());
+        let inbox_id = fixture.inbox_id.clone();
+        let (into, expected) = match moves {
+            true => (
+                fixture.archive,
+                Filing::moved(inbox_id, fixture.archive_id.clone()),
+            ),
+            false => (later, Filing::copied_from(inbox_id, later_id)),
+        };
+        for (from, to, moves) in [
+            (fixture.inbox, into, moves),
+            (fixture.archive, projects, true),
+        ] {
+            fixture
+                .transfer_straight(from, to, &[fixture.uid()], moves)
+                .expect_ok();
+        }
+
+        let waiting = filing_of(fixture.inbox, fixture.uid());
+        // SAFETY: the references of `open`.
+        unsafe {
+            g_object_unref(projects.cast());
+            g_object_unref(later.cast());
+        }
+        assert_eq!(waiting, Some(expected));
+    }
 }
 
 /// The user deleted the message in the folder before, so there the copy is still

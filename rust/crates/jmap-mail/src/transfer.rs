@@ -960,6 +960,9 @@ unsafe fn file_settled(
         if held_over && !kept {
             return Err(StoreError::Disconnected);
         }
+        if moving && matches!(filed, Filed::Queued(_) | Filed::Rechained(_)) {
+            withdraw_copies(walk, folder, uid);
+        }
         Ok(filed)
     }
 }
@@ -1061,21 +1064,42 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
     }
 }
 
-/// Whether the destination of the copy `filing` shows the message already, and no
-/// change of the user waits on the row there.
+/// Takes back each queued copy of the message into `folder`, because a move out of
+/// there is queued now.
+///
+/// The walks have no order, so such a copy could reach the server after the move
+/// and put the message back. The move does not need it: its request names both
+/// mailboxes. Before the move, the copy must wait also if `folder` shows the message:
+/// that row can be old, and a removal of the original would then destroy the message.
 ///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn is_settled_there(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) -> bool {
-    // SAFETY: the contract above. The opened folder keeps its summary alive.
-    unsafe {
-        let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
-        let Some(opened) = open_folder(folder, filing.into_mailbox(), owner.as_ref()) else {
-            return false;
-        };
-        let target = camel_folder_get_folder_summary(opened.as_ptr());
-        !target.is_null() && user_deletion(target, uid.as_ptr()) == Some(false)
+unsafe fn withdraw_copies(walk: &mut JunkWalk, folder: *mut CamelFolder, uid: &CStr) {
+    if walk.cached.is_none() {
+        // SAFETY: the contract above.
+        walk.cached = unsafe { cached_siblings(folder) }.ok();
+    }
+    for other in walk.cached.iter().flatten() {
+        // SAFETY: the contract above. `walk` keeps the folder, thus also its summary,
+        // alive. `Owned` releases the reference of the row.
+        unsafe {
+            let summary = camel_folder_get_folder_summary(other.as_ptr());
+            if summary.is_null() {
+                continue;
+            }
+            let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            else {
+                continue;
+            };
+            let copy = pending_filing(info.as_ptr()).filter(|waiting| {
+                waiting.out_of_mailbox().is_none() && arrived_here(folder, waiting)
+            });
+            if copy.is_some() && swap_pending_filing(info.as_ptr(), copy.as_ref(), None).is_ok() {
+                clear_mark_unless_clicked(summary, info.as_ptr());
+                save_row(summary, info.as_ptr());
+            }
+        }
     }
 }
 
@@ -1238,11 +1262,6 @@ pub(crate) unsafe fn queue_filing(
                 return Ok(filed);
             }
         }
-    }
-    // SAFETY: the contract above.
-    if filing.out_of_mailbox().is_none() && unsafe { is_settled_there(folder, uid, filing) } {
-        // The walks have no order: this copy could undo a later move out of there.
-        return Ok(Filed::Landed);
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
