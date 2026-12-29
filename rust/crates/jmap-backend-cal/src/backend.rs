@@ -2935,8 +2935,9 @@ unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &st
     // SAFETY: the contract of this function.
     unsafe {
         with_calendar_of_rows(backend, |cache, origin, calendar| {
-            let id = given_uid(text)
-                .or_else(|| Some(moved_base::sent_for(&text.to_string_lossy(), origin)?.1));
+            // The other calendar deletes the event with the uid of its create, if it had no answer.
+            let sent = moved_base::sent_for(&text.to_string_lossy(), origin);
+            let id = sent.map(|(_, uid)| uid).or_else(|| given_uid(text));
             if let Some(id) = id {
                 waiting_moves::note(cache, origin, calendar, row, &id);
             }

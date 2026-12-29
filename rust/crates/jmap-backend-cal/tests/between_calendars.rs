@@ -2713,6 +2713,8 @@ enum Later {
     Delete,
     /// The user moves the event to the other calendar offline.
     Move,
+    /// As `Describe`, then `Move`.
+    DescribeAndMove,
 }
 
 /// The original of a copied or moved event is gone on the server, so the save creates the event
@@ -2729,7 +2731,10 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                 Later::Describe,
                 Later::Delete,
                 Later::Move,
+                Later::DescribeAndMove,
             ] {
+                let moves = matches!(later, Later::Move | Later::DescribeAndMove);
+                let describes = matches!(later, Later::Describe | Later::DescribeAndMove);
                 let more = if is_series { series() } else { json!({}) };
                 let calendars = Calendars::with_event(more);
                 let (from, to) = (&calendars.from, &calendars.to);
@@ -2753,8 +2758,12 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                 let new_id = events.unwrap().ids[0].clone();
 
                 let row = row_of(place);
+                if describes {
+                    let patch = json!({"description": "New"});
+                    client.event_update(&account, &new_id, patch).unwrap();
+                }
                 match later {
-                    Later::Nothing => {}
+                    Later::Nothing | Later::Describe => {}
                     Later::Edit => {
                         let rows = place.backend.cached_components();
                         let text = rows
@@ -2766,13 +2775,9 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                         place.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
                     }
                     Later::Gone => client.event_destroy(&account, &new_id).unwrap(),
-                    Later::Describe => {
-                        let patch = json!({"description": "New"});
-                        client.event_update(&account, &new_id, patch).unwrap();
-                    }
                     Later::Delete => place.remove(&row),
-                    Later::Move if comes_back => move_event(from, to, &row).unwrap(),
-                    Later::Move => move_event(to, from, &row).unwrap(),
+                    _ if comes_back => move_event(from, to, &row).unwrap(),
+                    _ => move_event(to, from, &row).unwrap(),
                 }
                 for _ in 0..2 {
                     calendars.go_online(true);
@@ -2784,7 +2789,7 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                     (_, true) => 3,
                     (_, false) => 1,
                 };
-                let ends_in_first = comes_back != (later == Later::Move);
+                let ends_in_first = comes_back != moves;
                 let rows = if ends_in_first {
                     [shown, 0]
                 } else {
@@ -2796,12 +2801,17 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                     "Team"
                 };
                 let count = usize::from(later != Later::Delete);
-                let is_right = server.len() == count
+                // A new id tells that the guests got a cancellation.
+                let events = client.event_query(&account, Default::default());
+                let ids = events.unwrap().ids;
+                let is_same = matches!(later, Later::Gone | Later::Delete) || ids == [new_id];
+                let is_right = is_same
+                    && server.len() == count
                     && server.iter().all(|event| event.1 == title)
                     && server
                         .iter()
                         .all(|event| (event.2 == "CAL1") == ends_in_first)
-                    && (later != Later::Describe || calendars.events()[0]["description"] == "New")
+                    && (!describes || calendars.events()[0]["description"] == "New")
                     && calendars.rows() == rows;
                 if !is_right {
                     wrong.push(format!(
