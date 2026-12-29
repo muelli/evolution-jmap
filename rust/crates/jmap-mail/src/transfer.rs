@@ -2093,7 +2093,7 @@ pub(crate) unsafe fn arrive(
             // The user copied the message there first. With two different filings, each
             // row sends its own, and the second one can undo a later step.
             // SAFETY: the contract above.
-            unsafe { join_arrival(target, uid, filing) };
+            unsafe { join_arrival(info.as_ptr(), target, uid, filing) };
         }
         if waits {
             // SAFETY: the contract above.
@@ -2138,18 +2138,28 @@ pub(crate) unsafe fn settled_row(summary: *mut CamelFolderSummary, uid: &CStr) -
     }
 }
 
-/// Gives the queued move `moved` to the row of its destination, if that row waits for
-/// a copy from the same folder.
+/// Gives the queued move `moved` of the row `from` to the row of its destination, if that
+/// row waits for a copy from the same folder.
 ///
 /// # Safety
 ///
-/// `target` must point at the live summary of the destination.
-unsafe fn join_arrival(target: *mut CamelFolderSummary, uid: &CStr, moved: &Filing) {
+/// `from` must be a live row, and `target` must point at the live summary of the destination.
+unsafe fn join_arrival(
+    from: *mut CamelMessageInfo,
+    target: *mut CamelFolderSummary,
+    uid: &CStr,
+    moved: &Filing,
+) {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         if let Some(row) = Owned::from_raw(camel_folder_summary_get(target, uid.as_ptr()))
             && swap_pending_filing(row.as_ptr(), Some(&as_copy(moved)), Some(moved.clone())).is_ok()
         {
+            // A move out of Junk takes the junk mark away. A mark that stays here moves
+            // the message back to Junk.
+            if junk_click(row.as_ptr()).is_none() {
+                copy_junk_mark(from, row.as_ptr());
+            }
             save_row(target, row.as_ptr());
         }
     }

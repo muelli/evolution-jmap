@@ -2327,3 +2327,65 @@ fn a_deletion_during_the_request_of_a_mark_stays() {
     });
     assert!(!fixture.inbox.shows(&uid));
 }
+
+/// Offline, the user copies a message out of Junk, and then moves it to the same folder.
+/// The copy shows the junk mark, and that mark must not take the message back to Junk.
+#[test]
+fn a_move_out_of_junk_after_a_copy_to_the_same_folder_stays() {
+    for (into_inbox, by_mark) in [(false, false), (true, false), (true, true)] {
+        for junk_first in [true, false] {
+            let fixture = Fixture::start();
+            let uid = fixture.deliver_with(&fixture.junk_id, |seed| seed.keyword("$junk"));
+            let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+            junk.refresh();
+            let (target, mailbox) = match into_inbox {
+                true => (&fixture.inbox, &fixture.inbox_id),
+                false => (&projects, &fixture.projects_id),
+            };
+            fixture.go_offline();
+            junk.copy(&uid, target);
+            if by_mark {
+                junk.mark_not_junk(&uid);
+                junk.synchronize().unwrap();
+            } else {
+                junk.drag(&uid, target);
+            }
+
+            fixture.go_online();
+            let order = match junk_first {
+                true => [&junk, target],
+                false => [target, &junk],
+            };
+            for folder in order {
+                folder.synchronize().unwrap();
+            }
+            target.synchronize().unwrap();
+
+            let case = format!("inbox: {into_inbox}, mark: {by_mark}, junk first: {junk_first}");
+            let found = fixture.mailboxes(&uid);
+            assert_eq!(found, BTreeSet::from([mailbox.clone()]), "{case}");
+            assert!(!fixture.has_keyword(&uid, "$junk"), "{case}");
+            fixture.assert_shows_as_good(target, &uid);
+        }
+    }
+}
+
+/// Offline, the user marks a queued copy as junk, and then moves the original to the same
+/// folder. The mark is still a wish of the user.
+#[test]
+fn a_move_after_a_copy_keeps_the_junk_mark_on_the_copy() {
+    let fixture = Fixture::start();
+    let uid = fixture.message();
+    let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+    fixture.go_offline();
+    fixture.inbox.copy(&uid, &projects);
+    projects.mark_junk(&uid);
+    fixture.inbox.drag(&uid, &projects);
+
+    fixture.go_online();
+    projects.synchronize().unwrap();
+    fixture.synchronize_both(&junk, true);
+
+    fixture.assert_only_in(&uid, &fixture.junk_id);
+    assert!(fixture.has_keyword(&uid, "$junk"));
+}
