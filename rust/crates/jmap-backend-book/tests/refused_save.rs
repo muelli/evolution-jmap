@@ -1578,6 +1578,38 @@ fn an_imported_list_does_not_name_a_person_of_another_file() {
 }
 
 /// A contact of an export of another account, where `uid` is its id.
+/// Offline, the user copies a contact here from another address book, and then makes a
+/// list with the copy. The upload of the list can create the copy first.
+#[test]
+fn a_copy_from_another_address_book_shows_one_time_beside_its_new_list() {
+    for (list, edited) in LIST_FIRST_OR_LAST
+        .into_iter()
+        .flat_map(|list| [(list, false), (list, true)])
+    {
+        let other = Fixture::start();
+        let dora = exported("other", "Dora Dean", "dora@example.com");
+        let (id, _) = other.backend.create_contact(&dora).unwrap();
+        let copied = other.backend.cached_contact_vcard(&id);
+        let fixture = Fixture::start();
+        fixture.set_online(false);
+
+        let (copy, _) = fixture.backend.create_contact(&copied).unwrap();
+        fixture.save_offline(&list_vcard(list, &[(&copy, "dora@example.com")]), None);
+        if edited {
+            fixture.save_offline(&fixture.with_line(&copy, "NOTE:corrected"), None);
+        }
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        fixture.upload_and_refresh();
+
+        assert_eq!(fixture.notices(), [""; 0], "{list} {edited}");
+        assert_eq!(fixture.backend.cached_contacts().len(), 2, "{list}");
+        assert_eq!(fixture.cards_on_the_server().len(), 2, "{list}");
+        assert_eq!(fixture.only_dora().contains("corrected"), edited, "{list}");
+        fixture.assert_dora_is_in_the_list(list);
+    }
+}
+
 fn exported(uid: &str, name: &str, address: &str) -> String {
     format!(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{address}\r\nEND:VCARD\r\n"

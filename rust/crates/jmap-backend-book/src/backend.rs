@@ -1540,6 +1540,9 @@ unsafe extern "C" fn create_contacts_sync(
 /// The new `UID` also lets EDS add a contact whose row is old, because another client
 /// moved or deleted the contact on the server.
 ///
+/// A copy from another address book has the stamp of its original there. The stamp names
+/// no version of the new contact, so this removes it.
+///
 /// # Safety
 ///
 /// `meta_backend` must be a live instance of this type, and `cancellable` valid or NULL.
@@ -1553,7 +1556,8 @@ unsafe fn with_free_uid(
         let backend = instance(meta_backend)?;
         let imported = backend.imported.get()?;
         let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
-        let contact = Owned::from_raw(marshal::contact_from_vcard(vcard))?;
+        let (vcard, stamp) = edit_base::unstamp(vcard);
+        let contact = Owned::from_raw(marshal::contact_from_vcard(&vcard))?;
         // The new uid of a contact that waits for its upload, if it is the person of the member.
         let new_uid = |member: &ListMember| {
             let new = imported.new_uid(&member.uid)?;
@@ -1566,7 +1570,7 @@ unsafe fn with_free_uid(
             .filter_map(|member| Some((member.uid.clone(), new_uid(&member)?)))
             .collect();
         marshal::replace_member_uids(contact.as_ptr(), &new_uids);
-        let mut changed = !new_uids.is_empty();
+        let mut changed = stamp.is_some() || !new_uids.is_empty();
         // With an offline change or no answer from the server, the contact counts as one that is here.
         let is_gone = |id: &str| {
             let (mut gone, mut error) = (false, ptr::null_mut());
@@ -1585,7 +1589,7 @@ unsafe fn with_free_uid(
         };
         let uid = marshal::contact_uid(contact.as_ptr()).filter(|uid| {
             match create_attempts::content(cache.as_ptr(), uid) {
-                Some(known) => is_other_contact(&known, vcard) || is_gone(uid),
+                Some(known) => is_other_contact(&known, &vcard) || is_gone(uid),
                 // The contact can wait for its upload. If the server gives this id to a
                 // different contact in the meantime, EDS replaces the row that waits.
                 None => !backend.is_connected() && marshal::can_be_server_id(uid),

@@ -705,6 +705,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - In an account with no trash folder, a message was in the inbox and in Junk. Offline,
   you copied and deleted it in one of the two folders, used Expunge, and then marked it
   as junk or not junk in the other one. The message did not show there. Now it does.
+- When you copied a contact into another address book while offline and then
+  put the copy into a new list there, the contact could show two times after
+  the reconnect, with a message that the server did not accept it. Now it shows
+  one time.
 
 ## 0.8.2 (2026-12-28)
 
