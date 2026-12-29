@@ -2265,7 +2265,10 @@ fn references_array(references: &[String]) -> *mut GArray {
 #[cfg(test)]
 mod pending_filing_tests {
     use eds_sys::compat::CamelSummaryMessageRecord;
-    use eds_sys::{camel_message_info_get_uid, camel_message_info_load, camel_message_info_save};
+    use eds_sys::{
+        camel_message_info_get_dirty, camel_message_info_get_uid, camel_message_info_load,
+        camel_message_info_save,
+    };
     use glib_sys::{g_free, g_string_free, g_string_new};
     use gobject_sys::g_object_unref;
     use jmap_mail_sync::MessageFlags;
@@ -2323,6 +2326,40 @@ mod pending_filing_tests {
             assert_eq!(pending_filing(info), Some(filing));
             g_object_unref(info.cast());
         }
+    }
+
+    /// The next save of the summary skips a row that is not dirty. A row can
+    /// have the mark for the server from before, so only the filing tells.
+    #[test]
+    fn a_changed_filing_makes_the_row_dirty() {
+        // SAFETY: NULL is a valid summary; `new_message_info` tolerates it.
+        let info = unsafe { new_message_info(ptr::null_mut(), &row("Em0103")) };
+        assert!(!info.is_null());
+        let filing = Filing::moved(Id::new("M1"), Id::new("M2"));
+        let steps = [
+            (None, Some(filing.clone()), true),
+            (Some(filing.clone()), Some(filing.clone()), false),
+            (Some(filing), None, true),
+        ];
+        for swaps in [false, true] {
+            for (before, after, dirty) in steps.clone() {
+                // SAFETY: `info` is a live message info this test owns.
+                let marked = unsafe {
+                    camel_message_info_set_dirty(info, GFALSE);
+                    match swaps {
+                        true => {
+                            let swapped = swap_pending_filing(info, before.as_ref(), after);
+                            assert_eq!(swapped, Ok(()));
+                        }
+                        false => set_pending_filing(info, after),
+                    }
+                    camel_message_info_get_dirty(info) != GFALSE
+                };
+                assert_eq!(marked, dirty, "swaps: {swaps}, before: {before:?}");
+            }
+        }
+        // SAFETY: the reference of this test.
+        unsafe { g_object_unref(info.cast()) };
     }
 
     /// A move survives the same round trip through the summary database as
