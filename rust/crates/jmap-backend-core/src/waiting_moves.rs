@@ -6,7 +6,8 @@
 //! A move is a new object in one collection and a deletion in the other one. Each has
 //! its own cache, and the order of the two uploads is not certain. When the deletion goes
 //! first, it must not destroy the object. Thus the new collection notes here which
-//! objects wait to join it, and the deletion reads the notes of all collections.
+//! objects wait to join it, and the deletion reads the notes of all collections. An object
+//! that comes back before its deletion went to the server also waits.
 //!
 //! The notes are in a file beside the cache, because a second connection to the database
 //! of another collection waits for a refresh that runs there.
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::origin;
 use crate::poison::lock;
-use crate::refused_uploads::{Pending, pending};
+use crate::refused_uploads::pending;
 
 const FILE: &str = "jmap-waiting-moves";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -158,7 +159,7 @@ unsafe fn update(cache: *mut ECache, change: impl FnOnce(Option<Notes>) -> Optio
         // SAFETY: the contract of this function.
         notes
             .objects
-            .retain(|row, _| unsafe { pending(cache, row) } == Some(Pending::Created));
+            .retain(|row, _| unsafe { pending(cache, row) }.is_some());
         (!notes.objects.is_empty()).then_some(notes)
     });
     if after == before {

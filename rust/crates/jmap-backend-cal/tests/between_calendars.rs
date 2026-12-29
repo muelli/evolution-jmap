@@ -895,3 +895,33 @@ fn a_copy_that_waits_stays_when_its_original_moves_to_the_same_calendar() {
         }
     }
 }
+
+/// The event left the first calendar on the server, but the answer got lost, so the deletion
+/// still waits. The user then moves the event back.
+#[test]
+fn an_event_that_moves_back_over_its_waiting_deletion_stays() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let (client, server) = (&calendars.from.client, &calendars.from.server);
+        let both = json!({"calendarIds": {"CAL1": true, "CAL2": true}});
+        client
+            .event_update(&server.account_id(), &jmap_proto::Id::from(ID), both)
+            .unwrap();
+        calendars.go_online(true);
+        calendars.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let lost = &calendars.from.refusal.unanswered;
+        *lost.lock().unwrap() = Some("CalendarEvent/set".to_owned());
+        calendars.set_online(true);
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+        calendars.set_online(false);
+        *lost.lock().unwrap() = None;
+
+        move_event(&calendars.to, &calendars.from, ID).unwrap();
+        calendars.go_online(!target_first);
+
+        let expected = found(&[(TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [1, 0]);
+    }
+}

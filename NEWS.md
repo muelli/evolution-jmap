@@ -586,6 +586,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   server. Now Evolution shows an error, the event stays, and you can try again.
 - When you copied an event to a second calendar offline, changed the copy and then
   moved the original there too, the original replaced the copy. Now both stay.
+- When you moved an event out of a calendar and back while offline, and the server
+  had the first move but its answer got lost, the event was deleted on the
+  server. Now it stays.
 
 ## 0.8.2 (2026-12-28)
 

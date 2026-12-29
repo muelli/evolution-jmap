@@ -2505,6 +2505,11 @@ unsafe fn target_of(
             return Ok(Target::Named);
         };
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
+        if plan.kept
+            && let Some(text) = text_that_returns(backend, &event, &plan.uid)
+        {
+            return Ok(Target::Other(text));
+        }
         // An edit of a client that keeps no `X-` property is still an edit.
         if plan.kept || (plan.taken && plan.named.is_none()) {
             return Ok(Target::Named);
@@ -2539,6 +2544,38 @@ unsafe fn target_of(
         let uid = row.unwrap_or_else(generated_uid);
         Ok(Target::New(with_uid(&event, &uid)))
     }
+}
+
+/// The text of `event` with [`X_JMAP_GIVEN_UID`], if the row `uid` waits for its deletion.
+///
+/// The user moves the event back. The deletion can be on the server without an answer, so the
+/// upload must add the event to this calendar again. EDS shows such a row to Evolution.
+///
+/// # Safety
+///
+/// `backend` must point to a valid `ECalMetaBackend`.
+unsafe fn text_that_returns(
+    backend: *mut ECalMetaBackend,
+    event: &Owned<ICalComponent>,
+    uid: &str,
+) -> Option<CString> {
+    let row = cstring_lossy(uid);
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let state = e_cal_cache_get_offline_state(
+            cache.as_ptr(),
+            row.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        if state != E_OFFLINE_STATE_LOCALLY_DELETED {
+            return None;
+        }
+        set_x_property(event.as_ptr(), X_JMAP_GIVEN_UID, uid);
+    }
+    Some(with_uid(event, uid))
 }
 
 /// The text `calobj` without `X-JMAP-UID`, if EDS splits the series at this occurrence.
@@ -2615,7 +2652,10 @@ unsafe fn target_of_new(
         };
         let plan = plan_uid(backend, event.as_ptr(), true, cancellable, error)?;
         if plan.kept {
-            return Ok(Target::Named);
+            return Ok(match text_that_returns(backend, &event, &plan.uid) {
+                Some(text) => Target::New(text),
+                None => Target::Named,
+            });
         }
         if plan.has_new_uid() {
             let keys = BTreeSet::from([plan.key().to_owned()]);
@@ -3343,6 +3383,12 @@ unsafe extern "C" fn modify_objects_sync(
                         error,
                     ) {
                         break;
+                    }
+                    let row = objects_in(uids).last().and_then(|uid| read_string(uid));
+                    if let (Target::Other(text), Some(row)) = (&target, row) {
+                        guard("note_waiting_move", (), || {
+                            note_waiting_move(backend.cast(), text, &row);
+                        });
                     }
                 }
                 g_slist_free_full(uids, Some(g_free));

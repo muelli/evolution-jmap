@@ -553,6 +553,8 @@ enum Update {
     Edit,
     /// As `Edit`, but it fails if the event is not in this calendar any more.
     EditHere,
+    /// As `Edit`, but it adds the event to this calendar again if it is not there any more.
+    Return,
     /// It also adds the event to this calendar.
     Join,
 }
@@ -905,6 +907,19 @@ impl CalSync {
         self.save(base, icalendar, Some(uid), itip, how, &mut || ())
     }
 
+    /// [`CalSync::save_component_since_status`] for an event that came back to this calendar
+    /// before its deletion here had an answer. The server can have it in another calendar only.
+    pub fn save_returned_component_status(
+        &self,
+        base: Option<Base<'_>>,
+        icalendar: &str,
+        uid: &str,
+        itip: Itip,
+    ) -> Result<LoadedComponent, SyncError> {
+        let how = Update::Return;
+        self.save(base, icalendar, Some(uid), itip, how, &mut || ())
+    }
+
     /// [`CalSync::save_component_with`] for a new event whose earlier upload can have
     /// landed with no answer.
     ///
@@ -1191,7 +1206,7 @@ impl CalSync {
         }
         let given = event;
         let whole = match how {
-            Update::Edit | Update::EditHere => None,
+            Update::Edit | Update::EditHere | Update::Return => None,
             Update::Join => transfer::with_occurrences_of(&current, event),
         };
         let event = whole.as_ref().unwrap_or(event);
@@ -1275,7 +1290,7 @@ impl CalSync {
                 patch::mark_delegated_answers(&mut patch, &current, own, acting);
             }
         }
-        if how == Update::Join {
+        if matches!(how, Update::Join | Update::Return) {
             self.join_calendar(&mut patch, &current);
         }
         let schedule = match itip {

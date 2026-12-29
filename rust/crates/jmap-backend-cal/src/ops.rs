@@ -608,6 +608,10 @@ pub(crate) unsafe fn save_component_with_retry(
 
     let sent_before = sent.clone();
     let saved = match &existing_uid {
+        // Only the text of a move or a copy has this property.
+        Some(uid) if given_uid.is_some() => {
+            sync.save_returned_component_status(base, &icalendar, uid, itip)
+        }
         // An upload has no client that removes the event from another calendar next.
         Some(uid) if ClientSave::runs() && !matches!(itip, Itip::Received { .. }) => {
             sync.save_shown_component_status(base, &icalendar, uid, itip)
