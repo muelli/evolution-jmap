@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
@@ -1616,6 +1616,8 @@ unsafe fn with_free_uid(
 
 /// Wraps `EBookMetaBackend::modify_contacts_sync` to reconcile if a refresh
 /// ran concurrently with the save's unlocked save and load round trips.
+///
+/// EDS refuses an edit of a contact that is not in the cache, thus see [`with_server_id`].
 unsafe extern "C" fn modify_contacts_sync(
     backend: *mut EBookBackendSync,
     vcards: *const *const gchar,
@@ -1635,11 +1637,80 @@ unsafe extern "C" fn modify_contacts_sync(
             cancellable,
             error,
             |parent, vcards| {
-                parent
-                    .modify_contacts_sync
-                    .map(|f| f(backend, vcards, opflags, out_contacts, cancellable, error))
+                let modify = parent.modify_contacts_sync?;
+                let named =
+                    || marshal::with_changes(vcards, |vcard| with_server_id(backend.cast(), vcard));
+                let save = |named: &Option<marshal::VcardArray>| {
+                    let vcards = named.as_ref().map_or(vcards, marshal::VcardArray::as_ptr);
+                    modify(backend, vcards, opflags, out_contacts, cancellable, error)
+                };
+                let first = named();
+                let ok = save(&first);
+                if ok != GFALSE {
+                    return Some(ok);
+                }
+                // An upload can replace the row before EDS looks for it.
+                let second = named();
+                if second == first {
+                    return Some(ok);
+                }
+                g_clear_error(error);
+                Some(save(&second))
             },
         )
+    }
+}
+
+/// `vcard`, an edit of a contact that the user added offline, with the server id as `UID`.
+/// `None` if the row of the contact is still there, or if no upload replaced it.
+///
+/// The contact editor can stay open during the upload, and then still has the old `UID`.
+/// The base of the edit is the oldest server version that the cache keeps, because the
+/// upload made that version from the contact that the editor shows.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type.
+unsafe fn with_server_id(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Option<String> {
+    // A contact with a stamp has its server id already. A file can have used the same `UID`.
+    let (vcard, None) = edit_base::unstamp(vcard) else {
+        return None;
+    };
+    // SAFETY: the contract of this function. This function owns `cache` and `contact`.
+    unsafe {
+        let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+        let contact = Owned::from_raw(marshal::contact_from_vcard(&vcard))?;
+        let uid = marshal::contact_uid(contact.as_ptr())?;
+        if create_attempts::row(cache.as_ptr(), &uid) != Row::Gone {
+            return None;
+        }
+        let id = create_attempts::server_id(cache.as_ptr().cast(), &uid)?;
+        let mut shown = ptr::null_mut();
+        e_book_cache_get_contact(
+            cache.as_ptr(),
+            cstring_lossy(&id).as_ptr(),
+            GFALSE,
+            &mut shown,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        // A row that waits for its deletion gives no contact.
+        let shown = Owned::from_raw(shown)?;
+        tracing::debug!(uid, id, "the edited contact has a server id now");
+        let dir = cache_dir(cache.as_ptr());
+        marshal::replace_lost_photos(contact.as_ptr(), shown.as_ptr(), dir.as_deref());
+        marshal::set_contact_uid(contact.as_ptr(), &id);
+        let edited = marshal::vcard_from_contact(contact.as_ptr())?;
+        let first = match create_attempts::row(cache.as_ptr(), &id) {
+            Row::Waits { uploaded } => {
+                uploaded.and_then(|extra| edit_base::versions_of(&extra).pop())
+            }
+            Row::Gone => None,
+        };
+        Some(match first {
+            Some(first) => edit_base::stamp(&edited, "VCARD", &edit_base::revision_of(&first)),
+            None => edited,
+        })
     }
 }
 
@@ -1904,6 +1975,17 @@ unsafe fn string_count(strings: *const *const gchar) -> usize {
     count
 }
 
+/// The folder of the cache file, which also has the photo files.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+unsafe fn cache_dir(cache: *mut EBookCache) -> Option<PathBuf> {
+    // SAFETY: a live cache owns the string.
+    let file = unsafe { read_string(e_cache_get_filename(cache.cast())) }?;
+    Path::new(&file).parent().map(Path::to_path_buf)
+}
+
 /// Runs a parent create/modify vfunc and reconciles saved contacts when a
 /// refresh committed newer server state while the write was unlocked.
 ///
@@ -1929,14 +2011,8 @@ unsafe fn run_write_with_reconcile(
                 return fail_offline(error);
             };
             // The parent refuses a whole contact when it cannot read a local photo file.
-            let cache = e_book_meta_backend_ref_cache(meta_backend);
-            let cache_dir = if cache.is_null() {
-                None
-            } else {
-                let file = read_string(e_cache_get_filename(cache.cast::<ECache>()));
-                g_object_unref(cache.cast());
-                file.and_then(|file| Path::new(&file).parent().map(Path::to_path_buf))
-            };
+            let cache_dir = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))
+                .and_then(|cache| cache_dir(cache.as_ptr()));
             let readable = marshal::with_readable_local_photos(vcards, cache_dir.as_deref());
             let vcards = readable
                 .as_ref()

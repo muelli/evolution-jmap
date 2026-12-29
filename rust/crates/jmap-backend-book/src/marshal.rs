@@ -7,18 +7,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{iter, ptr};
 
 use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_UID, EBookMetaBackendInfo, EContact, EVCard, EVCardAttribute,
     e_book_meta_backend_info_free, e_book_meta_backend_info_new, e_contact_get_const,
-    e_contact_new_from_vcard, e_contact_set, e_vcard_append_attribute_with_value,
-    e_vcard_attribute_add_param_with_value, e_vcard_attribute_add_value,
-    e_vcard_attribute_get_name, e_vcard_attribute_get_param, e_vcard_attribute_get_value,
-    e_vcard_attribute_new, e_vcard_attribute_param_new, e_vcard_attribute_remove_param,
-    e_vcard_attribute_remove_values, e_vcard_get_attributes, e_vcard_remove_attribute,
+    e_contact_new_from_vcard, e_contact_set, e_vcard_append_attribute,
+    e_vcard_append_attribute_with_value, e_vcard_attribute_add_param_with_value,
+    e_vcard_attribute_add_value, e_vcard_attribute_copy, e_vcard_attribute_get_name,
+    e_vcard_attribute_get_param, e_vcard_attribute_get_value, e_vcard_attribute_new,
+    e_vcard_attribute_param_new, e_vcard_attribute_remove_param, e_vcard_attribute_remove_values,
+    e_vcard_get_attributes, e_vcard_remove_attribute,
 };
 use glib_sys::{GSList, g_filename_from_uri, g_free, g_slist_delete_link, g_slist_prepend, gchar};
 use gobject_sys::g_object_unref;
@@ -499,8 +500,15 @@ const LOCAL_PREFIX: &str = "file://";
 
 /// The vCards of one write, as a NULL-terminated array that owns the changed texts.
 pub struct VcardArray {
-    _texts: Vec<CString>,
+    texts: Vec<CString>,
     pointers: Vec<*const gchar>,
+}
+
+impl PartialEq for VcardArray {
+    /// Whether both arrays have the same changed texts.
+    fn eq(&self, other: &Self) -> bool {
+        self.texts == other.texts
+    }
 }
 
 impl VcardArray {
@@ -562,10 +570,7 @@ pub unsafe fn with_changes(
         return None;
     }
     pointers.push(ptr::null());
-    Some(VcardArray {
-        _texts: texts,
-        pointers,
-    })
+    Some(VcardArray { texts, pointers })
 }
 
 /// `vcard` without each `PHOTO` or `LOGO` whose `file:` URI cannot be read, or `None`
@@ -578,76 +583,127 @@ pub fn without_unreadable_local_photos(vcard: &str, cache_dir: Option<&Path>) ->
     if !vcard.contains(LOCAL_PREFIX) {
         return None;
     }
-    let contact = contact_from_vcard(vcard);
-    if contact.is_null() {
-        return None;
-    }
-    let card = contact.cast::<EVCard>();
-    let mut dropped: Vec<*mut EVCardAttribute> = Vec::new();
-    // SAFETY: `card` is a live EVCard that this function owns. The attribute list,
-    // names, and parameters belong to the card and stay valid until the removal.
-    // `e_vcard_attribute_get_value` and `g_filename_from_uri` give new strings.
+    // SAFETY: this function owns `contact`. Each attribute belongs to it until the removal.
     unsafe {
-        let mut link = e_vcard_get_attributes(card);
-        while !link.is_null() {
-            let attr = (*link).data.cast::<EVCardAttribute>();
-            link = (*link).next;
-            let Some(name) = read_string(e_vcard_attribute_get_name(attr)) else {
+        let contact = Owned::from_raw(contact_from_vcard(vcard))?;
+        let mut dropped = false;
+        for photo in photos(contact.as_ptr()) {
+            let Some(path) = photo.local_file else {
                 continue;
             };
-            if !name.eq_ignore_ascii_case("PHOTO") && !name.eq_ignore_ascii_case("LOGO") {
-                continue;
-            }
-            let kinds = e_vcard_attribute_get_param(attr, c"VALUE".as_ptr());
-            let is_uri = !kinds.is_null()
-                && read_string((*kinds).data.cast::<gchar>())
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("uri"));
-            if !is_uri {
-                continue;
-            }
-            let raw_url = e_vcard_attribute_get_value(attr);
-            if raw_url.is_null() {
-                continue;
-            }
-            let is_local = CStr::from_ptr(raw_url)
-                .to_bytes()
-                .starts_with(LOCAL_PREFIX.as_bytes());
-            let raw_path = if is_local {
-                g_filename_from_uri(raw_url, ptr::null_mut(), ptr::null_mut())
-            } else {
-                ptr::null_mut()
-            };
-            g_free(raw_url.cast());
-            if !is_local {
-                continue;
-            }
-            let readable = if raw_path.is_null() {
-                false
-            } else {
-                let path = Path::new(OsStr::from_bytes(CStr::from_ptr(raw_path).to_bytes()));
-                let in_cache = cache_dir.is_some_and(|dir| path.parent() == Some(dir));
-                let readable = in_cache || is_readable_file(path);
-                g_free(raw_path.cast());
-                readable
-            };
+            let readable = path.as_deref().is_some_and(|path| {
+                cache_dir.is_some_and(|dir| path.parent() == Some(dir)) || is_readable_file(path)
+            });
             if !readable {
                 tracing::warn!(
-                    attribute = name.as_str(),
+                    attribute = photo.name.as_str(),
                     "the local file of a contact photo cannot be read; the contact is saved without it"
                 );
-                dropped.push(attr);
+                e_vcard_remove_attribute(contact.as_ptr().cast(), photo.attribute);
+                dropped = true;
             }
         }
-        let text = if dropped.is_empty() {
-            None
-        } else {
-            for attr in dropped {
-                e_vcard_remove_attribute(card, attr);
+        dropped
+            .then(|| vcard_from_contact(contact.as_ptr()))
+            .flatten()
+    }
+}
+
+/// Gives `contact` the photos of `shown`, a newer row of the same contact, in place of
+/// the photos whose file in `cache_dir` is gone.
+///
+/// EDS deletes the photo files of a row together with the row.
+///
+/// # Safety
+///
+/// `contact` and `shown` must be valid contacts, and nothing else may use `contact`.
+pub unsafe fn replace_lost_photos(
+    contact: *mut EContact,
+    shown: *mut EContact,
+    cache_dir: Option<&Path>,
+) {
+    // SAFETY: the contract of this function. `contact` takes the copy of an attribute.
+    unsafe {
+        let shown = photos(shown);
+        let mut before = BTreeMap::new();
+        for photo in photos(contact) {
+            let index: &mut usize = before.entry(photo.name.clone()).or_default();
+            let place = *index;
+            *index += 1;
+            let is_lost = photo.local_file.flatten().is_some_and(|path| {
+                cache_dir.is_some_and(|dir| path.parent() == Some(dir)) && !is_readable_file(&path)
+            });
+            if !is_lost {
+                continue;
             }
-            vcard_from_contact(contact)
+            let mut same_name = shown.iter().filter(|other| other.name == photo.name);
+            if let Some(newer) = same_name.nth(place) {
+                e_vcard_append_attribute(contact.cast(), e_vcard_attribute_copy(newer.attribute));
+            }
+            e_vcard_remove_attribute(contact.cast(), photo.attribute);
+        }
+    }
+}
+
+/// A `PHOTO` or `LOGO` of a contact.
+struct Photo {
+    attribute: *mut EVCardAttribute,
+    /// In upper case.
+    name: String,
+    /// The file that a `file:` URI names, or `Some(None)` for a URI that names no file.
+    local_file: Option<Option<PathBuf>>,
+}
+
+/// The photos and logos of `contact`. They live until it changes.
+///
+/// # Safety
+///
+/// `contact` must be NULL or a valid `EContact`.
+unsafe fn photos(contact: *mut EContact) -> Vec<Photo> {
+    // SAFETY: the contract of this function. The attributes and their names are live.
+    unsafe {
+        attributes(contact)
+            .into_iter()
+            .filter_map(|attribute| {
+                let name = read_string(e_vcard_attribute_get_name(attribute))?.to_ascii_uppercase();
+                (name == "PHOTO" || name == "LOGO").then(|| Photo {
+                    attribute,
+                    name,
+                    local_file: local_file(attribute),
+                })
+            })
+            .collect()
+    }
+}
+
+/// As [`Photo::local_file`], for `attribute`.
+///
+/// # Safety
+///
+/// `attribute` must be a live attribute.
+unsafe fn local_file(attribute: *mut EVCardAttribute) -> Option<Option<PathBuf>> {
+    // SAFETY: the contract of this function. This function owns the two new strings.
+    unsafe {
+        if !param(attribute, c"VALUE")?.eq_ignore_ascii_case("uri") {
+            return None;
+        }
+        let url = e_vcard_attribute_get_value(attribute);
+        if url.is_null() {
+            return None;
+        }
+        let is_local = CStr::from_ptr(url)
+            .to_bytes()
+            .starts_with(LOCAL_PREFIX.as_bytes());
+        let path = if is_local {
+            g_filename_from_uri(url, ptr::null_mut(), ptr::null_mut())
+        } else {
+            ptr::null_mut()
         };
-        contact_unref(contact);
-        text
+        g_free(url.cast());
+        let file = (!path.is_null())
+            .then(|| PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes())));
+        g_free(path.cast());
+        is_local.then_some(file)
     }
 }
 

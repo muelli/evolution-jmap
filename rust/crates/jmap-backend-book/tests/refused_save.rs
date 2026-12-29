@@ -3114,7 +3114,7 @@ fn an_edit_after_the_first_listing_goes_to_the_new_server() {
     assert_eq!(fixture.notices(), [""; 0]);
 }
 
-/// Saves the contact `uid` with a connection, with `text` in place of `BAD`.
+/// Saves the edit `vcard` as a client does it, with `text` in place of `BAD`.
 fn correct_online(fixture: &Fixture, vcard: &str, text: &str) {
     fixture
         .backend
@@ -3142,6 +3142,154 @@ fn an_edit_during_the_upload_of_its_contact_makes_no_second_contact() {
         assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
         assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
     }
+}
+
+/// The editor of a new contact stays open until EDS replaced the row.
+#[test]
+fn an_edit_after_the_upload_of_its_contact_changes_the_uploaded_contact() {
+    for uid in LOCAL_UIDS {
+        for connected in [true, false] {
+            let fixture = Fixture::start();
+            let dora = fixture.create_offline_as(uid);
+            let vcard = fixture.cached(dora);
+            fixture.upload_and_refresh();
+            assert_eq!(fixture.offline_state(dora), E_OFFLINE_STATE_UNKNOWN);
+            let id = Id::from(fixture.card_with("Dora Dean")["id"].as_str().unwrap());
+            change_on_the_server(&fixture, &id);
+            fixture.upload_and_refresh();
+            if !connected {
+                fixture.set_online(false);
+            }
+
+            correct_online(&fixture, &vcard, "corrected");
+            if !connected {
+                fixture.set_online(true);
+            }
+            fixture.upload_and_refresh();
+
+            let dora = fixture.only_dora();
+            assert!(dora.contains("corrected"), "{uid}, {connected}: {dora}");
+            assert!(
+                dora.contains("new@example.com"),
+                "{uid}, {connected}: {dora}"
+            );
+            assert_eq!(fixture.backend.cached_contacts().len(), 1, "{uid}");
+            assert_eq!(fixture.notices(), [""; 0]);
+        }
+    }
+}
+
+/// An offline edit puts the photo into a file. EDS deletes this file with the row, but the
+/// editor still names it.
+#[test]
+fn an_edit_after_the_upload_of_its_contact_keeps_the_photo() {
+    for (edited_before, removed_elsewhere) in [(false, false), (true, false), (true, true)] {
+        let fixture = Fixture::start();
+        fixture.set_online(false);
+        let (uid, _) = fixture
+            .backend
+            .create_contact(&format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:local-1\r\nFN:Dora Dean\r\nNOTE:{BAD}\r\n\
+                 PHOTO;ENCODING=b;TYPE=png:iVBORw0KGgo=\r\nEND:VCARD\r\n"
+            ))
+            .expect("the contact waits offline");
+        if edited_before {
+            correct_online(&fixture, &fixture.cached(&uid), &format!("{BAD} again"));
+        }
+        let vcard = fixture.cached(&uid);
+        assert_eq!(vcard.contains("file://"), edited_before, "{vcard}");
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let before = fixture.card_with("Dora Dean");
+        assert!(before["media"].is_object(), "{before:#}");
+        if removed_elsewhere {
+            let id = Id::from(before["id"].as_str().unwrap());
+            fixture
+                .client
+                .contact_update(&fixture.server.account_id(), &id, json!({ "media": null }))
+                .expect("the server took the change");
+            fixture.upload_and_refresh();
+        }
+
+        correct_online(&fixture, &vcard, "corrected");
+
+        let after = fixture.card_with("Dora Dean");
+        assert!(after.to_string().contains("corrected"), "{after:#}");
+        let expected = if removed_elsewhere {
+            &Value::Null
+        } else {
+            &before["media"]
+        };
+        assert_eq!(&after["media"], expected, "{after:#}");
+        let id = after["id"].as_str().unwrap();
+        assert_eq!(fixture.cached(id).contains("PHOTO"), !removed_elsewhere);
+    }
+}
+
+/// The editor of a new contact list stays open until EDS replaced the row.
+#[test]
+fn an_edit_after_the_upload_of_its_list_changes_the_uploaded_list() {
+    let fixture = Fixture::start();
+    let dora = fixture.create_offline_as(LOCAL_UIDS[0]);
+    let list = LIST_FIRST_OR_LAST[0];
+    fixture.save_offline(&list_vcard(list, &[(dora, "dora@example.com")]), None);
+    let vcard = fixture.cached(list);
+    fixture.upload_and_refresh();
+
+    fixture
+        .backend
+        .modify_contact(&vcard.replace("Friends", "Best Friends"))
+        .expect("the server took the edit");
+
+    fixture.assert_dora_is_in_the_list("after the upload");
+    assert!(fixture.server_has(&["Best Friends"]));
+    assert_eq!(fixture.backend.cached_contacts().len(), 2);
+}
+
+/// The user imports a file again offline, and edits the second copy.
+#[test]
+fn an_edit_of_a_second_import_changes_no_earlier_contact_with_the_same_uid() {
+    for uid in LOCAL_UIDS {
+        let fixture = Fixture::start();
+        let dora = fixture.create_offline_as(uid);
+        fixture.upload_and_refresh();
+        let earlier = fixture.only_dora();
+        fixture.create_offline_as(uid);
+
+        correct_online(&fixture, &fixture.cached(dora), "corrected");
+        fixture.upload_and_refresh();
+
+        let cards = fixture.cards_on_the_server();
+        assert_eq!(cards.len(), 2, "{uid}: {cards:#?}");
+        assert!(cards.contains(&earlier), "{uid}: {cards:#?}");
+    }
+}
+
+/// The editor shows a contact of the server that another client deleted. A file had a
+/// different contact with the same `UID`.
+#[test]
+fn an_edit_of_a_deleted_contact_changes_no_import_that_had_its_id_as_uid() {
+    let fixture = Fixture::start();
+    fixture.add_contact("Alice Adams");
+    let bob = fixture.add_contact("Bob Brown");
+    fixture.upload_and_refresh();
+    let shown = fixture.cached(bob.as_str());
+    fixture
+        .client
+        .contact_destroy(&fixture.server.account_id(), &bob)
+        .expect("the server deleted the card");
+    fixture.upload_and_refresh();
+    let uid: &'static str = bob.as_str().to_owned().leak();
+    fixture.create_offline_as(uid);
+    fixture.upload_and_refresh();
+    let before = fixture.cards_on_the_server();
+
+    let saved = fixture
+        .backend
+        .modify_contact(&shown.replace("Bob Brown", "Bob Green"));
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(fixture.cards_on_the_server(), before);
 }
 
 #[test]

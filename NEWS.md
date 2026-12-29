@@ -37,6 +37,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the first address of the server never answered, as with a broken IPv6
   network, new mail and other changes on the server showed only at the next
   refresh. Now the client also tries the other addresses in time.
+- When you added a contact offline and its editor was still open after the
+  reconnect, each save failed with "Contact not found". Now the save changes the
+  contact.
 - When you deleted a new event while its upload ran, it came back, also on the
   server. Now it stays deleted, and the server tells the guests.
 - When the connection broke while a new event went to the server, and you then
