@@ -550,6 +550,7 @@ fn the_server_gets_no_private_property() {
             let bodies = calendars.to.refusal.bodies.lock().unwrap().join("\n");
             assert!(bodies.contains("CalendarEvent/set"));
             assert!(!bodies.to_uppercase().contains("GIVEN"), "{bodies}");
+            assert!(!bodies.to_uppercase().contains("EDITION"), "{bodies}");
             let rows = calendars.to.backend.cached_components();
             assert!(!format!("{rows:?}").contains("GIVEN"), "{rows:?}");
         }
@@ -3158,4 +3159,415 @@ fn a_deletion_during_a_new_connection_does_not_stop_the_calendar() {
         end.expect("the threads wait for each other");
     }
     assert_eq!(calendars.on_server().len(), 0);
+}
+
+/// When another client changes the description of an event beside an open editor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Remote {
+    Never,
+    BeforeTheUpload,
+    AfterTheUpload,
+}
+
+const REMOTES: [Remote; 3] = [
+    Remote::Never,
+    Remote::BeforeTheUpload,
+    Remote::AfterTheUpload,
+];
+
+/// Goes online while the editor with the text `open` stays open in the calendar `shown`. Then
+/// the user sets the title in that editor, first back to `Team` or to a new one.
+///
+/// Gives the title and the description of the event with the uid `uid` on the server.
+fn set_title_after_upload(
+    calendars: &Calendars,
+    shown: &Fixture,
+    uid: &str,
+    open: &str,
+    remote: Remote,
+    title: &str,
+) -> (String, String) {
+    let event = || {
+        let mut events = calendars.events();
+        events.retain(|event| event["uid"] == uid);
+        assert_eq!(events.len(), 1, "{events:?}");
+        events.remove(0)
+    };
+    let describe = || {
+        let (client, server) = (&calendars.from.client, &calendars.from.server);
+        let id = event()["id"].as_str().unwrap().to_owned();
+        let patch = json!({"description": "New"});
+        client
+            .event_update(&server.account_id(), &id.as_str().into(), patch)
+            .unwrap();
+    };
+    if remote == Remote::BeforeTheUpload {
+        describe();
+    }
+    calendars.go_online(true);
+    if remote == Remote::AfterTheUpload {
+        describe();
+    }
+    shown.upload_and_refresh();
+    let old = "SUMMARY:Board";
+    assert!(open.contains(old), "{open}");
+    shown
+        .modify_all(&open.replace(old, &format!("SUMMARY:{title}")))
+        .unwrap();
+    calendars.go_online(true);
+    let event = event();
+    let text = |name: &str| event[name].as_str().unwrap_or_default().to_owned();
+    (text("title"), text("description"))
+}
+
+const BOARD: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+
+/// The text that an editor shows for the event with the title `Board`.
+fn board_in(calendar: &Fixture) -> String {
+    let mut texts = texts_of(calendar);
+    texts.retain(|text| text.contains("SUMMARY:Board"));
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    texts.remove(0)
+}
+
+fn assert_saved(saved: (String, String), title: &str, remote: Remote) {
+    let description = match remote {
+        Remote::Never => "Old",
+        _ => "New",
+    };
+    let expected = (title.to_owned(), description.to_owned());
+    assert_eq!(saved, expected, "{remote:?}");
+}
+
+#[test]
+fn an_editor_open_during_the_upload_of_a_move_can_set_a_field_back() {
+    for remote in REMOTES {
+        for title in ["Team", "Chess"] {
+            let calendars = Calendars::with_event(json!({"description": "Old"}));
+            calendars.set_online(false);
+            put(&calendars.from, &calendars.to, ID, false, BOARD).unwrap();
+            calendars.from.remove(ID);
+            let open = board_in(&calendars.to);
+            let to = &calendars.to;
+            let saved = set_title_after_upload(&calendars, to, TEAM, &open, remote, title);
+            assert_saved(saved, title, remote);
+            assert_eq!(calendars.rows(), [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn an_editor_open_during_the_second_upload_of_a_new_event_can_set_a_field_back() {
+    for remote in REMOTES {
+        for title in ["Team", "Chess"] {
+            let calendars = Calendars::with_unanswered_event(str::to_owned);
+            put(&calendars.from, &calendars.to, FRESH, false, BOARD).unwrap();
+            calendars.from.remove(FRESH);
+            let open = board_in(&calendars.to);
+            let to = &calendars.to;
+            let saved = set_title_after_upload(&calendars, to, FRESH, &open, remote, title);
+            assert_saved(saved, title, remote);
+            assert_eq!(calendars.rows(), [1, 1]);
+        }
+    }
+}
+
+#[test]
+fn an_editor_open_during_the_upload_of_a_new_event_keeps_the_change_of_another_client() {
+    for remote in [Remote::Never, Remote::AfterTheUpload] {
+        for title in ["Team", "Chess"] {
+            let calendars = Calendars::with_event(json!({"description": "Old"}));
+            calendars.set_online(false);
+            let text = texts_of(&calendars.from).remove(0);
+            let lines = text.split_inclusive('\n');
+            let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+            let own = own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+            calendars.from.save(&BOARD(&own), None).unwrap();
+            let open = board_in(&calendars.from);
+            let from = &calendars.from;
+            let saved = set_title_after_upload(&calendars, from, FRESH, &open, remote, title);
+            assert_saved(saved, title, remote);
+            assert_eq!(calendars.rows(), [2, 0]);
+        }
+    }
+}
+
+#[test]
+fn an_editor_open_during_the_upload_of_an_edit_can_set_a_field_back() {
+    for remote in REMOTES {
+        for title in ["Team", "Chess"] {
+            let calendars = Calendars::with_event(json!({"description": "Old"}));
+            calendars.set_online(false);
+            let text = texts_of(&calendars.from).remove(0);
+            calendars.from.modify_all(&BOARD(&text)).unwrap();
+            let open = board_in(&calendars.from);
+            let from = &calendars.from;
+            let saved = set_title_after_upload(&calendars, from, TEAM, &open, remote, title);
+            assert_saved(saved, title, remote);
+        }
+    }
+}
+
+/// The user is offline again at the second save, and then also at a third one.
+#[test]
+fn an_editor_open_during_the_upload_can_set_a_field_back_offline() {
+    for steps in [&["Team"][..], &["Chess", "Team"], &["Team", "Board"]] {
+        let calendars = Calendars::with_event(json!({"description": "Old"}));
+        calendars.set_online(false);
+        let text = texts_of(&calendars.from).remove(0);
+        calendars.from.modify_all(&BOARD(&text)).unwrap();
+        let mut open = board_in(&calendars.from);
+        calendars.go_online(true);
+        calendars.change_on_the_server(json!({"description": "New"}));
+        calendars.from.upload_and_refresh();
+        calendars.set_online(false);
+
+        let mut shown = "Board";
+        for title in steps {
+            let new = format!("SUMMARY:{title}");
+            let edited = open.replace(&format!("SUMMARY:{shown}"), &new);
+            calendars.from.modify_all(&edited).unwrap();
+            // Evolution reads the event again after each save.
+            open = texts_of(&calendars.from).remove(0);
+            shown = title;
+        }
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], *shown, "{steps:?}");
+        assert_eq!(event["description"], "New", "{steps:?}");
+    }
+}
+
+/// Two editors show the event. Only the second one knows of the new place.
+#[test]
+fn an_older_open_editor_sends_only_its_own_edit() {
+    let calendars = Calendars::with_event(json!({}));
+    calendars.set_online(false);
+    let text = texts_of(&calendars.from).remove(0);
+    calendars.from.modify_all(&BOARD(&text)).unwrap();
+    let first = board_in(&calendars.from);
+    let second = first.replace("SUMMARY:Board", "SUMMARY:Board\r\nLOCATION:Room 7");
+    calendars.from.modify_all(&second).unwrap();
+    calendars.go_online(true);
+
+    let back = first.replace("SUMMARY:Board", "SUMMARY:Team");
+    calendars.from.modify_all(&back).unwrap();
+
+    let event = &calendars.events()[0];
+    assert_eq!(event["title"], "Team");
+    let locations = event["locations"].as_object().unwrap();
+    assert_eq!(locations.len(), 1, "{event}");
+}
+
+#[test]
+fn an_editor_of_a_series_open_during_the_upload_can_set_a_field_back() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    const RUN: &str = "2026-12-31T10:00:00";
+    let all = Some(E_CAL_OBJ_MOD_ALL);
+    let this = Some(E_CAL_OBJ_MOD_THIS);
+    for (old, scope) in [("Team", all), ("Sauna", this)] {
+        for remote in [false, true] {
+            let calendars = Calendars::with_event(series());
+            calendars.set_online(false);
+            let old = format!("SUMMARY:{old}");
+            let mut texts = texts_of(&calendars.from);
+            texts.retain(|text| text.contains(&old));
+            let edited = texts[0].replace(&old, "SUMMARY:Board");
+            calendars.from.save(&edited, scope).unwrap();
+            let open = board_in(&calendars.from);
+            calendars.go_online(true);
+            if remote {
+                let title = format!("recurrenceOverrides/{RUN}/title");
+                let patch = json!({title: "Walk", "description": "New"});
+                calendars.change_on_the_server(patch);
+                calendars.from.upload_and_refresh();
+            }
+            let back = open.replace("SUMMARY:Board", &old);
+            calendars.from.save(&back, scope).unwrap();
+
+            let event = &calendars.events()[0];
+            let context = format!("{old}, remote: {remote}");
+            assert_eq!(event["title"], "Team", "{context}");
+            let overrides = &event["recurrenceOverrides"];
+            assert_eq!(overrides[SAUNA]["title"], "Sauna", "{context}");
+            assert_eq!(overrides[SAUNA]["example.com:room"], "7", "{context}");
+            assert_eq!(overrides["2026-12-30T10:00:00"]["excluded"], true);
+            let run = if remote { "Walk" } else { "Run" };
+            assert_eq!(overrides[RUN]["title"], run, "{context}");
+            if remote {
+                assert_eq!(event["description"], "New", "{context}");
+            }
+        }
+    }
+}
+
+/// The text of the first event or occurrence of `calendar` with the title `old`, with the title `new`.
+fn retitled(calendar: &Fixture, old: &str, new: &str) -> String {
+    let old = format!("SUMMARY:{old}\r");
+    let texts = texts_of(calendar);
+    let text = texts.iter().find(|text| text.contains(&old)).unwrap();
+    text.replace(&old, &format!("SUMMARY:{new}\r"))
+}
+
+/// Another occurrence waits for its upload when the user saves the editor.
+#[test]
+fn an_open_editor_of_a_series_keeps_a_waiting_occurrence() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    calendars.set_online(false);
+    let edited = retitled(from, "Team", "Board");
+    from.modify_all(&edited).unwrap();
+    let open = board_in(from);
+    calendars.go_online(true);
+    calendars.set_online(false);
+    let walk = retitled(from, "Run", "Walk");
+    from.save(&walk, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+
+    from.modify_all(&open.replace("SUMMARY:Board", "SUMMARY:Team"))
+        .unwrap();
+    calendars.go_online(true);
+
+    let event = &calendars.events()[0];
+    assert_eq!(event["title"], "Team");
+    let overrides = &event["recurrenceOverrides"];
+    assert_eq!(overrides["2026-12-31T10:00:00"]["title"], "Walk");
+    assert_eq!(overrides["2026-12-29T10:00:00"]["title"], "Sauna");
+}
+
+#[test]
+fn an_open_editor_of_an_occurrence_keeps_the_change_of_another_client() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let this = Some(E_CAL_OBJ_MOD_THIS);
+    calendars.set_online(false);
+    from.save(&retitled(from, "Sauna", "Board"), this).unwrap();
+    let open = board_in(from);
+    calendars.go_online(true);
+    let place = "recurrenceOverrides/2026-12-29T10:00:00/description";
+    calendars.change_on_the_server(json!({place: "New"}));
+    from.upload_and_refresh();
+
+    let edited = open.replace("SUMMARY:Board", "SUMMARY:Chess");
+    from.save(&edited, this).unwrap();
+
+    let event = &calendars.events()[0];
+    let sauna = &event["recurrenceOverrides"]["2026-12-29T10:00:00"];
+    assert_eq!(sauna["title"], "Chess");
+    assert_eq!(sauna["description"], "New");
+}
+
+/// An occurrence with no edit has the edition of its series.
+#[test]
+fn an_open_editor_of_an_unchanged_occurrence_changes_only_that_one() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    calendars.set_online(false);
+    from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+    let open = board_in(from);
+    calendars.go_online(true);
+    calendars.change_on_the_server(json!({"title": "Newer"}));
+    from.upload_and_refresh();
+
+    let at = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Chess";
+    let mut lines: Vec<_> = open.split_inclusive('\n').collect();
+    lines.retain(|line| !line.starts_with("RRULE") && !line.starts_with("EXDATE"));
+    let edited = lines.concat().replace("SUMMARY:Board", at);
+    let edited = edited.replace("20261228T1", "20270101T1");
+    from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+
+    let event = &calendars.events()[0];
+    assert_eq!(event["title"], "Newer");
+    let overrides = event["recurrenceOverrides"].as_object().unwrap();
+    assert_eq!(overrides["2027-01-01T10:00:00"]["title"], "Chess");
+    assert_eq!(overrides.len(), 4, "{overrides:?}");
+}
+
+#[test]
+fn an_editor_open_during_the_upload_keeps_the_file() {
+    for is_new in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let from = &calendars.from;
+        let mut file = "";
+        if is_new {
+            file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FMTTYPE=text/plain;\r\n \
+                    X-FILENAME=numbers.txt:b25lIHR3bw==\r\n";
+        } else {
+            let server = &from.server;
+            let blob = server.with_account_mut(server.account_id(), |account| {
+                account.add_blob("text/plain", b"one two".to_vec())
+            });
+            let link = json!({"@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+                "title": "numbers.txt", "contentType": "text/plain", "size": 7});
+            calendars.change_on_the_server(json!({"links": {"a1": link}}));
+            from.upload_and_refresh();
+        }
+        calendars.set_online(false);
+        let edited = retitled(from, "Team", "Board");
+        let edited = edited.replace("END:VEVENT", &format!("{file}END:VEVENT"));
+        from.modify_all(&edited).unwrap();
+        let open = board_in(from);
+        assert!(open.contains("ATTACH"), "{open}");
+        calendars.go_online(true);
+        let before = calendars.events()[0]["links"].clone();
+        assert_eq!(before.as_object().unwrap().len(), 1);
+
+        from.modify_all(&open.replace("SUMMARY:Board", "SUMMARY:Team"))
+            .unwrap();
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], "Team");
+        assert_eq!(event["links"], before, "is_new: {is_new}");
+    }
+}
+
+/// The save from the open editor gets no answer, and the user changes the field again.
+#[test]
+fn a_field_set_back_with_no_answer_can_change_again() {
+    for title in ["Chess", "Board"] {
+        let calendars = Calendars::with_event(json!({"description": "Old"}));
+        let from = &calendars.from;
+        calendars.set_online(false);
+        from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+        let open = board_in(from);
+        calendars.go_online(true);
+        calendars.set_online(false);
+        from.modify_all(&open.replace("SUMMARY:Board", "SUMMARY:Team"))
+            .unwrap();
+        calendars.lose_the_update(false);
+        assert_eq!(calendars.events()[0]["title"], "Team");
+
+        from.modify_all(&retitled(from, "Team", title)).unwrap();
+        calendars.change_on_the_server(json!({"description": "New"}));
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], title);
+        assert_eq!(event["description"], "New");
+    }
+}
+
+/// The base of a move to an older row is also only in the text.
+#[test]
+fn a_move_to_an_older_row_with_no_answer_can_change_again() {
+    let calendars = Calendars::with_event(json!({}));
+    let (from, to) = (&calendars.from, &calendars.to);
+    // The first calendar keeps its row, because it is offline.
+    calendars.set_online(false);
+    put(from, to, ID, false, str::to_owned).unwrap();
+    from.set_online(false);
+    to.set_online(true);
+    calendars.change_on_the_server(json!({"calendarIds": {"CAL2": true}, "description": "New"}));
+    to.upload_and_refresh();
+    to.set_online(false);
+    put(to, from, ID, false, BOARD).unwrap();
+    calendars.lose_the_update(false);
+    assert_eq!(calendars.events()[0]["title"], "Board");
+
+    from.modify_all(&retitled(from, "Board", "Chess")).unwrap();
+    calendars.go_online(true);
+
+    let event = &calendars.events()[0];
+    assert_eq!(event["title"], "Chess");
+    assert_eq!(event["description"], "New");
 }

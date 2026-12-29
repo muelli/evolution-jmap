@@ -27,6 +27,7 @@ use jmap_cal_sync::{
 use jmap_client::Error;
 use jmap_proto::State;
 
+use crate::editions::EDITION;
 use crate::marshal;
 use crate::moved_base;
 use crate::scheduling::Removal;
@@ -552,6 +553,7 @@ pub(crate) unsafe fn save_component_with_retry(
 
     // The stamp never goes to the server.
     let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
+    let (icalendar, _) = edit_base::without_property(&icalendar, EDITION);
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
     let here = origin::of_client(sync.client(), sync.account_id());
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
@@ -588,10 +590,18 @@ pub(crate) unsafe fn save_component_with_retry(
 
     // SAFETY: the caller guarantees a valid string or NULL.
     let mut extra = unsafe { read_string(extra) };
+    // An update with no answer can be on the server.
+    let after_sent = |uid: &str, base: String| {
+        let sent = edit_base::sent_after(extra.as_deref().unwrap_or_default(), &base);
+        sync.version_after(uid, &base, &sent).unwrap_or(base)
+    };
     // A create has no base. A received change has one only when EDS merged it into a cached copy.
     let base_icalendar = match (&existing_uid, itip) {
         // The cache does not have the version of an event that moved here.
-        (_, Itip::Send | Itip::Suppress) if given_base.is_some() => given_base,
+        (Some(uid), Itip::Send | Itip::Suppress) if given_base.is_some() => {
+            given_base.map(|base| after_sent(uid, base))
+        }
+        (None, Itip::Send | Itip::Suppress) if given_base.is_some() => given_base,
         // An occurrence of a new series that moved here comes after the series.
         (Some(_), Itip::Send | Itip::Suppress) if given_sent.is_some() => {
             given_sent.as_ref().map(|(sent, _)| sent.clone())
@@ -599,10 +609,7 @@ pub(crate) unsafe fn save_component_with_retry(
         (None, _) => None,
         (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
-            Ok(base) => base.map(|base| {
-                let sent = edit_base::sent_after(extra.as_deref().unwrap_or_default(), &base);
-                sync.version_after(uid, &base, &sent).unwrap_or(base)
-            }),
+            Ok(base) => base.map(|base| after_sent(uid, base)),
             Err(_) => {
                 tracing::debug!(
                     account_id,
@@ -742,6 +749,8 @@ pub(crate) const GIVEN_UID: &str = "X-JMAP-GIVEN-UID";
 
 /// The property with the server version of an event that Evolution moves here, as Base64.
 ///
+/// In an edit from an editor that was open during an upload, it has the text of that editor.
+///
 /// See [`moved_base`]. The server never gets it.
 pub(crate) const GIVEN_BASE: &str = "X-JMAP-GIVEN-BASE";
 
@@ -767,9 +776,10 @@ pub(crate) fn sent_on_return(extra: &str) -> Option<String> {
     mark.map(|_| sent)
 }
 
-/// `text` without the properties that `backend.rs` adds to a moved event.
+/// `text` without the properties that `backend.rs` adds.
 pub(crate) fn without_private(text: &str) -> String {
-    let (text, _) = edit_base::without_property(text, GIVEN_SENT);
+    let (text, _) = edit_base::without_property(text, EDITION);
+    let (text, _) = edit_base::without_property(&text, GIVEN_SENT);
     let (text, _) = edit_base::without_property(&text, GIVEN_BASE);
     edit_base::without_property(&text, GIVEN_UID).0
 }

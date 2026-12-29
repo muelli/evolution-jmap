@@ -41,15 +41,15 @@ use eds_sys::{
     e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
     e_cal_component_id_copy, e_cal_component_id_free, e_cal_component_id_get_rid,
     e_cal_component_id_get_uid, e_cal_component_id_new, e_cal_component_is_instance,
-    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
-    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
-    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
-    e_cal_util_component_set_x_property, e_cal_util_is_first_instance,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_client_error_quark,
-    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_cal_component_new_from_string, e_cal_meta_backend_dup_sync_tag,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
+    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
+    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
+    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_client_error_quark, e_source_authentication_dup_user, e_source_authentication_get_type,
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_method, i_cal_component_get_next_component,
@@ -98,6 +98,7 @@ use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
+use crate::editions::{EDITION, Editions};
 use crate::marshal;
 use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
@@ -142,6 +143,8 @@ pub struct JmapCalBackend {
     unanswered: Slot<Mutex<HashMap<String, (String, String)>>>,
     /// The server and the account of the rows in the cache, while they are certain.
     settled_origin: Slot<Mutex<Option<String>>>,
+    /// The texts of the offline saves of this process.
+    editions: Slot<Mutex<Editions>>,
 }
 
 /// The server copy of a new event.
@@ -182,6 +185,7 @@ impl JmapCalBackend {
         backend.new_event_saves.init(Mutex::default());
         backend.uploaded.init(Mutex::default());
         backend.settled_origin.init(Mutex::default());
+        backend.editions.init(Mutex::default());
         backend
             .pending_decline_removals
             .init(Mutex::new(BTreeSet::new()));
@@ -377,6 +381,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).uploaded.init(Mutex::default());
             (*instance).unanswered.init(Mutex::default());
             (*instance).settled_origin.init(Mutex::default());
+            (*instance).editions.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -408,6 +413,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).uploaded.clear();
             (*instance).unanswered.clear();
             (*instance).settled_origin.clear();
+            (*instance).editions.clear();
         }
     }
 }
@@ -1011,12 +1017,23 @@ unsafe fn note_sent_update(
         let Some(saved) = marshal::icalendar_from_instances(instances, meta_backend.cast()) else {
             return;
         };
-        let (text, stamp) = edit_base::unstamp(&saved.icalendar);
+        let (text, mut stamp) = edit_base::unstamp(&saved.icalendar);
+        // The base of a move or of an open editor is in the text, and not in the row.
+        let given = edit_base::without_property(&text, ops::GIVEN_BASE).1;
+        let base =
+            given.and_then(|given| moved_base::decoded(&given, &origin_of_rows(meta_backend)?));
+        if let Some(base) = &base {
+            stamp = Some(edit_base::revision_of(base));
+        }
         let text = ops::without_private(&text);
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        if let Some(extra) = component_extra(cache, row)
-            && let Some(extra) =
-                edit_base::with_sent(&extra.to_string_lossy(), stamp.as_deref(), &text)
+        if let Some(extra) = component_extra(cache, row).map(|extra| {
+            let extra = extra.to_string_lossy();
+            base.map_or_else(
+                || extra.to_string(),
+                |base| edit_base::with_base(&extra, &base),
+            )
+        }) && let Some(extra) = edit_base::with_sent(&extra, stamp.as_deref(), &text)
         {
             set_component_extra(cache, row, &extra);
         }
@@ -1418,6 +1435,11 @@ unsafe extern "C" fn save_component_sync(
         let cal_cache = cache.as_ptr();
         let cache = cal_cache.cast();
         if saved != GFALSE {
+            if !ClientSave::runs() {
+                guard("note_uploaded_editions", (), || {
+                    note_uploaded_editions(meta_backend, &row, instances, out_new_uid);
+                });
+            }
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &row);
                 if saves.is_none() || out_new_uid.is_null() {
@@ -3468,6 +3490,9 @@ const X_JMAP_UID: &CStr = c"X-JMAP-UID";
 /// server never gets it.
 const X_JMAP_GIVEN_UID: &CStr = c"X-JMAP-GIVEN-UID";
 
+/// The [`EDITION`] of a text.
+const X_JMAP_EDITION: &CStr = c"X-JMAP-EDITION";
+
 /// The uid of the event itself, when `UID` has its JMAP id.
 ///
 /// libical gives an `X-` value with its TEXT escapes, and `UID` without them.
@@ -3706,6 +3731,178 @@ unsafe fn text_with_base(
     })
 }
 
+/// The text `calobj` of a client as an edit of the event on the server, if its editor was
+/// open during the upload.
+///
+/// The text gets the id of the event, and the text that the editor showed as its base. `None`
+/// means "no change": the text still waits, or its place in the series is not certain.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `calobj` a valid string or NULL.
+unsafe fn text_after_upload(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    scope: ECalObjModType,
+    cancellable: *mut GCancellable,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `Owned` frees each object, and the lists are
+    // freed here. The list `shown` holds the components that `others` and `before` own.
+    unsafe {
+        let event = parsed_event(calobj)?;
+        let name = x_property(event.as_ptr(), X_JMAP_EDITION)?;
+        let (saved, id) = lock(instance(backend)?.editions.get()?).on_server(&name)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let is_shown = e_cal_cache_contains(
+            cache.as_ptr(),
+            cstring_lossy(&id).as_ptr(),
+            ptr::null(),
+            E_CACHE_EXCLUDE_DELETED,
+        );
+        if is_shown == GFALSE {
+            return None;
+        }
+        let uid = jmap_uid(event.as_ptr())
+            .or_else(|| read_string(i_cal_component_get_uid(event.as_ptr())))?;
+        let text = cstring_lossy(&ops::without_private(&saved.text));
+        let before = parsed_event(text.as_ptr())?;
+        for event in [&event, &before] {
+            i_cal_component_set_uid(event.as_ptr(), cstring_lossy(&id).as_ptr());
+            set_jmap_uid(event.as_ptr(), &uid);
+        }
+        // With "all", EDS changes the series and not the occurrence in the text.
+        let occurrence = match scope {
+            E_CAL_OBJ_MOD_ALL => None,
+            E_CAL_OBJ_MOD_THIS => {
+                let edited = Owned::from_raw(e_cal_component_new_from_string(calobj))?;
+                occurrence_of(edited.as_ptr())
+            }
+            _ => return None,
+        };
+        let text = take_string(i_cal_component_as_ical_string(before.as_ptr()))?;
+        let text = cstring_lossy(&text);
+        let before = Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))?;
+        if occurrence_of(before.as_ptr()) != occurrence {
+            return None;
+        }
+        // A row can hold a new edit of another occurrence, so these come from the server version.
+        let extra = component_extra(cache.as_ptr(), &id)?;
+        let versions = edit_base::versions_of(&extra.to_string_lossy());
+        let server = Owned::from_raw(marshal::component_from_ical(versions.first()?))?;
+        let mut others = marshal::events_of(server.as_ptr());
+        let all = others.len();
+        others.retain(|event| occurrence_of(event.as_ptr()) != occurrence);
+        if others.len() == all {
+            return None;
+        }
+        let shown = others.iter().chain([&before]);
+        let shown = shown.fold(ptr::null_mut(), |list, event| {
+            g_slist_prepend(list, event.as_ptr().cast())
+        });
+        let base = with_inline_files(backend, shown, cancellable, ptr::null_mut()).map(|cloned| {
+            let list = if cloned.is_null() { shown } else { cloned };
+            let base = marshal::icalendar_from_instances(list, backend.cast());
+            e_util_free_nullable_object_slist(cloned);
+            base
+        });
+        g_slist_free(shown);
+        let base = base.ok().flatten();
+        let base = edit_base::unstamp(&base?.icalendar).0;
+        let base = moved_base::encoded(&origin_of_rows(backend)?, &base);
+        let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+        let text = ops::without_private(&cstring_lossy(&text).to_string_lossy());
+        tracing::debug!(id, "an editor was open during the upload of its event");
+        CString::new(edit_base::with_property(
+            &text,
+            "VEVENT",
+            ops::GIVEN_BASE,
+            &base,
+        ))
+        .ok()
+    }
+}
+
+/// The `RECURRENCE-ID` of `component`.
+///
+/// # Safety
+///
+/// `component` must point to a valid `ECalComponent`.
+unsafe fn occurrence_of(component: *mut ECalComponent) -> Option<String> {
+    // SAFETY: the contract of this function. The id is freed here.
+    unsafe {
+        let id = e_cal_component_get_id(component);
+        if id.is_null() {
+            return None;
+        }
+        let rid = read_string(e_cal_component_id_get_rid(id));
+        e_cal_component_id_free(id.cast());
+        rid.filter(|rid| !rid.is_empty())
+    }
+}
+
+/// Keeps the text of the edition `name` that EDS stored in the row `row`.
+///
+/// Online, EDS stores the text of the server, which has no edition.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `cancellable` valid or NULL.
+unsafe fn keep_edition(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    name: &str,
+    cancellable: *mut GCancellable,
+) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let Some(instance) = instance(backend).filter(|one| !one.state.is_connected()) else {
+            return;
+        };
+        let rows = cached_texts(backend, row, cancellable, ptr::null_mut()).unwrap_or_default();
+        let has_name = |text: &str| {
+            let (_, edition) = edit_base::without_property(text, EDITION);
+            edition.as_deref() == Some(name)
+        };
+        let mut rows = rows.iter().map(|text| text.to_string_lossy());
+        if let (Some(text), Some(editions)) =
+            (rows.find(|text| has_name(text)), instance.editions.get())
+        {
+            lock(editions).add(name.to_owned(), row.to_owned(), text.into_owned());
+        }
+    }
+}
+
+/// Notes the editions in `instances`, which an upload of the row `row` sent.
+///
+/// # Safety
+///
+/// As [`save_component_sync`].
+unsafe fn note_uploaded_editions(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    instances: *const GSList,
+    saved: *mut *mut gchar,
+) {
+    // SAFETY: the contract of this function. Each component owns its event.
+    unsafe {
+        let mut names = BTreeSet::new();
+        let mut link = instances;
+        while let Some(node) = link.as_ref() {
+            let component = node.data.cast::<ECalComponent>();
+            if !component.is_null() {
+                let event = e_cal_component_get_icalcomponent(component);
+                names.extend(x_property(event, X_JMAP_EDITION));
+            }
+            link = node.next;
+        }
+        let id = saved.as_ref().and_then(|saved| read_string(*saved));
+        let editions = instance(backend).and_then(|one| one.editions.get());
+        if let (Some(id), Some(editions)) = (id, editions) {
+            lock(editions).uploaded(row, &names, &id);
+        }
+    }
+}
+
 /// The lists that [`save_object`] extends.
 struct SavedLists {
     uids: *mut *mut GSList,
@@ -3741,7 +3938,15 @@ unsafe fn save_object(
         else {
             return false;
         };
-        let one = list_of([text]);
+        let edition = generated_uid();
+        let named = (!text.is_null()).then(|| {
+            let text = CStr::from_ptr(text).to_string_lossy();
+            let (text, _) = edit_base::without_property(&text, EDITION);
+            cstring_lossy(&edit_base::with_property(
+                &text, "VEVENT", EDITION, &edition,
+            ))
+        });
+        let one = list_of([named.as_ref().map_or(text, |text| text.as_ptr())]);
         let mut uids: *mut GSList = ptr::null_mut();
         let mut old: *mut GSList = ptr::null_mut();
         let mut new: *mut GSList = ptr::null_mut();
@@ -3779,6 +3984,11 @@ unsafe fn save_object(
             }
         }
         g_slist_free(one);
+        if let Some(row) = objects_in(uids).last().and_then(|uid| read_string(uid)) {
+            guard("keep_edition", (), || {
+                keep_edition(backend.cast(), &row, &edition, cancellable);
+            });
+        }
         *lists.uids = g_slist_concat(*lists.uids, uids);
         *lists.old = g_slist_concat(*lists.old, old);
         *lists.new = g_slist_concat(*lists.new, new);
@@ -3815,6 +4025,10 @@ unsafe extern "C" fn modify_objects_sync(
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
+                    let edit = guard("text_after_upload", None, || {
+                        text_after_upload(backend.cast(), calobj, mod_type, cancellable)
+                    });
+                    let calobj = edit.as_ref().map_or(calobj, |text| text.as_ptr());
                     let Ok(mut target) = target_of(backend.cast(), calobj, cancellable, error)
                     else {
                         break;

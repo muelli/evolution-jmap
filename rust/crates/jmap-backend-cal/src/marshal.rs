@@ -13,9 +13,9 @@ use eds_sys::{
     ETimezoneCache, I_CAL_ANY_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
     I_CAL_TZID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
     ICalComponentKind, ICalTimezone, e_cal_component_get_icalcomponent,
-    e_cal_meta_backend_info_free, e_cal_meta_backend_info_new, e_source_selectable_dup_color,
-    e_timezone_cache_get_timezone, i_cal_component_as_ical_string, i_cal_component_clone,
-    i_cal_component_get_first_component, i_cal_component_get_first_property,
+    e_cal_component_new_from_string, e_cal_meta_backend_info_free, e_cal_meta_backend_info_new,
+    e_source_selectable_dup_color, e_timezone_cache_get_timezone, i_cal_component_as_ical_string,
+    i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_next_component, i_cal_component_get_next_property,
     i_cal_component_get_timezone, i_cal_component_get_uid, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_component_new_vcalendar, i_cal_component_take_component,
@@ -258,6 +258,23 @@ pub unsafe fn icalendar_from_instances(
         ical_from_component(calendar.as_ptr())?
     };
     Some(SavedComponent { uid, icalendar })
+}
+
+/// Each event and occurrence in the `VCALENDAR` `component`.
+///
+/// # Safety
+///
+/// `component` must point to a valid `ICalComponent`.
+pub(crate) unsafe fn events_of(component: *mut ICalComponent) -> Vec<Owned<ECalComponent>> {
+    // SAFETY: the contract of this function. `Owned` takes each new object.
+    unsafe {
+        let events = child_components(component, I_CAL_VEVENT_COMPONENT);
+        let texts = events.into_iter().filter_map(|event| {
+            let text = CString::new(ical_from_component(event.as_ptr())?).ok()?;
+            Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))
+        });
+        texts.collect()
+    }
 }
 
 /// Drops a reference taken by [`component_from_ical`].

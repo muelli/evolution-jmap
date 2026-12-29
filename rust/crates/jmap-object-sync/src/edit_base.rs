@@ -147,6 +147,18 @@ fn sent_from(entry: &str) -> Option<(&str, &str)> {
     entry.strip_prefix(SENT)?.split_once('\n')
 }
 
+/// `extra` that also keeps `base`, the base of an edit that no version of `extra` names.
+pub fn with_base(extra: &str, base: &str) -> String {
+    let (sent, mut versions): (Vec<_>, Vec<_>) = entries_of(extra)
+        .into_iter()
+        .partition(|entry| entry.starts_with(SENT));
+    if !versions.iter().any(|version| version == base) {
+        versions.truncate(KEPT - 1);
+        versions.push(base.to_owned());
+    }
+    joined(versions, sent)
+}
+
 /// `extra` with `sent`, the text of an update that got no answer.
 ///
 /// `stamp` is the stamp of the edited object. `None` means that `extra` does not have the
@@ -279,6 +291,20 @@ mod tests {
             later = extra(&format!("v{index}"), Some(&later));
         }
         assert!(!later.contains("second"), "{later}");
+    }
+
+    #[test]
+    fn with_base_keeps_the_base_of_an_update_with_no_answer() {
+        assert_eq!(with_base(V1, V1), V1);
+        let mut all = V1.to_owned();
+        for index in 0..KEPT {
+            all = extra(&format!("v{index}"), Some(&all));
+        }
+        let all = with_base(&all, V2);
+        assert_eq!(versions_of(&all), ["v3", "v2", "v1", V2]);
+        let all = with_sent(&all, Some(&revision_of(V2)), "sent").unwrap();
+        assert_eq!(sent_after(&all, V2), ["sent"]);
+        assert_eq!(sent_after(&with_base(&all, V2), V2), ["sent"]);
     }
 
     #[test]

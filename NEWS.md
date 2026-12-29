@@ -47,6 +47,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   started, the calendars of Evolution could stop until a restart. Now they go on.
 - When you deleted a new event while its upload ran, it came back, also on the
   server. Now it stays deleted, and the server tells the guests.
+- When the editor of an event stayed open while an offline change of the event
+  went to the server, a field that you then set back to its old value was not
+  saved. For a new event, the save could also undo what another client had
+  changed since. Now Evolution saves exactly what you change in the editor.
 - When you deleted a new event at the moment its upload finished, the deletion
   could fail with "Object not found". Now the event goes.
 - When the connection broke while a new event went to the server, and you then

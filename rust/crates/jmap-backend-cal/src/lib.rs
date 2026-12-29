@@ -18,6 +18,7 @@
 
 pub mod backend;
 pub mod connect;
+mod editions;
 pub mod factory;
 pub mod marshal;
 pub mod module;

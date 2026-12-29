@@ -309,7 +309,7 @@ unsafe fn version(calendar: *mut ECalMetaBackend, row: &str, stamp: &str) -> Opt
 }
 
 /// The value of a [`GIVEN_BASE`]: the origin of the version, and then the version.
-fn encoded(origin: &str, version: &str) -> String {
+pub(crate) fn encoded(origin: &str, version: &str) -> String {
     STANDARD.encode(format!("{origin}\n{version}"))
 }
 
