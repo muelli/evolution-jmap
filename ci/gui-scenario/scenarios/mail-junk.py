@@ -43,9 +43,11 @@ def setup():
     server = Jmap()
     junk = server.create_mailbox("Junk", "junk")
     projects = server.create_mailbox("Projects")
-    for subject, mailbox in ((MARKED, projects), (FILED_BY_SERVER, junk)):
-        # No keyword says that these messages are junk or read.
-        patch = {"mailboxIds": {mailbox: True}, "keywords": {}}
+    # No keyword says that these messages are junk. The first one is read: else Evolution
+    # can mark it as read during the steps, in an update of its own.
+    read = {"$seen": True}
+    for subject, mailbox, keywords in ((MARKED, projects, read), (FILED_BY_SERVER, junk, {})):
+        patch = {"mailboxIds": {mailbox: True}, "keywords": keywords}
         server.update("Email", server.emails()[subject]["id"], patch)
     say("setup: one message in Projects, one that the server filed in Junk")
 
@@ -82,9 +84,6 @@ def run():
 
     select_folder(ACCOUNT, "Projects")
     select_message(MARKED)
-    # The read mark goes to the server first, so that it does not mix with the next update.
-    menu_item("Message/Mark As/Read")
-    wait_for(lambda: "$seen" in server.keywords_of(MARKED), f"{MARKED!r} read")
     before = log_count(KEYWORDS_ALONE.format(marked_id))
     ctrl_key(XK_j)
     confirm("Mark as Junk", "mark-as-junk")
