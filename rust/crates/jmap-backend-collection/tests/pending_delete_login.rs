@@ -5,15 +5,17 @@
 // The tests call the `authenticate_sync` vfunc on a real backend with a real
 // registry server object, against the mock server. No D-Bus is necessary.
 
+use std::ptr;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use eds_sys::{ESource, e_source_get_enabled, e_source_ref_main_context, e_source_set_enabled};
-use glib_sys::{
-    GFALSE, g_main_context_acquire, g_main_context_iteration, g_main_context_release,
-    g_main_context_unref,
-};
+use eds_sys::{ESource, e_source_get_enabled, e_source_set_enabled};
+use glib_sys::{GFALSE, g_main_context_acquire, g_main_context_iteration, g_main_context_release};
 use jmap_collection_sync::pending::Due;
 use jmap_mock::MockServer;
+
+/// GLib and EDS change class data with no lock, so one account exists at a time.
+static TURN: Mutex<()> = Mutex::new(());
 
 mod common;
 use common::with_timeout_duration;
@@ -32,24 +34,30 @@ fn leave_pending(child: *mut ESource, login: &str) {
     }
 }
 
-/// Whether `child` is on, and waits for no delete. The worker changes both in the context of
-/// the source, and EDS reads them with no lock, so the test holds that context for the read.
-/// No other thread runs the context, so the test also runs what the worker left in its queue.
-fn is_shown(child: *mut ESource) -> bool {
-    // SAFETY: a live child source. The reference to its context ends after the last use, and
-    // the release belongs to the acquire before it.
+/// The result of `read`, or `None` if a worker has the default main context now.
+///
+/// No thread runs that context here, so this also runs what a worker left in its queue. EDS
+/// and the worker change sources there, and EDS reads some values with no lock.
+fn in_main_context<T>(read: impl FnOnce() -> T) -> Option<T> {
+    // SAFETY: NULL is the default main context. The release belongs to the acquire before it.
     unsafe {
-        let context = e_source_ref_main_context(child);
-        let mut shown = false;
-        if g_main_context_acquire(context) != GFALSE {
-            while g_main_context_iteration(context, GFALSE) != GFALSE {}
-            shown = e_source_get_enabled(child) != GFALSE
-                && jmap_config::pending_delete::read(child).is_none();
-            g_main_context_release(context);
+        if g_main_context_acquire(ptr::null_mut()) == GFALSE {
+            return None;
         }
-        g_main_context_unref(context);
-        shown
+        while g_main_context_iteration(ptr::null_mut(), GFALSE) != GFALSE {}
+        let result = read();
+        g_main_context_release(ptr::null_mut());
+        Some(result)
     }
+}
+
+/// Whether `child` is on, and waits for no delete.
+fn is_shown(child: *mut ESource) -> bool {
+    // SAFETY: a live child source.
+    in_main_context(|| unsafe {
+        e_source_get_enabled(child) != GFALSE && jmap_config::pending_delete::read(child).is_none()
+    })
+    .unwrap_or(false)
 }
 
 fn wait_until(what: &str, done: impl Fn() -> bool) {
@@ -85,6 +93,7 @@ fn mock_with_two_calendars() -> MockServer {
 
 #[test]
 fn a_login_sends_the_delete_that_got_no_answer() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     with_timeout_duration(Duration::from_secs(30), || {
         let server = mock_with_two_calendars();
         let port = port_of(&server);
@@ -100,6 +109,11 @@ fn a_login_sends_the_delete_that_got_no_answer() {
         wait_until("the calendar is still on the server", || {
             calendars(&server) == 1
         });
+        // The worker still uses the registry server until the source is gone.
+        wait_until("the source stays", || {
+            in_main_context(|| account.calendars())
+                .is_some_and(|names| !names.iter().any(|name| name == "Work"))
+        });
     });
 }
 
@@ -107,6 +121,7 @@ fn a_login_sends_the_delete_that_got_no_answer() {
 /// server.
 #[test]
 fn a_login_to_a_different_server_deletes_nothing_and_shows_the_calendar() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     with_timeout_duration(Duration::from_secs(30), || {
         let server = mock_with_two_calendars();
         let account = Account::new("jmap-pending-moved", port_of(&server));
@@ -125,6 +140,7 @@ fn a_login_to_a_different_server_deletes_nothing_and_shows_the_calendar() {
 /// ends. The login must not end the window.
 #[test]
 fn a_login_in_the_undo_window_deletes_nothing() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     with_timeout_duration(Duration::from_secs(30), || {
         let server = mock_with_two_calendars();
         let account = Account::new("jmap-pending-window", port_of(&server));

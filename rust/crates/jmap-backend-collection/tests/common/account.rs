@@ -15,6 +15,7 @@ use eds_sys::{
     e_source_dup_display_name, e_source_registry_server_add_source, e_source_registry_server_new,
     g_file_new_for_path,
 };
+use gio_sys::{G_FILE_QUERY_INFO_NONE, g_file_query_file_type};
 use glib_sys::{GFALSE, g_list_free, gchar};
 use gobject_sys::{g_object_new, g_object_unref, g_type_class_ref};
 use jmap_backend_collection::backend::{JmapCollectionBackend, JmapCollectionBackendClass};
@@ -156,11 +157,12 @@ impl Account {
 
 impl Drop for Account {
     fn drop(&mut self) {
-        // SAFETY: the three references that `new` took.
+        // SAFETY: the three references that `new` took. The account source goes last: the
+        // server releases the children, and a child uses its parent when it ends.
         unsafe {
             g_object_unref(self.backend.cast());
-            g_object_unref(self.source.cast());
             g_object_unref(self.server.cast());
+            g_object_unref(self.source.cast());
         }
     }
 }
@@ -175,6 +177,15 @@ pub fn scratch() -> PathBuf {
         // SAFETY: each test calls this first, and nothing reads the environment
         // before this call ends.
         unsafe { std::env::set_var("XDG_CACHE_HOME", &directory) };
+        // GIO sets a static variable with no lock at the first query of a file. Two registry
+        // servers can do that at the same time, so one query comes before all of them.
+        let path = CString::new(directory.as_os_str().as_encoded_bytes()).expect("no NUL");
+        // SAFETY: a NUL-terminated path that the callee copies, and the one reference to the file.
+        unsafe {
+            let file = g_file_new_for_path(path.as_ptr());
+            g_file_query_file_type(file, G_FILE_QUERY_INFO_NONE, ptr::null_mut());
+            g_object_unref(file.cast());
+        }
     });
     directory
 }
