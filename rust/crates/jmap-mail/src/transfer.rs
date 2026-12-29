@@ -377,6 +377,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut changes = Changes::new();
             let mut arrivals = Changes::new();
             let mut failure = None;
+            let mut kept = false;
             let limit = parent_store(source).map_or(1, |store| store.changes_per_request());
             let mut together = Vec::new().into_iter();
             let mut walk = JunkWalk::default();
@@ -489,6 +490,7 @@ unsafe extern "C" fn transfer_messages_to_sync(
                         changes.remove(text);
                     }
                 }
+                kept |= matches!(filed, Ok(Filed::Queued(_) | Filed::Held));
                 match filed {
                     Ok(Filed::Landed) | Ok(Filed::Queued(_)) | Ok(Filed::Rechained(_)) => {
                         reported.set(index, uid)
@@ -506,6 +508,15 @@ unsafe extern "C" fn transfer_messages_to_sync(
                         failure.get_or_insert(problem);
                     }
                 }
+            }
+
+            // Only the rows know of a queued filing, and a copy can be on one of
+            // the two rows only. A crash before the next save would lose it.
+            if kept {
+                save_summary(summary);
+            }
+            if !arrivals.is_empty() {
+                save_summary(camel_folder_get_folder_summary(destination));
             }
 
             // This tells a message list on screen about the removed rows. The
@@ -1385,19 +1396,32 @@ unsafe fn rewrite_origin_row(
     Some(joined)
 }
 
+/// Writes the dirty rows to the summary database now. A failure leaves them
+/// for the next save.
+///
+/// # Safety
+///
+/// `summary` must be a live summary.
+unsafe fn save_summary(summary: *mut CamelFolderSummary) {
+    let mut save_error: *mut GError = ptr::null_mut();
+    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
+    unsafe {
+        camel_folder_summary_save(summary, &mut save_error);
+        g_clear_error(&mut save_error);
+    }
+}
+
 /// Writes a changed row to the summary database now.
 ///
 /// # Safety
 ///
 /// `summary` must be a live summary and `info` a live row of it.
 unsafe fn save_row(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo) {
-    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
+    // SAFETY: the contract above.
     unsafe {
         camel_message_info_set_dirty(info, GTRUE);
         camel_folder_summary_touch(summary);
-        let mut save_error: *mut GError = ptr::null_mut();
-        camel_folder_summary_save(summary, &mut save_error);
-        g_clear_error(&mut save_error);
+        save_summary(summary);
     }
 }
 
@@ -1987,13 +2011,11 @@ unsafe fn settle_rows_of(
             }
         }
     }
-    // SAFETY: the contract above, and an out-parameter that is writable and NULL.
+    // SAFETY: the contract above.
     unsafe {
         if cleared {
             camel_folder_summary_touch(summary);
-            let mut save_error: *mut GError = ptr::null_mut();
-            camel_folder_summary_save(summary, &mut save_error);
-            g_clear_error(&mut save_error);
+            save_summary(summary);
         }
         if !changes.is_empty() {
             camel_folder_changed(folder, changes.as_ptr());

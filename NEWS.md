@@ -621,6 +621,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   missing. Now the list keeps the address of each person.
 - When you moved an event to a second calendar offline and another program then
   moved it back, the event was deleted on the server. Now it stays.
+- When you copied a message to a folder while offline and then closed Evolution,
+  the copy could be lost: a message that you saved offline, or that you had read
+  or flagged offline before. Now it stays, also after a crash.
 
 ## 0.8.2 (2026-12-28)
 

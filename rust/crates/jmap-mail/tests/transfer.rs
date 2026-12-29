@@ -1710,6 +1710,64 @@ fn a_message_saved_and_copied_offline_lands_in_both_folders() {
     );
 }
 
+/// Only the source row knows of the copy, and it was saved before the copy.
+/// `quits` saves the summary as a normal end of the process does.
+#[test]
+fn a_copy_of_an_unsent_message_survives_a_restart() {
+    for quits in [true, false] {
+        let fixture = Fixture::restartable();
+        assert!(fixture.account.jmap().drop_connection());
+        let appended = fixture.append_offline(fixture.inbox);
+        save_summary(fixture.inbox);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+            .expect_ok();
+        if quits {
+            save_summary(fixture.inbox);
+        }
+
+        let restarted = Account::open_at(fixture.account.directory());
+        let client =
+            Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+        restarted.connect(MailSync::new(client, fixture.server.account_id()));
+        let inbox = open(&restarted, "Inbox");
+        fixture.synchronize(inbox).expect_ok();
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(inbox.cast()) };
+
+        assert_eq!(
+            fixture.mailboxes_of_the_upload(),
+            BTreeMap::from([
+                (fixture.inbox_id.clone(), true),
+                (fixture.archive_id.clone(), true)
+            ]),
+            "the copy is lost (a normal end: {quits})"
+        );
+    }
+}
+
+/// A row that was read offline and saved is not saved again for its mark only.
+#[test]
+fn an_offline_copy_of_a_read_message_survives_a_restart() {
+    let fixture = Fixture::restartable();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.mark_read();
+    save_summary(fixture.inbox);
+    let copy = fixture.transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false);
+    copy.expect_ok();
+
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let folders = ["Inbox", "Archive"].map(|name| open(&restarted, name));
+    let filings = folders.map(|folder| filing_of(folder, fixture.uid()));
+    for folder in folders {
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(folder.cast()) };
+    }
+    assert!(filings[0].is_some(), "the source row lost the copy");
+    assert!(filings[1].is_some(), "the destination row lost the copy");
+}
+
 /// A queued message has a filing of its own, and the user files it again
 /// before a reconnect. The row holds one filing and the first destination has
 /// no row, so the second filing is refused and the first one still lands.

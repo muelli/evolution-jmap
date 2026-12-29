@@ -619,12 +619,21 @@ pub(crate) unsafe fn swap_pending_filing(
     if data.filing.as_deref() != expected {
         return Err(data.filing.as_deref().cloned());
     }
+    let changed = data.filing.as_deref() != next.as_ref();
     data.filing = next.map(Box::new);
+    drop(data);
+    if changed {
+        // SAFETY: the contract above. The lock of the slot is free again.
+        unsafe { camel_message_info_set_dirty(info, GTRUE) };
+    }
     Ok(())
 }
 
 /// Records the filing that a move or copy could not send while offline, or
 /// clears it once the filing lands or the row gives up on it.
+///
+/// The next save of the summary writes only dirty rows. The mark for the server
+/// makes a row dirty only if it is new, so a changed filing does it here.
 ///
 /// For a row of a different type, the function does nothing. This is the same
 /// fallback that [`set_server_keywords`] uses for a row from a summary that is
@@ -638,8 +647,14 @@ pub(crate) unsafe fn set_pending_filing(info: *mut CamelMessageInfo, filing: Opt
     let Some(row) = (unsafe { JmapMessageInfo::borrow(info) }) else {
         return;
     };
-    if let Some(mut data) = row.data() {
+    let changed = row.data().is_some_and(|mut data| {
+        let changed = data.filing.as_deref() != filing.as_ref();
         data.filing = filing.map(Box::new);
+        changed
+    });
+    if changed {
+        // SAFETY: the contract above. The lock of the slot is free again.
+        unsafe { camel_message_info_set_dirty(info, GTRUE) };
     }
 }
 
