@@ -255,6 +255,14 @@ impl Fixture {
         }
     }
 
+    /// Makes the server too busy for the next keyword change, two times for the
+    /// reason that [`Self::refuse_keyword_change`] gives.
+    fn delay_keyword_change(&self) {
+        for _ in 0..2 {
+            self.server.fail_next_method_with_status("Email/set", 503);
+        }
+    }
+
     /// The [`print`] of the raw source of each message in `mailbox` of
     /// `account`, with its keywords.
     fn in_mailbox(&self, account: &Id, mailbox: &Id) -> Vec<(Print, Vec<String>)> {
@@ -1545,12 +1553,10 @@ fn a_held_move_waits_for_the_keyword_change_of_its_row() {
         )
         .expect_ok();
     fixture.reconnect();
-    fixture
-        .server
-        .fail_next_method_with_status("Email/set", 503);
+    fixture.delay_keyword_change();
 
     assert!(!synchronize(fixture.own_inbox), "the server was busy");
-    synchronize(fixture.own_inbox);
+    assert!((0..2).any(|_| synchronize(fixture.own_inbox)));
 
     assert_eq!(
         fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
@@ -1658,9 +1664,7 @@ fn a_held_move_stays_when_the_flag_before_it_fails() {
         )
         .expect_ok();
     fixture.reconnect();
-    fixture
-        .server
-        .fail_next_method_with_status("Email/set", 503);
+    fixture.delay_keyword_change();
 
     let second = fixture.transfer(
         fixture.own_inbox,
@@ -1671,7 +1675,7 @@ fn a_held_move_stays_when_the_flag_before_it_fails() {
 
     assert!(!second.message().is_empty(), "the user sees the failure");
     assert!(fixture.has_message(&fixture.own_account, &fixture.own_uid));
-    assert!(synchronize(fixture.own_inbox));
+    assert!((0..2).any(|_| synchronize(fixture.own_inbox)));
     assert_eq!(
         fixture.in_mailbox(&fixture.shared_account, &fixture.shared_archive_id),
         vec![(
