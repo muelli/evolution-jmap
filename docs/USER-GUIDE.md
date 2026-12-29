@@ -188,7 +188,7 @@ Evolution does not ask when it cannot read the identities, for example when you 
 
 ### Scheduled send
 
-In the composer, open `File`, then `Send Later`. The menu offers these presets:
+In the composer, open `File`, then `Send Later`. The menu offers these presets, the earliest time first:
 
 - `In One Hour`
 - The next local `08:00`, `12:00`, `18:00` and `21:00`. The menu labels each one Today, Tomorrow or a weekday name.

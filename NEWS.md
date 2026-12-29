@@ -10,6 +10,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 `0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
 
 - The German translation is complete again.
+- The times in the `Send Later` menu were not in order: "Today, 09:00" could
+  stand after "Today, 21:00". Now the earliest time comes first.
 - After the computer woke up from a suspend, the first save could wait for 30
   seconds and then fail, because the old connection to the server was dead.
   Now the save uses a new connection at once.

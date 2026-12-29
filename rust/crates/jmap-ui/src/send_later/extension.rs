@@ -141,6 +141,8 @@ struct SendState {
     menu_action: MenuAction,
     /// The group that holds the preset actions, used to update their labels.
     action_group: MenuActionGroup,
+    /// The preset of each menu item, as the labels show them.
+    presets: Vec<Preset>,
 }
 
 impl SendState {
@@ -233,14 +235,16 @@ impl Extension for SendLater {
     }
 }
 
-/// The action name of the menu item for one preset.
-fn action_name(preset: Preset) -> CString {
-    CString::new(format!("jmap-send-later-{}", schedule::slug(preset))).unwrap_or_default()
+/// The action names of the preset items, from the top of the menu. A name has
+/// the position and not the preset, because the order changes with the clock.
+fn action_names() -> impl Iterator<Item = CString> {
+    (0..schedule::offered().len())
+        .map(|position| CString::new(format!("jmap-send-later-{position}")).unwrap_or_default())
 }
 
 /// The `.eui` of the submenu: one item for each offered moment, plus the
 /// custom item. The function builds it, not a constant, because
-/// [`schedule::offered`] sets which moments to offer.
+/// [`schedule::offered`] sets how many moments to offer.
 ///
 /// The submenu goes into the `pre-edit-menu`/`custom-actions-placeholder`
 /// placeholders of `main-menu`. The composer extensions of evolution-ews use
@@ -248,11 +252,8 @@ fn action_name(preset: Preset) -> CString {
 /// has the same structure, with one `<item>` in place of a full `<submenu>`.
 fn ui_definition() -> CString {
     let mut items = String::new();
-    for preset in schedule::offered() {
-        items.push_str(&format!(
-            "<item action='jmap-send-later-{}'/>",
-            schedule::slug(preset)
-        ));
+    for name in action_names() {
+        items.push_str(&format!("<item action='{}'/>", name.to_string_lossy()));
     }
     items.push_str("<separator/><item action='jmap-send-later-custom'/>");
     CString::new(format!(
@@ -279,18 +280,14 @@ const GROUP_NAME: &CStr = c"jmap-send-later";
 unsafe fn build_menu(
     composer: *mut EMsgComposer,
     editor: *mut EHTMLEditor,
-) -> Option<(MenuAction, MenuActionGroup)> {
+) -> Option<(MenuAction, MenuActionGroup, Vec<Preset>)> {
     // SAFETY: the contract of this function makes the editor live.
     let ui_manager = unsafe { e_html_editor_get_ui_manager(editor) };
     if ui_manager.is_null() {
         return None;
     }
 
-    let mut names: Vec<CString> = schedule::offered()
-        .iter()
-        .copied()
-        .map(action_name)
-        .collect();
+    let mut names: Vec<CString> = action_names().collect();
     names.push(CString::new("jmap-send-later-custom").unwrap_or_default());
 
     let mut entries: Vec<EUIActionEntry> = Vec::with_capacity(1 + names.len());
@@ -306,7 +303,7 @@ unsafe fn build_menu(
         change_state: None,
     });
     // One action for each offered moment, plus the custom item. All use
-    // `on_activate`, which gets the moment from the action name.
+    // `on_activate`, which gets the item from the action name.
     for name in &names {
         let is_custom = name.to_bytes().ends_with(b"-custom");
         entries.push(EUIActionEntry {
@@ -360,8 +357,8 @@ unsafe fn build_menu(
     // SAFETY: the action is live; the code found it immediately before.
     unsafe { set_menu_sensitive(menu_action, action_group, false) };
     // SAFETY: the group is live; the code found it immediately before.
-    unsafe { refresh_labels(action_group) };
-    Some((menu_action, action_group))
+    let presets = unsafe { refresh_labels(action_group) };
+    Some((menu_action, action_group, presets))
 }
 
 /// Adds the menu (insensitive) and starts the gate.
@@ -371,7 +368,7 @@ unsafe fn constructed(extension: *mut EExtension) {
         // composer for which GObject made this extension.
         let composer: *mut EMsgComposer = e_extension_get_extensible(extension).cast();
         let editor = e_msg_composer_get_editor(composer);
-        let Some((menu_action, action_group)) = build_menu(composer, editor) else {
+        let Some((menu_action, action_group, presets)) = build_menu(composer, editor) else {
             return;
         };
 
@@ -383,6 +380,7 @@ unsafe fn constructed(extension: *mut EExtension) {
             offline: link::shell_is_offline(),
             menu_action,
             action_group,
+            presets,
         });
         STATE.set(composer.cast(), state);
         link::watch_shell(link::default_shell(), composer.cast(), on_shell_changed);
@@ -458,7 +456,7 @@ unsafe fn follow_shell(composer: *mut GObject) {
                     state.menu_action,
                     translate(if offline { OFFLINE } else { OFFERED }),
                 );
-                refresh_labels(state.action_group);
+                state.presets = refresh_labels(state.action_group);
             }
             return;
         }
@@ -543,7 +541,7 @@ unsafe fn gate(composer: *mut GObject) {
                 state.menu_action,
                 translate(if offline { OFFLINE } else { CHECKING }),
             );
-            refresh_labels(state.action_group);
+            state.presets = refresh_labels(state.action_group);
         }
     }
 
@@ -595,11 +593,7 @@ unsafe fn set_menu_sensitive(
     if action_group.is_null() {
         return;
     }
-    let mut names: Vec<CString> = schedule::offered()
-        .iter()
-        .copied()
-        .map(action_name)
-        .collect();
+    let mut names: Vec<CString> = action_names().collect();
     names.push(CString::new("jmap-send-later-custom").unwrap_or_default());
     for name in &names {
         // SAFETY: the contract makes the group live; it owns its actions.
@@ -672,7 +666,8 @@ unsafe fn apply_gate(
     }
 }
 
-/// Sets the label of each preset item from the current clock.
+/// Sets the label of each preset item from the current clock, in the order of
+/// time. Returns the preset of each item.
 ///
 /// The menu build and each gate run call this function. A composer that stays
 /// open past one of its suggestions keeps a stale label. Thus
@@ -683,26 +678,24 @@ unsafe fn apply_gate(
 ///
 /// `action_group` must be a live `EUIActionGroup` that holds the actions of
 /// this submenu, on the main loop.
-unsafe fn refresh_labels(action_group: MenuActionGroup) {
+unsafe fn refresh_labels(action_group: MenuActionGroup) -> Vec<Preset> {
+    let mut presets = Vec::new();
     if action_group.is_null() {
-        return;
+        return presets;
     }
-    for preset in schedule::offered() {
-        let Some(occurrence) = schedule::resolve(preset) else {
-            continue;
-        };
-        let name = action_name(preset);
+    for (name, (preset, occurrence)) in action_names().zip(schedule::upcoming()) {
+        presets.push(preset);
         // SAFETY: the contract makes the group live. The group owns the action
-        // (the loop skips NULL), and the setter copies the label.
+        // (the code skips NULL), and the setter copies the label.
         unsafe {
-            let action = e_ui_action_group_get_action(action_group, name.as_ptr());
-            if action.is_null() {
-                continue;
+            let action = group_action(action_group, &name);
+            if !action.is_null() {
+                let label = CString::new(occurrence.label).unwrap_or_default();
+                e_ui_action_set_label(action, label.as_ptr());
             }
-            let label = CString::new(occurrence.label).unwrap_or_default();
-            e_ui_action_set_label(action, label.as_ptr());
         }
     }
+    presets
 }
 
 /// Names the editable entry of `field`'s time combo with the combo's own
@@ -916,7 +909,7 @@ unsafe extern "C" fn on_activate(
 }
 
 /// The dispatch that the `activate` handlers of both menu layers share. It
-/// gets the clicked moment from the action name (each layer reads the name
+/// gets the clicked item from the action name (each layer reads the name
 /// differently, see the two `on_activate` functions). Thus a new preset needs
 /// only a line in [`schedule::offered`], not a new trampoline.
 fn dispatch_activation(name: Option<&str>, composer: gpointer) {
@@ -924,7 +917,7 @@ fn dispatch_activation(name: Option<&str>, composer: gpointer) {
     unsafe {
         match chosen(name) {
             Some(Choice::Custom) => activate_custom(composer.cast()),
-            Some(Choice::Preset(preset)) => activate(composer.cast(), preset),
+            Some(Choice::Item(position)) => activate(composer.cast(), position),
             None => {}
         }
     }
@@ -934,18 +927,19 @@ fn dispatch_activation(name: Option<&str>, composer: gpointer) {
 #[derive(Debug, PartialEq, Eq)]
 enum Choice {
     Custom,
-    Preset(Preset),
+    /// A preset, by its position in the menu.
+    Item(usize),
 }
 
 /// Reads the clicked menu item from the action name. Returns `None` for a name
 /// that this extension does not own.
 fn chosen(name: Option<&str>) -> Option<Choice> {
-    let slug = name?.strip_prefix("jmap-send-later-")?;
-    tracing::trace!(slug, "send-later: menu item activated");
-    if slug == "custom" {
+    let item = name?.strip_prefix("jmap-send-later-")?;
+    tracing::trace!(item, "send-later: menu item activated");
+    if item == "custom" {
         Some(Choice::Custom)
     } else {
-        schedule::from_slug(slug).map(Choice::Preset)
+        item.parse().ok().map(Choice::Item)
     }
 }
 
@@ -966,8 +960,11 @@ struct PendingSchedule {
 /// # Safety
 ///
 /// `composer` must be a live decorated composer, on the main loop.
-unsafe fn activate(composer: *mut GObject, preset: Preset) {
-    let Some(occurrence) = schedule::resolve(preset) else {
+unsafe fn activate(composer: *mut GObject, position: usize) {
+    // SAFETY: the composer is live and decorated, on the main loop, per the contract.
+    let preset =
+        unsafe { state(composer) }.and_then(|state| state.borrow().presets.get(position).copied());
+    let Some(occurrence) = preset.and_then(schedule::resolve) else {
         // SAFETY: the contract of this function makes the composer live.
         unsafe { refuse_send(composer, translate(NO_CLOCK)) };
         return;
@@ -1371,11 +1368,11 @@ mod tests {
     }
 
     #[test]
-    fn each_offered_action_name_reads_back_as_its_preset() {
-        for preset in schedule::offered() {
-            let name = action_name(preset);
+    fn each_action_name_reads_back_as_its_position() {
+        assert_eq!(action_names().count(), schedule::offered().len());
+        for (position, name) in action_names().enumerate() {
             let name = name.to_str().unwrap();
-            assert_eq!(chosen(Some(name)), Some(Choice::Preset(preset)), "{name}");
+            assert_eq!(chosen(Some(name)), Some(Choice::Item(position)), "{name}");
         }
     }
 
@@ -1391,8 +1388,7 @@ mod tests {
     fn the_menu_definition_names_every_action() {
         let ui = ui_definition();
         let ui = ui.to_str().unwrap();
-        let names = schedule::offered().into_iter().map(action_name);
-        for name in names.chain([c"jmap-send-later-custom".to_owned()]) {
+        for name in action_names().chain([c"jmap-send-later-custom".to_owned()]) {
             let attribute = format!("action='{}'", name.to_str().unwrap());
             assert!(ui.contains(&attribute), "{attribute} is not in {ui}");
         }
@@ -1414,6 +1410,7 @@ mod tests {
             offline: false,
             menu_action: ptr::null_mut(),
             action_group: ptr::null_mut(),
+            presets: Vec::new(),
         }
     }
 

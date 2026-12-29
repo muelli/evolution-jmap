@@ -80,8 +80,9 @@ this only with a test account.
 
 ## Scheduled send
 
-1. Compose a message. **File ▸ Send Later** has presets (in one hour, tomorrow
-   morning, next Monday morning).
+1. Compose a message. **File ▸ Send Later** has presets: in one hour, then the
+   next 08:00, 12:00, 18:00 and 21:00 and the next workday at 09:00, sorted by
+   time.
 2. The submenu is sensitive only if both conditions are true:
    - The transport of the From account is a JMAP transport.
    - The server advertises a `maxDelayedSend` that is not zero.

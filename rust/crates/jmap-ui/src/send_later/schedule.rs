@@ -46,44 +46,18 @@ pub enum Preset {
     NextMonday,
 }
 
-/// The times of day that the menu suggests, in menu order.
+/// The times of day that the menu suggests.
 pub const TIMES_OF_DAY: &[i32] = &[8, 12, 18, 21];
 
 /// The hour at which a working day starts.
 pub const WORKDAY_HOUR: i32 = 9;
 
-/// All presets that the menu offers, in order.
+/// All presets that the menu offers. [`upcoming`] puts them in menu order.
 pub fn offered() -> Vec<Preset> {
     let mut presets = vec![Preset::InOneHour];
     presets.extend(TIMES_OF_DAY.iter().map(|hour| Preset::TimeOfDay(*hour)));
     presets.push(Preset::NextWorkday);
     presets
-}
-
-/// The stable action-name suffix for `preset`. With this name, one
-/// `activate` handler finds the clicked moment, and each item does not need
-/// its own trampoline.
-pub fn slug(preset: Preset) -> String {
-    match preset {
-        Preset::InOneHour => "hour".to_owned(),
-        Preset::TimeOfDay(hour) => format!("at-{hour}"),
-        Preset::NextWorkday => "workday".to_owned(),
-        Preset::NextMonday => "monday".to_owned(),
-    }
-}
-
-/// The inverse of [`slug`].
-pub fn from_slug(slug: &str) -> Option<Preset> {
-    match slug {
-        "hour" => Some(Preset::InOneHour),
-        "workday" => Some(Preset::NextWorkday),
-        "monday" => Some(Preset::NextMonday),
-        other => other
-            .strip_prefix("at-")?
-            .parse()
-            .ok()
-            .map(Preset::TimeOfDay),
-    }
 }
 
 /// A resolved preset: how long to hold, and the current name of that moment.
@@ -100,6 +74,53 @@ pub struct Occurrence {
 /// `GDateTime` cannot calculate or format the result. This means a defective
 /// clock, and the caller must report an error and not send.
 pub fn resolve(preset: Preset) -> Option<Occurrence> {
+    // SAFETY: `at_now` gives a live `GDateTime`.
+    at_now(|now| unsafe { resolve_from(now, preset) })?
+}
+
+/// The offered presets in menu order: the relative hour, then the calendar
+/// moments from the earliest to the latest. It has no preset that
+/// [`resolve`] cannot calculate.
+pub fn upcoming() -> Vec<(Preset, Occurrence)> {
+    // SAFETY: `at_now` gives a live `GDateTime`.
+    at_now(|now| unsafe { upcoming_from(now) }).unwrap_or_default()
+}
+
+/// Calls `f` with the local time now. Returns `None` if there is no clock.
+fn at_now<T>(f: impl FnOnce(*mut GDateTime) -> T) -> Option<T> {
+    // SAFETY: no arguments. The code checks the result and releases it.
+    unsafe {
+        let now = g_date_time_new_now_local();
+        if now.is_null() {
+            return None;
+        }
+        let result = f(now);
+        g_date_time_unref(now);
+        Some(result)
+    }
+}
+
+/// [`upcoming`], seen from `now`.
+///
+/// # Safety
+///
+/// `now` must be a live `GDateTime`.
+unsafe fn upcoming_from(now: *mut GDateTime) -> Vec<(Preset, Occurrence)> {
+    let mut presets: Vec<_> = offered()
+        .into_iter()
+        // SAFETY: the contract makes `now` live.
+        .filter_map(|preset| Some((preset, unsafe { resolve_from(now, preset) }?)))
+        .collect();
+    presets.sort_by_key(|(preset, occurrence)| (*preset != Preset::InOneHour, occurrence.hold));
+    presets
+}
+
+/// [`resolve`], seen from `now`.
+///
+/// # Safety
+///
+/// `now` must be a live `GDateTime`.
+unsafe fn resolve_from(now: *mut GDateTime, preset: Preset) -> Option<Occurrence> {
     if preset == Preset::InOneHour {
         return Some(Occurrence {
             hold: 3600,
@@ -107,25 +128,17 @@ pub fn resolve(preset: Preset) -> Option<Occurrence> {
         });
     }
 
-    // SAFETY: no arguments. The code checks each GDateTime that it makes and
-    // releases it on each path.
+    // SAFETY: the contract makes `now` live. The code releases the target.
     unsafe {
-        let now = g_date_time_new_now_local();
-        if now.is_null() {
-            return None;
-        }
-        let occurrence = target_at(now, preset).and_then(|target| {
-            let hold = g_date_time_to_unix(target) - g_date_time_to_unix(now);
-            let label = day_label(now, target);
-            g_date_time_unref(target);
-            u64::try_from(hold)
-                .ok()
-                .filter(|seconds| *seconds > 0)
-                .zip(label)
-                .map(|(hold, label)| Occurrence { hold, label })
-        });
-        g_date_time_unref(now);
-        occurrence
+        let target = target_at(now, preset)?;
+        let hold = g_date_time_to_unix(target) - g_date_time_to_unix(now);
+        let label = day_label(now, target);
+        g_date_time_unref(target);
+        u64::try_from(hold)
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .zip(label)
+            .map(|(hold, label)| Occurrence { hold, label })
     }
 }
 
@@ -452,34 +465,86 @@ pub(crate) mod tests {
         }
     }
 
-    /// Each preset survives the round trip through its action name. This lets
-    /// one handler serve the full submenu.
-    #[test]
-    fn slugs_round_trip() {
-        for preset in offered() {
-            assert_eq!(from_slug(&slug(preset)), Some(preset), "for {preset:?}");
+    /// The menu order from a fixed local clock.
+    fn order_from(now: (i32, i32, i32, i32)) -> Vec<Preset> {
+        let (year, month, day, hour) = now;
+        // SAFETY: plain GLib calendar calls; the code releases the clock.
+        unsafe {
+            let now = g_date_time_new_local(year, month, day, hour, 30, 0.0);
+            assert!(!now.is_null());
+            let presets = upcoming_from(now);
+            g_date_time_unref(now);
+            presets.into_iter().map(|(preset, _)| preset).collect()
         }
-        let monday = Preset::NextMonday;
-        assert_eq!(from_slug(&slug(monday)), Some(monday));
-        assert_eq!(from_slug("nonsense"), None);
-        assert_eq!(from_slug("at-notanumber"), None);
     }
 
-    /// The menu offers the relative hour first, then the times of day in
-    /// order, then the next workday.
+    /// The menu offers the relative hour first, then each moment by its time.
+    /// 2026-10-20 is a Tuesday, 2026-10-23 a Friday.
     #[test]
-    fn the_menu_offers_every_preset_in_order() {
-        assert_eq!(
-            offered(),
-            vec![
-                Preset::InOneHour,
-                Preset::TimeOfDay(8),
-                Preset::TimeOfDay(12),
-                Preset::TimeOfDay(18),
-                Preset::TimeOfDay(21),
-                Preset::NextWorkday,
-            ]
-        );
+    fn the_menu_offers_every_preset_by_its_time() {
+        use Preset::{InOneHour, NextWorkday, TimeOfDay};
+        for (now, expected) in [
+            (
+                (2026, 10, 20, 6),
+                [
+                    TimeOfDay(8),
+                    NextWorkday,
+                    TimeOfDay(12),
+                    TimeOfDay(18),
+                    TimeOfDay(21),
+                ],
+            ),
+            (
+                (2026, 10, 20, 8),
+                [
+                    NextWorkday,
+                    TimeOfDay(12),
+                    TimeOfDay(18),
+                    TimeOfDay(21),
+                    TimeOfDay(8),
+                ],
+            ),
+            (
+                (2026, 10, 20, 10),
+                [
+                    TimeOfDay(12),
+                    TimeOfDay(18),
+                    TimeOfDay(21),
+                    TimeOfDay(8),
+                    NextWorkday,
+                ],
+            ),
+            (
+                (2026, 10, 20, 22),
+                [
+                    TimeOfDay(8),
+                    NextWorkday,
+                    TimeOfDay(12),
+                    TimeOfDay(18),
+                    TimeOfDay(21),
+                ],
+            ),
+            (
+                (2026, 10, 23, 19),
+                [
+                    TimeOfDay(21),
+                    TimeOfDay(8),
+                    TimeOfDay(12),
+                    TimeOfDay(18),
+                    NextWorkday,
+                ],
+            ),
+        ] {
+            let mut menu = vec![InOneHour];
+            menu.extend(expected);
+            assert_eq!(order_from(now), menu, "from {now:?}");
+        }
+    }
+
+    /// The menu has one item for each offered preset.
+    #[test]
+    fn the_menu_leaves_no_preset_out() {
+        assert_eq!(upcoming().len(), offered().len());
     }
 
     /// `utc_in` names a moment ahead of now. The fixed-width UTC pattern
