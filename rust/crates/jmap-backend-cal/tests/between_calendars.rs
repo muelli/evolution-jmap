@@ -3880,3 +3880,77 @@ fn retitle(calendar: &Fixture, row: &str, title: &str) {
     let new = text.replace(old.unwrap(), &format!("SUMMARY:{title}"));
     calendar.save(&new, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
 }
+
+impl Calendars {
+    /// A meeting moves offline. The answer of the second calendar gets lost, so a refresh shows
+    /// its server copy `CE1` beside the row that waits. Gives the name of that row.
+    fn with_moved_meeting_and_server_copy() -> (Self, String) {
+        let calendars = Self::with_event(meeting("mailto:alice@example.com"));
+        calendars.schedule();
+        calendars.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let row = row_of(&calendars.to);
+        let (to, faults) = (&calendars.to, &calendars.to.refusal);
+        *faults.unanswered.lock().unwrap() = Some("CalendarEvent/set".to_owned());
+        *faults.goes_down.lock().unwrap() = true;
+        to.set_online(true);
+        *faults.unanswered.lock().unwrap() = None;
+        *faults.goes_down.lock().unwrap() = false;
+        *faults.is_down.lock().unwrap() = false;
+        to.backend.refresh();
+        calendars.set_online(false);
+        assert_eq!(to.backend.cached_components().len(), 2);
+        (calendars, row)
+    }
+}
+
+/// EDS uploads the most recent row first, so the deletion of the server copy goes before the move.
+#[test]
+fn a_moved_meeting_stays_when_the_user_deletes_its_server_copy() {
+    for target_first in [true, false] {
+        let (calendars, row) = Calendars::with_moved_meeting_and_server_copy();
+        calendars.to.remove(ID);
+
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+        assert_eq!(calendars.events()[0]["id"], ID, "{row}");
+        assert_eq!(calendars.messages(), [], "{row}");
+        assert_eq!(calendars.rows(), [0, 1]);
+    }
+}
+
+#[test]
+fn a_moved_meeting_goes_when_the_user_deletes_it_and_its_server_copy() {
+    for order in 0..4 {
+        let (calendars, row) = Calendars::with_moved_meeting_and_server_copy();
+        let names = [row.as_str(), ID];
+        calendars.to.remove(names[order / 2]);
+        calendars.to.remove(names[1 - order / 2]);
+
+        calendars.go_online(order % 2 == 0);
+
+        assert_eq!(calendars.on_server(), [], "{order}");
+        assert_eq!(calendars.rows(), [0, 0]);
+    }
+}
+
+#[test]
+fn a_deleted_event_goes_when_a_different_event_moves_to_its_calendar() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        copy_row(&calendars.from, &calendars.to, ID, FRESH);
+        calendars.go_online(true);
+        calendars.set_online(false);
+        let old = row_of(&calendars.to);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        // The edit makes the deletion go before the move.
+        retitle(&calendars.to, &old, "Board");
+        calendars.to.remove(&old);
+
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+        assert_eq!(calendars.rows(), [0, 1]);
+    }
+}

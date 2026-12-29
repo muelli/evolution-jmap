@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use eds_sys::{
-    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_OFFLINE_STATE_LOCALLY_DELETED, ECache,
-    e_cache_get_filename, e_cache_lock, e_cache_unlock,
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_OFFLINE_STATE_LOCALLY_CREATED,
+    E_OFFLINE_STATE_LOCALLY_DELETED, ECache, e_cache_get_filename, e_cache_lock, e_cache_unlock,
 };
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +193,23 @@ pub unsafe fn deletion_waits(cache: *mut ECache, id: &str) -> bool {
     // SAFETY: the contract of this function.
     let state = unsafe { offline_state(cache, id) };
     state == E_OFFLINE_STATE_LOCALLY_DELETED
+}
+
+/// Whether the object `id` waits to join this collection as a new row, which the next upload sends.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn joins_here(cache: *mut ECache, origin: &str, id: &str) -> bool {
+    // SAFETY: the contract of this function.
+    let path = unsafe { path_of(cache) };
+    let notes = path.and_then(|path| read(&path));
+    notes.is_some_and(|notes| {
+        let mut rows = notes.rows_of(id).filter(|row| *row != id);
+        origin::same(&notes.origin, origin)
+            // SAFETY: the contract of this function. The upload skips a refused row.
+            && rows.any(|row| unsafe { offline_state(cache, row) } == E_OFFLINE_STATE_LOCALLY_CREATED)
+    })
 }
 
 /// Whether the deletion of the object `id`, which waits here, is one half of a move, and the

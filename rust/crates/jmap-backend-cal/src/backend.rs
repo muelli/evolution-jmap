@@ -1888,6 +1888,10 @@ unsafe extern "C" fn remove_component_sync(
             Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
                 .is_some_and(|cache| waiting_moves::deletion_waits(cache.as_ptr().cast(), &id))
         });
+        if is_waiting && guard("joins_here", false, || joins_here(meta_backend, uid)) {
+            tracing::debug!("a row that waits here is the same event, so the event stays");
+            return GTRUE;
+        }
         let mut refused = None;
         let mut taken_back = false;
         let removed = with_connection(
@@ -2044,6 +2048,26 @@ unsafe fn is_kept_by_upload(meta_backend: *mut ECalMetaBackend, uid: *const gcha
             ) == E_OFFLINE_STATE_SYNCED
         })
     }
+}
+
+/// Whether the event `uid` also waits here as a row that moved from another calendar.
+///
+/// That move got no answer, so a refresh showed the server copy beside the row, and the user
+/// deleted the copy.
+///
+/// # Safety
+///
+/// As [`is_kept_by_upload`].
+unsafe fn joins_here(meta_backend: *mut ECalMetaBackend, uid: *const gchar) -> bool {
+    let mut joins = false;
+    // SAFETY: the contract of this function.
+    unsafe {
+        let id = read_string(uid).unwrap_or_default();
+        with_calendar_of_rows(meta_backend, |cache, origin, _| {
+            joins = waiting_moves::joins_here(cache, origin, &id);
+        });
+    }
+    joins
 }
 
 /// How the event with the `names` goes from the server: an offline move is no deletion.
