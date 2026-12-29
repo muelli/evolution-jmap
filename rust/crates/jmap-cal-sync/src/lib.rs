@@ -886,15 +886,21 @@ impl CalSync {
         if sent.is_empty() {
             return None;
         }
-        let base = ical_to_event(base).ok()?;
         // The save reads the event again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
-        sent.iter().find_map(|text| {
+        let old = ical_to_event(base).ok()?;
+        let shown = sent.iter().find_map(|text| {
             let sent = ical_to_event(text).ok()?;
-            let event = jmap_object_sync::after_update::<Events>(&base, &current, &sent)?;
+            let event = jmap_object_sync::after_update::<Events>(&old, &current, &sent)?;
             let info = ComponentInfo::render_with_files(&event, &[], Kept::Held(&sent)).ok()?;
-            Some(attachments::with_file_lines_of(&info.icalendar, text))
-        })
+            Some(info.icalendar)
+        });
+        // The differences of two events do not name the files.
+        let (client, account_id) = (&self.client, &self.account_id);
+        let (files, is_changed) =
+            attachments::files_after(client, account_id, &current, base, sent, &self.shown_files);
+        (is_changed || shown.is_some())
+            .then(|| attachments::with_files(shown.as_deref().unwrap_or(base), &files))
     }
 
     /// [`CalSync::save_component_since_status`] for a client that waits for the result.

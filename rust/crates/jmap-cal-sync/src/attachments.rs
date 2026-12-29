@@ -10,19 +10,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use jmap_client::Client;
 use jmap_ical::{
-    InlineAttachment, ResolvedAttachment, read_inline_attachments, sanitize_filename,
-    valid_media_type,
+    InlineAttachment, ResolvedAttachment, event_to_ical_with_attachments, read_inline_attachments,
+    sanitize_filename, valid_media_type,
 };
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
-use crate::file_merge::{Plan, plan};
+use crate::file_merge::{Plan, plan, same_file};
 use crate::{Base, OnConflict, SyncError};
 
 /// Link relation for file attachments (RFC 8984 section 4.2.7 / IANA Link Relations).
@@ -47,6 +48,14 @@ const HARD_MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 /// Links above this limit are skipped without retrying and stay untouched on
 /// the server across unrelated edits. Plain `href` links do not count.
 pub const MAX_ATTACHMENTS_PER_EVENT: usize = 32;
+
+/// The size of the largest blob that this client downloads.
+fn max_download_bytes(client: &Client) -> u64 {
+    let limit = client.session().max_size_upload();
+    limit
+        .unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES)
+        .clamp(MIN_DOWNLOAD_BYTES, HARD_MAX_DOWNLOAD_BYTES)
+}
 
 /// Returns true if `link` carries a non-empty `blobId`.
 pub fn has_blob_id(link: &Value) -> bool {
@@ -246,11 +255,7 @@ pub(crate) fn download_attachments_detailed(
     known: &[&InlineAttachment],
     contents: &FileContents,
 ) -> Result<DownloadedAttachments, SyncError> {
-    let max_bytes = client
-        .session()
-        .max_size_upload()
-        .unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES)
-        .clamp(MIN_DOWNLOAD_BYTES, HARD_MAX_DOWNLOAD_BYTES);
+    let max_bytes = max_download_bytes(client);
 
     let uid = event.id.as_ref().map_or("", |id| id.as_str());
     let blobs = || {
@@ -349,35 +354,156 @@ pub(crate) fn download_attachments_detailed(
     })
 }
 
-/// `icalendar` with the `ATTACH` lines of the series in `other`, in place of its own ones.
-pub(crate) fn with_file_lines_of(icalendar: &str, other: &str) -> String {
+/// The files of `base` after the updates `sent`, whose answers got lost.
+///
+/// The second value tells if the server shows a file change of these updates. Each file counts on
+/// its own, because the texts do not tell which of the updates arrived.
+pub(crate) fn files_after(
+    client: &Client,
+    account_id: &Id,
+    current: &CalendarEvent,
+    base: &str,
+    sent: &[String],
+    shown_files: &ShownFiles,
+) -> (Vec<ResolvedAttachment>, bool) {
+    let contents = shown_files.contents(current, Some(base));
+    let base = read_inline_attachments(base).unwrap_or_default();
+    let updates: Vec<Vec<InlineAttachment>> = sent
+        .iter()
+        .filter_map(|text| {
+            let mut files = read_inline_attachments(text).ok()?;
+            restore_overwritten(&mut files, &base);
+            restore_links(&mut files, &base, &[]);
+            Some(files)
+        })
+        .collect();
+    let copies = |files: &[InlineAttachment], file: &InlineAttachment| {
+        files.iter().filter(|other| same_file(other, file)).count()
+    };
+
+    let mut after = base.clone();
+    let mut seen: Vec<&InlineAttachment> = Vec::new();
+    for file in base.iter().chain(updates.iter().flatten()) {
+        if seen.iter().any(|earlier| same_file(earlier, file)) {
+            continue;
+        }
+        seen.push(file);
+        let before = copies(&base, file);
+        let counts = || updates.iter().map(|files| copies(files, file));
+        let least = counts().chain([before]).min().unwrap_or(before);
+        let most = counts().chain([before]).max().unwrap_or(before);
+        if least == most {
+            continue;
+        }
+        // The save reads the file again, and reports an error.
+        let Ok(mut keys) = links_with(client, account_id, current, file, &contents) else {
+            continue;
+        };
+        let now = keys.len().clamp(least, most);
+        for _ in now..before {
+            let with_link = |other: &InlineAttachment| {
+                let key = other.key.as_ref();
+                key.is_some_and(|key| keys.contains(key))
+            };
+            let copy = (0..after.len())
+                .filter(|&at| same_file(&after[at], file))
+                .min_by_key(|&at| with_link(&after[at]));
+            if let Some(at) = copy {
+                after.remove(at);
+            }
+        }
+        keys.retain(|key| !after.iter().any(|other| other.key.as_ref() == Some(key)));
+        for key in keys.into_iter().take(now.saturating_sub(before)) {
+            let mut added = file.clone();
+            added.key = Some(key);
+            after.push(added);
+        }
+    }
+    let is_changed = after != base;
+    let files = after.into_iter().map(resolved_from_inline).collect();
+    (files, is_changed)
+}
+
+/// The keys of the links of `event` that have the name and the content of `file`.
+fn links_with(
+    client: &Client,
+    account_id: &Id,
+    event: &CalendarEvent,
+    file: &InlineAttachment,
+    contents: &FileContents,
+) -> Result<Vec<String>, jmap_client::Error> {
+    let name = file.effective_filename();
+    let length = file.data.len() as u64;
+    let mut keys = Vec::new();
+    for (key, link) in event.links.iter().flatten() {
+        let size = link.get("size").and_then(Value::as_u64);
+        let Some(blob) = blob_id(link).filter(|_| has_blob_id(link)) else {
+            continue;
+        };
+        if title_of(link) != name || size.is_some_and(|size| size != length) {
+            continue;
+        }
+        let is_equal = match contents.get(key, event) {
+            Some(data) => *data == file.data,
+            None => {
+                let limit = max_download_bytes(client);
+                client.download_blob(account_id, &Id::from(blob), &name, limit)? == file.data
+            }
+        };
+        if is_equal {
+            keys.push(key.clone());
+        }
+    }
+    Ok(keys)
+}
+
+fn resolved_from_inline(file: InlineAttachment) -> ResolvedAttachment {
+    let filename = file.filename.clone();
+    let filename = filename.unwrap_or_else(|| file.effective_filename());
+    let mut resolved = ResolvedAttachment::new(file.key.unwrap_or_default(), filename, file.data);
+    resolved.title = file.title;
+    resolved.content_type = file.content_type;
+    resolved
+}
+
+/// `icalendar` with `files` in place of the files of its series. A link to a web page stays.
+pub(crate) fn with_files(icalendar: &str, files: &[ResolvedAttachment]) -> String {
     let split =
         |text: &'_ str| -> Vec<String> { text.split_inclusive('\n').map(str::to_owned).collect() };
-    let (mut lines, other) = (split(icalendar), split(other));
-    let Some((end, own_files)) = file_lines(&lines) else {
+    let rendered = event_to_ical_with_attachments(&CalendarEvent::default(), files);
+    let (mut lines, rendered) = (split(icalendar), split(&rendered));
+    let Some((end, own)) = file_lines(&lines) else {
         return icalendar.to_owned();
     };
-    let (_, files) = file_lines(&other).unwrap_or_default();
-    let files: String = files
+    let (_, new) = file_lines(&rendered).unwrap_or_default();
+    let new: String = new
         .into_iter()
-        .map(|index| other[index].as_str())
+        .map(|property| rendered[property].concat())
         .collect();
-    lines[end].insert_str(0, &files);
-    for index in own_files {
-        lines[index].clear();
+    lines[end].insert_str(0, &new);
+    for property in own {
+        if is_inline_file(&lines[property.clone()].concat()) {
+            lines[property].fill(String::new());
+        }
     }
     lines.concat()
 }
 
-/// The index of the end of the series in `lines`, and of each line of its `ATTACH` properties.
-fn file_lines(lines: &[String]) -> Option<(usize, Vec<usize>)> {
-    let (mut open, mut files) = (Vec::new(), Vec::new());
+/// Whether the `ATTACH` property `line` has the content of a file.
+fn is_inline_file(line: &str) -> bool {
+    let event = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n{line}END:VEVENT\r\nEND:VCALENDAR\r\n");
+    read_inline_attachments(&event).is_ok_and(|files| !files.is_empty())
+}
+
+/// The index of the end of the series in `lines`, and the lines of each of its `ATTACH` properties.
+fn file_lines(lines: &[String]) -> Option<(usize, Vec<Range<usize>>)> {
+    let (mut open, mut files) = (Vec::new(), Vec::<Range<usize>>::new());
     let (mut in_file, mut is_occurrence) = (false, false);
     for (index, line) in lines.iter().enumerate() {
         // A folded line continues the line before it (RFC 5545 section 3.1).
         if line.starts_with([' ', '\t']) {
-            if in_file {
-                files.push(index);
+            if let (true, Some(file)) = (in_file, files.last_mut()) {
+                file.end = index + 1;
             }
             continue;
         }
@@ -403,7 +529,7 @@ fn file_lines(lines: &[String]) -> Option<(usize, Vec<usize>)> {
             "RECURRENCE-ID" if in_event => is_occurrence = true,
             "ATTACH" if in_event => {
                 in_file = true;
-                files.push(index);
+                files.push(index..index + 1);
             }
             _ => {}
         }
@@ -1073,23 +1199,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_files_of_the_series_come_from_the_other_text() {
-        let text = |series: &str, occurrence: &str| {
+    fn only_the_files_of_the_series_change() {
+        let text = |series: &str| {
             format!(
-                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRECURRENCE-ID:1\r\n{occurrence}END:VEVENT\r\n\
-                 BEGIN:VEVENT\r\nUID:1\r\nBEGIN:VALARM\r\nATTACH:beep\r\nEND:VALARM\r\n\
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRECURRENCE-ID:1\r\n\
+                 ATTACH;VALUE=BINARY;ENCODING=BASE64:QQ==\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:1\r\nATTACH:http://a.example/VALUE=BINARY\r\n  folded\r\n\
+                 BEGIN:VALARM\r\nATTACH;VALUE=BINARY;ENCODING=BASE64:QQ==\r\nEND:VALARM\r\n\
                  {series}END:VEVENT\r\nEND:VCALENDAR\r\n"
             )
         };
-        let own = text("ATTACH:own\r\n  folded\r\n", "ATTACH:one\r\n");
-        let files = "ATTACH;VALUE=BINARY:QQ\r\n ==\r\nattach:b\r\n";
-        let other = text(files, "ATTACH:two\r\n");
+        let old = text("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=old:QQ\r\n ==\r\n");
+        let mut file = stored("a1", "new.txt", "content");
+        file.title = Some("title.txt".to_owned());
 
-        let joined = with_file_lines_of(&own, &other);
+        let changed = with_files(&old, std::slice::from_ref(&file));
 
-        assert_eq!(joined, text(files, "ATTACH:one\r\n"));
-        assert_eq!(with_file_lines_of(&own, ""), text("", "ATTACH:one\r\n"));
-        assert_eq!(with_file_lines_of("no event", &other), "no event");
+        let found = read_inline_attachments(&changed).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(resolved_from_inline(found[0].clone()), file);
+        assert_eq!(with_files(&changed, &[]), text(""));
+        assert_eq!(with_files("no event", &[file]), "no event");
     }
 
     #[track_caller]

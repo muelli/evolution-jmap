@@ -13,6 +13,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   upload. When you then changed the same text again, the second change was lost
   with no message. Now it reaches the server.
   This is also true if you move the event to another calendar offline.
+- The same could happen to a file of an event: a file that you removed and added
+  again was lost, a file that you added and removed stayed on the server, and a
+  new file did not always reach the server. Now the server has the files that
+  you see.
 - You moved a new event offline two times, and the connection broke during an
   upload. The event could then stay in the calendar between the two moves. Now
   it is only in the last one.

@@ -51,7 +51,7 @@ fn stores(stored: &ResolvedAttachment, file: &InlineAttachment) -> bool {
     stored.data == file.data && title_of(stored) == file.effective_filename()
 }
 
-fn same_file(a: &InlineAttachment, b: &InlineAttachment) -> bool {
+pub(crate) fn same_file(a: &InlineAttachment, b: &InlineAttachment) -> bool {
     a.data == b.data && a.effective_filename() == b.effective_filename()
 }
 

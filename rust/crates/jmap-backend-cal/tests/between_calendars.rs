@@ -3,6 +3,7 @@
 
 //! Evolution moves or copies an event from one calendar to another one of the same account.
 
+use base64::Engine as _;
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::Ordering;
@@ -3952,5 +3953,146 @@ fn a_deleted_event_goes_when_a_different_event_moves_to_its_calendar() {
 
         assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
         assert_eq!(calendars.rows(), [0, 1]);
+    }
+}
+
+/// A file is not in the differences of the text, so the upload has no other sign.
+#[test]
+fn a_file_that_the_user_changes_back_after_a_lost_answer_is_as_the_user_sees_it() {
+    const ANSWER: &str = "the answer is lost";
+    const REQUEST: &str = "the request is lost";
+    const REMOTE: &str = "another client adds a file";
+    const TITLE: &str = "a new title";
+    // The other steps are the content of the file, "" for no file.
+    let cases: [(&[&str], &str); 17] = [
+        (&["", "one", ANSWER, ""], ""),
+        (&["one", "", ANSWER, "one"], "one"),
+        (&["one", "three", ANSWER, "one"], "one"),
+        (&["", "one", ANSWER, "three"], "three"),
+        (&["one", "", ANSWER, "three"], "three"),
+        (&["one", "three", ANSWER, ""], ""),
+        (&["", "one", ANSWER, "three", ANSWER, ""], ""),
+        (&["", "one", REQUEST, ""], ""),
+        (&["one", "", REQUEST, "one"], "one"),
+        (&["one", "three", REQUEST, "one"], "one"),
+        (&["", "one", ANSWER, REMOTE, ""], ""),
+        (&["one", "", ANSWER, REMOTE, "one"], "one"),
+        (&["one", "", REQUEST, REMOTE, "one"], "one"),
+        // Only the first update arrived, and the second one has its title too.
+        (&["", TITLE, ANSWER, "one", REQUEST], "one"),
+        (&["one", TITLE, ANSWER, "", REQUEST, "one"], "one"),
+        (&["one", TITLE, ANSWER, "", REQUEST], ""),
+        (&["", "one", ANSWER, TITLE, REQUEST, ""], ""),
+    ];
+    let mut wrong = Vec::new();
+    for (steps, last) in cases {
+        let calendars = Calendars::with_event(json!({}));
+        let from = &calendars.from;
+        let server = &from.server;
+        let set_file = |content: &str| {
+            let text = from.backend.cached_components().into_values().next();
+            let text = text.unwrap().replace("\r\n ", "");
+            let lines = text.split_inclusive('\n');
+            let mut text: String = lines.filter(|l| !l.starts_with("ATTACH")).collect();
+            if !content.is_empty() {
+                let data = base64::engine::general_purpose::STANDARD.encode(content);
+                let file = format!(
+                    "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=n.txt:{data}\r\nEND:VEVENT"
+                );
+                text = text.replace("END:VEVENT", &file);
+            }
+            from.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+        };
+        set_file(steps[0]);
+        calendars.set_online(false);
+        for step in &steps[1..] {
+            match *step {
+                ANSWER => calendars.lose_the_update(false),
+                REQUEST => calendars.lose_the_update(true),
+                REMOTE => {
+                    let blob = server.with_account_mut(server.account_id(), |account| {
+                        account.add_blob("text/plain", b"theirs".to_vec())
+                    });
+                    let link = json!({"@type": "Link", "rel": "enclosure", "title": "other.txt",
+                        "blobId": blob.as_str(), "contentType": "text/plain", "size": 6});
+                    let mut links = calendars.events()[0]["links"].clone();
+                    if links.is_null() {
+                        links = json!({});
+                    }
+                    links["theirs"] = link;
+                    calendars.change_on_the_server(json!({"links": links}));
+                }
+                TITLE => calendars.edit_line("VEVENT", "SUMMARY", "Board"),
+                content => set_file(content),
+            }
+        }
+
+        calendars.go_online(true);
+
+        let links = calendars.events()[0]["links"].as_object().cloned();
+        let links = links.unwrap_or_default();
+        let mut found: Vec<_> = links
+            .values()
+            .map(|link| {
+                (
+                    link["title"].as_str().unwrap(),
+                    link["size"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        found.sort_unstable();
+        let mut expected = Vec::new();
+        if !last.is_empty() {
+            expected.push(("n.txt", last.len() as u64));
+        }
+        if steps.contains(&REMOTE) {
+            expected.push(("other.txt", 6));
+        }
+        if found != expected {
+            wrong.push(format!("{steps:?}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EDS drops the title and the key of a file, and its name in EDS can be a different one.
+#[test]
+fn a_file_with_the_name_of_another_file_can_go_after_a_lost_answer() {
+    for lost in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let from = &calendars.from;
+        let server = &from.server;
+        let link = |content: &[u8]| {
+            let blob = server.with_account_mut(server.account_id(), |account| {
+                account.add_blob("text/plain", content.to_vec())
+            });
+            json!({"@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+                "title": "n.txt", "contentType": "text/plain", "size": content.len()})
+        };
+        let links = json!({"a1": link(b"one"), "a2": link(b"three")});
+        calendars.change_on_the_server(json!({"links": links}));
+        from.upload_and_refresh();
+        calendars.set_online(false);
+        calendars.edit_line("VEVENT", "SUMMARY", "Board");
+        if lost {
+            calendars.lose_the_update(false);
+        }
+        let text = from.backend.cached_components().into_values().next();
+        let text = text.unwrap().replace("\r\n ", "");
+        let is_one = |line: &str| line.starts_with("ATTACH;FILENAME=n (a1).txt");
+        assert_eq!(
+            text.lines().filter(|line| is_one(line)).count(),
+            1,
+            "{text}"
+        );
+        let lines = text.split_inclusive('\n');
+        let text: String = lines.filter(|line| !is_one(line)).collect();
+        from.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+
+        calendars.go_online(true);
+
+        let links = calendars.events()[0]["links"].as_object().cloned();
+        let keys: Vec<_> = links.unwrap().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["a2"], "lost: {lost}");
     }
 }
