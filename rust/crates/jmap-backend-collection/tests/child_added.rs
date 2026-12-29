@@ -403,6 +403,9 @@ fn the_credential_name_follows_too() {
             Some("jmap-account"),
             "the child looks its OAuth2 token up under a different key than its account"
         );
+        // EDS keeps the memory of a name that is still set when its source goes.
+        account.set_credential_name("");
+        assert_eq!(child.credential_name(), None);
     });
 }
 
