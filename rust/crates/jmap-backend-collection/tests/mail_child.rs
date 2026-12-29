@@ -135,6 +135,8 @@ impl Source {
     /// service name, with no `[Authentication]` and no `[Security]`. The
     /// transport arrives at this backend in this state.
     fn service(extension: &CStr, backend_name: &CStr) -> Self {
+        // The registry process makes the settings type at its start, before any mail source.
+        camel_extension_name();
         let source = Self::new("jmap-mail-service");
         // SAFETY: a live source and a header constant. The source creates and
         // owns the extension, and the setter copies the string.
