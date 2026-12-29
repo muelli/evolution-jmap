@@ -12,6 +12,10 @@
 //! If the new collection still shows the object from before, the move is a change of that
 //! row. Thus a collection also notes its changed and its deleted rows.
 //!
+//! After the new collection sent its half, another client can take the object out of it
+//! again. The deletion that still waits must not destroy the object then. Thus the new
+//! collection also notes the objects that joined it.
+//!
 //! The notes are in a file beside the cache, because a second connection to the database
 //! of another collection waits for a refresh that runs there.
 
@@ -49,6 +53,10 @@ struct Notes {
     /// The JMAP ids of the objects whose deletion waits.
     #[serde(default)]
     deleted: BTreeSet<String>,
+    /// The JMAP ids of the objects that moved here on the server. The deletion from the old
+    /// collection can still wait.
+    #[serde(default)]
+    joined: BTreeSet<String>,
 }
 
 impl Notes {
@@ -111,14 +119,75 @@ pub unsafe fn note_deletions(
     unsafe { change(cache, origin, collection, |notes| notes.deleted.extend(ids)) }
 }
 
-/// Removes the note of each row that does not wait any more.
+/// Notes that the object `id` moved to this collection on the server.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn note_joined(cache: *mut ECache, origin: &str, collection: &str, id: &str) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        change(cache, origin, collection, |notes| {
+            notes.joined.insert(id.to_owned());
+        });
+    }
+}
+
+/// Removes the note of [`note_joined`], because the user deleted the object here.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn forget_joined(cache: *mut ECache, id: &str) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        update(cache, |mut notes| {
+            if let Some(notes) = &mut notes {
+                notes.joined.remove(id);
+            }
+            notes
+        });
+    }
+}
+
+/// Whether the waiting deletion of the object `id` is one half of a move, and the other
+/// half is on the server already.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn is_half_of_move(cache: *mut ECache, origin: &str, id: &str) -> bool {
+    // SAFETY: the contract of this function.
+    let (state, path) = unsafe { (offline_state(cache, id), path_of(cache)) };
+    state == E_OFFLINE_STATE_LOCALLY_DELETED
+        && path.iter().any(|path| {
+            others(path, origin)
+                .any(|notes| notes.joined.contains(id) && !notes.deleted.contains(id))
+        })
+}
+
+/// Removes the note of each row that does not wait any more, and of each object that no
+/// other collection waits to delete.
 ///
 /// # Safety
 ///
 /// As [`note`].
 pub unsafe fn prune(cache: *mut ECache) {
     // SAFETY: the contract of this function.
-    unsafe { update(cache, |notes| notes) }
+    unsafe {
+        let path = path_of(cache);
+        update(cache, |mut notes| {
+            if let (Some(notes), Some(path)) = (&mut notes, &path)
+                && !notes.joined.is_empty()
+            {
+                let others: Vec<_> = others(path, &notes.origin).collect();
+                notes
+                    .joined
+                    .retain(|id| others.iter().any(|other| other.deleted.contains(id)));
+            }
+            notes
+        });
+    }
 }
 
 /// The other collection of `origin` that the object `id` waits to join.
@@ -236,6 +305,7 @@ unsafe fn change(
                 collection: collection.to_owned(),
                 objects: BTreeMap::new(),
                 deleted: BTreeSet::new(),
+                joined: BTreeSet::new(),
             });
             change(&mut notes);
             Some(notes)
@@ -264,7 +334,9 @@ unsafe fn update(cache: *mut ECache, change: impl FnOnce(Option<Notes>) -> Optio
         let waits = |id: &str| unsafe { offline_state(cache, id) };
         let deleted = &mut notes.deleted;
         deleted.retain(|id| waits(id) == E_OFFLINE_STATE_LOCALLY_DELETED);
-        (!notes.objects.is_empty() || !notes.deleted.is_empty()).then_some(notes)
+        let is_empty =
+            notes.objects.is_empty() && notes.deleted.is_empty() && notes.joined.is_empty();
+        (!is_empty).then_some(notes)
     });
     if after == before {
         return;

@@ -1296,6 +1296,11 @@ unsafe extern "C" fn save_component_sync(
         let uploaded = (saved != GFALSE && !ClientSave::runs() && !out_new_uid.is_null())
             .then(|| read_string(*out_new_uid))
             .flatten();
+        if saved != GFALSE {
+            guard("note_joined", (), || {
+                note_joined(meta_backend, instances, moves_here, out_new_uid);
+            });
+        }
         if saved != GFALSE
             && let Some(uid) = uploaded.or(retry_uid)
         {
@@ -1693,6 +1698,7 @@ unsafe extern "C" fn remove_component_sync(
     unsafe {
         let of_rows = origin_of_rows(meta_backend);
         let mut refused = None;
+        let mut taken_back = false;
         let removed = with_connection(
             "remove_component_sync",
             meta_backend,
@@ -1710,9 +1716,30 @@ unsafe extern "C" fn remove_component_sync(
                 }
                 let id = read_string(uid).unwrap_or_default();
                 let removal = removal_of(meta_backend, sync, &id, opflags);
+                if matches!(removal, Removal::ThisCalendar(Itip::Send | Itip::Suppress))
+                    && is_half_of_move(meta_backend, sync, &id)
+                {
+                    match sync.is_only_here(&id) {
+                        Ok(is_only_here) => taken_back = is_only_here,
+                        Err(failure) => return fail_bool(error, &failure, ops::to_gerror),
+                    }
+                    if taken_back {
+                        // The refresh after this upload shows the event again.
+                        tracing::debug!(id, "another client took the moved event back");
+                        return GTRUE;
+                    }
+                }
                 ops::remove_component(sync, uid, removal, &mut refused, error)
             },
         );
+        if removed != GFALSE && !taken_back {
+            guard("forget_joined", (), || {
+                let id = read_string(uid).unwrap_or_default();
+                if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) {
+                    waiting_moves::forget_joined(cache.as_ptr().cast(), &id);
+                }
+            });
+        }
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
         if let Some(reason) = refused
             && removed == GFALSE
@@ -1751,6 +1778,21 @@ unsafe fn removal_of(
     match target {
         Some(target) => Removal::Moved(target, itip),
         None => removal,
+    }
+}
+
+/// Whether the waiting deletion of the event `id` is one half of an offline move, and the
+/// other calendar sent its half already.
+///
+/// # Safety
+///
+/// As [`removal_of`].
+unsafe fn is_half_of_move(meta_backend: *mut ECalMetaBackend, sync: &CalSync, id: &str) -> bool {
+    let here = origin::of_client(sync.client(), sync.account_id());
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+            .is_some_and(|cache| waiting_moves::is_half_of_move(cache.as_ptr().cast(), &here, id))
     }
 }
 
@@ -2800,6 +2842,37 @@ unsafe fn note_waiting_change(backend: *mut ECalMetaBackend, row: &str) {
     }
 }
 
+/// Notes the saved event `saved` if it moved here from another calendar on the server.
+///
+/// `instances` is the event that the save sent. `moves_here` tells that it took the row that
+/// this calendar still had.
+///
+/// # Safety
+///
+/// As [`waiting_event`]. `instances` must be NULL or a valid list of components, and `saved`
+/// NULL or a pointer to a string or NULL.
+unsafe fn note_joined(
+    backend: *mut ECalMetaBackend,
+    instances: *const GSList,
+    moves_here: bool,
+    saved: *mut *mut gchar,
+) {
+    // SAFETY: the contract of this function. The component owns its event.
+    unsafe {
+        let Some(id) = saved.as_ref().and_then(|saved| read_string(*saved)) else {
+            return;
+        };
+        let given = master_of(instances).and_then(|event| {
+            x_property(e_cal_component_get_icalcomponent(event), X_JMAP_GIVEN_UID)
+        });
+        if moves_here || given.as_ref() == Some(&id) {
+            with_calendar_of_rows(backend, |cache, origin, calendar| {
+                waiting_moves::note_joined(cache, origin, calendar, &id);
+            });
+        }
+    }
+}
+
 /// Notes which of the events `ids` wait for their deletion from this calendar.
 ///
 /// # Safety
@@ -3147,13 +3220,18 @@ const X_JMAP_GIVEN_UID: &CStr = c"X-JMAP-GIVEN-UID";
 ///
 /// `event` must point to a valid `ICalComponent`.
 unsafe fn jmap_uid(event: *mut ICalComponent) -> Option<String> {
+    // SAFETY: the contract of this function.
+    unsafe { x_property(event, X_JMAP_UID) }
+}
+
+/// The value of the property `name` of `event`, without its TEXT escapes.
+///
+/// # Safety
+///
+/// `event` must point to a valid `ICalComponent`.
+unsafe fn x_property(event: *mut ICalComponent, name: &CStr) -> Option<String> {
     // SAFETY: `event` is valid by contract; `take_string` frees the copy.
-    let value = unsafe {
-        take_string(e_cal_util_component_dup_x_property(
-            event,
-            X_JMAP_UID.as_ptr(),
-        ))
-    };
+    let value = unsafe { take_string(e_cal_util_component_dup_x_property(event, name.as_ptr())) };
     value.map(|value| jmap_cal_sync::unescaped_text(&value))
 }
 

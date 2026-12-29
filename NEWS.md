@@ -619,6 +619,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you deleted a contact offline and then imported a contact list, the list
   could name the deleted contact in place of another person, and that person was
   missing. Now the list keeps the address of each person.
+- When you moved an event to a second calendar offline and another program then
+  moved it back, the event was deleted on the server. Now it stays.
 
 ## 0.8.2 (2026-12-28)
 

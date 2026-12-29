@@ -89,6 +89,17 @@ impl CalSync {
         self.remove_component_with(id, itip)
     }
 
+    /// Whether the event `id` is in this calendar and in no other one.
+    pub fn is_only_here(&self, id: &str) -> Result<bool, SyncError> {
+        let event = match self.fetch_with_state(id) {
+            Err(SyncError::NotFound(_)) => return Ok(false),
+            read => read?.0,
+        };
+        let calendars = event.calendar_ids.iter().flatten();
+        let mut held = calendars.filter(|(_, held)| **held).map(|(id, _)| id);
+        Ok(held.next() == Some(&self.calendar_id) && held.next().is_none())
+    }
+
     /// The change of `calendarIds` that adds this calendar to `current`.
     pub(crate) fn join_calendar(&self, patch: &mut Map<String, Value>, current: &CalendarEvent) {
         let calendars = current.calendar_ids.as_ref();

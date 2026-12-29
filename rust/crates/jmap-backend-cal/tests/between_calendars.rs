@@ -1630,3 +1630,144 @@ fn a_moved_series_that_is_gone_keeps_its_occurrences() {
         );
     }
 }
+
+impl Calendars {
+    /// The user moves the event while the first calendar is offline, and the second calendar
+    /// uploads its part. Then another client takes the event out of the second calendar.
+    fn move_and_take_back(&self, both_offline: bool) {
+        self.from.set_online(false);
+        self.to.set_online(!both_offline);
+        move_event(&self.from, &self.to, ID).unwrap();
+        self.to.set_online(true);
+        let both = found(&[(TEAM, "Team", "CAL1+CAL2")]);
+        assert_eq!(self.on_server(), both);
+        let (client, server) = (&self.from.client, &self.from.server);
+        let patch = json!({"calendarIds": {"CAL1": true}});
+        client
+            .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+            .unwrap();
+    }
+}
+
+/// The deletion in the first calendar still waits, but it is one half of a move only.
+#[test]
+fn an_event_that_another_client_takes_back_stays() {
+    for more in [json!({}), series()] {
+        for (both_offline, refresh) in [(true, true), (true, false), (false, true)] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.move_and_take_back(both_offline);
+            if refresh {
+                calendars.to.upload_and_refresh();
+                assert_eq!(calendars.rows()[1], 0);
+            }
+
+            calendars.go_online(false);
+
+            let context = format!("{both_offline} {refresh}");
+            let expected = found(&[(TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            assert!(get(&calendars.from, ID).is_some(), "{context}");
+            assert!(get(&calendars.to, ID).is_none(), "{context}");
+            assert_eq!(calendars.from.notices(), [""; 0], "{context}");
+            // The move is over, so the user can delete the event.
+            calendars.from.remove(ID);
+            assert_eq!(calendars.on_server(), [], "{context}");
+        }
+    }
+}
+
+/// The user deletes the event in its new calendar, so it does not stay in the old one.
+#[test]
+fn an_event_that_the_user_deletes_after_its_move_goes() {
+    for (offline, target_first) in [(false, true), (true, true), (true, false)] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.to.set_online(true);
+        calendars.to.upload_and_refresh();
+        calendars.to.set_online(!offline);
+
+        let row = row_of(&calendars.to);
+        calendars.to.remove(&row);
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), [], "{offline} {target_first}");
+        assert_eq!(calendars.rows(), [0, 0], "{offline} {target_first}");
+    }
+}
+
+/// The second calendar did not refresh yet, so the user can still delete the event there.
+#[test]
+fn an_event_that_the_user_deletes_after_it_was_taken_back_goes() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.move_and_take_back(true);
+        calendars.to.set_online(false);
+        calendars.to.remove(ID);
+
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), [], "{target_first}");
+        assert_eq!(calendars.rows(), [0, 0], "{target_first}");
+    }
+}
+
+/// As above, but the event moved to a row that its new calendar still had from before.
+#[test]
+fn an_event_that_another_client_takes_back_from_an_old_row_stays() {
+    let calendars = Calendars::with_event(json!({}));
+    calendars.from.set_online(false);
+    calendars.move_on_the_server();
+    calendars.to.upload_and_refresh();
+    calendars.to.set_online(false);
+    move_event(&calendars.to, &calendars.from, ID).unwrap();
+    calendars.from.set_online(true);
+    let both = found(&[(TEAM, "Team", "CAL1+CAL2")]);
+    assert_eq!(calendars.on_server(), both);
+    calendars.move_on_the_server();
+
+    calendars.go_online(false);
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+    assert!(get(&calendars.from, ID).is_none());
+    assert!(get(&calendars.to, ID).is_some());
+}
+
+/// The note of an earlier move does not change a later deletion.
+#[test]
+fn an_event_that_moved_and_came_back_can_be_deleted_offline() {
+    let calendars = Calendars::with_event(json!({}));
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.go_online(true);
+    let (client, server) = (&calendars.from.client, &calendars.from.server);
+    let patch = json!({"calendarIds": {"CAL1": true}});
+    client
+        .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+        .unwrap();
+    calendars.go_online(true);
+    assert_eq!(calendars.rows(), [1, 0]);
+
+    calendars.from.set_online(false);
+    calendars.from.remove(ID);
+    calendars.go_online(false);
+
+    assert_eq!(calendars.on_server(), []);
+}
+
+/// As above, but the second calendar did not refresh yet, so its note is still there.
+#[test]
+fn an_event_that_moved_and_came_back_can_be_deleted_online() {
+    let calendars = Calendars::with_event(json!({}));
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.to.set_online(false);
+    let (client, server) = (&calendars.from.client, &calendars.from.server);
+    let patch = json!({"calendarIds": {"CAL1": true}});
+    client
+        .event_update(&server.account_id(), &jmap_proto::Id::from(ID), patch)
+        .unwrap();
+    calendars.from.upload_and_refresh();
+
+    calendars.from.remove(ID);
+
+    assert_eq!(calendars.on_server(), []);
+}
