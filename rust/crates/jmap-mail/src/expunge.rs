@@ -139,7 +139,7 @@ use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, summary_origin, summary_state};
 use crate::synchronize::{one_change_can_cause, save_rows};
-use crate::transfer::{land_other_arrivals, waits_for_upload};
+use crate::transfer::{land_late_filings, land_other_arrivals, waits_for_upload};
 
 /// Installs the folder's expunge vfunc on a class whose first member is a
 /// `CamelFolderClass`.
@@ -403,7 +403,8 @@ unsafe fn walk_rows(
                 let landed = match destroys && store.is_connected() {
                     // SAFETY: `folder` is live by the contract above.
                     true => unsafe { land_other_arrivals(&mut copies, folder, &uid) },
-                    false => Ok(()),
+                    // SAFETY: as above, and the live summary of the folder.
+                    false => unsafe { land_late_filings(&mut copies, folder, summary, &uid) },
                 };
                 match landed {
                     Ok(()) => {}

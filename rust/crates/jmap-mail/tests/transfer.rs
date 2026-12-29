@@ -95,14 +95,15 @@ use common::signals::{Context, Emission, close, emissions, watch};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED,
-    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FOLDER_FLAGGED, CAMEL_MESSAGE_SEEN,
-    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
-    CamelMessageInfo, CamelStoreClass, camel_folder_error_quark, camel_folder_expunge_sync,
-    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_lock,
-    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
-    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync, camel_folder_unlock,
-    camel_message_info_get_flags, camel_message_info_get_subject, camel_message_info_set_flags,
-    camel_mime_message_new, camel_offline_store_set_online_sync, camel_store_get_folder_sync,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FOLDER_FLAGGED, CAMEL_MESSAGE_JUNK,
+    CAMEL_MESSAGE_JUNK_LEARN, CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH,
+    CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass, CamelMessageInfo, CamelStoreClass,
+    camel_folder_error_quark, camel_folder_expunge_sync, camel_folder_get_folder_summary,
+    camel_folder_info_free, camel_folder_lock, camel_folder_refresh_info_sync,
+    camel_folder_summary_get, camel_folder_summary_save, camel_folder_synchronize_sync,
+    camel_folder_transfer_messages_to_sync, camel_folder_unlock, camel_message_info_get_flags,
+    camel_message_info_get_subject, camel_message_info_set_flags, camel_mime_message_new,
+    camel_offline_store_set_online_sync, camel_store_get_folder_sync,
 };
 use eds_sys::{CamelDataWrapper, camel_data_wrapper_construct_from_data_sync};
 use glib_sys::{
@@ -3356,6 +3357,146 @@ fn a_filing_that_got_no_answer_does_not_undo_the_next_one() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Offline, the user files messages into a folder that has them already. That folder does
+/// not wait for the filing. Then the user takes them out of it, before or after the
+/// reconnect. The older filing must not put them back, in each order of the walks.
+#[test]
+fn a_late_filing_does_not_undo_a_later_step_in_its_destination() {
+    let mut wrong = Vec::new();
+    for first_moves in [true, false] {
+        for when in ["online", "after a restart", "offline", "inbox first"] {
+            for step in ["move on", "move back", "delete", "junk"] {
+                let (found, expected) = step_after_a_late_filing(first_moves, when, step);
+                for mailboxes in found.into_iter().filter(|found| *found != expected) {
+                    let case = format!("moves {first_moves}, {when}, {step}");
+                    wrong.push(format!("{case}: {mailboxes:?}, not {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The mailboxes of the two messages after all walks, and the expected ones.
+fn step_after_a_late_filing(first_moves: bool, when: &str, step: &str) -> (Vec<Vec<Id>>, Vec<Id>) {
+    let account = Account::open().keep_directory();
+    let fixture = Fixture::seeded_on(2, MockServer::builder(), account);
+    let _no_push = fixture.server.hold_event_source();
+    let account_id = fixture.server.account_id().clone();
+    let [trash_id, junk_id] = fixture.server.with_account_mut(account_id, |account| {
+        [("Trash", role::TRASH), ("Junk", role::JUNK)]
+            .map(|(name, role)| account.create_mailbox(name, Some(role), None))
+    });
+    let uids: Vec<&Id> = fixture.uids.iter().collect();
+    fixture.list_folders();
+    let listed_before = open(&fixture.account, "Projects");
+    fixture.transfer(&uids, false).expect_ok();
+    fixture.refresh(fixture.archive);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.transfer(&uids, first_moves).expect_ok();
+
+    let restarted =
+        (when == "after a restart").then(|| Account::open_at(fixture.account.directory()));
+    let account = restarted.as_ref().unwrap_or(&fixture.account);
+    let connect = || {
+        let client = Client::connect(fixture.server.origin(), Credentials::none());
+        let sync = MailSync::new(client.expect("connected"), fixture.server.account_id());
+        account.connect(sync);
+    };
+    let offline = matches!(when, "offline" | "inbox first");
+    if !offline {
+        connect();
+    }
+    let [inbox, archive, projects] =
+        ["Inbox", "Archive", "Projects"].map(|path| open(account, path));
+    let step_into = |folder| {
+        let step = fixture.transfer_straight(archive, folder, &uids, true);
+        step.expect_ok();
+    };
+    let click = |flags| {
+        for uid in &uids {
+            fixture.click(archive, uid, flags, true);
+        }
+        fixture.synchronize(archive).expect_ok();
+    };
+    let last = match step {
+        "move on" => {
+            step_into(projects);
+            &fixture.projects_id
+        }
+        "move back" => {
+            step_into(inbox);
+            &fixture.inbox_id
+        }
+        "delete" => {
+            click(CAMEL_MESSAGE_DELETED);
+            &trash_id
+        }
+        _ => {
+            click(CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_JUNK_LEARN);
+            &junk_id
+        }
+    };
+    if offline {
+        connect();
+    }
+    let walks = match when {
+        "inbox first" => [inbox, archive, projects],
+        _ => [archive, inbox, projects],
+    };
+    for folder in walks {
+        fixture.synchronize(folder).expect_ok();
+    }
+
+    let mut expected = match (first_moves, step) {
+        (true, _) | (_, "move back") => vec![last.clone()],
+        // A message that is in a different folder too does not go into the trash.
+        (false, "delete") => vec![fixture.inbox_id.clone()],
+        (false, _) => vec![fixture.inbox_id.clone(), last.clone()],
+    };
+    expected.sort();
+    let found = uids.iter().map(|uid| {
+        let mailboxes = fixture.mailboxes_on_server(uid);
+        mailboxes.keys().cloned().collect()
+    });
+    let found = found.collect();
+    for folder in walks.into_iter().chain([listed_before]) {
+        // SAFETY: the references of `open`.
+        unsafe { g_object_unref(folder.cast()) };
+    }
+    (found, expected)
+}
+
+/// Offline, the user moves the message on two times, and the folder in the middle had it
+/// before. The first move goes on to the last folder too. After the reconnect the user
+/// moves the message back, before the walk of the first folder.
+#[test]
+fn a_late_filing_that_goes_on_does_not_undo_a_step_after_the_reconnect() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    show_in_both(&fixture);
+    assert!(fixture.account.jmap().drop_connection());
+    for (from, to) in [
+        (fixture.inbox, fixture.archive),
+        (fixture.archive, projects),
+    ] {
+        let step = fixture.transfer_straight(from, to, &[fixture.uid()], true);
+        step.expect_ok();
+    }
+
+    fixture.reconnect();
+    fixture
+        .transfer_straight(projects, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+
+    fixture.synchronize(fixture.archive).expect_ok();
+    let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+    assert_eq!(mailboxes, std::slice::from_ref(&fixture.archive_id));
+    assert!(listed(fixture.inbox).is_empty(), "the hidden row must go");
 }
 
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.

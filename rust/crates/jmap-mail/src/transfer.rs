@@ -124,6 +124,9 @@
 //! The folder in the middle can have the message already. Its row then does not
 //! carry the first move, and the second move starts there as a move of its own.
 //! The first move still gets the new destination (`join_other_filings`).
+//! That row remembers that a filing for its folder can wait elsewhere
+//! (`has_late_filing`). With a connection, that filing goes out first, before the
+//! message leaves the folder in the middle (`land_late_filings`).
 //!
 //! The same steps apply if the request of the first move got no answer
 //! (`JmapStore::is_unsure`). The message can then be in the folder in the
@@ -251,9 +254,10 @@ use crate::folder::{
 use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    copy_junk_mark, copy_keywords, junk_click, pending_append, pending_filing, row_keywords,
-    server_keywords, set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords,
-    set_start_keywords, settle_junk_click, swap_pending_filing, undo_junk_mark,
+    copy_junk_mark, copy_keywords, has_late_filing, junk_click, pending_append, pending_filing,
+    row_keywords, server_keywords, set_junk_click, set_junk_origin, set_late_filing,
+    set_pending_filing, set_server_keywords, set_start_keywords, settle_junk_click,
+    swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
@@ -686,6 +690,7 @@ pub(crate) enum Filed {
 /// - The row waits for its upload or for an earlier filing.
 /// - A move, and the row has a junk mark, which goes in the request of the move.
 ///   A drag out of a Junk folder takes the junk flag of the row away.
+/// - A move, and a filing into this folder can wait on a different row.
 /// - A move, and the server did not take the unsaved flags of the row.
 /// - There is no connection, so the filing must be queued.
 /// - The server refused the full request, and one message can be the reason.
@@ -723,7 +728,7 @@ unsafe fn file_together(
         let waits = info.is_some_and(|info| unsafe {
             pending_append(info.as_ptr()).is_some()
                 || pending_filing(info.as_ptr()).is_some()
-                || (moving && has_junk_mark(info.as_ptr()))
+                || (moving && (has_junk_mark(info.as_ptr()) || has_late_filing(info.as_ptr())))
                 || (drag == Drag::OutOfJunk
                     && camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_JUNK != 0)
         });
@@ -866,6 +871,12 @@ unsafe fn file_settled(
         let crosses = filing.other_account().is_some();
         if crosses {
             send_waiting_first(walk, folder, summary, uid, filing)?;
+        } else if moving {
+            match land_late_filings(walk, folder, summary, uid) {
+                // The move waits too, and [`join_other_filings`] adapts the filing.
+                Ok(()) | Err(StoreError::Disconnected) => {}
+                Err(problem) => return Err(problem),
+            }
         }
         if moving
             && !crosses
@@ -1029,6 +1040,28 @@ pub(crate) unsafe fn send_waiting_first(
     if !holds() {
         return Ok(());
     }
+    // SAFETY: the contract above.
+    if unsafe { send_waiting(walk, folder, summary, uid) }? {
+        return Err(StoreError::NoMessage(uid.to_string_lossy().into_owned()));
+    }
+    match holds() {
+        true => Err(StoreError::Disconnected),
+        false => Ok(()),
+    }
+}
+
+/// Sends the keyword change and the filing of the row, and saves the result. Returns
+/// whether the message left this folder. The caller then removes the row.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+unsafe fn send_waiting(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> Result<bool, StoreError> {
     // The waiting filing can go to a different account, which gets only the
     // keywords that the server has. A refused change does not hold it.
     // SAFETY: the contract above, which is also that of `push_row`.
@@ -1045,16 +1078,74 @@ pub(crate) unsafe fn send_waiting_first(
         // SAFETY: the contract above.
         unsafe { settle_other_rows(folder, vec![(uid.to_owned(), sent)]) };
     }
-    if let Some(failure) = replay.failure {
-        return Err(failure);
+    match replay.failure {
+        Some(failure) => Err(failure),
+        None => Ok(replay.remove),
     }
-    if replay.remove {
-        return Err(StoreError::NoMessage(uid.to_string_lossy().into_owned()));
-    }
-    match holds() {
-        true => Err(StoreError::Disconnected),
-        false => Ok(()),
-    }
+}
+
+/// Sends each filing into `folder` that waits on a row of a different folder, before
+/// the message leaves `folder`. Such a filing would put the message back later.
+///
+/// Only a row with [`has_late_filing`] costs the open folders. With no connection, this
+/// does nothing: a queued move uses [`join_other_filings`].
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder` and `summary` at its summary.
+pub(crate) unsafe fn land_late_filings(
+    walk: &mut JunkWalk,
+    folder: *mut CamelFolder,
+    summary: *mut CamelFolderSummary,
+    uid: &CStr,
+) -> Result<(), StoreError> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    let row = unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) };
+    // SAFETY: a live row and a live folder.
+    let Some(row) = row.filter(|row| unsafe {
+        has_late_filing(row.as_ptr())
+            && parent_store(folder).is_some_and(|store| store.is_connected())
+    }) else {
+        return Ok(());
+    };
+    let others = match walk.cached.take() {
+        Some(others) => others,
+        // SAFETY: the contract above.
+        None => unsafe { cached_siblings(folder) }?,
+    };
+    // SAFETY: the contract above. `Owned` keeps each folder, thus also its summary,
+    // alive for the calls.
+    let landed = others.iter().try_for_each(|other| unsafe {
+        let other = other.as_ptr();
+        let summary = camel_folder_get_folder_summary(other);
+        let waits = || {
+            !summary.is_null()
+                && Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+                    .filter(|info| pending_append(info.as_ptr()).is_none())
+                    .and_then(|info| pending_filing(info.as_ptr()))
+                    .is_some_and(|waiting| arrived_here(folder, &waiting))
+        };
+        if !waits() {
+            return Ok(());
+        }
+        if send_waiting(walk, other, summary, uid)?
+            && remove_settled_row(summary, uid)
+            && let Ok(text) = uid.to_str()
+        {
+            let mut changes = Changes::new();
+            changes.remove(text);
+            camel_folder_changed(other, changes.as_ptr());
+        }
+        match waits() {
+            true => Err(StoreError::Disconnected),
+            false => Ok(()),
+        }
+    });
+    walk.cached = Some(others);
+    landed?;
+    // SAFETY: a live row.
+    unsafe { set_late_filing(row.as_ptr(), false) };
+    Ok(())
 }
 
 /// Whether no row in the destination of `waiting` carries it too.
@@ -1099,7 +1190,7 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
 ///
 /// `folder` must point at a live `JmapFolder`, and `marked` at a live row whose
 /// junk mark goes with the message.
-unsafe fn join_other_filings(
+pub(crate) unsafe fn join_other_filings(
     walk: &mut JunkWalk,
     folder: *mut CamelFolder,
     uid: &CStr,
@@ -1798,6 +1889,9 @@ pub(crate) unsafe fn arrive(
         let marks = CAMEL_MESSAGE_DELETED | CAMEL_MESSAGE_JUNK_LEARN;
         camel_message_info_set_flags(copy.as_ptr(), marks, 0);
         if waits {
+            // [`join_other_filings`] gave the destination to that filing too.
+            let late = filing.out_of_mailbox().is_some() && has_late_filing(info.as_ptr());
+            set_late_filing(copy.as_ptr(), late);
             start_clone(summary, info.as_ptr(), copy.as_ptr());
         } else {
             set_start_keywords(copy.as_ptr(), None);
@@ -1850,10 +1944,32 @@ pub(crate) unsafe fn arrive(
             // SAFETY: the contract above.
             unsafe { join_arrival(target, uid, filing) };
         }
+        if waits {
+            // SAFETY: the contract above.
+            unsafe { expect_late_filing(target, uid, filing) };
+        }
         return false;
     }
     tracing::trace!(uid = uid.to_string_lossy().as_ref(), "arrival");
     true
+}
+
+/// Marks the row that the destination has already, if it does not carry `filing`
+/// itself ([`has_late_filing`]).
+///
+/// # Safety
+///
+/// `target` must point at the live summary of the destination.
+unsafe fn expect_late_filing(target: *mut CamelFolderSummary, uid: &CStr, filing: &Filing) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        if let Some(row) = Owned::from_raw(camel_folder_summary_get(target, uid.as_ptr()))
+            && pending_filing(row.as_ptr()).as_ref() != Some(filing)
+        {
+            set_late_filing(row.as_ptr(), true);
+            save_row(target, row.as_ptr());
+        }
+    }
 }
 
 /// Gives the queued move `moved` to the row of its destination, if that row waits for

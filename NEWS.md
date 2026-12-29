@@ -660,6 +660,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The connection broke while a waiting move or copy was sent. If you then moved the
   message on, or back, while offline, it could stay in the folder in the middle, or
   not come back to its first folder. Now your last step counts.
+- Offline, you moved or copied a message into a folder that had it already. If you
+  then deleted it there, marked it as junk, or moved it on after the reconnect, it
+  could come back to that folder. Now it does not.
 - When Evolution crashed soon after a waiting move or copy reached the server, the
   next start sent it again, and that could undo what you did with the message since
   then. Now it is sent one time.

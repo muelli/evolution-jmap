@@ -32,8 +32,8 @@ use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, follow_junk_setting, parent_store};
 use crate::message_info::{
-    JunkClick, junk_click, junk_origin, pending_append, pending_filing, row_keywords,
-    server_keywords, swap_pending_filing, undo_junk_mark,
+    JunkClick, has_late_filing, junk_click, junk_origin, pending_append, pending_filing,
+    row_keywords, server_keywords, swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::forget_saved_state;
 use crate::settings::JunkFolders;
@@ -41,8 +41,8 @@ use crate::store::JmapStore;
 use crate::summary::{remove_settled_row, settled_elsewhere};
 use crate::synchronize::permitted_by_rights;
 use crate::transfer::{
-    Filed, Mark, arrive, arrived_here, left_here, mailbox_of, open_folder, queue_filing,
-    replay_filing, send_waiting_first,
+    Filed, Mark, arrive, arrived_here, join_other_filings, land_late_filings, left_here,
+    mailbox_of, open_folder, queue_filing, replay_filing, send_waiting_first,
 };
 
 /// What [`file_marked_row`] did with a row.
@@ -657,6 +657,10 @@ unsafe fn refile(
         };
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
         let filing = Filing::moved_from_account(mailbox.clone(), owner.clone(), target.clone());
+        match land_late_filings(walk, folder, summary, uid) {
+            Ok(()) | Err(StoreError::Disconnected) => {}
+            Err(problem) => return Err(problem),
+        }
         if pending_filing(row).is_some_and(|waiting| arrived_here(folder, &waiting)) {
             // The message is not here on the server yet. That filing goes
             // first, without the mark, so that the server learns once.
@@ -691,6 +695,10 @@ unsafe fn refile(
                 let waits = pending_filing(row).is_some();
                 if waits && !walk.arrive(folder, summary, uid, &queued, true) {
                     camel_message_info_set_flags(row, CAMEL_MESSAGE_DELETED, 0);
+                }
+                if waits && has_late_filing(row) {
+                    // After the arrival, which ends a reverse mark in `target`.
+                    join_other_filings(walk, folder, uid, target, Some(row));
                 }
                 filed(replay.remove, replay.failure)
             }

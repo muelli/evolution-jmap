@@ -251,6 +251,8 @@ struct RareColumns {
     click: Option<JunkClick>,
     /// See [`start_keywords`].
     start: Option<KeywordNames>,
+    /// See [`has_late_filing`].
+    late: bool,
 }
 
 /// A click on Mark as Junk or on Not Junk that this provider has not settled.
@@ -529,6 +531,32 @@ pub(crate) unsafe fn set_start_keywords(info: *mut CamelMessageInfo, start: Opti
     let start = start.map(|names| names.iter().map(Box::from).collect());
     // SAFETY: the contract above.
     unsafe { change_rare(info, |rare| rare.start = start) };
+}
+
+/// Whether a filing into the folder of this row can wait on a row of a different
+/// folder. That is so if the folder had the message already when the user filed it
+/// there offline. The mark can be old, because nothing takes it off when the filing
+/// lands.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn has_late_filing(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    unsafe { JmapMessageInfo::borrow(info) }
+        .and_then(JmapMessageInfo::data)
+        .and_then(|data| Some(data.rare.as_ref()?.late))
+        .unwrap_or(false)
+}
+
+/// Writes the column of [`has_late_filing`]. The caller marks the row for a save.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn set_late_filing(info: *mut CamelMessageInfo, late: bool) {
+    // SAFETY: the contract above.
+    unsafe { change_rare(info, |rare| rare.late = late) };
 }
 
 /// The thread id that the server assigned to `info`, or `None` if this
@@ -1159,6 +1187,12 @@ unsafe extern "C" fn save(
                 camel_util_bdata_put_number(bdata, 0);
             }
         }
+
+        // SAFETY: as above. 1 for a filing that waits on a different row, 0 for none.
+        unsafe {
+            let late = has_late_filing(info.cast_mut());
+            camel_util_bdata_put_number(bdata, i64::from(late));
+        }
         GTRUE
     })
 }
@@ -1295,12 +1329,15 @@ unsafe extern "C" fn load(
             set_removal(info, removal.then_some(Removal { state }));
         }
 
-        // SAFETY: as above. The start keywords are the last column.
+        // SAFETY: as above. The start keywords are the next column.
         unsafe {
             let count = camel_util_bdata_get_number(cursor, 0);
             let start = (count > 0).then(|| read_names(cursor, count - 1));
             set_start_keywords(info, start);
         }
+
+        // SAFETY: as above. The late filing is the last column.
+        unsafe { set_late_filing(info, camel_util_bdata_get_number(cursor, 0) == 1) };
         GTRUE
     })
 }
