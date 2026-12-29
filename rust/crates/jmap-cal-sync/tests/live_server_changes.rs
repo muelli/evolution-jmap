@@ -328,3 +328,90 @@ fn an_event_moved_to_another_calendar_is_reported_as_removed_against_the_real_se
         .calendar_destroy(&account_id, &other_calendar_id)
         .expect("cleanup: Calendar/set destroy failed against the real server");
 }
+
+/// "Move to Calendar" and "Copy to Calendar" of Evolution between two calendars of one account.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn a_series_moves_and_is_copied_between_two_calendars_of_the_real_server() {
+    use jmap_cal_sync::{Itip, SyncError, Transfer};
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client.primary_account(CAPABILITY_CALENDARS).unwrap();
+    let [from_id, to_id] = ["from", "to"].map(|name| {
+        let name = format!("agent-calsync-{name}-{}", unique_suffix());
+        let made = client.calendar_create(&account_id, &Calendar::new(name));
+        made.unwrap().id.unwrap()
+    });
+    let sync = |id: &jmap_proto::Id| {
+        CalSync::new(connect_for_write().unwrap(), account_id.clone(), id.clone())
+    };
+    let (from, to) = (sync(&from_id), sync(&to_id));
+    let uid = format!("agent-calsync-series-{}@localhost", unique_suffix());
+    let series = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:Gym\r\nDTSTART:20270104T100000Z\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:20270105T100000Z\r\nSUMMARY:Sauna\r\n\
+         DTSTART:20270105T100000Z\r\nDURATION:PT1H\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let saved = from.save_component(&series, None).unwrap();
+    let id = saved.uid.clone();
+    let there = to.load_component(&id);
+    assert!(matches!(there, Err(SyncError::NotFound(_))), "{there:?}");
+
+    // The copy.
+    let fresh = format!(
+        "{:040x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    assert_eq!(
+        to.transfer(&uid, &fresh, false).unwrap(),
+        Transfer::Copy(fresh.clone())
+    );
+    let text = saved.icalendar.replace(&uid, &fresh);
+    let copy = to.save_component(&text, None).unwrap();
+    assert_ne!(copy.uid, id);
+    assert!(copy.icalendar.contains("Sauna"), "{}", copy.icalendar);
+
+    // The move.
+    assert_eq!(
+        to.transfer(&uid, &id, false).unwrap(),
+        Transfer::Join(id.clone())
+    );
+    let joined = to
+        .save_joined_component_status(&id, &saved.icalendar, Itip::Send)
+        .unwrap();
+    assert_eq!(joined.info.uid, id);
+    from.remove_component(&id).unwrap();
+    let moved = to.load_component(&id).unwrap();
+    assert!(moved.icalendar.contains("Sauna") && moved.icalendar.contains("RRULE"));
+    assert!(matches!(
+        from.load_component(&id),
+        Err(SyncError::NotFound(_))
+    ));
+    assert_eq!(from.list_existing().unwrap().1.len(), 0);
+    assert_eq!(to.list_existing().unwrap().1.len(), 2);
+
+    // The removal goes first, as it can after an offline move. Here the event goes back.
+    to.remove_moved(&id, from_id.as_str(), Itip::Send).unwrap();
+    let back = from.load_component(&id).unwrap();
+    assert!(back.icalendar.contains("Sauna") && back.icalendar.contains("RRULE"));
+    assert!(matches!(
+        to.load_component(&id),
+        Err(SyncError::NotFound(_))
+    ));
+
+    for id in [&id, &copy.uid] {
+        client
+            .event_destroy(&account_id, &jmap_proto::Id::from(id.as_str()))
+            .unwrap();
+    }
+    for id in [&from_id, &to_id] {
+        client.calendar_destroy(&account_id, id).unwrap();
+    }
+}
