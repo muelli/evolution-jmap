@@ -153,12 +153,13 @@ use eds_sys::{
     CAMEL_MESSAGE_JUNK, CAMEL_MESSAGE_JUNK_LEARN, CAMEL_MESSAGE_NOTJUNK, CAMEL_MESSAGE_SEEN,
     CamelAddress, CamelFolderSummary, CamelMessageFlags, CamelMessageInfo, CamelMessageInfoBase,
     CamelMessageInfoBaseClass, CamelMessageInfoClass, CamelMimeMessage, CamelNamedFlags,
-    camel_address_format, camel_folder_summary_info_new_from_message, camel_internet_address_add,
-    camel_internet_address_new, camel_message_info_base_get_type,
-    camel_message_info_dup_user_flags, camel_message_info_freeze_notifications,
-    camel_message_info_get_abort_notifications, camel_message_info_get_flags,
-    camel_message_info_get_folder_flagged, camel_message_info_property_lock,
-    camel_message_info_property_unlock, camel_message_info_set_cc,
+    camel_address_format, camel_folder_summary_info_new_from_message, camel_folder_summary_lock,
+    camel_folder_summary_unlock, camel_internet_address_add, camel_internet_address_new,
+    camel_message_info_base_get_type, camel_message_info_dup_user_flags,
+    camel_message_info_freeze_notifications, camel_message_info_get_abort_notifications,
+    camel_message_info_get_flags, camel_message_info_get_folder_flagged,
+    camel_message_info_property_lock, camel_message_info_property_unlock,
+    camel_message_info_ref_summary, camel_message_info_set_cc,
     camel_message_info_set_date_received, camel_message_info_set_date_sent,
     camel_message_info_set_dirty, camel_message_info_set_flags,
     camel_message_info_set_folder_flagged, camel_message_info_set_from,
@@ -1018,15 +1019,15 @@ pub(crate) unsafe fn request_removal(info: *mut CamelMessageInfo, state: Option<
 ///
 /// `info` must point at a live `CamelMessageInfo`.
 pub(crate) unsafe fn move_removal_state(info: *mut CamelMessageInfo, state: State) {
-    // SAFETY: the contract above. The lock is recursive. It stops an undelete between the
-    // question and the write.
+    // SAFETY: the contract above. The locks stop an undelete between the question and the
+    // write.
     unsafe {
-        camel_message_info_property_lock(info);
-        if removal_requested(info) {
-            set_removal(info, Some(Removal { state: Some(state) }));
-            camel_message_info_set_dirty(info, GTRUE);
-        }
-        camel_message_info_property_unlock(info);
+        with_summary_and_row(info, || {
+            if removal_requested(info) {
+                set_removal(info, Some(Removal { state: Some(state) }));
+                camel_message_info_set_dirty(info, GTRUE);
+            }
+        });
     }
 }
 
@@ -2245,6 +2246,31 @@ pub(crate) unsafe fn undo_refused_change(
     }
 }
 
+/// Runs `change` with the summary of the row locked, and then the row.
+///
+/// A change that makes the row dirty locks the summary. A save of the folder holds the
+/// summary and locks each row, so a change that holds only the row can stop both for good.
+///
+/// # Safety
+///
+/// `info` must point at a live `CamelMessageInfo`.
+unsafe fn with_summary_and_row(info: *mut CamelMessageInfo, change: impl FnOnce()) {
+    // SAFETY: the contract above. Both locks are recursive, and `summary` stays alive until
+    // its unlock.
+    unsafe {
+        let summary = Owned::from_raw(camel_message_info_ref_summary(info));
+        if let Some(summary) = &summary {
+            camel_folder_summary_lock(summary.as_ptr());
+        }
+        camel_message_info_property_lock(info);
+        change();
+        camel_message_info_property_unlock(info);
+        if let Some(summary) = &summary {
+            camel_folder_summary_unlock(summary.as_ptr());
+        }
+    }
+}
+
 /// Applies `change`, a click on a different row of the message, to what the row
 /// shows and to its [`start_keywords`]. The row then waits for the server.
 ///
@@ -2256,15 +2282,15 @@ pub(crate) unsafe fn take_clicks(info: *mut CamelMessageInfo, change: &KeywordCh
     // notifies the folder. The mask is that of `update_listed_columns`.
     unsafe {
         camel_message_info_freeze_notifications(info);
-        camel_message_info_property_lock(info);
-        let (mut flags, tags) = row_keywords(info).patched(change).split();
-        flags.attachments = message_flags(camel_message_info_get_flags(info)).attachments;
-        camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));
-        set_user_flags(info, &tags);
-        if let Some(start) = start_keywords(info) {
-            set_start_keywords(info, Some(start.patched(change)));
-        }
-        camel_message_info_property_unlock(info);
+        with_summary_and_row(info, || {
+            let (mut flags, tags) = row_keywords(info).patched(change).split();
+            flags.attachments = message_flags(camel_message_info_get_flags(info)).attachments;
+            camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));
+            set_user_flags(info, &tags);
+            if let Some(start) = start_keywords(info) {
+                set_start_keywords(info, Some(start.patched(change)));
+            }
+        });
         camel_message_info_thaw_notifications(info);
     }
 }
@@ -3215,7 +3241,7 @@ mod pending_append_tests {
 
     use super::*;
 
-    fn row(uid: &str) -> MessageSummary {
+    pub(super) fn row(uid: &str) -> MessageSummary {
         MessageSummary {
             uid: Id::new(uid),
             blob_id: None,
@@ -3464,5 +3490,91 @@ mod pending_append_tests {
             unsafe { g_free((*field).cast()) };
             *field = ptr::null_mut();
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_order_tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use gobject_sys::g_object_unref;
+
+    use super::pending_append_tests::row;
+    use super::*;
+    use crate::summary::summary_type;
+
+    /// A pointer that a thread of the test uses while the test holds its reference.
+    struct Shared<T>(*mut T);
+
+    impl<T> Clone for Shared<T> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+
+    impl<T> Copy for Shared<T> {}
+
+    // SAFETY: Camel locks the row and the summary itself, and `is_free_during` joins its threads.
+    unsafe impl<T> Send for Shared<T> {}
+
+    impl<T> Shared<T> {
+        fn get(self) -> *mut T {
+            self.0
+        }
+    }
+
+    /// Whether another thread gets the lock of the row while `change` waits for the summary.
+    ///
+    /// A save of the folder holds the summary and then locks each row. If `change` keeps the
+    /// row, the two wait for each other for good.
+    fn is_free_during(change: impl FnOnce(*mut CamelMessageInfo) + Send) -> bool {
+        // SAFETY: the test owns the summary and the row until all threads have ended.
+        unsafe {
+            let summary = g_object_new(summary_type(), std::ptr::null());
+            let summary = Shared(summary.cast::<CamelFolderSummary>());
+            let info = Shared(new_message_info(summary.get(), &row("Em0200")));
+            set_removal(info.get(), Some(Removal { state: None }));
+            camel_message_info_set_dirty(info.get(), GFALSE);
+
+            camel_folder_summary_lock(summary.get());
+            let free = thread::scope(|scope| {
+                let changes = scope.spawn(move || change(info.get()));
+                thread::sleep(Duration::from_millis(300));
+                assert!(
+                    !changes.is_finished(),
+                    "the change does not need the summary"
+                );
+                let (locked, is_locked) = mpsc::channel();
+                scope.spawn(move || {
+                    camel_message_info_property_lock(info.get());
+                    let _ = locked.send(());
+                    camel_message_info_property_unlock(info.get());
+                });
+                let free = is_locked.recv_timeout(Duration::from_secs(2)).is_ok();
+                camel_folder_summary_unlock(summary.get());
+                free
+            });
+            g_object_unref(info.get().cast());
+            g_object_unref(summary.get().cast());
+            free
+        }
+    }
+
+    #[test]
+    fn a_shared_click_does_not_hold_the_row_while_it_waits_for_the_summary() {
+        let seen: Keywords = ["$seen".to_owned()].into_iter().collect();
+        let click = KeywordChange::between(&Keywords::default(), &seen);
+        // SAFETY: `is_free_during` gives a live row.
+        assert!(is_free_during(|info| unsafe { take_clicks(info, &click) }));
+    }
+
+    #[test]
+    fn a_new_state_of_a_removal_does_not_hold_the_row_while_it_waits_for_the_summary() {
+        // SAFETY: `is_free_during` gives a live row.
+        assert!(is_free_during(|info| unsafe {
+            move_removal_state(info, State::new("s2"))
+        }));
     }
 }
