@@ -925,3 +925,145 @@ fn an_event_that_moves_back_over_its_waiting_deletion_stays() {
         assert_eq!(calendars.rows(), [1, 0]);
     }
 }
+
+fn row_of(calendar: &Fixture) -> String {
+    let rows = calendar.backend.cached_components();
+    let key = rows.keys().next().unwrap();
+    key.split(' ').next().unwrap().to_owned()
+}
+
+/// The old calendar moved the event on the server. The new one is offline, and there the user
+/// deletes the event.
+#[test]
+fn a_moved_event_can_be_deleted_in_its_offline_calendar() {
+    for old_online in [true, false] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+            calendars.schedule();
+            calendars.set_online(false);
+            calendars.from.set_online(old_online);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+
+            calendars.to.remove(&row_of(&calendars.to));
+            calendars.go_online(target_first);
+
+            let context = format!("{old_online} {target_first}");
+            assert_eq!(calendars.on_server(), [], "{context}");
+            assert_eq!(calendars.rows(), [0, 0], "{context}");
+            let cancel = ("CANCEL".to_owned(), "mailto:bob@example.org".to_owned());
+            assert_eq!(calendars.messages(), [cancel], "{context}");
+            assert_eq!(calendars.to.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// As above, but the event moves back. The deletion in the second calendar is no deletion.
+#[test]
+fn an_event_that_moves_back_from_an_offline_calendar_stays() {
+    for more in [json!({}), series()] {
+        for (back_online, target_first) in [(true, true), (false, true), (false, false)] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.to.set_online(false);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+            calendars.from.set_online(back_online);
+
+            let row = row_of(&calendars.to);
+            move_event(&calendars.to, &calendars.from, &row).unwrap();
+            calendars.go_online(target_first);
+
+            let context = format!("{back_online} {target_first}");
+            let expected = found(&[(TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            assert_eq!(calendars.events()[0]["id"], ID, "{context}");
+            assert_eq!(calendars.rows()[1], 0, "{context}");
+        }
+    }
+}
+
+/// The deletion of a copy that waits does not delete the original, also in the same calendar.
+#[test]
+fn the_deletion_of_a_waiting_copy_keeps_the_original() {
+    for original_moves in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.to.set_online(false);
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        if original_moves {
+            calendars.move_on_the_server();
+        }
+
+        calendars.to.remove(&row_of(&calendars.to));
+        calendars.go_online(true);
+
+        let calendar = if original_moves { "CAL2" } else { "CAL1" };
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", calendar)]));
+    }
+}
+
+/// The event came from another account. A different event with the same uid stays.
+#[test]
+fn the_deletion_of_an_event_from_another_account_keeps_a_different_one() {
+    let calendars = Calendars::with_event(json!({}));
+    let other = Calendars::with_event(json!({}));
+    calendars.to.set_online(false);
+    let rows = other.from.backend.cached_components();
+    let text = rows.values().next().unwrap().replace("UID:CE1", "UID:CE7");
+    calendars.to.save(&text, None).unwrap();
+    calendars.move_on_the_server();
+
+    calendars.to.remove(&row_of(&calendars.to));
+    calendars.go_online(true);
+
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+}
+
+/// A copy of the event waits in the same calendar. Its upload does not stop the deletion.
+#[test]
+fn a_moved_event_can_be_deleted_beside_its_waiting_copy() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.to.set_online(false);
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let rows = calendars.to.backend.cached_components();
+        let moved = rows.values().find(|text| text.contains("GIVEN-UID:CE1"));
+        let row = moved.unwrap().split("\nUID:").nth(1).unwrap();
+
+        calendars.to.remove(row.split('\r').next().unwrap());
+        calendars.go_online(target_first);
+
+        let expected = found(&[(FRESH, "Team", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [0, 1], "{target_first}");
+    }
+}
+
+/// The user cuts an event, pastes it, deletes it, and pastes it again.
+#[test]
+fn a_moved_event_that_is_pasted_again_after_its_deletion_stays() {
+    for old_online in [true, false] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(series());
+            calendars.set_online(false);
+            calendars.from.set_online(old_online);
+            let rows = calendars.from.backend.cached_components();
+            let clipboard: Vec<_> = rows.values().cloned().collect();
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+
+            calendars.to.remove(&row_of(&calendars.to));
+            calendars.to.save(&clipboard[0], None).unwrap();
+            for text in &clipboard[1..] {
+                let mode = Some(E_CAL_OBJ_MOD_THIS);
+                calendars.to.save(text, mode).unwrap();
+            }
+            calendars.go_online(target_first);
+
+            let context = format!("{old_online} {target_first}");
+            let expected = found(&[(TEAM, "Team", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            let overrides = &calendars.events()[0]["recurrenceOverrides"];
+            assert_eq!(overrides.as_object().unwrap().len(), 3, "{context}");
+            assert_eq!(calendars.rows()[0], 0, "{context}");
+        }
+    }
+}

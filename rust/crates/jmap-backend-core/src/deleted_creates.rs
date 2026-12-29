@@ -40,6 +40,9 @@ pub struct DeletedCreate {
     pub flags: u32,
     /// How often the server failed at the removal.
     pub tries: u32,
+    /// The JMAP id, if the client knows it. Then a different object with the same uid stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Adds `deleted`. Returns false if the cache did not store it.

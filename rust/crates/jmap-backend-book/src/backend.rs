@@ -1773,6 +1773,7 @@ unsafe fn note_deleted_create(
             title: contact.name.clone(),
             flags,
             tries: 0,
+            id: None,
         };
         if !deleted_creates::note(cache, deleted) {
             tracing::warn!("could not note the deletion of a new contact");

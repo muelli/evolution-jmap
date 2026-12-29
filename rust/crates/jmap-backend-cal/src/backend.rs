@@ -1140,7 +1140,12 @@ unsafe extern "C" fn save_component_sync(
             }
             let saved = marshal::icalendar_from_instances(instances, meta_backend.cast())?;
             let (uid, _) = jmap_cal_sync::created_name(&saved.icalendar)?;
-            notes.iter().any(|note| note.uid == uid).then_some(uid)
+            // A copy names the uid of its original, which can be the deleted event.
+            let is_copy = given_uid(&cstring_lossy(&saved.icalendar))
+                .is_some_and(|given| jmap_cal_sync::is_generated_uid(&given));
+            let is_same = |note: &DeletedCreate| !is_copy || note.id.is_none();
+            let is_noted = notes.iter().any(|note| note.uid == uid && is_same(note));
+            is_noted.then_some(uid)
         });
         // EDS takes no lock, so the user can save a new event while its upload runs.
         let saves = match &row {
@@ -1456,10 +1461,12 @@ unsafe fn remove_deleted_creates(
         let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)) else {
             return Ok(());
         };
-        let is_shown = |id: &str| has_row(cache.as_ptr(), id);
         for deleted in deleted_creates::all(cache.as_ptr().cast()) {
-            let removal = scheduling::removal(deleted.flags);
-            let refused = match ops::remove_created(sync, &deleted.uid, removal, is_shown) {
+            let is_gone = |id: &str| {
+                !has_row(cache.as_ptr(), id) && deleted.id.as_ref().is_none_or(|own| own == id)
+            };
+            let removal = |id: &str| removal_of(meta_backend, sync, id, deleted.flags);
+            let refused = match ops::remove_created(sync, &deleted.uid, removal, is_gone) {
                 LateRemoval::Done => None,
                 LateRemoval::Refused(reason) => Some(reason),
                 LateRemoval::Failed(SyncError::Client(failure))
@@ -1681,7 +1688,8 @@ unsafe extern "C" fn remove_component_sync(
                     set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
                     return GFALSE;
                 }
-                let removal = removal_of(meta_backend, sync, uid, opflags);
+                let id = read_string(uid).unwrap_or_default();
+                let removal = removal_of(meta_backend, sync, &id, opflags);
                 ops::remove_component(sync, uid, removal, &mut refused, error)
             },
         );
@@ -1699,15 +1707,15 @@ unsafe extern "C" fn remove_component_sync(
     }
 }
 
-/// How the event `uid` goes from the server: an offline move is no deletion.
+/// How the event `id` goes from the server: an offline move is no deletion.
 ///
 /// # Safety
 ///
-/// `meta_backend` must be a live backend, and `uid` a valid string or NULL.
+/// `meta_backend` must be a live backend.
 unsafe fn removal_of(
     meta_backend: *mut ECalMetaBackend,
     sync: &CalSync,
-    uid: *const gchar,
+    id: &str,
     opflags: ECalOperationFlags,
 ) -> Removal {
     let removal = scheduling::removal(opflags);
@@ -1718,8 +1726,7 @@ unsafe fn removal_of(
     let target = unsafe {
         let here = origin::of_client(sync.client(), sync.account_id());
         Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
-            .zip(read_string(uid))
-            .and_then(|(cache, id)| waiting_moves::target_of(cache.as_ptr().cast(), &here, &id))
+            .and_then(|cache| waiting_moves::target_of(cache.as_ptr().cast(), &here, id))
     };
     match target {
         Some(target) => Removal::Moved(target, itip),
@@ -3494,6 +3501,8 @@ struct NewEvent {
     earlier_id: Option<String>,
     /// The uid and the title in the text that a save sent, if there is one.
     sent: Option<(String, String)>,
+    /// The JMAP id, the uid and the title, if the event moved here from another calendar.
+    moved: Option<(String, (String, String))>,
 }
 
 /// The events in `ids`, a list of `ECalComponentId`, that no save brought to the server
@@ -3525,14 +3534,44 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
             // A save writes the text before the id, so read them in the other order.
             let earlier_id = uploaded_event(meta_backend, &row).map(|copy| copy.id);
             let extra = component_extra(cache.as_ptr(), &row);
+            let moved = moved_name(cache.as_ptr(), &row);
             events.push(NewEvent {
                 index,
                 row,
                 earlier_id: earlier_id.filter(|_| extra.is_none()),
                 sent: extra.and_then(|sent| jmap_cal_sync::created_name(&sent.to_string_lossy())),
+                moved,
             });
         }
         events
+    }
+}
+
+/// The JMAP id, the uid and the title of the event in the row `row`, if it moved here from
+/// another calendar. `None` for a copy, which has a generated uid.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn moved_name(cache: *mut ECalCache, row: &str) -> Option<(String, (String, String))> {
+    let uid = cstring_lossy(row);
+    let mut text: *mut gchar = ptr::null_mut();
+    // SAFETY: a live cache, a NUL-terminated string and a valid out pointer. The call gives
+    // an owned string, and `Owned` frees the parsed event.
+    unsafe {
+        e_cal_cache_get_component_as_string(
+            cache,
+            uid.as_ptr(),
+            ptr::null(),
+            &mut text,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let text = cstring_lossy(&take_string(text)?);
+        let id = given_uid(&text).filter(|id| !jmap_cal_sync::is_generated_uid(id))?;
+        let event = parsed_event(text.as_ptr())?;
+        let uid = jmap_uid(event.as_ptr())?;
+        Some((id, (uid, shown_title(event.as_ptr(), row.to_owned()))))
     }
 }
 
@@ -3571,15 +3610,21 @@ unsafe fn remove_uploaded_events(
             drop(lock_new_event_saves(meta_backend));
             let unanswered = take_unanswered(meta_backend, &event.row);
             let uploaded = uploaded_event(meta_backend, &event.row);
-            // The server can have the event, but only the next refresh can find it.
+            // The server can have the event, but only the next refresh can find it. The other
+            // calendar can have moved it here.
+            let sent = unanswered.or_else(|| event.sent.clone());
+            let name = sent
+                .map(|name| (None, name))
+                .or_else(|| event.moved.clone().map(|(id, name)| (Some(id), name)));
             if uploaded.is_none()
-                && let Some((uid, title)) = unanswered.or_else(|| event.sent.clone())
+                && let Some((id, (uid, title))) = name
             {
                 let deleted = DeletedCreate {
                     uid,
                     title,
                     flags: opflags,
                     tries: 0,
+                    id,
                 };
                 if deleted_creates::note(cache.as_ptr().cast(), deleted) {
                     e_cal_meta_backend_schedule_refresh(meta_backend);

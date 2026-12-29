@@ -803,19 +803,23 @@ pub(crate) enum LateRemoval {
 
 /// Removes the event with the uid `uid`, if the server has it.
 ///
-/// Keeps an event whose id is in the calendar of the user, by `is_shown`.
+/// Keeps an event if `is_wanted` is false for its id. `removal_of` tells how the event with
+/// an id goes.
 pub(crate) fn remove_created(
     sync: &CalSync,
     uid: &str,
-    removal: Removal,
-    is_shown: impl Fn(&str) -> bool,
+    removal_of: impl Fn(&str) -> Removal,
+    is_wanted: impl Fn(&str) -> bool,
 ) -> LateRemoval {
-    let held = sync.holding(uid);
-    let removed = held.and_then(|id| match (id.filter(|id| !is_shown(id)), removal) {
-        (None, _) => Ok(()),
-        (Some(id), Removal::ThisCalendar(itip)) => sync.remove_component_with(&id, itip),
-        (Some(id), Removal::Cancelled) => sync.remove_cancelled(&id),
-        (Some(id), Removal::Moved(to, itip)) => sync.remove_moved(&id, &to, itip),
+    let removed = sync.holding(uid).and_then(|id| {
+        let Some(id) = id.filter(|id| is_wanted(id)) else {
+            return Ok(());
+        };
+        match removal_of(&id) {
+            Removal::ThisCalendar(itip) => sync.remove_component_with(&id, itip),
+            Removal::Cancelled => sync.remove_cancelled(&id),
+            Removal::Moved(to, itip) => sync.remove_moved(&id, &to, itip),
+        }
     });
     let Err(failure) = removed else {
         return LateRemoval::Done;
