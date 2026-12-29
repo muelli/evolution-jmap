@@ -645,6 +645,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   longer shows the messages of the renamed one.
   This also works when Evolution had the folder open during the rename, and you
   opened it under its new name too.
+- When another program exchanged the names of two mail folders while Evolution had
+  them open, a click on one name could show the messages of the other folder until
+  a restart, and a message that you moved there went to the wrong folder. One of
+  the two could also go from the folder list. Now each name shows its own folder.
 - When somebody deleted a mail folder with another program, a message that you
   had saved in it offline was lost with no message. Now it goes to the Inbox, and
   Evolution tells you so.

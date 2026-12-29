@@ -609,7 +609,11 @@ pub unsafe fn refresh_folder_list_if_structural(store: *mut CamelStore) {
     let Some(jmap_store) = (unsafe { JmapStore::borrow(store) }) else {
         return;
     };
-    match jmap_store.pushed_folder_list_change() {
+    let change = jmap_store.pushed_folder_list_change();
+    // Before the signals: Evolution opens folders by their new paths after them.
+    // SAFETY: the contract above. The worker holds no lock of a folder.
+    unsafe { crate::moved_folders::follow_names(store, jmap_store) };
+    match change {
         FolderListChange::Same => {}
         FolderListChange::Delta(delta) => {
             tracing::debug!(

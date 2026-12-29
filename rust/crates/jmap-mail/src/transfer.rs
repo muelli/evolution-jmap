@@ -645,14 +645,14 @@ unsafe fn of_one_origin(source: *mut CamelFolder, destination: *mut CamelFolder)
 /// An RAII guard, not a manual lock and unlock: the guarded function has
 /// several early returns (a bad destination or source, no summary, a move into
 /// the current mailbox). A later bug can leave a manual lock held on one of them.
-struct FolderLock(*mut CamelFolder);
+pub(crate) struct FolderLock(*mut CamelFolder);
 
 impl FolderLock {
     /// # Safety
     ///
     /// `folder` must be NULL or point at a live `CamelFolder`, kept alive for
     /// as long as the returned value is.
-    unsafe fn acquire(folder: *mut CamelFolder) -> Self {
+    pub(crate) unsafe fn acquire(folder: *mut CamelFolder) -> Self {
         // SAFETY: the contract above.
         unsafe { camel_folder_lock(folder) };
         Self(folder)

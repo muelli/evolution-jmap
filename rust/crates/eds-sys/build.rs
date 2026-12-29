@@ -503,6 +503,12 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // with `_free`, as it frees a `GError`. Not `_clone`: nothing here needs a
     // second reference to a chain it owns.
     "camel_folder_dup_full_name",
+    // What `camel_store_rename_folder_sync` does with an open folder: a new key
+    // in the bag of the store, and a new path. The provider does the same for a
+    // rename by another client.
+    "camel_folder_rename",
+    "camel_store_get_folders_bag",
+    "camel_object_bag_(reserve|rekey|abort)",
     "camel_folder_get_quota_info_sync",
     "camel_folder_quota_info_(new|free)",
     "camel_folder_change_info_.*",

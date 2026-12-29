@@ -414,15 +414,34 @@ pub unsafe fn store_db_rename_folder(
     // SAFETY: as above.
     unsafe {
         let db = crate::camel_store_get_db(store);
-        // A folder that only opened has a header and an empty table, which hold the name.
-        let id = crate::camel_store_db_get_folder_id(db, new.as_ptr());
-        if id != 0
-            && finds_row(store, &format!("SELECT 1 FROM messages_{id} LIMIT 1")) == Some(false)
-        {
-            store_db_delete_folder(store, new);
-        }
+        store_db_path_is_free(store, new);
         crate::camel_store_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error)
             != glib_sys::GFALSE
+    }
+}
+
+/// Whether a folder can get the path `path` in the summary database. Removes what a
+/// folder with no rows left there.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`, and no open folder may have the path.
+pub unsafe fn store_db_path_is_free(store: *mut crate::CamelStore, path: &core::ffi::CStr) -> bool {
+    #[cfg(camel_summary_records)]
+    // SAFETY: a live store has a database. The string lives for the call.
+    unsafe {
+        drop_leftovers(crate::camel_store_get_db(store), path)
+    }
+
+    #[cfg(not(camel_summary_records))]
+    // SAFETY: as above.
+    unsafe {
+        // A folder that only opened has a header and an empty table, which hold the name.
+        let id =
+            crate::camel_store_db_get_folder_id(crate::camel_store_get_db(store), path.as_ptr());
+        id == 0
+            || finds_row(store, &format!("SELECT 1 FROM messages_{id} LIMIT 1")) == Some(false)
+                && store_db_delete_folder(store, path)
     }
 }
 
@@ -431,13 +450,13 @@ pub unsafe fn store_db_rename_folder(
 ///
 /// A rename to this path needs a free name. This function
 /// does nothing if `folder` has a table with rows, or if the version table is
-/// the table of a different folder.
+/// the table of a different folder. Returns whether the path is free.
 ///
 /// # Safety
 ///
 /// `db` must point at a live `CamelDB`.
 #[cfg(camel_summary_records)]
-unsafe fn drop_leftovers(db: *mut crate::CamelDB, folder: &core::ffi::CStr) {
+unsafe fn drop_leftovers(db: *mut crate::CamelDB, folder: &core::ffi::CStr) -> bool {
     unsafe extern "C" fn found(
         used: glib_sys::gpointer,
         _columns: core::ffi::c_int,
@@ -483,6 +502,7 @@ unsafe fn drop_leftovers(db: *mut crate::CamelDB, folder: &core::ffi::CStr) {
             crate::camel_db_command(db, drop.as_ptr(), error);
         }
     }
+    is_free
 }
 
 /// Whether a row of `folder` in the summary database has a change that is not on the

@@ -114,7 +114,7 @@ use jmap_mail_sync::{FolderInfo, FolderRole, FolderTree};
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, new_folder};
 use crate::folder_info::{FolderInfoChain, c_string};
-use crate::moved_folders::open_at;
+use crate::moved_folders::{follow_names, open_at};
 use crate::refresh::refresh_info_sync;
 use crate::store::JmapStore;
 use crate::summary::{adopt_origin, summary_origin, summary_rows, summary_state, was_listed};
@@ -413,16 +413,18 @@ unsafe extern "C" fn get_folder_info_sync(
             // below stops when the user pushes Stop.
             let _cancel = observe(cancellable);
 
-            let Some(store) = JmapStore::borrow(store) else {
+            let Some(instance) = JmapStore::borrow(store) else {
                 return fail(error, &StoreError::Disconnected, StoreError::to_gerror);
             };
             // Borrowed from Camel and NUL-terminated; `read_string` copies.
             let top = read_string(top);
 
-            let tree = match store.folders(flags) {
+            let tree = match instance.folders(flags) {
                 Ok(tree) => tree,
                 Err(failure) => return fail(error, &failure, StoreError::to_gerror),
             };
+            // Camel calls this with no folder locked and no path reserved.
+            follow_names(store, instance);
 
             // The forest borrows the tree only while it is built, and it owns
             // copies of all data that it takes.

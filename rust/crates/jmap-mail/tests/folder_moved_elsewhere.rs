@@ -1161,3 +1161,328 @@ fn a_later_move_finds_the_waiting_move_of_an_open_folder_that_is_renamed() {
     let inbox = BTreeSet::from(["Inbox".to_owned()]);
     assert_eq!(fixture.places(), [("listed".to_owned(), inbox)]);
 }
+
+/// The folder-list half of a push of the server.
+fn push(account: &Account) {
+    // SAFETY: a live store of ours.
+    unsafe { jmap_mail::push::refresh_folder_list_if_structural(account.store) };
+}
+
+impl Fixture {
+    /// Adds a top folder with one message.
+    fn add_folder(&self, name: &str, subject: &str) -> (Id, Id) {
+        self.on_account(|account| {
+            let folder = account.create_mailbox(name, None, None);
+            let uid = account.seed_email(EmailSeed::new(
+                folder.clone(),
+                ("Eve", "eve@example.com"),
+                subject,
+                "Body.",
+                "2026-01-15T09:30:00Z",
+            ));
+            (folder, uid)
+        })
+    }
+
+    /// Another client exchanges the names of "Work" and `other`.
+    fn exchange(&self, other: &Id, name: &str) {
+        self.on_account(|account| {
+            assert!(account.rename_mailbox(&self.work, "Between"));
+            assert!(account.rename_mailbox(other, "Work"));
+            assert!(account.rename_mailbox(&self.work, name));
+        });
+    }
+}
+
+/// A click on a name shows the folder that has the name now.
+#[test]
+fn two_open_folders_that_exchange_their_names_follow_their_names() {
+    for (work_open, home_open, pushed) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let context = Context::push();
+        let case = format!("{work_open} {home_open} {pushed}");
+        let fixture = Fixture::start();
+        let (home_id, _) = fixture.add_folder("Home", "other");
+        let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+        let mut opened = Vec::new();
+        for (path, stays) in [("Work", work_open), ("Home", home_open)] {
+            let folder = ManuallyDrop::new(open(&account, path));
+            folder.refresh();
+            folder.synchronize();
+            match stays {
+                true => opened.push(ManuallyDrop::into_inner(folder)),
+                false => close(&context, folder.0),
+            }
+        }
+        fixture.exchange(&home_id, "Home");
+        match pushed {
+            true => push(&account),
+            false => folder_list(&account),
+        }
+
+        let (work, home) = (open(&account, "Work"), open(&account, "Home"));
+        assert_eq!(work.subjects(), ["other"], "{case}");
+        assert_eq!(home.subjects(), ["listed"], "{case}");
+        for folder in &opened {
+            assert!([work.0, home.0].contains(&folder.0), "{case}: opened again");
+        }
+
+        go_offline(&account);
+        home.star(&fixture.uid);
+        home.synchronize();
+        append_source(work.0, DRAFT);
+        work.synchronize();
+        let directory = account.directory();
+        drop((opened, work, home, account));
+
+        let account = fixture.restart(directory);
+        for path in ["Home", "Work"] {
+            open(&account, path).synchronize();
+        }
+        let place = |name: &str| BTreeSet::from([name.to_owned()]);
+        let mut places = fixture.places();
+        places.sort();
+        assert_eq!(
+            places,
+            [
+                ("listed".to_owned(), place("Home")),
+                ("offline".to_owned(), place("Work")),
+                ("other".to_owned(), place("Work")),
+            ],
+            "{case}"
+        );
+        assert!(
+            fixture.on_server().contains(&("listed".to_owned(), true)),
+            "{case}"
+        );
+    }
+}
+
+/// Reads the folder list as Evolution does.
+fn folder_list(account: &Account) {
+    // SAFETY: a live store; NULL is a valid top, cancellable and error. The
+    // caller owns the chain.
+    unsafe {
+        let list = eds_sys::camel_store_get_folder_info_sync(
+            account.store,
+            ptr::null(),
+            CAMEL_STORE_FOLDER_INFO_REFRESH | eds_sys::CAMEL_STORE_FOLDER_INFO_RECURSIVE,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert!(!list.is_null(), "no folder list");
+        eds_sys::camel_folder_info_free(list);
+    }
+}
+
+/// Three names go round, and one folder takes the name that another one left.
+#[test]
+fn open_folders_follow_a_chain_and_a_circle_of_names() {
+    let fixture = Fixture::start();
+    let names = ["B", "C", "D", "E"];
+    let ids = names.map(|name| fixture.add_folder(name, name).0);
+    let account = fixture.restart(fixture.session(|_| {}));
+    let folders = names.map(|name| open(&account, name));
+    fixture.on_account(|account| {
+        for id in &ids {
+            assert!(account.rename_mailbox(id, &format!("free {id}")));
+        }
+        for (id, name) in ids.iter().zip(["C", "D", "B", "F"]) {
+            assert!(account.rename_mailbox(id, name));
+        }
+        assert!(account.rename_mailbox(&fixture.work, "E"));
+    });
+    push(&account);
+
+    for (path, folder) in ["C", "D", "B", "F"].into_iter().zip(&folders) {
+        assert_eq!(open(&account, path).0, folder.0, "{path}");
+    }
+    assert_eq!(open(&account, "B").subjects(), ["D"]);
+    assert_eq!(open(&account, "E").subjects(), ["listed"]);
+}
+
+/// The user still has the deleted folder open. Its name now belongs to another folder.
+#[test]
+fn a_folder_with_the_name_of_an_open_deleted_folder_shows_its_own_messages() {
+    for home_open in [true, false] {
+        let fixture = Fixture::start();
+        let (home_id, _) = fixture.add_folder("Home", "other");
+        let account = fixture.restart(fixture.session(|_| {}));
+        let (work, inbox) = (open(&account, "Work"), open(&account, "Inbox"));
+        let home = home_open.then(|| open(&account, "Home"));
+        go_offline(&account);
+        append_source(work.0, DRAFT);
+        fixture.delete_work();
+        fixture.on_account(|account| assert!(account.rename_mailbox(&home_id, "Work")));
+        account.connect(sync_against(&fixture.server));
+        folder_list(&account);
+
+        let new = open(&account, "Work");
+        assert_ne!(new.0, work.0);
+        assert!(home.is_none_or(|home| home.0 == new.0));
+        assert_eq!(new.subjects(), ["other"]);
+
+        // The message that was saved in the deleted folder goes to the inbox.
+        inbox.refresh();
+        inbox.synchronize();
+        assert!(
+            fixture
+                .places()
+                .contains(&("offline".to_owned(), BTreeSet::from(["Inbox".to_owned()])))
+        );
+    }
+}
+
+/// The user opened the new name of "Work" before Evolution had the new list, so the
+/// folder is open two times. The first one does not hold the name "Work", each time.
+#[test]
+fn a_folder_that_is_open_two_times_does_not_hold_the_name_of_another() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let (home_id, _) = fixture.add_folder("Home", "other");
+    let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+    let mut still_open = Vec::new();
+    for round in 0..12 {
+        let (ours, theirs) = match round % 2 {
+            0 => ("Work", "Home"),
+            _ => ("Home", "Work"),
+        };
+        let first = ManuallyDrop::new(open(&account, ours));
+        fixture.on_account(|account| {
+            assert!(account.rename_mailbox(&fixture.work, "Between"));
+            assert!(account.rename_mailbox(&home_id, ours));
+            assert!(account.rename_mailbox(&fixture.work, theirs));
+        });
+        read_tree(&account);
+        let second = ManuallyDrop::new(open(&account, theirs));
+        folder_list(&account);
+
+        assert_eq!(second.subjects(), ["listed"], "{round}");
+        let now = ManuallyDrop::new(open(&account, ours));
+        assert_eq!(now.subjects(), ["other"], "{round}");
+        close(&context, now.0);
+        close(&context, second.0);
+        still_open.push(first);
+        if round % 4 == 3 {
+            // The path of the folder is free now.
+            folder_list(&account);
+            let again = ManuallyDrop::new(open(&account, theirs));
+            assert!(
+                still_open.iter().any(|open| open.0 == again.0),
+                "{round}: opened again"
+            );
+            still_open.push(again);
+            for folder in still_open.drain(..) {
+                // SAFETY: the reference that `open` took.
+                unsafe { g_object_unref(folder.0.cast()) };
+            }
+            context.pump();
+        }
+    }
+
+    // The first one is still usable, also when it closes offline.
+    let first = open(&account, "Work");
+    fixture.exchange(&home_id, "Home");
+    read_tree(&account);
+    let second = open(&account, "Home");
+    folder_list(&account);
+    go_offline(&account);
+    first.star(&fixture.uid);
+    first.synchronize();
+    let directory = account.directory();
+    drop((first, second, account));
+    let account = fixture.restart(directory);
+    open(&account, "Home").synchronize();
+    let server = fixture.on_server();
+    assert!(server.contains(&("listed".to_owned(), true)), "{server:?}");
+}
+
+/// The rows at the new path have a change that waits, so an open folder that has the
+/// path too does not replace them.
+#[test]
+fn an_open_folder_does_not_replace_rows_with_a_change_that_waits() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let (home_id, _) = fixture.add_folder("Home", "other");
+    let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+    let first = open(&account, "Work");
+    fixture.exchange(&home_id, "Home");
+    read_tree(&account);
+    let second = ManuallyDrop::new(open(&account, "Home"));
+    folder_list(&account);
+    go_offline(&account);
+    append_source(second.0, DRAFT);
+    second.synchronize();
+    close(&context, second.0);
+    folder_list(&account);
+    assert_eq!(open(&account, "Home").subjects(), ["listed", "offline"]);
+    first.star(&fixture.uid);
+    first.synchronize();
+    let directory = account.directory();
+    drop((first, account));
+
+    let account = fixture.restart(directory);
+    open(&account, "Home").synchronize();
+    let place = BTreeSet::from(["Home".to_owned()]);
+    assert!(fixture.places().contains(&("offline".to_owned(), place)));
+}
+
+/// The rows of a deleted folder do not hold its name.
+#[test]
+fn an_open_folder_gets_the_name_of_a_closed_deleted_folder() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let (home_id, other) = fixture.add_folder("Home", "other");
+    let account = fixture.restart(fixture.session(|_| {}));
+    let home = ManuallyDrop::new(open(&account, "Home"));
+    home.refresh();
+    close(&context, home.0);
+    let work = open(&account, "Work");
+    fixture.on_account(|account| {
+        account.destroy_email(&other);
+        assert!(account.destroy_mailbox(&home_id));
+    });
+    fixture.rename("Home");
+    push(&account);
+
+    let home = open(&account, "Home");
+    assert_eq!(home.0, work.0);
+    assert_eq!(home.subjects(), ["listed"]);
+}
+
+/// The ids of an open folder are of the old server, so they name no folder here.
+#[test]
+fn an_open_folder_keeps_its_name_when_the_account_moves_to_another_server() {
+    let fixture = Fixture::start();
+    let account = fixture.restart(fixture.session(|_| {}));
+    let work = open(&account, "Work");
+    let elsewhere = Fixture::start();
+    elsewhere.rename("Plans");
+    elsewhere.add_folder("Work", "new");
+    account.connect(sync_against(&elsewhere.server));
+    folder_list(&account);
+
+    assert_eq!(open(&account, "Work").0, work.0);
+    work.refresh();
+    assert_eq!(work.subjects(), ["new"]);
+}
+
+/// The name in the folder tree can have a `/`, the path cannot.
+#[test]
+fn an_open_folder_that_is_renamed_has_the_display_name_of_the_list() {
+    let fixture = Fixture::start();
+    let account = fixture.restart(fixture.session(|_| {}));
+    let work = open(&account, "Work");
+    fixture.rename("a/b");
+    push(&account);
+
+    // SAFETY: a live folder, which owns the string.
+    let name = unsafe {
+        std::ffi::CStr::from_ptr(eds_sys::camel_folder_get_display_name(work.0)).to_owned()
+    };
+    assert_eq!(name.as_c_str(), c"a/b");
+}

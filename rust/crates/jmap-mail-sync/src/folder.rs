@@ -517,13 +517,16 @@ impl FolderTree {
             stack.extend(folder.children.iter().rev());
         }
         // A new folder at an old path finds the old row there, because new
-        // folders come before renames.
-        let takes_an_old_path = delta.created.iter().any(|created| {
-            delta
-                .renamed
-                .iter()
-                .any(|rename| is_at_or_under(&created.path, &rename.old_path))
-        });
+        // folders come before renames. A second renamed folder finds it too, and
+        // Evolution then removes its row and adds none.
+        let takes_an_old_path = (delta.created.iter())
+            .chain(delta.renamed.iter().map(|rename| &rename.folder))
+            .any(|folder| {
+                delta.renamed.iter().any(|rename| {
+                    rename.folder.key() != folder.key()
+                        && is_at_or_under(&folder.path, &rename.old_path)
+                })
+            });
         if takes_an_old_path {
             return FolderListChange::Reshaped;
         }
@@ -1582,6 +1585,23 @@ mod tests {
         let tree = FolderTree::from_mailboxes(&before).unwrap();
         let after = FolderTree::from_mailboxes(&after).unwrap();
         assert_eq!(tree.change_to(&after), FolderListChange::Reshaped);
+    }
+
+    /// Two folders that exchange their names, or one that takes the name that
+    /// another one left, reshape the list. The order of the signals is not safe.
+    #[test]
+    fn change_to_reshapes_when_a_renamed_folder_takes_an_old_path() {
+        let before = work_tree();
+        for (first, second) in [("Personal", "Work"), ("Personal", "Home"), ("Home", "Work")] {
+            let mut after = before.to_vec();
+            after[0].name = first.to_owned();
+            after[1].name = second.to_owned();
+
+            let tree = FolderTree::from_mailboxes(&before).unwrap();
+            let after = FolderTree::from_mailboxes(&after).unwrap();
+            let change = tree.change_to(&after);
+            assert_eq!(change, FolderListChange::Reshaped, "{first} {second}");
+        }
     }
 
     /// A shared mailbox can have the id of an own mailbox. A new own folder
