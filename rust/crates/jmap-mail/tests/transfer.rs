@@ -4973,3 +4973,172 @@ fn transferring_between_two_shared_mailboxes_lands_in_their_owning_account() {
         g_object_unref(destination.cast());
     }
 }
+
+/// One step on the message: a move, a copy or a deletion, from and into Inbox (0),
+/// Archive (1) or Projects (2). A `q` closes and starts Evolution, with no connection.
+type Step = (char, usize, usize);
+
+/// Does `before`, then loses the answer or the request of the walk of `lost`, and does
+/// `after` offline. With `lost` empty, `before` runs online, and no listing shows it.
+/// Gives the mailboxes of the message after all walks, and the mailbox ids.
+fn mailboxes_after_steps(
+    before: &[Step],
+    lost: Option<(usize, Fault)>,
+    after: &[Step],
+    reverse: bool,
+) -> (Vec<Id>, [Id; 4]) {
+    let account = Account::open().keep_directory();
+    let fixture = Fixture::seeded_on(1, MockServer::builder(), account);
+    let _no_push = fixture.server.hold_event_source();
+    let account_id = fixture.server.account_id().clone();
+    let trash_id = fixture.server.with_account_mut(account_id, |account| {
+        account.create_mailbox("Trash", Some(role::TRASH), None)
+    });
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    let first_folders = [fixture.inbox, fixture.archive, projects];
+    let mut folders = first_folders;
+    let mut opened = vec![projects];
+    let mut restarted = None;
+    let mut run = |steps: &[Step]| {
+        for (kind, from, to) in steps {
+            match kind {
+                'q' => {
+                    let account = Account::open_at(fixture.account.directory());
+                    folders = ["Inbox", "Archive", "Projects"].map(|path| open(&account, path));
+                    opened.extend(folders);
+                    restarted = Some(account);
+                }
+                'd' => {
+                    let mark = CAMEL_MESSAGE_DELETED;
+                    fixture.click(folders[*from], fixture.uid(), mark, true);
+                }
+                _ => fixture
+                    .transfer_straight(folders[*from], folders[*to], &[fixture.uid()], *kind == 'm')
+                    .expect_ok(),
+            }
+        }
+    };
+    if lost.is_some() {
+        assert!(fixture.account.jmap().drop_connection());
+    }
+    run(before);
+    if let Some((folder, fault)) = lost {
+        let faults = fixture.reconnect_with_faults();
+        faults.on_next("Email/set", fault);
+        assert!(
+            !fixture.synchronize(first_folders[folder]).ok,
+            "nothing was lost"
+        );
+    }
+    assert!(fixture.account.jmap().drop_connection());
+    run(after);
+
+    let account = restarted.as_ref().unwrap_or(&fixture.account);
+    let client = Client::connect(fixture.server.origin(), Credentials::none());
+    let sync = MailSync::new(client.expect("connected"), fixture.server.account_id());
+    account.connect(sync);
+    let mut walks = folders;
+    if reverse {
+        walks.reverse();
+    }
+    for folder in walks.into_iter().chain(walks) {
+        fixture.synchronize(folder).expect_ok();
+    }
+    for folder in opened {
+        // SAFETY: the references that this function took from `open`.
+        unsafe { g_object_unref(folder.cast()) };
+    }
+    let found = fixture.mailboxes_on_server(fixture.uid());
+    let ids = [
+        fixture.inbox_id.clone(),
+        fixture.archive_id.clone(),
+        fixture.projects_id.clone(),
+        trash_id,
+    ];
+    (found.keys().cloned().collect(), ids)
+}
+
+/// The mailboxes that differ from `expected` (3 is the trash), in both orders of walks.
+fn wrong_mailboxes(
+    before: &[Step],
+    lost: Option<(usize, fn() -> Fault)>,
+    after: &[Step],
+    expected: &[usize],
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for reverse in [false, true] {
+        let lost = lost.map(|(folder, fault)| (folder, fault()));
+        let (found, ids) = mailboxes_after_steps(before, lost, after, reverse);
+        let mut found: Vec<usize> = found
+            .iter()
+            .filter_map(|id| ids.iter().position(|known| known == id))
+            .collect();
+        found.sort_unstable();
+        // A deletion that goes out before the copy back puts the message there too.
+        if found.len() > 1 {
+            found.retain(|at| *at != 3);
+        }
+        if found != expected {
+            wrong.push(format!(
+                "{before:?}, {after:?}, reverse {reverse}: {found:?}, not {expected:?}"
+            ));
+        }
+    }
+    wrong
+}
+
+/// The request or the answer of a queued move is lost. The server can have taken the
+/// message out of its first folder. Offline, the user copies or moves it back there, and
+/// also takes one more step. Each step counts, in each order of the walks.
+#[test]
+fn a_message_comes_back_to_the_folder_that_a_lost_move_left() {
+    let moved = ('m', 0, 1);
+    let copy_back = ('c', 1, 0);
+    let restart = ('q', 0, 0);
+    let cases: [(&[Step], &[Step], &[usize]); 12] = [
+        (&[moved], &[copy_back, ('m', 1, 2)], &[0, 2]),
+        (&[moved], &[copy_back, ('c', 1, 2)], &[0, 1, 2]),
+        (&[moved], &[('m', 1, 2), ('c', 2, 0)], &[0, 2]),
+        (&[moved], &[('c', 1, 2), ('c', 2, 0)], &[0, 1, 2]),
+        (&[moved], &[copy_back, ('d', 1, 1)], &[0]),
+        (&[moved], &[('m', 1, 2), ('d', 2, 2)], &[3]),
+        (&[moved], &[restart, ('m', 1, 0)], &[0]),
+        (&[moved], &[restart, ('m', 1, 2)], &[2]),
+        (&[('c', 0, 2), moved], &[('m', 2, 0)], &[0, 1]),
+        (&[('c', 0, 2), moved], &[('c', 2, 0), ('m', 2, 1)], &[0, 1]),
+        (
+            &[('c', 0, 2), moved],
+            &[('m', 2, 0), restart, ('m', 1, 2)],
+            &[0, 2],
+        ),
+        (
+            &[('c', 0, 2), moved],
+            &[('c', 2, 0), restart, ('m', 1, 0)],
+            &[0, 2],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (before, after, expected) in cases {
+        for fault in [|| Fault::DropResponse, || Fault::DropRequest] {
+            wrong.extend(wrong_mailboxes(before, Some((0, fault)), after, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The user copies a message online, and no listing of that folder shows it yet. Offline,
+/// the user moves it there, takes one more step, and then deletes the message in the last
+/// folder. The first move waits on a different row and must not put it back.
+#[test]
+fn a_deletion_counts_in_a_folder_that_did_not_list_the_message() {
+    let copied = [('c', 0, 1)];
+    let mut wrong = Vec::new();
+    for (after, expected) in [
+        ([('m', 0, 1), ('c', 1, 0), ('d', 1, 1)], 0),
+        ([('m', 0, 1), ('m', 1, 2), ('d', 2, 2)], 3),
+    ] {
+        wrong.extend(wrong_mailboxes(&copied, None, &after, &[expected]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

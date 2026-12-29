@@ -684,6 +684,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   mark, and you then removed that mark, it could stay on the server. Now it goes.
 - When you set a star or a label, or marked a message as read, at the moment when
   Evolution refreshed the folder, the change could vanish. Now it stays.
+- When the connection broke while a message moved to another folder, and you then
+  copied it back while offline and moved or copied it once more, it could be
+  missing in its first folder. A message that you deleted offline could also stay
+  in a folder. Now each step counts.
 
 ## 0.8.2 (2026-12-28)
 

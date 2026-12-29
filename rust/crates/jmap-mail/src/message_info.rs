@@ -255,6 +255,8 @@ struct RareColumns {
     late: bool,
     /// See [`can_miss`].
     can_miss: bool,
+    /// See [`got_no_answer`].
+    no_answer: bool,
 }
 
 /// A click on Mark as Junk or on Not Junk that this provider has not settled.
@@ -562,8 +564,9 @@ pub(crate) unsafe fn set_late_filing(info: *mut CamelMessageInfo, late: bool) {
 }
 
 /// Whether the server can have no message in the folder of this row, which waits for a
-/// move out of it. That is so if the move took the place of a filing into the folder. If
-/// the message comes back, the row must wait for that filing again.
+/// move out of it. That is so if the move took the place of a filing into the folder, or
+/// if the move was sent and got no answer. If the message comes back, the row must wait
+/// for a filing into the folder.
 ///
 /// # Safety
 ///
@@ -584,6 +587,31 @@ pub(crate) unsafe fn can_miss(info: *mut CamelMessageInfo) -> bool {
 pub(crate) unsafe fn set_can_miss(info: *mut CamelMessageInfo, can_miss: bool) {
     // SAFETY: the contract above.
     unsafe { change_rare(info, |rare| rare.can_miss = can_miss) };
+}
+
+/// Whether the filing into the folder of this row was sent and got no answer, so the
+/// server can have the message there. The mark can be old, because nothing takes it off
+/// when the filing lands.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn got_no_answer(info: *mut CamelMessageInfo) -> bool {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    unsafe { JmapMessageInfo::borrow(info) }
+        .and_then(JmapMessageInfo::data)
+        .and_then(|data| Some(data.rare.as_ref()?.no_answer))
+        .unwrap_or(false)
+}
+
+/// Writes the column of [`got_no_answer`]. The caller marks the row for a save.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn set_no_answer(info: *mut CamelMessageInfo, no_answer: bool) {
+    // SAFETY: the contract above.
+    unsafe { change_rare(info, |rare| rare.no_answer = no_answer) };
 }
 
 /// The thread id that the server assigned to `info`, or `None` if this
@@ -1215,11 +1243,13 @@ unsafe extern "C" fn save(
             }
         }
 
-        // SAFETY: as above. One bit for each of the two marks.
+        // SAFETY: as above. One bit for each of the three marks.
         unsafe {
             let late = has_late_filing(info.cast_mut()).then_some(LATE_FILING);
             let can_miss = can_miss(info.cast_mut()).then_some(CAN_MISS);
-            camel_util_bdata_put_number(bdata, late.unwrap_or(0) | can_miss.unwrap_or(0));
+            let no_answer = got_no_answer(info.cast_mut()).then_some(NO_ANSWER);
+            let marks = [late, can_miss, no_answer].into_iter().flatten();
+            camel_util_bdata_put_number(bdata, marks.sum());
         }
         GTRUE
     })
@@ -1234,9 +1264,10 @@ const OTHER_ACCOUNT_SHARED: i64 = 2;
 const CLICKED_JUNK: i64 = 1;
 const CLICKED_NOT_JUNK: i64 = 2;
 
-/// The bits of the last column: [`has_late_filing`] and [`can_miss`].
+/// The bits of the last column: [`has_late_filing`], [`can_miss`] and [`got_no_answer`].
 const LATE_FILING: i64 = 1;
 const CAN_MISS: i64 = 2;
+const NO_ANSWER: i64 = 4;
 
 /// `CamelMessageInfoClass.load`: reads our columns back from the stored
 /// data.
@@ -1368,11 +1399,12 @@ unsafe extern "C" fn load(
             set_start_keywords(info, start);
         }
 
-        // SAFETY: as above. The two marks are the last column.
+        // SAFETY: as above. The three marks are the last column.
         unsafe {
             let marks = camel_util_bdata_get_number(cursor, 0);
             set_late_filing(info, marks & LATE_FILING != 0);
             set_can_miss(info, marks & CAN_MISS != 0);
+            set_no_answer(info, marks & NO_ANSWER != 0);
         }
         GTRUE
     })

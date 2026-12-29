@@ -135,7 +135,9 @@
 //!
 //! A move that starts in the folder in the middle takes the place of the filing that
 //! waited there. If the message then comes back to that folder, its row waits for a copy
-//! into it (`can_miss`), because no other request brings the message there.
+//! into it (`can_miss`), because no other request brings the message there. The same is
+//! true for the first folder of a move that got no answer: the server can have taken the
+//! message out of it. The rows remember this on disk (`note_no_answer`).
 //!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
@@ -258,10 +260,10 @@ use crate::folder::{
 use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    can_miss, copy_junk_mark, copy_keywords, has_late_filing, junk_click, pending_append,
-    pending_filing, row_keywords, server_keywords, set_can_miss, set_junk_click, set_junk_origin,
-    set_late_filing, set_pending_filing, set_server_keywords, set_start_keywords,
-    settle_junk_click, swap_pending_filing, undo_junk_mark,
+    can_miss, copy_junk_mark, copy_keywords, got_no_answer, has_late_filing, junk_click,
+    pending_append, pending_filing, row_keywords, server_keywords, set_can_miss, set_junk_click,
+    set_junk_origin, set_late_filing, set_no_answer, set_pending_filing, set_server_keywords,
+    set_start_keywords, settle_junk_click, swap_pending_filing, undo_junk_mark,
 };
 use crate::moved_folders::{open_folders, take_open};
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
@@ -1343,17 +1345,16 @@ pub(crate) unsafe fn queue_filing(
     // SAFETY: `folder` is a live folder by the contract above.
     let unsure = waiting.as_ref().is_some_and(|waiting| unsafe {
         let (store, uid) = (parent_store(folder), Id::new(uid.to_string_lossy()));
-        store.is_some_and(|store| store.is_unlisted(&uid, waiting.into_mailbox()))
+        got_no_answer(info.as_ptr())
+            || store.is_some_and(|store| store.is_unlisted(&uid, waiting.into_mailbox()))
     });
     // SAFETY: as above.
     let arrives = unsafe { arrives_here(folder, summary, uid) };
     if let Some(waiting) = waiting
         && arrives
         // The message can be here on the server, so a move starts here, and
-        // [`join_other_filings`] adapts the first one. A copy back also goes out.
-        && !(unsure
-            && (filing.out_of_mailbox().is_some()
-                || waiting.out_of_mailbox() == Some(filing.into_mailbox())))
+        // [`join_other_filings`] adapts the first one.
+        && !(unsure && filing.out_of_mailbox().is_some())
     {
         // The message is not in this mailbox on the server yet. A copy out
         // of it still only adds the new mailbox, so the two requests are
@@ -1421,6 +1422,10 @@ pub(crate) unsafe fn queue_filing(
     // SAFETY: `info` is a live row for as long as this function holds it.
     unsafe {
         set_pending_filing(info.as_ptr(), Some(filing.clone()));
+        if unsure {
+            // The row in the folder of the first filing carries it too.
+            set_late_filing(info.as_ptr(), true);
+        }
         camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
         // A move leaves this mailbox. Hide the row now, the module doc's
         // "Hiding the source row of a queued move" section.
@@ -1574,7 +1579,8 @@ unsafe fn has_same_origin(folder: *mut CamelFolder, other: *mut CamelFolder) -> 
 ///
 /// The row can have a newer filing of its own. A move into `folder` goes on with
 /// the message. A move into a third folder and a filing into a different account
-/// stay, as a copy if the message comes back.
+/// stay, as a copy if the message comes back. A copy into the folder of the row stays
+/// too, unless the message leaves that folder.
 ///
 /// # Safety
 ///
@@ -1609,6 +1615,11 @@ unsafe fn rewrite_origin_row(
             }
             let copy = Filing::copied_into(own.into_mailbox().clone());
             held = Some(copy.into_other_account(account.clone()));
+        } else if own.into_mailbox() == origin
+            && (joined.is_empty() || joined.out_of_mailbox().is_none())
+        {
+            // That row brings the message there, so it stays as it is.
+            return Some(joined);
         } else if own.out_of_mailbox().is_some() && joined.out_of_mailbox().is_none() {
             // SAFETY: the contract above.
             if unsafe { arrived_here(folder, &own) } {
@@ -1625,8 +1636,13 @@ unsafe fn rewrite_origin_row(
             }
         }
     }
-    // SAFETY: `info` is a live row for as long as this function holds it.
-    if joined.is_empty() && held.is_none() && unsafe { can_miss(info.as_ptr()) } {
+    if joined.is_empty()
+        && held
+            .as_ref()
+            .is_none_or(|held| held.other_account().is_none())
+        // SAFETY: `info` is a live row for as long as this function holds it.
+        && unsafe { can_miss(info.as_ptr()) }
+    {
         held = Some(Filing::copied_into(origin.clone()));
     }
     // SAFETY: `info` is a live row for as long as this function holds it.
@@ -1730,11 +1746,61 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
             return Some(as_copy(waiting));
         }
         // That row brings the message there again, so the copy is only on the other row.
-        set_pending_filing(info.as_ptr(), Some(Filing::copied_into(origin.clone())));
-        set_can_miss(info.as_ptr(), false);
-        camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
-        save_row(summary, info.as_ptr());
+        wait_for_copy_into(summary, info.as_ptr(), origin.clone());
         Some(Filing::copied_into(waiting.into_mailbox().clone()))
+    }
+}
+
+/// Lets the row wait for a copy into its own folder, which shows `mailbox`.
+///
+/// # Safety
+///
+/// `summary` must be a live summary and `info` a live row of it.
+unsafe fn wait_for_copy_into(
+    summary: *mut CamelFolderSummary,
+    info: *mut CamelMessageInfo,
+    mailbox: Id,
+) {
+    // SAFETY: the contract above.
+    unsafe {
+        set_pending_filing(info, Some(Filing::copied_into(mailbox)));
+        set_can_miss(info, false);
+        camel_message_info_set_folder_flagged(info, GTRUE);
+        save_row(summary, info);
+    }
+}
+
+/// Marks the rows of a queued `filing` that was sent and got no answer. The server can
+/// have the message in the destination ([`got_no_answer`]), and it can miss the message
+/// in the folder that a move leaves ([`can_miss`]).
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn note_no_answer(folder: *mut CamelFolder, uid: &CStr, filing: &Filing) {
+    // SAFETY: the contract above. `opened` keeps the summary alive, and `Owned` releases
+    // the reference of the row.
+    unsafe {
+        let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+        for mailbox in [Some(filing.into_mailbox()), filing.out_of_mailbox()] {
+            let Some(mailbox) = mailbox else { continue };
+            let Some(opened) = open_folder(folder, mailbox, owner.as_ref()) else {
+                continue;
+            };
+            let summary = camel_folder_get_folder_summary(opened.as_ptr());
+            if summary.is_null() {
+                continue;
+            }
+            let row = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()));
+            let Some(row) = row.filter(|row| pending_filing(row.as_ptr()).is_some()) else {
+                continue;
+            };
+            match mailbox == filing.into_mailbox() {
+                true => set_no_answer(row.as_ptr(), true),
+                false => set_can_miss(row.as_ptr(), true),
+            }
+            save_row(summary, row.as_ptr());
+        }
     }
 }
 
@@ -1797,6 +1863,13 @@ unsafe fn keep_returned(folder: *mut CamelFolder, uid: &CStr, own: &Filing) {
             && show_as_copy(summary, info.as_ptr(), own)
         {
             keep_in_destination(folder, uid, own);
+            // The copy is on the other row, and this row brings the message here again.
+            if own.other_account().is_none()
+                && can_miss(info.as_ptr())
+                && let Some(here) = mailbox_of(folder)
+            {
+                wait_for_copy_into(summary, info.as_ptr(), here);
+            }
         }
     }
 }
@@ -2257,6 +2330,10 @@ pub(crate) unsafe fn replay_filing(
     });
     if let Some(store) = store.filter(|_| !crosses && !refused) {
         store.set_unlisted(&Id::new(text), filing.into_mailbox());
+        if result.is_err() {
+            // SAFETY: the contract above.
+            unsafe { note_no_answer(folder, uid, &filing) };
+        }
     }
     match result {
         Ok(()) => {
