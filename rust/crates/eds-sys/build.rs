@@ -521,7 +521,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // of its folder, and `compat::store_db_rename_folder` changes that path.
     // From 3.58 the calls are on `CamelStoreDB`.
     "camel_store_get_db",
-    "camel_db_(select|exec_select|rename_folder)",
+    "camel_db_(select|exec_select|command|delete_folder|rename_folder)",
     "camel_store_db_rename_folder",
     // Write and read one summary row. This prefix also matches
     // `camel_message_info_new_from_headers` from camel-folder-summary.h, and

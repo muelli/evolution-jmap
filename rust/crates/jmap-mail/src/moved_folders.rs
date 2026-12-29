@@ -20,7 +20,9 @@
 //! process stops between the two steps, the next open completes the move.
 //!
 //! The rows of an open folder do not move, because the open folder writes to its
-//! path. The next open of a folder tries again.
+//! path. Rows that want the path of an open folder wait at a path of their own,
+//! so that a new folder with their old path does not remove them. The next open
+//! of a folder tries again.
 
 use std::collections::BTreeSet;
 use std::ffi::CStr;
@@ -141,12 +143,21 @@ pub(crate) fn mailbox_of_key(key: &str) -> Option<(Id, Option<Id>)> {
     Some((Id::from(id), (!owner.is_empty()).then(|| Id::from(owner))))
 }
 
-/// One move of rows. The rows of a deleted mailbox have no new path.
+/// One move of rows.
 #[derive(Debug, PartialEq, Eq)]
 struct Move {
     from: String,
     mailbox: String,
-    to: Option<String>,
+    to: Goal,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Goal {
+    Path(String),
+    /// An open folder has the path. The rows wait until it closes.
+    Wait,
+    /// The mailbox is deleted. The rows move only if other rows want their path.
+    Deleted,
 }
 
 /// Moves the rows, and returns whether no open folder was in the way.
@@ -193,7 +204,7 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
         })
         .collect();
     for rows in parked {
-        if let Some(to) = &rows.to {
+        if let Goal::Path(to) = &rows.to {
             tracing::info!(
                 from = rows.from,
                 to,
@@ -227,12 +238,20 @@ fn plan(
         if to.as_ref() == Some(&rows.path) {
             continue;
         }
-        if open.contains(&rows.path) || to.as_ref().is_some_and(|to| open.contains(to)) {
+        if open.contains(&rows.path) {
             blocked = true;
             continue;
         }
+        let to = match to {
+            None => Goal::Deleted,
+            Some(to) if open.contains(&to) => {
+                blocked = true;
+                Goal::Wait
+            }
+            Some(to) => Goal::Path(to),
+        };
         // Two sets of rows for one mailbox: only one can have the path.
-        if to.is_none() || moves.iter().all(|other| other.to != to) {
+        if to == Goal::Deleted || moves.iter().all(|other| other.mailbox != mailbox) {
             moves.push(Move {
                 from: rows.path.clone(),
                 mailbox,
@@ -249,14 +268,20 @@ fn plan(
                 .iter()
                 .any(|rows| rows.path == *path && !from.contains(&rows.path))
         };
-        moves.retain(|rows| !rows.to.as_ref().is_some_and(stays));
+        moves.retain(|rows| !matches!(&rows.to, Goal::Path(to) if stays(to)));
         if moves.len() == before {
             break;
         }
     }
     // The rows of a deleted mailbox move only out of the way.
-    let wanted: BTreeSet<String> = moves.iter().filter_map(|rows| rows.to.clone()).collect();
-    moves.retain(|rows| rows.to.is_some() || wanted.contains(&rows.from));
+    let wanted: BTreeSet<String> = moves
+        .iter()
+        .filter_map(|rows| match &rows.to {
+            Goal::Path(to) => Some(to.clone()),
+            Goal::Wait | Goal::Deleted => None,
+        })
+        .collect();
+    moves.retain(|rows| rows.to != Goal::Deleted || wanted.contains(&rows.from));
     (moves, blocked)
 }
 
@@ -323,7 +348,11 @@ mod tests {
         let (moves, blocked) = plan(&stored(rows), path_of, &open);
         let moves = moves
             .into_iter()
-            .map(|rows| format!("{} > {}", rows.from, rows.to.as_deref().unwrap_or("-")))
+            .map(|rows| match rows.to {
+                Goal::Path(to) => format!("{} > {to}", rows.from),
+                Goal::Wait => format!("{} waits", rows.from),
+                Goal::Deleted => format!("{} > -", rows.from),
+            })
             .collect();
         (moves, blocked)
     }
@@ -360,11 +389,24 @@ mod tests {
     }
 
     #[test]
-    fn an_open_folder_keeps_its_rows_and_the_chain_behind_it() {
+    fn an_open_folder_keeps_its_rows_and_its_path() {
         let rows = [("A", "/1"), ("B", "/2")];
         let tree = [("B", "/1"), ("C", "/2")];
-        assert_eq!(planned(&rows, &tree, &["B"]), (vec![], true));
-        assert_eq!(planned(&rows, &tree, &["C"]), (vec![], true));
+        assert_eq!(
+            planned(&rows, &tree, &["B"]),
+            (vec!["A waits".to_owned()], true)
+        );
+    }
+
+    /// A new folder can then have the old path. The rows do not get in its way.
+    #[test]
+    fn rows_wait_for_the_path_of_an_open_folder() {
+        let rows = [("A", "/1"), ("B", "/2")];
+        let tree = [("B", "/1"), ("C", "/2")];
+        assert_eq!(
+            planned(&rows, &tree, &["C"]),
+            (vec!["A > B".to_owned(), "B waits".to_owned()], true)
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
+use std::mem::ManuallyDrop;
 use std::ptr;
 
 use common::append::append_source;
@@ -404,12 +405,12 @@ fn the_rows_of_an_open_folder_move_after_it_closes() {
         .expect("the folder tree");
     go_offline(&account);
     // This open cannot move the rows of "Work" yet.
-    let inbox = std::mem::ManuallyDrop::new(inbox);
+    let inbox = ManuallyDrop::new(inbox);
     close(&context, inbox.0);
     drop(open(&account, "Inbox"));
     work.star(&fixture.uid);
     work.synchronize();
-    let work = std::mem::ManuallyDrop::new(work);
+    let work = ManuallyDrop::new(work);
     close(&context, work.0);
 
     let plans = open(&account, "Plans");
@@ -694,7 +695,7 @@ fn an_offline_message_goes_with_a_folder_that_the_user_deletes() {
         fixture.on_account(|account| account.destroy_email(&fixture.uid));
         let account = fixture.restart(directory);
         let work = is_open.then(|| open(&account, "Work"));
-        delete_folder(&account, c"Work");
+        delete_folder(&account, "Work");
         drop(work);
 
         let inbox = open(&account, "Inbox");
@@ -705,7 +706,8 @@ fn an_offline_message_goes_with_a_folder_that_the_user_deletes() {
     }
 }
 
-fn delete_folder(account: &Account, path: &std::ffi::CStr) {
+fn delete_folder(account: &Account, path: &str) {
+    let path = CString::new(path).unwrap();
     // SAFETY: a live store and a NUL-terminated path; NULL is a valid
     // cancellable and error.
     let deleted = unsafe {
@@ -750,7 +752,7 @@ fn an_offline_message_that_left_a_folder_does_not_go_with_it() {
     drop(account);
 
     let account = fixture.restart(directory);
-    delete_folder(&account, c"Work");
+    delete_folder(&account, "Work");
     let inbox = open(&account, "Inbox");
     inbox.refresh();
     inbox.synchronize();
@@ -776,7 +778,7 @@ fn an_offline_message_waits_for_the_new_folder_with_the_old_path() {
         assert_eq!(fixture.places(), []);
 
         let place = if user_deletes_it {
-            delete_folder(&account, c"Work");
+            delete_folder(&account, "Work");
             inbox.refresh();
             inbox.synchronize();
             "Inbox"
@@ -861,4 +863,132 @@ fn an_offline_message_of_a_deleted_folder_goes_to_the_server_one_time() {
         assert_eq!(fixture.places(), in_folder("Inbox"), "{upload} {restart}");
         assert_eq!(alerts(&context), [""; 0], "{upload} {restart}");
     }
+}
+
+/// The database can still have leftovers of the deleted folder.
+#[test]
+fn a_renamed_folder_can_have_the_name_of_a_folder_that_the_user_deleted() {
+    // The second name needs a quote in the SQL statements.
+    for name in ["Plans", "Bob's plans"] {
+        let context = Context::push();
+        let fixture = Fixture::start();
+        fixture.on_account(|account| account.create_mailbox(name, None, None));
+        let directory = fixture.session(|work| work.star(&fixture.uid));
+        let account = Account::open_at(directory.clone()).keep_directory();
+        account.connect(sync_against(&fixture.server));
+        let deleted = ManuallyDrop::new(open(&account, name));
+        deleted.refresh();
+        delete_folder(&account, name);
+        close(&context, deleted.0);
+        drop(account);
+        fixture.rename(name);
+
+        let account = fixture.restart(directory);
+        let renamed = open(&account, name);
+        assert_eq!(renamed.subjects(), ["listed"]);
+        renamed.synchronize();
+
+        assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+    }
+}
+
+/// The folder that is open has the new path. A new folder has the old one.
+#[test]
+fn a_new_folder_does_not_remove_rows_that_wait_for_an_open_folder() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let other = fixture.on_account(|account| account.create_mailbox("Plans", None, None));
+    let directory = fixture.session(|work| work.star(&fixture.uid));
+    let account = Account::open_at(directory);
+    account.connect(sync_against(&fixture.server));
+    let plans = ManuallyDrop::new(open(&account, "Plans"));
+    fixture.on_account(|account| {
+        assert!(account.rename_mailbox(&other, "Else"));
+        assert!(account.rename_mailbox(&fixture.work, "Plans"));
+        account.create_mailbox("Work", None, None);
+    });
+    account
+        .jmap()
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the folder tree");
+    let work = open(&account, "Work");
+    assert_eq!(work.subjects(), Vec::<String>::new());
+    work.synchronize();
+    close(&context, plans.0);
+
+    open(&account, "Plans").synchronize();
+
+    assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+}
+
+/// Runs `statement` on the summary database of `account`.
+#[cfg(camel_summary_records)]
+fn change_database(account: &Account, statement: String) {
+    let statement = CString::new(statement).unwrap();
+    // SAFETY: a live store, which has a database, and a statement that lives
+    // across the call.
+    let result = unsafe {
+        let db = eds_sys::camel_store_get_db(account.store);
+        eds_sys::camel_db_command(db, statement.as_ptr(), ptr::null_mut())
+    };
+    assert_eq!(result, 0, "{statement:?}");
+}
+
+/// An earlier version wrote the header, so it does not name the mailbox.
+#[cfg(camel_summary_records)]
+#[test]
+fn an_old_header_of_a_deleted_folder_does_not_hold_its_name() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let other = fixture.on_account(|account| account.create_mailbox("Plans", None, None));
+    let directory = fixture.session(|work| work.star(&fixture.uid));
+    let account = Account::open_at(directory.clone()).keep_directory();
+    account.connect(sync_against(&fixture.server));
+    let deleted = ManuallyDrop::new(open(&account, "Plans"));
+    deleted.refresh();
+    delete_folder(&account, "Plans");
+    close(&context, deleted.0);
+    let mailbox = format!(" {}-/{other}", other.as_str().len() + 1);
+    change_database(
+        &account,
+        format!("UPDATE folders SET bdata = replace(bdata, '{mailbox}', '')"),
+    );
+    drop(account);
+    fixture.rename("Plans");
+
+    let account = fixture.restart(directory);
+    open(&account, "Plans").synchronize();
+
+    assert_eq!(fixture.on_server(), [("listed".to_owned(), true)]);
+}
+
+/// The leftovers of a deleted folder "Plans" can have the name of this other folder.
+#[test]
+fn a_folder_with_the_name_of_a_version_table_keeps_its_offline_changes() {
+    let fixture = Fixture::start();
+    let other = fixture.on_account(|account| {
+        let folder = account.create_mailbox("Plans_version", None, None);
+        account.seed_email(EmailSeed::new(
+            folder,
+            ("Eve", "eve@example.com"),
+            "other",
+            "Body.",
+            "2026-01-15T09:30:00Z",
+        ))
+    });
+    let directory = fixture.session(|_| {});
+    let account = fixture.restart(directory.clone()).keep_directory();
+    let folder = open(&account, "Plans_version");
+    go_offline(&account);
+    folder.star(&other);
+    folder.synchronize();
+    drop((folder, account));
+    fixture.rename("Plans");
+
+    let account = fixture.restart(directory);
+    drop(open(&account, "Plans"));
+    open(&account, "Plans_version").synchronize();
+
+    let starred = ("other".to_owned(), true);
+    assert!(fixture.on_server().contains(&starred));
 }

@@ -359,6 +359,12 @@ pub unsafe fn store_db_folders(
         return glib_sys::GTRUE;
     }
 
+    // A deleted folder that was open can leave a header, but no table with rows.
+    #[cfg(camel_summary_records)]
+    let statement = c"SELECT folder_name, bdata FROM folders WHERE folder_name COLLATE NOCASE IN \
+                      (SELECT name FROM sqlite_master WHERE type = 'table')"
+        .as_ptr();
+    #[cfg(not(camel_summary_records))]
     let statement = c"SELECT folder_name, bdata FROM folders".as_ptr();
     let mut each: Each<'_> = each;
     let data = (&raw mut each).cast();
@@ -400,6 +406,7 @@ pub unsafe fn store_db_rename_folder(
     // SAFETY: a live store has a database. The strings live for the call.
     unsafe {
         let db = crate::camel_store_get_db(store);
+        drop_leftovers(db, new);
         crate::camel_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error) == 0
     }
 
@@ -409,5 +416,48 @@ pub unsafe fn store_db_rename_folder(
         let db = crate::camel_store_get_db(store);
         crate::camel_store_db_rename_folder(db, old.as_ptr(), new.as_ptr(), error)
             != glib_sys::GFALSE
+    }
+}
+
+/// Removes what a deleted folder that was open can leave: its header and its
+/// version table.
+///
+/// A rename to this path needs a free name. This function
+/// does nothing if `folder` has a table with rows, or if the version table is
+/// the table of a different folder.
+///
+/// # Safety
+///
+/// `db` must point at a live `CamelDB`.
+#[cfg(camel_summary_records)]
+unsafe fn drop_leftovers(db: *mut crate::CamelDB, folder: &core::ffi::CStr) {
+    unsafe extern "C" fn found(
+        used: glib_sys::gpointer,
+        _columns: core::ffi::c_int,
+        _values: *mut *mut gchar,
+        _names: *mut *mut gchar,
+    ) -> core::ffi::c_int {
+        // SAFETY: the `used` below, which lives for the select.
+        unsafe { *used.cast::<bool>() = true };
+        0
+    }
+
+    // `%q` of SQLite. SQLite compares table names without case.
+    let name = folder.to_string_lossy().replace('\'', "''");
+    let text = |statement: String| std::ffi::CString::new(statement).unwrap_or_default();
+    let select = text(format!(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{name}' COLLATE NOCASE \
+         UNION ALL SELECT 1 FROM folders WHERE folder_name = '{name}_version' COLLATE NOCASE"
+    ));
+    let drop = text(format!("DROP TABLE IF EXISTS '{name}_version'"));
+    let mut used = false;
+    let error = core::ptr::null_mut();
+    // SAFETY: the contract above. The strings and `used` live for the calls.
+    unsafe {
+        let data = (&raw mut used).cast();
+        if crate::camel_db_select(db, select.as_ptr(), Some(found), data, error) == 0 && !used {
+            crate::camel_db_delete_folder(db, folder.as_ptr(), error);
+            crate::camel_db_command(db, drop.as_ptr(), error);
+        }
     }
 }
