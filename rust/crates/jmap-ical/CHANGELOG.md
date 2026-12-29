@@ -13,6 +13,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `read_detached_inline_attachments` reads the files of each occurrence with its own
+  `VEVENT`, also of an occurrence with no file.
 - `InlineAttachment` and `ResolvedAttachment` have a `title` field for a file whose
   `FILENAME` differs from the `title` of its link. The `X-JMAP-TITLE` parameter of
   the `ATTACH` line carries it.
@@ -23,6 +25,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `occurrence_ends_after_on_the_wall_clock` tells the same for one occurrence.
 
 ### Fixed
+- `event_to_ical_with_all_attachments` did not write an occurrence with an empty list of
+  files, so the occurrence showed the files of the series.
 - `event_to_ical` left out the `ORGANIZER` of a meeting with guests when only
   `organizerCalendarAddress` named the organizer and no participant had the `owner`
   role. It now writes the line, also in each changed occurrence of a series, and

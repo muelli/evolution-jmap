@@ -171,6 +171,24 @@ pub fn read_occurrence_inline_attachments(
     icalendar: &str,
     series_time_zone: Option<&str>,
 ) -> Result<BTreeMap<String, Vec<InlineAttachment>>, ICalError> {
+    let mut by_occurrence = read_detached_inline_attachments(icalendar, series_time_zone)?;
+    by_occurrence.retain(|_, attachments| !attachments.is_empty());
+    Ok(by_occurrence)
+}
+
+/// As [`read_occurrence_inline_attachments`], also with each detached occurrence that has
+/// no inline binary attachment.
+///
+/// An occurrence with an empty list has its own `VEVENT` with no file. An occurrence that
+/// is not in the map has the files of the series.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`](crate::ical_to_event).
+pub fn read_detached_inline_attachments(
+    icalendar: &str,
+    series_time_zone: Option<&str>,
+) -> Result<BTreeMap<String, Vec<InlineAttachment>>, ICalError> {
     let calendar = parse_ical(icalendar)?;
     let vevents: Vec<_> = calendar
         .components
@@ -191,9 +209,6 @@ pub fn read_occurrence_inline_attachments(
             continue;
         }
         let attachments = extract_inline_attachments(vevent);
-        if attachments.is_empty() {
-            continue;
-        }
         if let Some(key) = occurrence_key_in(vevent, series, series_time_zone, &calendar.components)
         {
             by_occurrence.insert(key, attachments);

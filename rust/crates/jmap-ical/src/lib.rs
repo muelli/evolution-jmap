@@ -68,8 +68,9 @@ mod iana;
 mod zone;
 
 pub use attachments::{
-    DEFAULT_FILENAME, InlineAttachment, ResolvedAttachment, read_inline_attachments,
-    read_occurrence_inline_attachments, sanitize_filename, valid_media_type,
+    DEFAULT_FILENAME, InlineAttachment, ResolvedAttachment, read_detached_inline_attachments,
+    read_inline_attachments, read_occurrence_inline_attachments, sanitize_filename,
+    valid_media_type,
 };
 pub use error::ICalError;
 pub use event::{

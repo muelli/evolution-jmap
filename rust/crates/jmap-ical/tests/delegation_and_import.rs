@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 
 use jmap_ical::{
     ResolvedAttachment, event_to_ical, event_to_ical_with_all_attachments, ical_to_event,
-    read_inline_attachments, read_occurrence_inline_attachments, strip_unmapped_time_zones,
+    read_detached_inline_attachments, read_inline_attachments, read_occurrence_inline_attachments,
+    strip_unmapped_time_zones,
 };
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
@@ -425,6 +426,28 @@ fn detached_occurrence_inline_attachments_read_and_write_round_trip() {
         occ_again["2026-01-22T10:00:00"][0].filename.as_deref(),
         Some("week2.txt")
     );
+}
+
+#[test]
+fn an_occurrence_with_no_file_of_the_series_has_its_own_component() {
+    let mut event = ical_to_event(concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\n",
+        "DTSTART:20260115T100000\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY\r\n",
+        "END:VEVENT\r\nEND:VCALENDAR\r\n",
+    ))
+    .expect("parse series");
+    let day = "2026-01-16T10:00:00".to_owned();
+    event.recurrence_overrides = Some([(day.clone(), json!({"links/m1": null}))].into());
+    let files = [ResolvedAttachment::new("m1", "a.txt", b"a".to_vec())];
+
+    let without = BTreeMap::from([(day.clone(), Vec::new())]);
+    let rendered = event_to_ical_with_all_attachments(&event, &files, &without);
+
+    let detached = read_detached_inline_attachments(&rendered, None).expect("detached");
+    assert_eq!(detached, BTreeMap::from([(day, Vec::new())]));
+    assert_eq!(read_inline_attachments(&rendered).expect("series").len(), 1);
+    let with_files = read_occurrence_inline_attachments(&rendered, None).expect("files");
+    assert!(with_files.is_empty());
 }
 
 #[test]

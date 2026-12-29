@@ -2379,6 +2379,8 @@ pub fn event_to_ical_with_attachments(
 /// Renders an event as iCalendar, embedding downloaded JMAP blob links on both
 /// the master `VEVENT` and any detached `RECURRENCE-ID` `VEVENT`s keyed by
 /// their `recurrenceOverrides` local date-time key.
+///
+/// An occurrence with an empty list gets its own `VEVENT` with no file.
 pub fn event_to_ical_with_all_attachments(
     event: &CalendarEvent,
     attachments: &[crate::attachments::ResolvedAttachment],
@@ -2951,9 +2953,8 @@ fn modified_instances_with_attachments(
                 return None;
             }
             let ical_id = to_ical_date_time(id)?;
-            let has_attachments = occurrence_attachments
-                .get(id)
-                .is_some_and(|list| !list.is_empty());
+            // An empty list means that the occurrence does not have the files of the series.
+            let has_attachments = occurrence_attachments.contains_key(id);
             let instance = modified_instance(event, id, patch)
                 .or_else(|| has_attachments.then(|| inherited_instance(event, id)))?;
             Some((id.clone(), ical_id, instance))
