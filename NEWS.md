@@ -588,6 +588,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you moved an event out of a calendar and back while offline, and the server
   had the first move but its answer got lost, the event was deleted on the
   server. Now it stays.
+- When you moved an event to a second calendar offline and then copied it back to
+  the first one, there was no copy, and a change of it changed the original. Now
+  the copy is an event of its own.
 
 ## 0.8.2 (2026-12-28)
 

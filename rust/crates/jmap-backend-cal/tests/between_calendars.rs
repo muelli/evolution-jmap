@@ -926,6 +926,49 @@ fn an_event_that_moves_back_over_its_waiting_deletion_stays() {
     }
 }
 
+/// The first calendar still has the deletion of the original, which waits for its upload.
+#[test]
+fn a_copy_to_the_calendar_that_the_event_left_is_a_new_event() {
+    for (more, rows) in [(json!({}), 1), (series(), 3)] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(more.clone());
+            calendars.set_online(false);
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            let row = row_of(&calendars.to);
+            put(&calendars.to, &calendars.from, &row, true, str::to_owned).unwrap();
+            let copies = calendars.from.backend.cached_components();
+            let copy = copies.values().find(|text| !text.contains("RECURRENCE-ID"));
+            let edited = copy.unwrap().replace("SUMMARY:Team", "SUMMARY:Board");
+            calendars.from.modify_all(&edited).unwrap();
+
+            calendars.go_online(target_first);
+
+            let expected = found(&[(FRESH, "Board", "CAL1"), (TEAM, "Team", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected);
+            assert_eq!(calendars.rows(), [rows, rows]);
+        }
+    }
+}
+
+/// The deletion of the original after the move does not become a change of the copy.
+#[test]
+fn a_moved_original_can_be_deleted_after_its_copy_went_back() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let row = row_of(&calendars.to);
+        put(&calendars.to, &calendars.from, &row, true, str::to_owned).unwrap();
+        calendars.to.remove(&row);
+
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), found(&[(FRESH, "Team", "CAL1")]));
+        assert_eq!(calendars.rows(), [1, 0]);
+    }
+}
+
+/// The `UID` of the event that the calendar shows.
 fn row_of(calendar: &Fixture) -> String {
     let rows = calendar.backend.cached_components();
     let key = rows.keys().next().unwrap();

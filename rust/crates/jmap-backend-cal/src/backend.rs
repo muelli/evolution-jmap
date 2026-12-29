@@ -2693,7 +2693,10 @@ unsafe fn target_of_new(
             return Ok(Target::Other(with_uid(&event, &id)));
         }
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
-        let uid = match deleted_row(backend, plan.key(), cancellable, error)? {
+        // A copy is a new event if its original waits in another calendar.
+        let row = deleted_row(backend, plan.key(), cancellable, error)?
+            .filter(|id| waiting_row(backend, id).is_none_or(|row| row == plan.uid));
+        let uid = match row {
             Some(row) => row,
             None if is_id => generated_uid(),
             None => return Ok(Target::Named),
@@ -2715,6 +2718,20 @@ unsafe fn waiting_event(backend: *mut ECalMetaBackend, row: &str) -> Option<Stri
         let origin = origin_of_rows(backend)?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
         waiting_moves::object_of(cache.as_ptr().cast(), &origin, row)
+    }
+}
+
+/// The row in another calendar of the account in which the event with the JMAP id `id` waits.
+///
+/// # Safety
+///
+/// As [`waiting_event`].
+unsafe fn waiting_row(backend: *mut ECalMetaBackend, id: &str) -> Option<String> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let origin = origin_of_rows(backend)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        waiting_moves::row_of(cache.as_ptr().cast(), &origin, id)
     }
 }
 

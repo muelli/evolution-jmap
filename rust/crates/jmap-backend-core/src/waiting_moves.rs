@@ -105,6 +105,19 @@ pub unsafe fn object_of(cache: *mut ECache, origin: &str, row: &str) -> Option<S
     others(&path, origin).find_map(|mut notes| notes.objects.remove(row))
 }
 
+/// The row in another collection of `origin` in which the object `id` waits.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn row_of(cache: *mut ECache, origin: &str, id: &str) -> Option<String> {
+    // SAFETY: the contract of this function.
+    let path = unsafe { path_of(cache) }?;
+    others(&path, origin)
+        .flat_map(|notes| notes.objects)
+        .find_map(|(row, object)| (object == id).then_some(row))
+}
+
 /// The file beside the database of `cache`. `None` for a database in memory.
 ///
 /// # Safety
