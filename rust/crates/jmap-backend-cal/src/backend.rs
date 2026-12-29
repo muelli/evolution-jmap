@@ -1843,6 +1843,12 @@ unsafe extern "C" fn remove_component_sync(
             return GTRUE;
         }
         let of_rows = origin_of_rows(meta_backend);
+        // A refresh locks the cache first and then uses the connection, so read it before.
+        let is_waiting = guard("deletion_waits", false, || {
+            let id = read_string(uid).unwrap_or_default();
+            Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+                .is_some_and(|cache| waiting_moves::deletion_waits(cache.as_ptr().cast(), &id))
+        });
         let mut refused = None;
         let mut taken_back = false;
         let removed = with_connection(
@@ -1862,7 +1868,8 @@ unsafe extern "C" fn remove_component_sync(
                 }
                 let id = read_string(uid).unwrap_or_default();
                 let removal = removal_of(meta_backend, sync, std::slice::from_ref(&id), opflags);
-                if matches!(removal, Removal::ThisCalendar(Itip::Send | Itip::Suppress))
+                if is_waiting
+                    && matches!(removal, Removal::ThisCalendar(Itip::Send | Itip::Suppress))
                     && is_half_of_move(meta_backend, sync, &id)
                 {
                     match sync.is_only_here(&id) {
@@ -2029,8 +2036,8 @@ unsafe fn removal_of(
     }
 }
 
-/// Whether the waiting deletion of the event `id` is one half of an offline move, and the
-/// other calendar sent its half already.
+/// Whether the deletion of the event `id`, which waits here, is one half of an offline move, and
+/// the other calendar sent its half already.
 ///
 /// # Safety
 ///

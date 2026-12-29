@@ -3109,6 +3109,81 @@ fn a_move_from_a_calendar_that_changed_its_server_keeps_the_change_of_another_cl
     assert_eq!(calendars.events()[0]["description"], "New");
 }
 
+/// Threads that use the first calendar at the same time.
+struct Threads {
+    calendars: Arc<Calendars>,
+    ended: mpsc::Sender<()>,
+    ends: mpsc::Receiver<()>,
+    count: usize,
+}
+
+impl Threads {
+    fn new(calendars: &Arc<Calendars>) -> Self {
+        let (ended, ends) = mpsc::channel();
+        Self {
+            calendars: Arc::clone(calendars),
+            ended,
+            ends,
+            count: 0,
+        }
+    }
+
+    /// Starts `act`, and gives it time to reach its first wait.
+    fn start(&mut self, act: impl FnOnce(&Fixture) + Send + 'static) {
+        let (calendars, ended) = (Arc::clone(&self.calendars), self.ended.clone());
+        thread::spawn(move || {
+            act(&calendars.from);
+            ended.send(()).unwrap();
+        });
+        self.count += 1;
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    fn join(self) {
+        for _ in 0..self.count {
+            let end = self.ends.recv_timeout(Duration::from_secs(20));
+            end.expect("the threads wait for each other");
+        }
+    }
+}
+
+/// Uploads the deletion of the row `row`, as EDS does.
+fn upload_the_deletion(calendar: &Fixture, row: &str) {
+    let row = CString::new(row).unwrap();
+    let none = ptr::null_mut();
+    let (mut extra, mut error) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live backend with its cache, and valid strings. The extra is freed one time.
+    unsafe {
+        let cache = calendar.backend.cache;
+        let (uid, no_rid) = (row.as_ptr(), ptr::null());
+        e_cal_cache_get_component_extra(cache, uid, no_rid, &mut extra, none, &mut error);
+        e_cal_meta_backend_remove_component_sync(
+            calendar.backend.raw,
+            E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+            uid,
+            extra,
+            ptr::null(),
+            E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+            none,
+            &mut error,
+        );
+        g_free(extra.cast());
+        offline_upload::result(error).unwrap();
+    }
+}
+
+/// Locks the cache, and uses the connection after some time, as a refresh does.
+fn lock_as_a_refresh(calendar: &Fixture) {
+    let cache = calendar.backend.cache.cast();
+    // SAFETY: a live backend and its cache, which this thread unlocks again.
+    unsafe {
+        e_cache_lock(cache, E_CACHE_LOCK_WRITE);
+        thread::sleep(Duration::from_millis(1500));
+        (*calendar.backend.raw.cast::<JmapCalBackend>()).inspect_connection(|_| ());
+        e_cache_unlock(cache, E_CACHE_UNLOCK_COMMIT);
+    }
+}
+
 /// A deletion looks for the event of a create with no answer, and then reads the cache. If a
 /// refresh has locked the cache, and a new connection waits for the old one, none may stop.
 #[test]
@@ -3125,56 +3200,39 @@ fn a_deletion_during_a_new_connection_does_not_stop_the_calendar() {
     assert_eq!(calendars.on_server().len(), 1);
 
     let look = from.server.hold_next_method("CalendarEvent/query");
-    let (ended, ends) = mpsc::channel();
-    let start = |act: fn(&Fixture)| {
-        let (calendars, ended) = (Arc::clone(&calendars), ended.clone());
-        thread::spawn(move || {
-            act(&calendars.from);
-            ended.send(()).unwrap();
-        });
-        thread::sleep(Duration::from_millis(300));
-    };
-    start(|calendar| {
-        let row = CString::new(row_of(calendar)).unwrap();
-        let (backend, none) = (calendar.backend.raw, ptr::null_mut());
-        let (mut extra, mut error) = (ptr::null_mut(), ptr::null_mut());
-        // SAFETY: a live backend with its cache, and valid strings. The extra is freed one time.
-        unsafe {
-            let cache = calendar.backend.cache;
-            let (uid, no_rid) = (row.as_ptr(), ptr::null());
-            e_cal_cache_get_component_extra(cache, uid, no_rid, &mut extra, none, &mut error);
-            e_cal_meta_backend_remove_component_sync(
-                backend,
-                E_CONFLICT_RESOLUTION_KEEP_LOCAL,
-                uid,
-                extra,
-                ptr::null(),
-                E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-                none,
-                &mut error,
-            );
-            g_free(extra.cast());
-            offline_upload::result(error).unwrap();
-        }
-    });
+    let mut threads = Threads::new(&calendars);
+    threads.start(|calendar| upload_the_deletion(calendar, &row_of(calendar)));
     look.wait_until_held(Duration::from_secs(20));
-    start(|calendar| {
-        let cache = calendar.backend.cache.cast();
-        // SAFETY: a live backend and its cache, which this thread unlocks again.
-        unsafe {
-            e_cache_lock(cache, E_CACHE_LOCK_WRITE);
-            thread::sleep(Duration::from_millis(1500));
-            (*calendar.backend.raw.cast::<JmapCalBackend>()).inspect_connection(|_| ());
-            e_cache_unlock(cache, E_CACHE_UNLOCK_COMMIT);
-        }
-    });
-    start(|calendar| calendar.connect(false));
+    threads.start(lock_as_a_refresh);
+    threads.start(|calendar| calendar.connect(false));
     look.release();
 
-    for _ in 0..3 {
-        let end = ends.recv_timeout(Duration::from_secs(20));
-        end.expect("the threads wait for each other");
-    }
+    threads.join();
+    assert_eq!(calendars.on_server().len(), 0);
+}
+
+/// A deletion waits for a new connection, and a refresh starts at that time. A second new
+/// connection then waits for the deletion, and none may stop.
+#[test]
+fn a_deletion_after_a_new_connection_does_not_stop_the_calendar() {
+    let calendars = Arc::new(Calendars::with_event(json!({})));
+    calendars.from.set_online(false);
+    calendars.from.remove(ID);
+    calendars.from.connect(false);
+    let (release, released) = mpsc::channel::<()>();
+    let mut threads = Threads::new(&calendars);
+    threads.start(move |calendar| {
+        let backend = calendar.backend.raw.cast::<JmapCalBackend>();
+        // SAFETY: a live backend.
+        unsafe { (*backend).inspect_connection(|_| released.recv().unwrap()) };
+    });
+    threads.start(|calendar| calendar.connect(false));
+    threads.start(|calendar| upload_the_deletion(calendar, ID));
+    threads.start(lock_as_a_refresh);
+    release.send(()).unwrap();
+    threads.start(|calendar| calendar.connect(false));
+
+    threads.join();
     assert_eq!(calendars.on_server().len(), 0);
 }
 

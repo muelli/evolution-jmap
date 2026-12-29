@@ -184,20 +184,31 @@ pub unsafe fn end_move(cache: *mut ECache, origin: &str, id: &str) {
     }
 }
 
-/// Whether the waiting deletion of the object `id` is one half of a move, and the other
-/// half is on the server already.
+/// Whether the object `id` waits for its deletion.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn deletion_waits(cache: *mut ECache, id: &str) -> bool {
+    // SAFETY: the contract of this function.
+    let state = unsafe { offline_state(cache, id) };
+    state == E_OFFLINE_STATE_LOCALLY_DELETED
+}
+
+/// Whether the deletion of the object `id`, which waits here, is one half of a move, and the
+/// other half is on the server already.
+///
+/// This does not lock the cache.
 ///
 /// # Safety
 ///
 /// As [`note`].
 pub unsafe fn is_half_of_move(cache: *mut ECache, origin: &str, id: &str) -> bool {
     // SAFETY: the contract of this function.
-    let (state, path) = unsafe { (offline_state(cache, id), path_of(cache)) };
-    state == E_OFFLINE_STATE_LOCALLY_DELETED
-        && path.iter().any(|path| {
-            others(path, origin)
-                .any(|notes| notes.joined.contains(id) && !notes.deleted.contains(id))
-        })
+    let path = unsafe { path_of(cache) };
+    path.is_some_and(|path| {
+        others(&path, origin).any(|notes| notes.joined.contains(id) && !notes.deleted.contains(id))
+    })
 }
 
 /// Removes the note of each row that does not wait any more, and of each object that no
