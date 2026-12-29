@@ -2964,6 +2964,90 @@ fn an_offline_expunge_after_a_lost_answer_leaves_only_that_folder() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The account has no trash, and two folders have the messages. The user expunges them offline in
+/// both. The first removal is a write of this client, so the second one can destroy them. After
+/// a change of another client the messages stay in one folder, and show there.
+#[test]
+fn an_offline_expunge_in_both_folders_destroys_the_message() {
+    let mut wrong = Vec::new();
+    for changed in [false, true] {
+        for restart in [false, true] {
+            for inbox_first in [true, false] {
+                let fixture = Fixture::start();
+                let _no_push = fixture.server.hold_event_source();
+                let archive = Opened(open(&fixture._account, "Archive"));
+                for uid in &fixture.uids {
+                    file(fixture.inbox, archive.0, uid, false);
+                }
+                let folders = [fixture.inbox, archive.0];
+                refresh(fixture.inbox);
+                refresh(archive.0);
+                fixture._account.jmap().drop_connection();
+                for folder in folders {
+                    for uid in &fixture.uids {
+                        mark_deleted_in(folder, uid);
+                    }
+                    expunge_of(folder).expect_ok();
+                }
+                if changed {
+                    fixture.flag_elsewhere(fixture.uid());
+                }
+                fixture._account.connect(sync_against(&fixture.server));
+                let first = usize::from(!inbox_first);
+                synchronize_of(folders[first], false).expect_ok();
+                if restart {
+                    fixture._account.jmap().drop_connection();
+                    fixture._account.connect(sync_against(&fixture.server));
+                }
+                for walked in [1 - first, first, 1 - first] {
+                    synchronize_of(folders[walked], false).expect_ok();
+                }
+
+                for (index, uid) in fixture.uids.iter().enumerate() {
+                    let shown = folders.map(|folder| listed(folder).contains(&uid.to_string()));
+                    let rows = shown.iter().filter(|shown| **shown).count();
+                    if fixture.holds(uid) != changed || rows != usize::from(changed) {
+                        wrong.push(format!(
+                            "changed {changed}, restart {restart}, inbox first {inbox_first}, \
+                             {index}: held {}, shown {shown:?}",
+                            fixture.holds(uid)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The trash and the inbox have the message. Offline, the user empties the trash, and then
+/// deletes the message in the inbox. The deletion only asks for the trash, thus the message
+/// stays there if the deletion goes out first.
+#[test]
+fn a_deletion_after_an_offline_empty_trash_keeps_the_message_in_the_trash() {
+    let fixture = Fixture::with_trash();
+    let _no_push = fixture.server.hold_event_source();
+    let trash = Opened(open(&fixture._account, "Trash"));
+    let uid = fixture.uid();
+    file(fixture.inbox, trash.0, uid, false);
+    refresh(trash.0);
+    fixture._account.jmap().drop_connection();
+    expunge_of(trash.0).expect_ok();
+    mark_deleted_in(fixture.inbox, uid);
+    synchronize_of(fixture.inbox, false);
+    fixture._account.connect(sync_against(&fixture.server));
+
+    synchronize_of(fixture.inbox, false).expect_ok();
+    assert_eq!(
+        fixture.mailboxes_on_server(uid),
+        BTreeMap::from([(fixture.trash_id().clone(), true)])
+    );
+    synchronize_of(trash.0, false).expect_ok();
+
+    assert!(fixture.holds(uid), "the message is lost");
+    assert!(listed(trash.0).contains(&uid.to_string()));
+}
+
 /// As above, but the folder has the only copy. The lost move and the change of another client
 /// look the same, so the message must stay, and its row shows again.
 #[test]

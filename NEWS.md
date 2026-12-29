@@ -798,6 +798,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The connection failed while an event that you had moved or copied went to the server, and
   you then moved it back. The server deleted the event and made it again, so guests got a
   cancellation and the change of another program was lost. Now the event moves.
+- In an account with no trash, a message was in two folders. When you expunged it offline
+  in both, it stayed in the second one. Now it leaves both folders.
 - The connection failed while a new contact went to the server, and you or another
   program then changed that contact. The next try put the old content back, with no
   message. Now the change stays.

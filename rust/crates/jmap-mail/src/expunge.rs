@@ -385,7 +385,7 @@ unsafe fn walk_rows(
     let mut changed = HashSet::new();
     if destroys && walk != Walk::Expunge {
         // SAFETY: the live summary of the folder.
-        match unsafe { changed_since_request(store, summary, owner.as_ref(), &work) } {
+        match unsafe { changed_since_request(store, summary, owner.as_ref(), in_trash, &work) } {
             // Offline: each request stays on its row.
             Err(StoreError::Disconnected) if only_requested => return Ok(()),
             Ok(found) => changed = found,
@@ -698,6 +698,9 @@ pub(crate) unsafe fn user_deletion(
 /// it, or each such row if the server cannot tell.
 ///
 /// A message that is new since then is an upload of this folder, and is not in the set.
+/// With no trash, a removal of this client from another folder does not count: the user
+/// expunged the message there too. In the trash, that removal can be a later deletion,
+/// which only asks for the trash.
 ///
 /// # Safety
 ///
@@ -706,6 +709,7 @@ unsafe fn changed_since_request(
     store: &JmapStore,
     summary: *mut CamelFolderSummary,
     owner: Option<&Id>,
+    in_trash: bool,
     rows: &[(CString, bool)],
 ) -> Result<HashSet<CString>, StoreError> {
     let mut found = HashSet::new();
@@ -721,7 +725,12 @@ unsafe fn changed_since_request(
                     .push(uid);
             }
         }
-        for (seen, uids) in waiting {
+        let origin = summary_origin(summary);
+        for (mut seen, uids) in waiting {
+            let mut filed = HashSet::new();
+            if let Some(since) = seen.as_mut().filter(|_| !in_trash) {
+                (*since, filed) = store.own_writes_after(origin.as_deref(), owner, since);
+            }
             let changed = match seen {
                 Some(since) => store.updated_since(owner, &since)?,
                 None if store.is_connected() => None,
@@ -729,10 +738,8 @@ unsafe fn changed_since_request(
             };
             for uid in uids {
                 let Ok(text) = uid.to_str() else { continue };
-                if changed
-                    .as_ref()
-                    .is_some_and(|ids| !ids.contains(&Id::new(text)))
-                {
+                let id = Id::new(text);
+                if !filed.contains(&id) && changed.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                     continue;
                 }
                 found.insert(uid.to_owned());

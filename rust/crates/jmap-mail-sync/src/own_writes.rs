@@ -6,7 +6,7 @@
 //! `Email/changes` does not tell which client made a change. A caller that
 //! looks for the changes of other clients can start after its own writes.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use jmap_proto::{Id, State};
@@ -19,6 +19,8 @@ struct OwnWrite {
     account: Id,
     before: State,
     after: State,
+    /// The messages that the write put into a mailbox.
+    filed: Vec<Id>,
 }
 
 /// The last writes, in the order of their answers.
@@ -27,8 +29,8 @@ pub struct OwnWrites(Mutex<VecDeque<OwnWrite>>);
 
 impl OwnWrites {
     /// Records one `Email/set`: `oldState` and `newState` of its answer
-    /// (RFC 8620 §5.3).
-    pub(crate) fn record(&self, account: &Id, before: &State, after: &State) {
+    /// (RFC 8620 §5.3). `filed` has the messages that the write put into a mailbox.
+    pub(crate) fn record(&self, account: &Id, before: &State, after: &State, filed: Vec<Id>) {
         if before == after {
             return;
         }
@@ -40,20 +42,24 @@ impl OwnWrites {
             account: account.clone(),
             before: before.clone(),
             after: after.clone(),
+            filed,
         });
     }
 
     /// The last state after `since` with only writes of this client between
-    /// the two. It is `since` if a different change came first.
-    pub fn end_of_run(&self, account: &Id, since: &State) -> State {
+    /// the two, and each message that these writes put into a mailbox. The state
+    /// is `since` if a different change came first.
+    pub fn run_after(&self, account: &Id, since: &State) -> (State, HashSet<Id>) {
         let writes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut end = since;
+        let mut filed = HashSet::new();
         for write in writes.iter().filter(|write| write.account == *account) {
             if write.before == *end {
                 end = &write.after;
+                filed.extend(write.filed.iter().cloned());
             }
         }
-        end.clone()
+        (end.clone(), filed)
     }
 }
 
@@ -68,13 +74,14 @@ mod tests {
                 &Id::new(*account),
                 &State::new(*before),
                 &State::new(*after),
+                vec![Id::new(*after)],
             );
         }
         writes
     }
 
     fn end(writes: &OwnWrites, since: &str) -> String {
-        let end = writes.end_of_run(&Id::new("own"), &State::new(since));
+        let end = writes.run_after(&Id::new("own"), &State::new(since)).0;
         end.as_str().to_owned()
     }
 
@@ -84,6 +91,14 @@ mod tests {
         assert_eq!(end(&writes, "1"), "3");
         assert_eq!(end(&writes, "3"), "3");
         assert_eq!(end(&writes, "4"), "5");
+    }
+
+    #[test]
+    fn a_run_names_the_messages_that_it_put_into_a_mailbox() {
+        let writes = writes(&[("own", "1", "2"), ("own", "2", "3"), ("own", "4", "5")]);
+        let (end, filed) = writes.run_after(&Id::new("own"), &State::new("2"));
+        assert_eq!(end.as_str(), "3");
+        assert_eq!(filed, HashSet::from([Id::new("3")]));
     }
 
     #[test]
@@ -97,7 +112,8 @@ mod tests {
         let writes = OwnWrites::default();
         for state in 0..=KEPT {
             let (before, after) = (state.to_string(), (state + 1).to_string());
-            writes.record(&Id::new("own"), &State::new(before), &State::new(after));
+            let states = [State::new(before), State::new(after)];
+            writes.record(&Id::new("own"), &states[0], &states[1], Vec::new());
         }
         assert_eq!(end(&writes, "0"), "0");
         assert_eq!(end(&writes, "1"), (KEPT + 1).to_string());

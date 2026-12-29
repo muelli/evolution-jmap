@@ -307,7 +307,7 @@ impl JmapStore {
     }
 
     /// The last state after `since` with only writes of this store between the
-    /// two (`OwnWrites::end_of_run`). It needs no connection.
+    /// two (`OwnWrites::run_after`). It needs no connection.
     ///
     /// `origin` is that of the folder with the state. The states of a
     /// different server mean nothing here, so the answer is then `since`.
@@ -317,17 +317,28 @@ impl JmapStore {
         owner: Option<&Id>,
         since: &State,
     ) -> State {
+        self.own_writes_after(origin, owner, since).0
+    }
+
+    /// [`Self::state_after_own_writes`], and each message that a write between the two
+    /// put into a mailbox.
+    pub(crate) fn own_writes_after(
+        &self,
+        origin: Option<&str>,
+        owner: Option<&Id>,
+        since: &State,
+    ) -> (State, HashSet<Id>) {
         let known = self.own_writes.get().map(lock);
         known
             .as_ref()
             .and_then(|known| known.as_ref())
             .filter(|known| Some(known.origin.as_str()) == origin)
             .map_or_else(
-                || since.clone(),
+                || (since.clone(), HashSet::new()),
                 |known| {
                     known
                         .writes
-                        .end_of_run(owner.unwrap_or(&known.account), since)
+                        .run_after(owner.unwrap_or(&known.account), since)
                 },
             )
     }

@@ -198,7 +198,13 @@ impl Writer<'_> {
         if updates + destroys <= self.0.changes_per_request()
             && let (Some(before), Some(after)) = (&response.old_state, &response.new_state)
         {
-            self.0.own_writes.record(&request.account_id, before, after);
+            let filed = (request.update.iter().flatten())
+                .filter(|(_, patch)| mailboxes::adds_a_mailbox(patch))
+                .map(|(uid, _)| uid.clone())
+                .collect();
+            self.0
+                .own_writes
+                .record(&request.account_id, before, after, filed);
         }
         Ok(response)
     }

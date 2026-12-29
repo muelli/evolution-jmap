@@ -51,6 +51,13 @@ pub(crate) fn out_of(mailbox: &Id) -> Value {
     Value::Object(patch)
 }
 
+/// Whether the patch of an `Email` puts the message into a mailbox.
+pub(crate) fn adds_a_mailbox(patch: &Value) -> bool {
+    patch.as_object().is_some_and(|members| {
+        (members.iter()).any(|(path, value)| path.starts_with(MAILBOX_IDS) && !value.is_null())
+    })
+}
+
 /// The account of a destination mailbox that is not in the account of the
 /// message.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
