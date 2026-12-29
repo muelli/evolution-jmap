@@ -216,8 +216,9 @@ pub struct JmapStore {
     /// have the copy.
     unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
     /// Each message that the server can have in a mailbox although no row of that
-    /// folder says so: the id of the message and of the mailbox.
-    unlisted_arrivals: Slot<Mutex<HashSet<(Id, Id)>>>,
+    /// folder says so: the id of the message and of the mailbox. The value tells
+    /// that the server answered.
+    unlisted_arrivals: Slot<Mutex<HashMap<(Id, Id), bool>>>,
     /// Held while one junk mark is sent. The two folders of a junk move both
     /// have a row for it, and two threads can walk them at the same time.
     junk_turn: Slot<Mutex<()>>,
@@ -1495,10 +1496,11 @@ impl JmapStore {
 
     /// Records that the server can have the message `uid` in `mailbox` although
     /// no row of that folder says so. A record that is too old does no harm: the
-    /// next move then names a mailbox that the message is not in.
-    pub(crate) fn set_unlisted(&self, uid: &Id, mailbox: &Id) {
+    /// next move then names a mailbox that the message is not in. With `landed`
+    /// false, the request got no answer.
+    pub(crate) fn set_unlisted(&self, uid: &Id, mailbox: &Id, landed: bool) {
         if let Some(arrivals) = self.unlisted_arrivals.get() {
-            lock(arrivals).insert((uid.clone(), mailbox.clone()));
+            lock(arrivals).insert((uid.clone(), mailbox.clone()), landed);
         }
     }
 
@@ -1507,14 +1509,22 @@ impl JmapStore {
     pub(crate) fn is_unlisted(&self, uid: &Id, mailbox: &Id) -> bool {
         self.unlisted_arrivals
             .get()
-            .is_some_and(|arrivals| lock(arrivals).contains(&(uid.clone(), mailbox.clone())))
+            .is_some_and(|arrivals| lock(arrivals).contains_key(&(uid.clone(), mailbox.clone())))
+    }
+
+    /// Whether the last filing of the message into `mailbox` got no answer, so the
+    /// message can be missing there.
+    pub(crate) fn can_miss(&self, uid: &Id, mailbox: &Id) -> bool {
+        self.unlisted_arrivals.get().is_some_and(|arrivals| {
+            lock(arrivals).get(&(uid.clone(), mailbox.clone())) == Some(&false)
+        })
     }
 
     /// Forgets the records of [`JmapStore::set_unlisted`] for `mailbox` that `listed`
     /// accepts.
     pub(crate) fn forget_unlisted(&self, mailbox: &Id, listed: impl Fn(&Id) -> bool) {
         if let Some(arrivals) = self.unlisted_arrivals.get() {
-            lock(arrivals).retain(|(uid, into)| into != mailbox || !listed(uid));
+            lock(arrivals).retain(|(uid, into), _| into != mailbox || !listed(uid));
         }
     }
 

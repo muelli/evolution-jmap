@@ -3692,6 +3692,110 @@ fn a_copy_that_lands_after_the_upload_leaves_with_a_later_move() {
     );
 }
 
+/// The request of a copy was lost, so the server does not have the message in the folder
+/// in the middle. Offline, the user takes it out of there and puts it back, and empties
+/// the trash with the original. The message must not be lost.
+#[test]
+fn a_message_that_comes_back_after_a_lost_copy_is_in_that_folder() {
+    for (moves_back, from_trash) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("moves back {moves_back}, trash walk {from_trash}");
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.create_mailbox("Trash", Some(role::TRASH), None)
+            });
+        fixture.list_folders();
+        let projects = open(&fixture.account, "Projects");
+        let trash = open(&fixture.account, "Trash");
+        let uid = [fixture.uid()];
+        fixture
+            .transfer_straight(fixture.inbox, trash, &uid, true)
+            .expect_ok();
+        fixture.refresh(trash);
+        assert!(fixture.account.jmap().drop_connection());
+        fixture
+            .transfer_straight(trash, fixture.archive, &uid, false)
+            .expect_ok();
+        let faults = fixture.reconnect_with_faults();
+        faults.on_next("Email/set", Fault::DropRequest);
+        let walked = match from_trash {
+            true => trash,
+            false => fixture.archive,
+        };
+        assert!(!fixture.synchronize(walked).ok, "{case}");
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to, moves) in [
+            (fixture.archive, projects, true),
+            (projects, fixture.archive, moves_back),
+        ] {
+            fixture.transfer_straight(from, to, &uid, moves).expect_ok();
+        }
+        fixture.mark(trash, fixture.uid(), CAMEL_MESSAGE_DELETED);
+        let _ = fixture.expunge(trash);
+
+        fixture.reconnect();
+        for folder in [trash, fixture.archive, projects, trash] {
+            fixture.synchronize(folder).expect_ok();
+        }
+        // SAFETY: the references that this test took from `get_folder_sync`.
+        unsafe {
+            g_object_unref(projects.cast());
+            g_object_unref(trash.cast());
+        }
+        let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+        assert!(mailboxes.contains_key(&fixture.archive_id), "{case}");
+        let copied = mailboxes.contains_key(&fixture.projects_id);
+        assert_eq!(copied, !moves_back, "{case}");
+    }
+}
+
+/// A filing that landed ends the doubt about the folder in the middle. When another
+/// client then takes the message out of it, a detour of the user must not put it back.
+#[test]
+fn a_lost_copy_that_landed_later_is_not_sent_again() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    let uid = [fixture.uid()];
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.transfer(&uid, false).expect_ok();
+    let faults = fixture.reconnect_with_faults();
+    faults.on_next("Email/set", Fault::DropRequest);
+    assert!(!fixture.synchronize(fixture.archive).ok);
+    for removed in [false, true] {
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to) in [(fixture.archive, projects), (projects, fixture.archive)] {
+            fixture.transfer_straight(from, to, &uid, true).expect_ok();
+        }
+        fixture.reconnect();
+        fixture.synchronize(fixture.archive).expect_ok();
+        if removed {
+            break;
+        }
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                let mut email = account.emails.get(fixture.uid()).expect("seeded").clone();
+                let mailboxes = email.mailbox_ids.as_mut().expect("in a mailbox");
+                mailboxes.remove(&fixture.archive_id);
+                account
+                    .emails
+                    .transaction(|all| all.update(fixture.uid(), email));
+            });
+    }
+    fixture.synchronize(projects).expect_ok();
+    // SAFETY: the reference that this test took from `get_folder_sync`.
+    unsafe { g_object_unref(projects.cast()) };
+    let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+    assert!(
+        !mailboxes.contains_key(&fixture.archive_id),
+        "got {mailboxes:?}"
+    );
+}
+
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.
 /// It goes into the last folder. A waiting copy into a different folder stays.
 #[test]
