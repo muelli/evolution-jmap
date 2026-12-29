@@ -8,6 +8,9 @@
 //! object that goes to EDS carries a stamp, the [`revision_of`] its server
 //! version. The extra keeps the most recent server versions. A save uses the
 //! version that the stamp names as the base.
+//!
+//! An update can get no answer. The server can have it, and it then looks like a
+//! change of another client. Thus the extra also keeps the text of such an update.
 
 pub use crate::revision_of;
 
@@ -18,6 +21,15 @@ pub const STAMP: &str = "X-JMAP-BASE";
 
 /// The number of server versions that an extra keeps.
 pub const KEPT: usize = 4;
+
+/// The number of updates with no answer that an extra keeps.
+const KEPT_SENT: usize = 4;
+
+/// The start of an entry of the extra with an update that got no answer.
+///
+/// The revision of its base and then the text follow, each after a line end. No server
+/// version starts with this, because each one is an iCalendar or vCard text.
+const SENT: &str = "sent\n";
 
 /// Adds the stamp `revision` to each `kind` component (`VEVENT`, `VCARD`) of `text`.
 pub fn stamp(text: &str, kind: &str, revision: &str) -> String {
@@ -89,15 +101,39 @@ fn is_property(line: &str, name: &str) -> bool {
 /// The extra keeps `current` first, then the older versions of `previous`, at
 /// most [`KEPT`] in total. One version is the plain text, as before the
 /// stamps. More than one is a JSON array of texts.
+///
+/// An update with no answer stays as long as its base, because the user can still edit
+/// that version.
 pub fn extra(current: &str, previous: Option<&str>) -> String {
     let mut versions = vec![current.to_owned()];
-    for version in previous.map(versions_of).unwrap_or_default() {
+    let (sent, earlier): (Vec<_>, Vec<_>) = previous
+        .map(entries_of)
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|entry| entry.starts_with(SENT));
+    for version in earlier {
         if versions.len() == KEPT {
             break;
         }
         if !versions.contains(&version) {
             versions.push(version);
         }
+    }
+    joined(versions, sent)
+}
+
+/// The extra of the server versions `versions` and the entries `sent`.
+fn joined(mut versions: Vec<String>, mut sent: Vec<String>) -> String {
+    if !sent.is_empty() {
+        let kept: Vec<_> = versions
+            .iter()
+            .map(|version| revision_of(version))
+            .collect();
+        sent.retain(|entry| {
+            sent_from(entry).is_some_and(|(base, _)| kept.iter().any(|k| k == base))
+        });
+        sent.truncate(KEPT_SENT);
+        versions.append(&mut sent);
     }
     if versions.len() == 1 {
         versions.swap_remove(0)
@@ -106,8 +142,44 @@ pub fn extra(current: &str, previous: Option<&str>) -> String {
     }
 }
 
+/// The revision of the base and the text in an entry with an update that got no answer.
+fn sent_from(entry: &str) -> Option<(&str, &str)> {
+    entry.strip_prefix(SENT)?.split_once('\n')
+}
+
+/// `extra` with `sent`, the text of an update that got no answer.
+///
+/// `stamp` is the stamp of the edited object. `None` means that `extra` does not have the
+/// base of the update.
+pub fn with_sent(extra: &str, stamp: Option<&str>, sent: &str) -> Option<String> {
+    let base = base_for(Some(extra), stamp).ok()??;
+    let entry = format!("{SENT}{}\n{sent}", revision_of(&base));
+    let (mut all_sent, versions): (Vec<_>, Vec<_>) = entries_of(extra)
+        .into_iter()
+        .partition(|other| other.starts_with(SENT));
+    all_sent.retain(|other| *other != entry);
+    all_sent.insert(0, entry);
+    Some(joined(versions, all_sent))
+}
+
+/// The updates of the server version `base` that got no answer, the most recent first.
+pub fn sent_after(extra: &str, base: &str) -> Vec<String> {
+    let revision = revision_of(base);
+    let entries = entries_of(extra);
+    let sent = entries.iter().filter_map(|entry| sent_from(entry));
+    sent.filter(|(base, _)| *base == revision)
+        .map(|(_, text)| text.to_owned())
+        .collect()
+}
+
 /// The server versions in `extra`, the most recent first.
 pub fn versions_of(extra: &str) -> Vec<String> {
+    let mut versions = entries_of(extra);
+    versions.retain(|entry| !entry.starts_with(SENT));
+    versions
+}
+
+fn entries_of(extra: &str) -> Vec<String> {
     if extra.starts_with('[') {
         serde_json::from_str(extra).unwrap_or_default()
     } else if extra.is_empty() {
@@ -188,6 +260,36 @@ mod tests {
             all = extra(&format!("v{index}"), Some(&all));
         }
         assert_eq!(versions_of(&all), ["v9", "v8", "v7", "v6"]);
+    }
+
+    #[test]
+    fn an_update_with_no_answer_stays_as_long_as_its_base() {
+        let v1 = revision_of(V1);
+        let one = with_sent(V1, Some(&v1), "first").unwrap();
+        let two = with_sent(&one, None, "second").unwrap();
+        assert_eq!(versions_of(&two), [V1]);
+        assert_eq!(sent_after(&two, V1), ["second", "first"]);
+        assert_eq!(base_for(Some(&two), None), Ok(Some(V1.to_owned())));
+
+        let mut later = extra(V2, Some(&two));
+        assert_eq!(versions_of(&later), [V2, V1]);
+        assert_eq!(sent_after(&later, V1), ["second", "first"]);
+        assert_eq!(sent_after(&later, V2), [""; 0]);
+        for index in 0..KEPT {
+            later = extra(&format!("v{index}"), Some(&later));
+        }
+        assert!(!later.contains("second"), "{later}");
+    }
+
+    #[test]
+    fn with_sent_keeps_the_most_recent_updates_of_a_known_base() {
+        let mut all = V1.to_owned();
+        for text in ["a", "b", "c", "a", "d", "e"] {
+            all = with_sent(&all, None, text).unwrap();
+        }
+        assert_eq!(sent_after(&all, V1), ["e", "d", "a", "c"]);
+        assert_eq!(with_sent(V2, Some(&revision_of(V1)), "a"), None);
+        assert_eq!(with_sent("", None, "a"), None);
     }
 
     #[test]

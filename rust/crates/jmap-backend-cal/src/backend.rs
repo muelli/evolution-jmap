@@ -9,9 +9,9 @@ use std::ffi::{CStr, CString, OsStr};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
+use std::{iter, ptr};
 
 use eds_sys::{
     E_CACHE_ERROR_NOT_FOUND, E_CACHE_EXCLUDE_DELETED, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE,
@@ -927,20 +927,70 @@ unsafe fn occurrence_rows(cache: *mut ECalCache, uid: &str) -> Vec<String> {
 ///
 /// `cache` must be a live `ECalCache`.
 unsafe fn note_sent_create(cache: *mut ECalCache, uid: &str, sent: &str) {
-    let (uid, sent) = (cstring_lossy(uid), cstring_lossy(sent));
-    // SAFETY: a live cache and NUL-terminated strings.
-    let stored = unsafe {
-        e_cal_cache_set_component_extra(
-            cache,
-            uid.as_ptr(),
-            ptr::null(),
-            sent.as_ptr(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    };
-    if stored == GFALSE {
-        tracing::warn!("could not note the upload of a new event");
+    // SAFETY: the contract of this function.
+    unsafe { set_component_extra(cache, uid, sent) };
+}
+
+/// Sets the extra of the event `uid`, also for each changed occurrence.
+///
+/// When the user edits an occurrence, EDS gives the extra of its row to all rows.
+///
+/// # Safety
+///
+/// `cache` must be a live `ECalCache`.
+unsafe fn set_component_extra(cache: *mut ECalCache, uid: &str, extra: &str) {
+    // SAFETY: the contract of this function.
+    let rows = unsafe { occurrence_rows(cache, uid) };
+    let (uid, extra) = (cstring_lossy(uid), cstring_lossy(extra));
+    let rids = rows
+        .iter()
+        .filter_map(|row| Some(cstring_lossy(row.split_once('\n')?.1)));
+    for rid in iter::once(None).chain(rids.map(Some)) {
+        // SAFETY: a live cache, and NUL-terminated strings or NULL.
+        let stored = unsafe {
+            e_cal_cache_set_component_extra(
+                cache,
+                uid.as_ptr(),
+                rid.as_ref().map_or(ptr::null(), |rid| rid.as_ptr()),
+                extra.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if stored == GFALSE {
+            tracing::warn!("could not note the upload of an event");
+        }
+    }
+}
+
+/// Keeps the text of an update with no answer in the extra of the row `row`.
+///
+/// The server can have the update. Then the next save compares with this text.
+///
+/// # Safety
+///
+/// As [`save_component_sync`], and `cache` must be the live cache of `meta_backend`.
+unsafe fn note_sent_update(
+    meta_backend: *mut ECalMetaBackend,
+    cache: *mut ECalCache,
+    row: &str,
+    instances: *const GSList,
+) {
+    // SAFETY: the contract of this function. A refresh cannot write the extra under the lock.
+    unsafe {
+        let Some(saved) = marshal::icalendar_from_instances(instances, meta_backend.cast()) else {
+            return;
+        };
+        let (text, stamp) = edit_base::unstamp(&saved.icalendar);
+        let text = ops::without_private(&text);
+        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
+        if let Some(extra) = component_extra(cache, row)
+            && let Some(extra) =
+                edit_base::with_sent(&extra.to_string_lossy(), stamp.as_deref(), &text)
+        {
+            set_component_extra(cache, row, &extra);
+        }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
     }
 }
 
@@ -1320,6 +1370,16 @@ unsafe extern "C" fn save_component_sync(
             && let (Some(uid), Some((cache, ..))) = (&made_again, &row)
         {
             deleted_creates::forget(cache.as_ptr().cast(), uid);
+        }
+        if saved == GFALSE
+            && overwrite_existing != GFALSE
+            && created_again.is_none()
+            && refused.is_none()
+            && let Some((cache, row, _)) = &row
+        {
+            guard("note_sent_update", (), || {
+                note_sent_update(meta_backend, cache.as_ptr(), row, instances);
+            });
         }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, row, Some(pending))) = row else {

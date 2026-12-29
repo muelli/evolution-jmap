@@ -548,6 +548,7 @@ version = "0.8.3-rc.1"
 dependencies = [
  "jmap-blocking",
  "jmap-proto",
+ "serde",
  "serde_json",
  "tracing",
 ]

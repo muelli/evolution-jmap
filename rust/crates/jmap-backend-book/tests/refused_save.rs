@@ -35,7 +35,7 @@ use jmap_backend_book::marshal;
 use jmap_backend_core::deleted_creates;
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::refused_uploads::{self, Pending};
-use jmap_book_sync::BookSync;
+use jmap_book_sync::{BookSync, edit_base};
 use jmap_client::transport::{
     HttpMethod, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
 };
@@ -78,6 +78,8 @@ struct Refused {
     unavailable: bool,
     /// Whether the server makes a new contact, but its answer does not arrive.
     lose_create_answers: bool,
+    /// Whether the server obeys an update, but its answer does not arrive.
+    lose_update_answers: bool,
     /// Whether each `ContactCard/get` gets an answer about no contact.
     unusable_reads: bool,
     /// Whether the server gives HTTP 503 to each request.
@@ -252,10 +254,12 @@ impl Transport for RefusingTransport {
                 final_url: request.url.to_owned(),
             });
         }
-        let creates = request
+        let body = request
             .body
             .and_then(|body| serde_json::from_slice::<Value>(body).ok())
-            .is_some_and(|body| body["methodCalls"][0][1]["create"].is_object());
+            .unwrap_or_default();
+        let set = &body["methodCalls"][0][1];
+        let (creates, updates) = (set["create"].is_object(), set["update"].is_object());
         if creates {
             let delay = self.refusal.0.lock().unwrap().create_delay;
             thread::sleep(delay);
@@ -264,7 +268,8 @@ impl Transport for RefusingTransport {
         if self.refusal.0.lock().unwrap().unusable_reads {
             empty_the_reads(&mut response.body);
         }
-        if creates && self.refusal.0.lock().unwrap().lose_create_answers {
+        let refused = self.refusal.0.lock().unwrap();
+        if (creates && refused.lose_create_answers) || (updates && refused.lose_update_answers) {
             return Err(TransportError::Failed("connection reset".to_owned()));
         }
         Ok(response)
@@ -4323,5 +4328,122 @@ fn a_new_contact_stays_when_the_user_deletes_its_server_copy() {
             "{edits_first} {is_refused}"
         );
         assert_eq!(fixture.backend.cached_contacts().len(), 1);
+    }
+}
+
+impl Fixture {
+    /// Replaces the line `name` of the contact `id` offline.
+    fn edit_line_offline(&self, id: &Id, name: &str, value: &str) {
+        let vcard = self.backend.cached_contact_vcard(id.as_str());
+        let vcard = vcard.replace("\r\n ", "");
+        let old = vcard.lines().find(|line| line.starts_with(name)).unwrap();
+        let extra = self.backend.cached_extra(id.as_str());
+        let vcard = vcard.replace(old, &format!("{name}{value}"));
+        self.save_offline(&vcard, extra.as_deref());
+    }
+
+    /// Uploads. The server obeys the update, but its answer does not arrive.
+    fn lose_the_update(&self) {
+        self.refusal.0.lock().unwrap().lose_update_answers = true;
+        self.upload_and_refresh();
+        self.refusal.0.lock().unwrap().lose_update_answers = false;
+    }
+}
+
+/// The first edit then looks like a change of another client.
+#[test]
+fn a_second_offline_edit_after_a_lost_answer_reaches_the_server() {
+    let gif = |size: &str| format!(";ENCODING=b;TYPE=GIF:R0lGODlh{size}AAAAADs=");
+    let cases = [
+        ("NOTE", [":Old", ":First", ":Second"].map(str::to_owned)),
+        ("ORG", [":Old", ":First", ":Second"].map(str::to_owned)),
+        ("TEL", [":+491", ":+492", ":+493"].map(str::to_owned)),
+        ("FN", [":Alice Adams", ":Alice", ":Ally"].map(str::to_owned)),
+        ("PHOTO", ["AQAB", "AgAC", "AwAD"].map(gif)),
+    ];
+    for (name, [old, first, second]) in &cases {
+        for (last, remote) in [(second, None), (old, None), (second, Some("Remote"))] {
+            if remote.is_some() && *name != "NOTE" {
+                continue;
+            }
+            let fixture = Fixture::start();
+            let alice = fixture.add_contact("Alice Adams");
+            fixture.upload_and_refresh();
+            if *name != "FN" {
+                let vcard = fixture.with_line(alice.as_str(), &format!("{name}{old}"));
+                fixture.backend.modify_contact(&vcard).unwrap();
+            }
+            fixture.edit_line_offline(&alice, name, first);
+            fixture.lose_the_update();
+            let mut patch = json!({"nicknames": {"n": {"name": "Al"}}});
+            if let Some(remote) = remote {
+                patch["notes/n1/note"] = json!(remote);
+            }
+            let account = fixture.server.account_id();
+            fixture
+                .client
+                .contact_update(&account, &alice, patch)
+                .unwrap();
+            fixture.edit_line_offline(&alice, name, last);
+
+            fixture.upload_and_refresh();
+
+            let versions = fixture.backend.cached_extra(alice.as_str()).unwrap();
+            let shown = edit_base::versions_of(&versions).swap_remove(0);
+            let shown = shown.replace("\r\n ", "");
+            let line = shown.lines().find(|line| line.starts_with(name)).unwrap();
+            let expected = remote.unwrap_or(last.rsplit(':').next().unwrap());
+            assert!(line.ends_with(expected), "{name}: {line}, not {expected}");
+            assert!(
+                shown.contains("NICKNAME") && shown.contains("Al"),
+                "{shown}"
+            );
+            let state = fixture.offline_state(alice.as_str());
+            assert_eq!(state, E_OFFLINE_STATE_SYNCED);
+        }
+    }
+}
+
+/// The server then has the entry under a key that the base does not have.
+#[test]
+fn a_second_offline_edit_of_an_added_entry_after_a_lost_answer_changes_that_entry() {
+    for (name, own_key) in [("EMAIL", "emails"), ("TEL", "phones")] {
+        for remote in [false, true] {
+            let fixture = Fixture::start();
+            let alice = fixture.add_contact("Alice Adams");
+            fixture.upload_and_refresh();
+            let extra = fixture.backend.cached_extra(alice.as_str());
+            let vcard = fixture.with_line(alice.as_str(), &format!("{name}:first"));
+            fixture.save_offline(&vcard, extra.as_deref());
+            fixture.lose_the_update();
+            if remote {
+                let account = fixture.server.account_id();
+                let patch =
+                    json!({format!("{own_key}/other"): {"address": "remote", "number": "remote"}});
+                fixture
+                    .client
+                    .contact_update(&account, &alice, patch)
+                    .unwrap();
+            }
+            fixture.edit_line_offline(&alice, &format!("{name}:first"), "2");
+
+            fixture.upload_and_refresh();
+
+            let shown = fixture.backend.cached_contact_vcard(alice.as_str());
+            let mut values: Vec<_> = shown
+                .lines()
+                .filter(|line| line.starts_with(name))
+                .filter_map(|line| line.rsplit(':').next())
+                .collect();
+            values.sort_unstable();
+            // The contact has this address from the start.
+            values.retain(|value| *value != "a@example.com");
+            let expected: &[&str] = if remote {
+                &["first2", "remote"]
+            } else {
+                &["first2"]
+            };
+            assert_eq!(values, expected, "{shown}");
+        }
     }
 }

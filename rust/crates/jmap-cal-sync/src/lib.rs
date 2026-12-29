@@ -877,6 +877,26 @@ impl CalSync {
         self.save(base, icalendar, existing_uid, itip, how, &mut || ())
     }
 
+    /// The version of the event `uid` that the server had after an update with no answer.
+    ///
+    /// `sent` has the texts of such updates of `base`, the most recent first. The user edited
+    /// the event after them, so this version is the base of the next save. `None` means that
+    /// the server shows none of them.
+    pub fn version_after(&self, uid: &str, base: &str, sent: &[String]) -> Option<String> {
+        if sent.is_empty() {
+            return None;
+        }
+        let base = ical_to_event(base).ok()?;
+        // The save reads the event again, and reports an error.
+        let (current, _) = self.fetch_with_state(uid).ok()?;
+        sent.iter().find_map(|text| {
+            let sent = ical_to_event(text).ok()?;
+            let event = jmap_object_sync::after_update::<Events>(&base, &current, &sent)?;
+            let info = ComponentInfo::render_with_files(&event, &[], Kept::Held(&sent)).ok()?;
+            Some(attachments::with_file_lines_of(&info.icalendar, text))
+        })
+    }
+
     /// [`CalSync::save_component_since_status`] for a client that waits for the result.
     ///
     /// Fails with [`SyncError::OutOfSync`] if another client took the event `uid` out of this

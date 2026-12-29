@@ -9,6 +9,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
 
+- You changed an event or a contact offline, and the connection broke during the
+  upload. When you then changed the same text again, the second change was lost
+  with no message. Now it reaches the server.
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.

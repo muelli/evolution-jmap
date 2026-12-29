@@ -599,7 +599,10 @@ pub(crate) unsafe fn save_component_with_retry(
         (None, _) => None,
         (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
-            Ok(base) => base,
+            Ok(base) => base.map(|base| {
+                let sent = edit_base::sent_after(extra.as_deref().unwrap_or_default(), &base);
+                sync.version_after(uid, &base, &sent).unwrap_or(base)
+            }),
             Err(_) => {
                 tracing::debug!(
                     account_id,
@@ -765,7 +768,7 @@ pub(crate) fn sent_on_return(extra: &str) -> Option<String> {
 }
 
 /// `text` without the properties that `backend.rs` adds to a moved event.
-fn without_private(text: &str) -> String {
+pub(crate) fn without_private(text: &str) -> String {
     let (text, _) = edit_base::without_property(text, GIVEN_SENT);
     let (text, _) = edit_base::without_property(&text, GIVEN_BASE);
     edit_base::without_property(&text, GIVEN_UID).0

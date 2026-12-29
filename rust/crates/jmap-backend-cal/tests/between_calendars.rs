@@ -2703,6 +2703,8 @@ fn a_deletion_during_a_refresh_does_not_stop_the_calendar() {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Later {
     Nothing,
+    /// The next try does not reach the server.
+    Down,
     /// The server does not have the new event, as if the create did not arrive.
     Gone,
     /// The user edits the event offline.
@@ -2726,6 +2728,7 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
         for is_copy in [false, true] {
             for later in [
                 Later::Nothing,
+                Later::Down,
                 Later::Gone,
                 Later::Edit,
                 Later::Describe,
@@ -2764,6 +2767,12 @@ fn replace_the_original_with_no_answer(comes_back: bool) {
                 }
                 match later {
                     Later::Nothing | Later::Describe => {}
+                    Later::Down => {
+                        *place.refusal.is_down.lock().unwrap() = true;
+                        place.set_online(true);
+                        place.set_online(false);
+                        *place.refusal.is_down.lock().unwrap() = false;
+                    }
                     Later::Edit => {
                         let rows = place.backend.cached_components();
                         let text = rows
@@ -2835,4 +2844,181 @@ fn a_copy_with_the_uid_of_its_original_and_no_answer_is_one_event() {
 #[test]
 fn an_event_that_comes_back_with_no_answer_is_one_event() {
     replace_the_original_with_no_answer(true);
+}
+
+impl Calendars {
+    /// The first calendar goes online for a moment. The server obeys the update, but its answer
+    /// does not arrive. If `is_request`, the update does not arrive.
+    fn lose_the_update(&self, is_request: bool) {
+        let faults = &self.from.refusal;
+        *faults.unanswered.lock().unwrap() = Some(r#""update":{"#.to_owned());
+        *faults.goes_down.lock().unwrap() = true;
+        *faults.is_down.lock().unwrap() = is_request;
+        self.from.set_online(true);
+        *faults.unanswered.lock().unwrap() = None;
+        self.from.set_online(false);
+        *faults.is_down.lock().unwrap() = false;
+    }
+
+    /// Replaces the line `name` in the row of the first calendar that contains `row`.
+    fn edit_line(&self, row: &str, name: &str, value: &str) {
+        let rows = self.from.backend.cached_components();
+        let text = rows.values().find(|text| text.contains(row)).unwrap();
+        let text = text.replace("\r\n ", "");
+        let old = text.lines().find(|line| line.starts_with(name)).unwrap();
+        let scope = match text.contains("RECURRENCE-ID") {
+            true => E_CAL_OBJ_MOD_THIS,
+            false => E_CAL_OBJ_MOD_ALL,
+        };
+        let new = text.replace(old, &format!("{name}:{value}"));
+        self.from.save(&new, Some(scope)).unwrap();
+    }
+}
+
+/// The first edit then looks like a change of another client.
+#[test]
+fn a_second_offline_edit_after_a_lost_answer_reaches_the_server() {
+    // The other steps are titles.
+    const ANSWER: &str = "the answer is lost";
+    const REQUEST: &str = "the request is lost";
+    const REMOTE: &str = "another client";
+    let cases: [(&[&str], &str); 11] = [
+        (&["1", ANSWER, "2"], "2"),
+        (&["1", ANSWER, "Team"], "Team"),
+        (&["1", ANSWER, "1"], "1"),
+        (&["1", ANSWER, "2", ANSWER, "Team"], "Team"),
+        (&["1", ANSWER, "2", REQUEST, "3"], "3"),
+        (&["1", ANSWER, "2", REQUEST, "Team"], "Team"),
+        (&["1", REQUEST, "2"], "2"),
+        // The server keeps the change of another client.
+        (&["1", ANSWER, REMOTE, "2"], "Remote"),
+        (&["1", ANSWER, REMOTE, "Team"], "Remote"),
+        (&["1", REQUEST, REMOTE, "2"], "Remote"),
+        (&["1", REQUEST, REMOTE, "Team"], "Remote"),
+    ];
+    for (steps, title) in cases {
+        let calendars = Calendars::with_event(json!({"description": "Old"}));
+        calendars.set_online(false);
+        for step in steps {
+            match *step {
+                ANSWER => calendars.lose_the_update(false),
+                REQUEST => calendars.lose_the_update(true),
+                REMOTE => calendars.change_on_the_server(json!({"title": "Remote"})),
+                title => calendars.edit_line("VEVENT", "SUMMARY", title),
+            }
+        }
+        calendars.change_on_the_server(json!({"description": "New"}));
+
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], title, "{steps:?}");
+        assert_eq!(event["description"], "New", "{steps:?}");
+        assert_eq!(calendars.rows(), [1, 0], "{steps:?}");
+    }
+}
+
+/// The server can have the property under a key that the text does not have.
+#[test]
+fn a_second_offline_edit_of_a_place_after_a_lost_answer_reaches_the_server() {
+    for place in ["Garden", "Hall"] {
+        let calendars = Calendars::with_event(json!({"locations": {"l": {"name": "Hall"}}}));
+        calendars.set_online(false);
+        calendars.edit_line("VEVENT", "LOCATION", "Roof");
+        calendars.lose_the_update(false);
+        calendars.edit_line("VEVENT", "LOCATION", place);
+
+        calendars.go_online(true);
+
+        let locations = &calendars.events()[0]["locations"];
+        assert_eq!(*locations, json!({"l": {"name": place}}));
+    }
+}
+
+#[test]
+fn a_file_after_a_lost_answer_has_one_copy_and_can_go() {
+    for (is_new_file, removes) in [(false, false), (true, false), (false, true)] {
+        let calendars = Calendars::with_event(json!({}));
+        let save = |change: &dyn Fn(&str) -> String| {
+            let rows = calendars.from.backend.cached_components();
+            let text = rows.values().next().unwrap().replace("\r\n ", "");
+            let scope = Some(E_CAL_OBJ_MOD_ALL);
+            calendars.from.save(&change(&text), scope).unwrap();
+        };
+        let add_file = |text: &str| {
+            let file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;X-FILENAME=n.txt:b25l\r\nEND:VEVENT";
+            text.replace("END:VEVENT", file)
+        };
+        let remove_file = |text: &str| -> String {
+            let lines = text.split_inclusive('\n');
+            lines.filter(|line| !line.starts_with("ATTACH")).collect()
+        };
+        if !is_new_file {
+            save(&add_file);
+        }
+        calendars.set_online(false);
+        calendars.edit_line("VEVENT", "SUMMARY", "1");
+        if is_new_file {
+            save(&add_file);
+        }
+        calendars.lose_the_update(false);
+        calendars.edit_line("VEVENT", "SUMMARY", "2");
+        if removes {
+            save(&remove_file);
+        }
+
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], "2");
+        let links = event["links"].as_object().map_or(0, |links| links.len());
+        assert_eq!(links, usize::from(!removes), "{is_new_file} {removes}");
+    }
+}
+
+/// EDS gives the extra of the changed occurrence to the series.
+#[test]
+fn a_second_offline_edit_of_an_occurrence_after_a_lost_answer_reaches_the_server() {
+    for title in ["Bath", "Sauna"] {
+        let calendars = Calendars::with_event(series());
+        calendars.set_online(false);
+        calendars.edit_line("SUMMARY:Sauna", "SUMMARY", "Shower");
+        calendars.lose_the_update(false);
+        let swim = json!({"recurrenceOverrides/2026-12-31T10:00:00/title": "Swim"});
+        calendars.change_on_the_server(swim);
+        calendars.edit_line("SUMMARY:Shower", "SUMMARY", title);
+
+        calendars.go_online(true);
+
+        let expected = json!({
+            "2026-12-29T10:00:00": {"title": title, "example.com:room": "7"},
+            "2026-12-30T10:00:00": {"excluded": true},
+            "2026-12-31T10:00:00": {"title": "Swim"},
+        });
+        assert_eq!(calendars.events()[0]["recurrenceOverrides"], expected);
+    }
+}
+
+/// The editor shows the error, stays open and still has the old version as its base.
+#[test]
+fn an_online_edit_after_a_lost_answer_can_bring_the_old_text_back() {
+    for refreshes in [false, true] {
+        let calendars = Calendars::with_event(json!({}));
+        let rows = calendars.from.backend.cached_components();
+        let open = rows.values().next().unwrap();
+        let faults = &calendars.from.refusal;
+        *faults.unanswered.lock().unwrap() = Some(r#""update":{"#.to_owned());
+        let edited = open.replace("SUMMARY:Team", "SUMMARY:Board");
+        let failure = calendars.from.save(&edited, Some(E_CAL_OBJ_MOD_ALL));
+        failure.expect_err("the answer is lost");
+        *faults.unanswered.lock().unwrap() = None;
+        if refreshes {
+            calendars.from.upload_and_refresh();
+        }
+
+        let saved = calendars.from.save(open, Some(E_CAL_OBJ_MOD_ALL));
+
+        saved.expect("the server takes the text");
+        assert_eq!(calendars.events()[0]["title"], "Team", "{refreshes}");
+    }
 }

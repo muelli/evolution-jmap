@@ -494,7 +494,10 @@ pub unsafe fn save_contact_as(
     // A create has no base.
     let base_vcard = match &existing_uid {
         Some(uid) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {
-            Ok(base) => base,
+            Ok(base) => base.map(|base| {
+                let sent = edit_base::sent_after(extra.as_deref().unwrap_or_default(), &base);
+                sync.version_after(uid, &base, &sent).unwrap_or(base)
+            }),
             Err(_) => {
                 tracing::debug!(
                     account_id,

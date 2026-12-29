@@ -20,6 +20,8 @@ use jmap_proto::methods::GetResponse;
 #[cfg(test)]
 use jmap_proto::methods::InvalidObject;
 use jmap_proto::{Id, State};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 /// One JMAP object type that a meta backend syncs, and its patch functions.
@@ -583,6 +585,61 @@ pub fn patch_since<K: ObjectKind>(
         )),
         OnConflict::KeepServer => Ok(K::diff_since_except(&base, current, edited, &conflicts)),
         OnConflict::Fail => Err(OutOfSync),
+    }
+}
+
+/// The object that the server had after the update from `base` to `sent`, whose answer got lost.
+///
+/// `base` is the version before the update, and `current` the one now. The result is `current`
+/// without what other clients changed. `None` means that the server does not show the update.
+pub fn after_update<K: ObjectKind<Object: Serialize + DeserializeOwned>>(
+    base: &K::Object,
+    current: &K::Object,
+    sent: &K::Object,
+) -> Option<K::Object> {
+    let missing = K::diff_properties(current, sent);
+    let changed = K::diff_properties(current, base);
+    let is_in =
+        |path: &str, patch: &Map<String, Value>| patch.keys().any(|other| overlaps(other, path));
+    // An entry that is not in `changed` proves nothing: `base` can have it under a different key.
+    let landed: Map<String, Value> = K::diff_properties(base, sent)
+        .into_iter()
+        .filter(|(path, _)| !is_in(path, &missing) && is_in(path, &changed))
+        .collect();
+    if landed.is_empty() {
+        return None;
+    }
+    let mut object = serde_json::to_value(current).ok()?;
+    for (path, value) in changed {
+        if !is_in(&path, &landed) {
+            apply_at(&mut object, &path, value);
+        }
+    }
+    serde_json::from_value(object).ok()
+}
+
+/// Sets the member of `target` at the PatchObject path `path` to `value`. Null removes it.
+fn apply_at(target: &mut Value, path: &str, value: Value) {
+    let Value::Object(members) = target else {
+        return;
+    };
+    let (name, rest) = path
+        .split_once('/')
+        .map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let name = name.replace("~1", "/").replace("~0", "~");
+    match rest {
+        Some(rest) => {
+            let member = members
+                .entry(name)
+                .or_insert_with(|| Value::Object(Map::new()));
+            apply_at(member, rest, value);
+        }
+        None if value.is_null() => {
+            members.remove(&name);
+        }
+        None => {
+            members.insert(name, value);
+        }
     }
 }
 
@@ -1220,6 +1277,56 @@ mod tests {
                 patch.insert("zone".to_owned(), Value::Bool(true));
             }
         }
+    }
+
+    #[test]
+    fn after_update_undoes_only_what_other_clients_changed() {
+        let base = object(json!({"title": "a", "place": "b", "tags": {"x": 1, "z": 1}}));
+        let sent = object(json!({"title": "A", "place": "B", "tags": {"x": 1, "z": 2}}));
+        let after = |current: Value| after_update::<Props>(&base, &object(current), &sent);
+
+        assert_eq!(
+            after(serde_json::to_value(&sent).unwrap()),
+            Some(sent.clone())
+        );
+        // `more` is not in the texts, so it stays only if the differences do not name it.
+        let current = json!({"title": "A", "place": "other", "tags": {"x": 5, "z": 2}, "more": 1});
+        let expected = json!({"title": "A", "place": "b", "tags": {"x": 1, "z": 2}});
+        assert_eq!(after(current), Some(object(expected)));
+    }
+
+    #[test]
+    fn apply_at_reads_an_escaped_path_and_makes_a_missing_member() {
+        let mut value = json!({"a~/b": {"c": 1, "d": 2}, "text": "e"});
+        apply_at(&mut value, "a~0~1b/c", json!(3));
+        apply_at(&mut value, "a~0~1b/d", Value::Null);
+        apply_at(&mut value, "new/f", json!(4));
+        apply_at(&mut value, "text/g", json!(5));
+        assert_eq!(
+            value,
+            json!({"a~/b": {"c": 3}, "text": "e", "new": {"f": 4}})
+        );
+    }
+
+    #[test]
+    fn after_update_needs_a_landed_entry() {
+        let base = object(json!({"title": "a", "tags": {"x": 1}}));
+        let after = |current: Value, sent: Value| {
+            after_update::<Props>(&base, &object(current), &object(sent))
+        };
+        let sent = json!({"title": "A", "tags": {"x": 1}});
+        // The update did not arrive, with and without a change of another client.
+        assert_eq!(
+            after(json!({"title": "a", "tags": {"x": 1}}), sent.clone()),
+            None
+        );
+        assert_eq!(after(json!({"title": "b", "tags": {"x": 1}}), sent), None);
+        // `Props` does not name a removed member, so `current` and `base` have no difference.
+        let two = json!({"title": "a", "tags": {"x": 1, "y": 2}});
+        assert_eq!(after(two.clone(), two), None);
+        // An update with no difference proves nothing.
+        let same = serde_json::to_value(&base).unwrap();
+        assert_eq!(after(json!({"title": "b"}), same), None);
     }
 
     /// A kind with no `complete` step needs no separate property diff.

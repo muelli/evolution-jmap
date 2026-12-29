@@ -229,6 +229,32 @@ impl BookSync {
         self.write_update(uid, base, &card, known_members, WRITE_TRIES)
     }
 
+    /// The version of the card `uid` that the server had after an update with no answer.
+    ///
+    /// `sent` has the vCards of such updates of `base`, the most recent first. The user edited
+    /// the contact after them, so this version is the base of the next save. `None` means that
+    /// the server shows none of them.
+    pub fn version_after(&self, uid: &str, base: &str, sent: &[String]) -> Option<String> {
+        if sent.is_empty() {
+            return None;
+        }
+        // The save reads the card again, and reports an error.
+        let (current, _) = self.fetch_with_state(uid).ok()?;
+        let (current, _) = resolve_inline_photos(&self.client, &self.account_id, &current).ok()?;
+        let mut base = vcard_to_card(base).ok()?;
+        take_member_card_uids(&mut base);
+        patch::rekey_to_base(&current, &mut base);
+        sent.iter().find_map(|vcard| {
+            let mut sent = vcard_to_card(vcard).ok()?;
+            take_member_card_uids(&mut sent);
+            // The server can have an added entry under a different key.
+            patch::rekey_to_base(&current, &mut sent);
+            let card = jmap_object_sync::after_update::<Cards>(&base, &current, &sent)?;
+            let info = ContactInfo::render(&self.client, &self.account_id, &card).ok()?;
+            Some(info.vcard)
+        })
+    }
+
     /// Creates a card from `vcard`, one time also when the answer of the server gets lost.
     ///
     /// If `attempt` is not the first one, the server can have the card already.

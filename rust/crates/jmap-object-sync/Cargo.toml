@@ -19,5 +19,6 @@ name = "jmap_object_sync"
 [dependencies]
 jmap-client = { workspace = true }
 jmap-proto = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

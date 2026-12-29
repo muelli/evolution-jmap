@@ -63,12 +63,13 @@ use eds_sys::{
     e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
-    e_book_cache_remove_contact, e_book_meta_backend_dup_sync_tag, e_book_meta_backend_get_type,
-    e_book_meta_backend_inline_local_photos_sync, e_book_meta_backend_ref_cache,
-    e_book_meta_backend_refresh_sync, e_book_meta_backend_remove_contact_sync,
-    e_book_meta_backend_schedule_refresh, e_book_meta_backend_set_sync_tag, e_cache_get_filename,
-    e_cache_get_offline_state, e_cache_lock, e_cache_unlock, e_client_error_create,
-    e_contact_field_name, e_contact_get_const, e_util_generate_uid,
+    e_book_cache_remove_contact, e_book_cache_set_contact_extra, e_book_meta_backend_dup_sync_tag,
+    e_book_meta_backend_get_type, e_book_meta_backend_inline_local_photos_sync,
+    e_book_meta_backend_ref_cache, e_book_meta_backend_refresh_sync,
+    e_book_meta_backend_remove_contact_sync, e_book_meta_backend_schedule_refresh,
+    e_book_meta_backend_set_sync_tag, e_cache_get_filename, e_cache_get_offline_state,
+    e_cache_lock, e_cache_unlock, e_client_error_create, e_contact_field_name, e_contact_get_const,
+    e_util_generate_uid,
 };
 use gio_sys::{GCancellable, g_cancellable_cancel, g_cancellable_is_cancelled, g_cancellable_new};
 use glib_sys::{
@@ -956,6 +957,16 @@ unsafe extern "C" fn save_contact_sync(
                 }
             });
         }
+        if saved == GFALSE
+            && overwrite_existing != GFALSE
+            && !is_uploaded
+            && refused.is_none()
+            && let Some((cache, uid, _)) = &row
+        {
+            guard("note_sent_update", (), || {
+                note_sent_update(cache.as_ptr(), uid, contact);
+            });
+        }
         // A save of a row with no offline change does not wait for the cache here.
         let Some((cache, uid, Some(pending))) = row else {
             return saved;
@@ -1023,6 +1034,41 @@ unsafe extern "C" fn save_contact_sync(
             _ => {}
         }
         saved
+    }
+}
+
+/// Keeps the vCard of an update with no answer in the extra of the row `uid`.
+///
+/// The server can have the update. Then the next save compares with this vCard.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`, and `contact` a live `EContact`.
+unsafe fn note_sent_update(cache: *mut EBookCache, uid: &str, contact: *mut EContact) {
+    // SAFETY: the contract of this function. A refresh cannot write the extra under the lock.
+    unsafe {
+        let Some(stamped) = marshal::vcard_from_contact(contact) else {
+            return;
+        };
+        let (vcard, stamp) = edit_base::unstamp(&stamped);
+        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
+        if let Row::Waits {
+            uploaded: Some(extra),
+        } = create_attempts::row(cache, uid)
+            && let Some(extra) = edit_base::with_sent(&extra, stamp.as_deref(), &vcard)
+        {
+            let stored = e_book_cache_set_contact_extra(
+                cache,
+                cstring_lossy(uid).as_ptr(),
+                cstring_lossy(&extra).as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            if stored == GFALSE {
+                tracing::warn!("could not note the upload of a contact");
+            }
+        }
+        e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
     }
 }
 

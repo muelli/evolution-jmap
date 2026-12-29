@@ -349,6 +349,68 @@ pub(crate) fn download_attachments_detailed(
     })
 }
 
+/// `icalendar` with the `ATTACH` lines of the series in `other`, in place of its own ones.
+pub(crate) fn with_file_lines_of(icalendar: &str, other: &str) -> String {
+    let split =
+        |text: &'_ str| -> Vec<String> { text.split_inclusive('\n').map(str::to_owned).collect() };
+    let (mut lines, other) = (split(icalendar), split(other));
+    let Some((end, own_files)) = file_lines(&lines) else {
+        return icalendar.to_owned();
+    };
+    let (_, files) = file_lines(&other).unwrap_or_default();
+    let files: String = files
+        .into_iter()
+        .map(|index| other[index].as_str())
+        .collect();
+    lines[end].insert_str(0, &files);
+    for index in own_files {
+        lines[index].clear();
+    }
+    lines.concat()
+}
+
+/// The index of the end of the series in `lines`, and of each line of its `ATTACH` properties.
+fn file_lines(lines: &[String]) -> Option<(usize, Vec<usize>)> {
+    let (mut open, mut files) = (Vec::new(), Vec::new());
+    let (mut in_file, mut is_occurrence) = (false, false);
+    for (index, line) in lines.iter().enumerate() {
+        // A folded line continues the line before it (RFC 5545 section 3.1).
+        if line.starts_with([' ', '\t']) {
+            if in_file {
+                files.push(index);
+            }
+            continue;
+        }
+        in_file = false;
+        let (name, rest) = line.split_at(line.find([':', ';']).unwrap_or(line.len()));
+        let name = name.trim_end().to_ascii_uppercase();
+        let in_event = open.last().is_some_and(|component| component == "VEVENT");
+        match name.as_str() {
+            "BEGIN" => {
+                let component = rest.trim_start_matches(':').trim_end().to_ascii_uppercase();
+                if component == "VEVENT" {
+                    files.clear();
+                    is_occurrence = false;
+                }
+                open.push(component);
+            }
+            "END" => {
+                open.pop();
+                if in_event && !is_occurrence {
+                    return Some((index, files));
+                }
+            }
+            "RECURRENCE-ID" if in_event => is_occurrence = true,
+            "ATTACH" if in_event => {
+                in_file = true;
+                files.push(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Keeps the base copy of any attachment whose server link is still present but
 /// failed to download, returning the merged files in link-key order and whether
 /// a transient failure still needs a later refresh retry.
@@ -1009,6 +1071,26 @@ pub fn content_type_for(attachment: &InlineAttachment) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_files_of_the_series_come_from_the_other_text() {
+        let text = |series: &str, occurrence: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRECURRENCE-ID:1\r\n{occurrence}END:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:1\r\nBEGIN:VALARM\r\nATTACH:beep\r\nEND:VALARM\r\n\
+                 {series}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let own = text("ATTACH:own\r\n  folded\r\n", "ATTACH:one\r\n");
+        let files = "ATTACH;VALUE=BINARY:QQ\r\n ==\r\nattach:b\r\n";
+        let other = text(files, "ATTACH:two\r\n");
+
+        let joined = with_file_lines_of(&own, &other);
+
+        assert_eq!(joined, text(files, "ATTACH:one\r\n"));
+        assert_eq!(with_file_lines_of(&own, ""), text("", "ATTACH:one\r\n"));
+        assert_eq!(with_file_lines_of("no event", &other), "no event");
+    }
 
     #[track_caller]
     fn assert_names(files: &[(&str, &str, &str)]) {
