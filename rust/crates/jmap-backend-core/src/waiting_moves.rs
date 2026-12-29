@@ -28,7 +28,10 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use eds_sys::{E_OFFLINE_STATE_LOCALLY_DELETED, ECache, e_cache_get_filename};
+use eds_sys::{
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_OFFLINE_STATE_LOCALLY_DELETED, ECache,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::origin;
@@ -38,7 +41,8 @@ use crate::refused_uploads::{Pending, offline_state, pending};
 const FILE: &str = "jmap-waiting-moves";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-/// A change of a file holds this lock.
+/// A change of a file holds this lock. Lock the cache first, because a refresh has locked it
+/// when it calls [`prune`].
 static CHANGES: Mutex<()> = Mutex::new(());
 
 /// The objects that wait to join one collection.
@@ -359,23 +363,23 @@ unsafe fn update(cache: *mut ECache, change: impl FnOnce(Option<Notes>) -> Optio
     let Some(path) = (unsafe { path_of(cache) }) else {
         return;
     };
-    let _changes = lock(&CHANGES);
-    let before = read(&path);
-    let after = change(before.clone()).and_then(|mut notes| {
-        // SAFETY: the contract of this function.
-        notes
-            .objects
-            .retain(|row, _| unsafe { pending(cache, row) }.is_some());
-        // SAFETY: the contract of this function.
-        let waits = |id: &str| unsafe { offline_state(cache, id) };
-        let deleted = &mut notes.deleted;
-        deleted.retain(|id| waits(id) == E_OFFLINE_STATE_LOCALLY_DELETED);
-        notes.unless_empty()
-    });
-    if after == before {
-        return;
+    // SAFETY: a live cache. The lock is recursive, and this function always unlocks it.
+    unsafe {
+        e_cache_lock(cache, E_CACHE_LOCK_WRITE);
+        let changes = lock(&CHANGES);
+        let before = read(&path);
+        let after = change(before.clone()).and_then(|mut notes| {
+            notes.objects.retain(|row, _| pending(cache, row).is_some());
+            let deleted = &mut notes.deleted;
+            deleted.retain(|id| offline_state(cache, id) == E_OFFLINE_STATE_LOCALLY_DELETED);
+            notes.unless_empty()
+        });
+        if after != before {
+            replace(&path, after.as_ref());
+        }
+        drop(changes);
+        e_cache_unlock(cache, E_CACHE_UNLOCK_COMMIT);
     }
-    replace(&path, after.as_ref());
 }
 
 /// [`write`], with a warning if it fails.

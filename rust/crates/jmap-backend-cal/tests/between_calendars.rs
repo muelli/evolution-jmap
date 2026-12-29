@@ -6,14 +6,20 @@
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, ECalBackendSync, EDataCal, e_cal_backend_set_cache_dir,
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, ECache,
+    ECalBackendSync, EDataCal, e_cache_lock, e_cache_unlock, e_cal_backend_set_cache_dir,
+    e_cal_meta_backend_ref_cache,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, g_free, gchar};
+use gobject_sys::{GObject, g_object_unref};
 use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::waiting_moves;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
 
@@ -2651,4 +2657,44 @@ fn a_copied_series_with_no_answer_moves_two_times() {
         let overrides = &event["recurrenceOverrides"];
         assert_eq!(overrides["2026-12-29T10:00:00"]["title"], title);
     }
+}
+
+/// A refresh locks the cache and then reads the notes of the moves. A deletion of the user at
+/// that time must not wait for the refresh while the refresh waits for the deletion.
+#[test]
+fn a_deletion_during_a_refresh_does_not_stop_the_calendar() {
+    let calendars = Calendars::with_event(json!({}));
+    let (locked, is_locked) = mpsc::channel();
+    let (ended, ends) = mpsc::channel();
+    // SAFETY: a live backend. The threads own the reference, and both end before this test.
+    let cache = unsafe { e_cal_meta_backend_ref_cache(calendars.from.backend.raw) } as usize;
+
+    let refresh_ended = ended.clone();
+    thread::spawn(move || {
+        // SAFETY: a live cache, which this thread unlocks again.
+        unsafe {
+            e_cache_lock(cache as *mut ECache, E_CACHE_LOCK_WRITE);
+            locked.send(()).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            waiting_moves::prune(cache as *mut ECache);
+            e_cache_unlock(cache as *mut ECache, E_CACHE_UNLOCK_COMMIT);
+        }
+        refresh_ended.send(()).unwrap();
+    });
+    is_locked.recv().unwrap();
+    thread::spawn(move || {
+        // SAFETY: a live cache.
+        unsafe {
+            let ids = [ID.to_owned()];
+            waiting_moves::note_deletions(cache as *mut ECache, "origin", "CAL1", ids);
+        }
+        ended.send(()).unwrap();
+    });
+
+    for _ in 0..2 {
+        let end = ends.recv_timeout(Duration::from_secs(20));
+        end.expect("the two threads wait for each other");
+    }
+    // SAFETY: the reference from above.
+    unsafe { g_object_unref(cache as *mut GObject) };
 }
