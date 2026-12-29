@@ -31,11 +31,19 @@ const WINDOW_END: &str = "2026-09-02T00:00:00Z";
 struct FailingAvailability {
     inner: UreqTransport,
     kind: &'static str,
+    /// Only the answers for this principal, if it is set.
+    principal: Option<Id>,
 }
 
 impl Transport for FailingAvailability {
     fn execute(&self, request: HttpRequest<'_>) -> Result<HttpResponse, TransportError> {
+        let body = String::from_utf8_lossy(request.body.unwrap_or_default()).into_owned();
         let mut response = self.inner.execute(request)?;
+        if let Some(id) = &self.principal
+            && !body.contains(&format!("\"{id}\""))
+        {
+            return Ok(response);
+        }
         if let Ok(mut body) = serde_json::from_slice::<Value>(&response.body) {
             if let Some(invocations) = body
                 .get_mut("methodResponses")
@@ -56,11 +64,16 @@ impl Transport for FailingAvailability {
 
 /// Returns a [`CalSync`] for `fixture.ours`. Its client gets a `kind` error for each
 /// `Principal/getAvailability` call.
-fn sync_failing_availability(fixture: &Fixture, kind: &'static str) -> CalSync {
+fn sync_failing_availability(
+    fixture: &Fixture,
+    kind: &'static str,
+    principal: Option<Id>,
+) -> CalSync {
     let client = Client::builder()
         .transport(FailingAvailability {
             inner: UreqTransport::new(Duration::from_secs(10)),
             kind,
+            principal,
         })
         .connect(fixture.server.origin(), Credentials::none())
         .unwrap();
@@ -202,12 +215,29 @@ fn a_principal_that_will_not_disclose_availability_is_absent_not_an_error() {
     assert_eq!(users, vec!["bob@example.com"]);
 }
 
-/// The two tests above rely on this distinction. `notFound` is how the draft says
-/// "not this principal", and the sync ignores it. The sync reports each *other*
+/// The draft has `forbidden` for a person that the caller can see, but whose availability
+/// it must not see. Stalwart 1.3 answers so.
+#[test]
+fn a_forbidden_availability_does_not_stop_the_other_attendees() {
+    let fixture = Fixture::start();
+    let private = seed_principal(&fixture, "Private Person", "private@example.com", true);
+    seed_principal(&fixture, "Bob Example", "bob@example.com", true);
+    let users = ["private@example.com", "bob@example.com"].map(str::to_owned);
+
+    let answers = sync_failing_availability(&fixture, "forbidden", Some(private))
+        .free_busy(&users, WINDOW_START, WINDOW_END)
+        .unwrap();
+
+    let users: Vec<&str> = answers.iter().map(|answer| answer.user.as_str()).collect();
+    assert_eq!(users, vec!["bob@example.com"]);
+}
+
+/// The tests above rely on this distinction. `notFound` and `forbidden` are answers
+/// about the person, and the sync ignores them. The sync reports each *other*
 /// server failure: a server that cannot answer and a server that answers "nobody is
 /// busy" must look different, because the user books a meeting from the second.
 #[test]
-fn a_server_failure_that_is_not_not_found_is_reported() {
+fn a_server_failure_that_is_not_about_the_person_is_reported() {
     let fixture = Fixture::start();
     seed_principal(&fixture, "Bob Example", "bob@example.com", true);
     let sync = jmap_cal_sync::CalSync::new(
@@ -226,13 +256,13 @@ fn a_server_failure_that_is_not_not_found_is_reported() {
 /// The test above causes its failure in `Principal/query`, before the
 /// `getAvailability` call. This test proves the same rule for the later call. After
 /// the sync finds a principal, it must report a failure of `getAvailability` other
-/// than `notFound`, and not read it as "nobody to disclose".
+/// than these two, and not read it as "nobody to disclose".
 #[test]
-fn a_getavailability_failure_that_is_not_not_found_is_reported() {
+fn a_getavailability_failure_that_is_not_about_the_person_is_reported() {
     let fixture = Fixture::start();
     seed_principal(&fixture, "Bob Example", "bob@example.com", true);
 
-    let error = sync_failing_availability(&fixture, "serverFail")
+    let error = sync_failing_availability(&fixture, "serverFail", None)
         .free_busy(&["bob@example.com".to_owned()], WINDOW_START, WINDOW_END)
         .expect_err("a serverFail is not an answer about the address");
 

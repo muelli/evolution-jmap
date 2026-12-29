@@ -24,10 +24,9 @@
 //!   no component, and the editor shows their row as unknown.
 //!   A refused `Principal/query` (`forbidden`, Stalwart's default) is the same
 //!   answer for every address.
-//! - **`getAvailability` with the answer `notFound`** is an answer. The draft
-//!   (draft-ietf-jmap-calendars §2.2) uses that one error for "no such
-//!   principal" and for "you cannot see this principal". Thus it means "not
-//!   this person", not "an error occurred". The treatment is the same.
+//! - **`getAvailability` with the answer `notFound` or `forbidden`** is an
+//!   answer (draft-ietf-jmap-calendars §2.2): there is no such principal, or you
+//!   cannot see this principal or its availability. The treatment is the same.
 //! - **All other errors** are failures, and this module reports them. Here this
 //!   module is different from the CalDAV backend, which clears each per-user
 //!   error and continues silently. "The server is not available" and "nobody is
@@ -131,7 +130,7 @@ impl CalSync {
             false,
         ) {
             Ok(periods) => Ok(Some(periods)),
-            Err(error) if is_not_found(&error) => Ok(None),
+            Err(error) if is_withheld(&error) => Ok(None),
             Err(error) => Err(SyncError::Client(error)),
         }
     }
@@ -155,10 +154,10 @@ fn is_query_refused(error: &Error) -> bool {
         if method.error_type == "forbidden" || method.error_type == "unknownMethod")
 }
 
-/// Whether the server said "not this principal", not "an error occurred". The
-/// draft uses this one error for its two meanings, absent and forbidden.
-fn is_not_found(error: &Error) -> bool {
-    matches!(error, Error::Method(method) if method.error_type == "notFound")
+/// Whether the server said "not for this principal", not "an error occurred".
+fn is_withheld(error: &Error) -> bool {
+    matches!(error, Error::Method(method)
+        if method.error_type == "notFound" || method.error_type == "forbidden")
 }
 
 #[cfg(test)]
@@ -181,14 +180,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_notfound_method_error_is_not_found() {
-        assert!(is_not_found(&Error::Method(
-            jmap_proto::error::MethodError::new("notFound")
-        )));
-        assert!(!is_not_found(&Error::Method(
-            jmap_proto::error::MethodError::new("forbidden")
-        )));
-        assert!(!is_not_found(&Error::Http {
+    fn only_an_answer_about_the_principal_is_withheld() {
+        let method = |kind| Error::Method(jmap_proto::error::MethodError::new(kind));
+        assert!(is_withheld(&method("notFound")));
+        assert!(is_withheld(&method("forbidden")));
+        assert!(!is_withheld(&method("rateLimit")));
+        assert!(!is_withheld(&Error::Http {
             status: 500,
             problem: None,
         }));
