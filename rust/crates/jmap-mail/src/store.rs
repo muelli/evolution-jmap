@@ -215,9 +215,9 @@ pub struct JmapStore {
     /// the account and the id of the message, and the filing. The server can
     /// have the copy.
     unfinished_transfers: Slot<Mutex<HashSet<(Id, Id, Filing)>>>,
-    /// Each queued filing that was sent and got no answer, with the id of its
-    /// message. The server can have it.
-    unsure_filings: Slot<Mutex<HashSet<(Id, Filing)>>>,
+    /// Each message that the server can have in a mailbox although no row of that
+    /// folder says so: the id of the message and of the mailbox.
+    unlisted_arrivals: Slot<Mutex<HashSet<(Id, Id)>>>,
     /// Held while one junk mark is sent. The two folders of a junk move both
     /// have a row for it, and two threads can walk them at the same time.
     junk_turn: Slot<Mutex<()>>,
@@ -1493,23 +1493,29 @@ impl JmapStore {
             .collect())
     }
 
-    /// Records whether the server can have the queued `filing` of the message
-    /// although no answer said so.
-    pub(crate) fn set_unsure(&self, uid: &Id, filing: &Filing, unsure: bool) {
-        if let Some(filings) = self.unsure_filings.get() {
-            let entry = (uid.clone(), filing.clone());
-            match unsure {
-                true => lock(filings).insert(entry),
-                false => lock(filings).remove(&entry),
-            };
+    /// Records that the server can have the message `uid` in `mailbox` although
+    /// no row of that folder says so. A record that is too old does no harm: the
+    /// next move then names a mailbox that the message is not in.
+    pub(crate) fn set_unlisted(&self, uid: &Id, mailbox: &Id) {
+        if let Some(arrivals) = self.unlisted_arrivals.get() {
+            lock(arrivals).insert((uid.clone(), mailbox.clone()));
         }
     }
 
-    /// Whether a try to send the queued `filing` got no answer.
-    pub(crate) fn is_unsure(&self, uid: &Id, filing: &Filing) -> bool {
-        self.unsure_filings
+    /// Whether the server can have the message `uid` in `mailbox` although no row
+    /// of that folder says so.
+    pub(crate) fn is_unlisted(&self, uid: &Id, mailbox: &Id) -> bool {
+        self.unlisted_arrivals
             .get()
-            .is_some_and(|filings| lock(filings).contains(&(uid.clone(), filing.clone())))
+            .is_some_and(|arrivals| lock(arrivals).contains(&(uid.clone(), mailbox.clone())))
+    }
+
+    /// Forgets the records of [`JmapStore::set_unlisted`] for `mailbox` that `listed`
+    /// accepts.
+    pub(crate) fn forget_unlisted(&self, mailbox: &Id, listed: impl Fn(&Id) -> bool) {
+        if let Some(arrivals) = self.unlisted_arrivals.get() {
+            lock(arrivals).retain(|(uid, into)| into != mailbox || !listed(uid));
+        }
     }
 
     /// Files one message and changes its keywords in one request, for a junk
@@ -2227,7 +2233,7 @@ impl JmapStore {
         store.transition.init(Mutex::new(()));
         store.oversized.init(Mutex::new(HashMap::new()));
         store.unfinished_transfers.init(Mutex::default());
-        store.unsure_filings.init(Mutex::default());
+        store.unlisted_arrivals.init(Mutex::default());
         store.junk_turn.init(Mutex::new(()));
         store.own_writes.init(Mutex::default());
         store
@@ -2414,7 +2420,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.init(Mutex::new(()));
             (*instance).oversized.init(Mutex::new(HashMap::new()));
             (*instance).unfinished_transfers.init(Mutex::default());
-            (*instance).unsure_filings.init(Mutex::default());
+            (*instance).unlisted_arrivals.init(Mutex::default());
             (*instance).junk_turn.init(Mutex::new(()));
             (*instance).own_writes.init(Mutex::default());
             (*instance).row_paths.init(Mutex::default());
@@ -2473,7 +2479,7 @@ unsafe impl ObjectSubclass for JmapStore {
             (*instance).transition.clear();
             (*instance).oversized.clear();
             (*instance).unfinished_transfers.clear();
-            (*instance).unsure_filings.clear();
+            (*instance).unlisted_arrivals.clear();
             (*instance).junk_turn.clear();
             (*instance).own_writes.clear();
             (*instance).row_paths.clear();

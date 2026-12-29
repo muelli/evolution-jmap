@@ -128,10 +128,10 @@
 //! (`has_late_filing`). With a connection, that filing goes out first, before the
 //! message leaves the folder in the middle (`land_late_filings`).
 //!
-//! The same steps apply if the request of the first move got no answer
-//! (`JmapStore::is_unsure`). The message can then be in the folder in the
-//! middle or not. The move that starts there names that folder, so it is right
-//! in both cases.
+//! The same steps apply if only the server has the message there
+//! (`JmapStore::is_unlisted`): an earlier filing landed and no listing showed it
+//! yet, or the request of the first move got no answer. The move that starts in
+//! the folder in the middle names it, so it is right in both cases.
 //!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
@@ -505,6 +505,14 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 };
                 if added && let Ok(text) = uid.to_str() {
                     arrivals.add(text);
+                }
+                // Until the next listing, only the server knows that it is there.
+                if matches!(filed, Ok(Filed::Landed))
+                    && let Some(store) = parent_store(source)
+                    && let Ok(text) = uid.to_str()
+                    && !settled_row(camel_folder_get_folder_summary(destination), uid)
+                {
+                    store.set_unlisted(&Id::new(text), filing.into_mailbox());
                 }
                 // The user deleted the message there before, or moved it to
                 // another folder, and now puts it back.
@@ -1326,11 +1334,11 @@ pub(crate) unsafe fn queue_filing(
     };
     // SAFETY: `info` is a live row for as long as this function holds it.
     let waiting = unsafe { pending_filing(info.as_ptr()) };
-    // The request of the waiting filing can have reached the server with no answer.
+    // The server can have the message here already, although the row waits.
     // SAFETY: `folder` is a live folder by the contract above.
     let unsure = waiting.as_ref().is_some_and(|waiting| unsafe {
-        let store = parent_store(folder);
-        store.is_some_and(|store| store.is_unsure(&Id::new(uid.to_string_lossy()), waiting))
+        let (store, uid) = (parent_store(folder), Id::new(uid.to_string_lossy()));
+        store.is_some_and(|store| store.is_unlisted(&uid, waiting.into_mailbox()))
     });
     if let Some(waiting) = waiting
         // SAFETY: as above.
@@ -1972,6 +1980,21 @@ unsafe fn expect_late_filing(target: *mut CamelFolderSummary, uid: &CStr, filing
     }
 }
 
+/// Whether `summary` has a row for `uid` that waits for no filing.
+///
+/// # Safety
+///
+/// `summary` must be NULL or point at a live summary of this provider.
+pub(crate) unsafe fn settled_row(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        !summary.is_null()
+            && camel_folder_summary_check_uid(summary, uid.as_ptr()) != GFALSE
+            && Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+                .is_some_and(|row| pending_filing(row.as_ptr()).is_none())
+    }
+}
+
 /// Gives the queued move `moved` to the row of its destination, if that row waits for
 /// a copy from the same folder.
 ///
@@ -2171,14 +2194,13 @@ pub(crate) unsafe fn replay_filing(
             .map(drop),
         (None, _) => Err(StoreError::Disconnected),
     };
-    if let Some(store) = store
-        && !crosses
-        && !matches!(result, Err(StoreError::Disconnected))
-    {
-        let unsure = result.as_ref().is_err_and(|problem| {
-            !problem.refuses_retry() && !matches!(problem, StoreError::NoMessage(_))
-        });
-        store.set_unsure(&Id::new(text), &filing, unsure);
+    // With no answer, the server can have the message there too.
+    let refused = result.as_ref().is_err_and(|problem| {
+        problem.refuses_retry()
+            || matches!(problem, StoreError::NoMessage(_) | StoreError::Disconnected)
+    });
+    if let Some(store) = store.filter(|_| !crosses && !refused) {
+        store.set_unlisted(&Id::new(text), filing.into_mailbox());
     }
     match result {
         Ok(()) => {

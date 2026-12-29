@@ -663,6 +663,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Offline, you moved or copied a message into a folder that had it already. If you
   then deleted it there, marked it as junk, or moved it on after the reconnect, it
   could come back to that folder. Now it does not.
+- You copied or moved a message into a folder, and went offline before that folder
+  showed it. If you then filed the message there again and moved it on, it stayed in
+  that folder too. Now it leaves the folder.
 - When Evolution crashed soon after a waiting move or copy reached the server, the
   next start sent it again, and that could undo what you did with the message since
   then. Now it is sent one time.

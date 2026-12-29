@@ -101,10 +101,12 @@ use jmap_proto::Id;
 use crate::changes::Changes;
 use crate::connect::StoreError;
 use crate::folder::{JmapFolder, parent_store, settle_place};
+use crate::folder_info::c_string;
 use crate::summary::{
     Adopted, Loaded, Refreshing, adopt_origin, apply_delta, apply_listed_rows, clear_summary_state,
     listed_row, load_missed_rows, set_summary_state, summary_rows, summary_state,
 };
+use crate::transfer::settled_row;
 
 /// The key of the [`MailCheck`] on a `GCancellable`.
 const MAIL_CHECK: &CStr = c"evolution-jmap-mail-check";
@@ -277,6 +279,9 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
                     "some rows are not settled, the next refresh lists the mailbox"
                 );
             }
+            store.forget_unlisted(&mailbox, |uid| {
+                settled_row(summary, &c_string(uid.as_str()))
+            });
             if rewrites_rows {
                 // The disk has no state now. Without a save, a crash before
                 // Camel saves makes the next start list the mailbox in full.

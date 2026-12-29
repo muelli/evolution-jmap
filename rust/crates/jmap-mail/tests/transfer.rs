@@ -3499,6 +3499,125 @@ fn a_late_filing_that_goes_on_does_not_undo_a_step_after_the_reconnect() {
     assert!(listed(fixture.inbox).is_empty(), "the hidden row must go");
 }
 
+/// The user copies a message online, and no listing of that folder shows it yet.
+/// Offline, the user files the message there again and then on, or back. The message
+/// must leave the folder in the middle, and a copy back must keep it there.
+#[test]
+fn a_folder_that_got_the_message_before_its_listing_does_not_keep_it() {
+    let mut wrong = Vec::new();
+    for from_inbox in [false, true] {
+        for (first_moves, next) in [
+            (true, "move on"),
+            (false, "move on"),
+            (true, "move back"),
+            (true, "copy back"),
+        ] {
+            let fixture = Fixture::start();
+            let _no_push = fixture.server.hold_event_source();
+            fixture.list_folders();
+            let projects = open(&fixture.account, "Projects");
+            fixture.transfer(&[fixture.uid()], false).expect_ok();
+            assert!(listed(fixture.archive).is_empty(), "a listing ran");
+
+            assert!(fixture.account.jmap().drop_connection());
+            fixture.transfer(&[fixture.uid()], first_moves).expect_ok();
+            let into = match next {
+                "move on" => projects,
+                _ => fixture.inbox,
+            };
+            fixture
+                .transfer_straight(fixture.archive, into, &[fixture.uid()], next != "copy back")
+                .expect_ok();
+
+            fixture.reconnect();
+            let (first, second) = match from_inbox {
+                true => (fixture.inbox, fixture.archive),
+                false => (fixture.archive, fixture.inbox),
+            };
+            fixture.synchronize(first).expect_ok();
+            fixture.synchronize(second).expect_ok();
+            let mut mailboxes = mailboxes_after_all_walks(&fixture, projects);
+            let mut expected = match (first_moves, next) {
+                (true, "move on") => vec![fixture.projects_id.clone()],
+                (false, "move on") => vec![fixture.inbox_id.clone(), fixture.projects_id.clone()],
+                (_, "move back") => vec![fixture.inbox_id.clone()],
+                _ => vec![fixture.inbox_id.clone(), fixture.archive_id.clone()],
+            };
+            mailboxes.sort();
+            expected.sort();
+            if mailboxes != expected {
+                wrong.push(format!(
+                    "moves {first_moves}, inbox walk {from_inbox}, {next}: {mailboxes:?}, not {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above, but the refresh of the reconnect lists the folder while the row waits. The
+/// row still waits then, so it does not say that the server has the message there.
+#[test]
+fn a_refresh_does_not_forget_a_message_whose_row_still_waits() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    fixture.transfer(&[fixture.uid()], false).expect_ok();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.transfer(&[fixture.uid()], true).expect_ok();
+
+    fixture.reconnect();
+    fixture.refresh(fixture.archive);
+    assert!(fixture.account.jmap().drop_connection());
+    fixture
+        .transfer_straight(fixture.archive, projects, &[fixture.uid()], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.archive).expect_ok();
+    assert_eq!(
+        mailboxes_after_all_walks(&fixture, projects),
+        vec![fixture.projects_id.clone()]
+    );
+}
+
+/// The copy of a message that waited for its upload gives the destination no row, and
+/// lands from the walk. A later offline move through that folder must take it out.
+#[test]
+fn a_copy_that_lands_after_the_upload_leaves_with_a_later_move() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    let projects = open(&fixture.account, "Projects");
+    assert!(fixture.account.jmap().drop_connection());
+    let appended = fixture.append_offline(fixture.inbox);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[&appended], false)
+        .expect_ok();
+    fixture.reconnect();
+    fixture.synchronize(fixture.inbox).expect_ok();
+    let landed = listed(fixture.inbox)
+        .into_iter()
+        .find(|uid| uid != fixture.uid().as_str())
+        .map(Id::new)
+        .expect("the uploaded message has no row");
+    assert!(listed(fixture.archive).is_empty(), "a listing ran");
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.transfer(&[&landed], true).expect_ok();
+    fixture
+        .transfer_straight(fixture.archive, projects, &[&landed], true)
+        .expect_ok();
+
+    fixture.reconnect();
+    fixture.synchronize(fixture.archive).expect_ok();
+    mailboxes_after_all_walks(&fixture, projects);
+    assert_eq!(
+        fixture.mailboxes_of_the_upload(),
+        BTreeMap::from([(fixture.projects_id.clone(), true)])
+    );
+}
+
 /// A waiting move is not taken back: its row is hidden, and with no move it is a removal.
 /// It goes into the last folder. A waiting copy into a different folder stays.
 #[test]
