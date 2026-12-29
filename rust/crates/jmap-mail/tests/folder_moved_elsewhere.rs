@@ -1,25 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Another client renames, moves or replaces a folder. Camel stores the rows of
+//! Another client renames, moves, replaces or deletes a folder. Camel stores the rows of
 //! a folder under its path, but JMAP names a mailbox by its id.
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::ptr;
 
 use common::append::append_source;
-use common::signals::{Context, close};
+use common::array::StringArray;
+use common::signals::{Context, alerts, close, watch_alerts};
+use common::summary_db::sql;
 use common::{Account, sync_against};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
     CAMEL_MESSAGE_FLAGGED, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
     CamelOfflineStore, camel_folder_get_folder_summary, camel_folder_refresh_info_sync,
-    camel_folder_summary_get, camel_folder_synchronize_sync, camel_message_info_get_subject,
-    camel_offline_store_set_online_sync, camel_store_get_folder_sync,
+    camel_folder_summary_get, camel_folder_synchronize_sync,
+    camel_folder_transfer_messages_to_sync, camel_message_info_get_subject,
+    camel_offline_store_set_online_sync, camel_store_delete_folder_sync,
+    camel_store_get_folder_sync,
 };
-use glib_sys::{GError, GFALSE, g_clear_error, gboolean, gchar};
+use glib_sys::{GError, GFALSE, GTRUE, g_clear_error, gboolean, gchar};
 use gobject_sys::g_object_unref;
 use jmap_mock::{AccountState, EmailSeed, MockServer};
 use jmap_proto::Id;
@@ -84,7 +89,7 @@ fn try_open(account: &Account, path: &str) -> Option<Folder> {
     };
     // SAFETY: NULL or an error that this call owns.
     unsafe { g_clear_error(&mut error) };
-    (!folder.is_null()).then_some(Folder(folder))
+    (!folder.is_null()).then(|| Folder(folder))
 }
 
 impl Folder {
@@ -486,4 +491,374 @@ fn a_shared_folder_and_an_own_folder_with_one_id_keep_their_rows() {
         open(&account, &path(&account, "Crew")).subjects(),
         ["shared"]
     );
+}
+
+impl Folder {
+    fn move_to(&self, uid: &Id, target: &Folder) {
+        let uids = StringArray::of(&[uid.as_str()]);
+        // SAFETY: two live folders of one store and an array that lives across
+        // the call; NULL is valid for the other arguments.
+        let moved = unsafe {
+            camel_folder_transfer_messages_to_sync(
+                self.0,
+                uids.as_ptr(),
+                target.0,
+                GTRUE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(moved, GFALSE, "the move failed");
+    }
+}
+
+impl Fixture {
+    fn delete_work(&self) {
+        self.on_account(|account| {
+            account.destroy_email(&self.uid);
+            assert!(account.destroy_mailbox(&self.work));
+        });
+    }
+
+    /// The folders of the messages on the server, by the subject.
+    fn places(&self) -> Vec<(String, BTreeSet<String>)> {
+        self.on_account(|account| {
+            let name = |id: &Id| account.mailboxes.get(id).unwrap().name.clone();
+            let emails = account.emails.iter();
+            let places = emails.map(|(_, email)| {
+                let mailboxes = email.mailbox_ids.iter().flatten();
+                let names = mailboxes.map(|(id, _)| name(id).to_string()).collect();
+                (email.subject.clone().unwrap_or_default(), names)
+            });
+            places.collect()
+        })
+    }
+}
+
+fn in_folder(name: &str) -> Vec<(String, BTreeSet<String>)> {
+    vec![("offline".to_owned(), BTreeSet::from([name.to_owned()]))]
+}
+
+const NEWS: &str = "The folder “Work” is not on the server any more. The messages that you \
+saved in it while offline are now in the folder “Inbox”.";
+
+#[test]
+fn an_offline_message_of_a_deleted_folder_goes_to_the_inbox() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    let directory = fixture.session(|work| {
+        append_source(work.0, DRAFT);
+    });
+    fixture.delete_work();
+
+    let account = fixture.restart(directory.clone()).keep_directory();
+    watch_alerts(account.store);
+    {
+        let inbox = open(&account, "Inbox");
+        inbox.refresh();
+        assert_eq!(inbox.subjects(), ["offline"]);
+        assert_eq!(alerts(&context), [NEWS]);
+        inbox.synchronize();
+        inbox.refresh();
+        assert_eq!(inbox.subjects(), ["offline"]);
+    }
+    assert_eq!(fixture.places(), in_folder("Inbox"));
+    drop(account);
+
+    // The next start does not do it again.
+    let account = fixture.restart(directory);
+    watch_alerts(account.store);
+    let inbox = open(&account, "Inbox");
+    inbox.refresh();
+    inbox.synchronize();
+    assert_eq!(fixture.places(), in_folder("Inbox"));
+    assert_eq!(alerts(&context), [""; 0]);
+}
+
+/// Evolution shows the folder while the other client deletes it.
+#[test]
+fn an_offline_message_leaves_an_open_folder_that_is_deleted() {
+    let fixture = Fixture::start();
+    let account = fixture.restart(fixture.session(|_| {}));
+    let (work, inbox) = (open(&account, "Work"), open(&account, "Inbox"));
+    go_offline(&account);
+    append_source(work.0, DRAFT);
+    fixture.delete_work();
+
+    account.connect(sync_against(&fixture.server));
+    account
+        .jmap()
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the folder tree");
+    inbox.refresh();
+    assert_eq!(work.subjects(), ["listed"]);
+    inbox.synchronize();
+    work.synchronize();
+
+    assert_eq!(fixture.places(), in_folder("Inbox"));
+}
+
+/// The message waits for its upload, and then for a move.
+#[test]
+fn an_offline_message_that_the_user_moved_out_of_a_deleted_folder_arrives() {
+    let context = Context::push();
+    let fixture = Fixture::start();
+    fixture.on_account(|account| account.create_mailbox("Archive", None, None));
+    let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+    {
+        let (work, archive) = (open(&account, "Work"), open(&account, "Archive"));
+        go_offline(&account);
+        let uid = append_source(work.0, DRAFT);
+        work.move_to(&uid, &archive);
+        work.synchronize();
+    }
+    let directory = account.directory();
+    drop(account);
+    fixture.delete_work();
+
+    let account = fixture.restart(directory);
+    watch_alerts(account.store);
+    let inbox = open(&account, "Inbox");
+    inbox.refresh();
+    inbox.synchronize();
+
+    assert_eq!(fixture.places(), in_folder("Archive"));
+    assert_eq!(alerts(&context), [""; 0]);
+}
+
+/// The message goes to the account of the user. A queued move names a folder of
+/// the other account, so it ends.
+#[test]
+fn an_offline_message_of_a_shared_folder_that_is_gone_goes_to_the_inbox() {
+    for moves in [false, true] {
+        let fixture = Fixture::start();
+        let sharer = Id::new("agent-shared-owner");
+        {
+            let state = fixture.server.state();
+            let mut state = state.lock().unwrap();
+            let sharer = state.add_account(sharer.clone(), "Bob");
+            sharer.is_personal = false;
+            // The shared Inbox has the id of "Work" in the account of the user.
+            sharer.seed_mailbox("First", None);
+            sharer.seed_mailbox("Bob's Inbox", Some(role::INBOX));
+            sharer.seed_mailbox("Team", None);
+        }
+        let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+        {
+            let tree = account.jmap().folders(0).expect("the folder tree");
+            let team = tree.iter().find(|folder| folder.display_name == "Team");
+            let team = open(&account, &team.expect("no shared folder").path);
+            let bobs_inbox = tree.iter().find(|one| one.display_name == "Bob's Inbox");
+            let bobs_inbox = open(&account, &bobs_inbox.unwrap().path);
+            team.refresh();
+            go_offline(&account);
+            let uid = append_source(team.0, DRAFT);
+            if moves {
+                team.move_to(&uid, &bobs_inbox);
+            }
+            team.synchronize();
+        }
+        let directory = account.directory();
+        drop(account);
+        fixture.server.with_account_mut(sharer, |account| {
+            let team = account.mailboxes.iter().find(|(_, one)| one.name == "Team");
+            let team = team.map(|(id, _)| id.clone()).unwrap();
+            assert!(account.destroy_mailbox(&team));
+        });
+        fixture.on_account(|account| account.destroy_email(&fixture.uid));
+
+        let account = fixture.restart(directory);
+        let tree = account.jmap().folders(0).expect("the folder tree");
+        let shared = tree.iter().find(|one| one.display_name == "Bob's Inbox");
+        open(&account, &shared.expect("no shared Inbox").path).refresh();
+        let inbox = open(&account, "Inbox");
+        inbox.refresh();
+        assert_eq!(inbox.subjects(), ["offline"], "{moves}");
+        inbox.synchronize();
+
+        assert_eq!(fixture.places(), in_folder("Inbox"), "{moves}");
+    }
+}
+
+/// The user deletes the folder and what is in it. Camel removes the rows of an
+/// open folder only.
+#[test]
+fn an_offline_message_goes_with_a_folder_that_the_user_deletes() {
+    for is_open in [false, true] {
+        let fixture = Fixture::start();
+        let directory = fixture.session(|work| {
+            append_source(work.0, DRAFT);
+        });
+        // The server refuses to delete a folder with a message.
+        fixture.on_account(|account| account.destroy_email(&fixture.uid));
+        let account = fixture.restart(directory);
+        let work = is_open.then(|| open(&account, "Work"));
+        delete_folder(&account, c"Work");
+        drop(work);
+
+        let inbox = open(&account, "Inbox");
+        inbox.refresh();
+        assert_eq!(inbox.subjects(), Vec::<String>::new(), "{is_open}");
+        let bytes = std::path::Path::new(&account.cache_dir()).join("pending-append");
+        assert_eq!(files_below(&bytes), 0, "{is_open}");
+    }
+}
+
+fn delete_folder(account: &Account, path: &std::ffi::CStr) {
+    // SAFETY: a live store and a NUL-terminated path; NULL is a valid
+    // cancellable and error.
+    let deleted = unsafe {
+        camel_store_delete_folder_sync(
+            account.store,
+            path.as_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(deleted, GFALSE, "the folder is still there");
+}
+
+fn files_below(directory: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    let count = |entry: std::io::Result<std::fs::DirEntry>| match entry.unwrap().path() {
+        path if path.is_dir() => files_below(&path),
+        _ => 1,
+    };
+    entries.map(count).sum()
+}
+
+/// The user moves the message out of the folder, and then deletes the folder.
+#[test]
+fn an_offline_message_that_left_a_folder_does_not_go_with_it() {
+    let fixture = Fixture::start();
+    fixture.on_account(|account| {
+        account.create_mailbox("Archive", None, None);
+        account.destroy_email(&fixture.uid);
+    });
+    let account = fixture.restart(fixture.session(|_| {})).keep_directory();
+    {
+        let (work, archive) = (open(&account, "Work"), open(&account, "Archive"));
+        go_offline(&account);
+        let uid = append_source(work.0, DRAFT);
+        work.move_to(&uid, &archive);
+        work.synchronize();
+    }
+    let directory = account.directory();
+    drop(account);
+
+    let account = fixture.restart(directory);
+    delete_folder(&account, c"Work");
+    let inbox = open(&account, "Inbox");
+    inbox.refresh();
+    inbox.synchronize();
+
+    assert_eq!(fixture.places(), in_folder("Archive"));
+}
+
+/// The message goes to the new folder with the old path, not to the Inbox. If the
+/// user deletes the new folder unseen, the message is not in it yet.
+#[test]
+fn an_offline_message_waits_for_the_new_folder_with_the_old_path() {
+    for user_deletes_it in [false, true] {
+        let fixture = Fixture::start();
+        let directory = fixture.session(|work| {
+            append_source(work.0, DRAFT);
+        });
+        fixture.delete_work();
+        fixture.on_account(|account| account.create_mailbox("Work", None, None));
+        let account = fixture.restart(directory);
+        let inbox = open(&account, "Inbox");
+        inbox.refresh();
+        inbox.synchronize();
+        assert_eq!(fixture.places(), []);
+
+        let place = if user_deletes_it {
+            delete_folder(&account, c"Work");
+            inbox.refresh();
+            inbox.synchronize();
+            "Inbox"
+        } else {
+            open(&account, "Work").synchronize();
+            "Work"
+        };
+        assert_eq!(fixture.places(), in_folder(place));
+    }
+}
+
+/// The rows of an open folder are still at the old path.
+#[test]
+fn an_offline_message_stays_in_an_open_folder_that_is_renamed() {
+    let fixture = Fixture::start();
+    let account = fixture.restart(fixture.session(|_| {}));
+    let (work, inbox) = (open(&account, "Work"), open(&account, "Inbox"));
+    go_offline(&account);
+    append_source(work.0, DRAFT);
+    fixture.on_account(|account| account.destroy_email(&fixture.uid));
+    fixture.rename("Plans");
+
+    account.connect(sync_against(&fixture.server));
+    account
+        .jmap()
+        .folders(CAMEL_STORE_FOLDER_INFO_REFRESH)
+        .expect("the folder tree");
+    inbox.refresh();
+    inbox.synchronize();
+    work.synchronize();
+
+    assert_eq!(fixture.places(), in_folder("Plans"));
+}
+
+/// The delete of the old row fails, as after a crash between the two steps.
+#[test]
+fn an_offline_message_of_a_deleted_folder_goes_to_the_server_one_time() {
+    for (upload, restart) in [(false, true), (true, true), (false, false)] {
+        let context = Context::push();
+        let fixture = Fixture::start();
+        let directory = fixture.session(|work| {
+            append_source(work.0, DRAFT);
+        });
+        fixture.delete_work();
+        let account = fixture.restart(directory.clone()).keep_directory();
+        let db = std::path::Path::new(&account.cache_dir()).join("folders.db");
+        let rows = |count: usize| {
+            let count = format!(
+                "SELECT CASE count(*) WHEN {count} THEN 1 ELSE abs(-9223372036854775808) END \
+                 FROM {{work}} WHERE uid LIKE 'jmap-local-%'"
+            );
+            sql(&db, &count);
+        };
+        {
+            sql(
+                &db,
+                "CREATE TRIGGER refuse BEFORE DELETE ON {work} \
+                 BEGIN SELECT RAISE(ABORT, 'the disk refuses'); END",
+            );
+            let inbox = open(&account, "Inbox");
+            inbox.refresh();
+            if upload {
+                inbox.synchronize();
+            }
+            sql(&db, "DROP TRIGGER refuse");
+            rows(1);
+            if !restart {
+                inbox.refresh();
+                rows(0);
+            }
+        }
+        drop(account);
+
+        let account = fixture.restart(directory);
+        watch_alerts(account.store);
+        let inbox = open(&account, "Inbox");
+        inbox.refresh();
+        inbox.synchronize();
+        inbox.refresh();
+        rows(0);
+        assert_eq!(inbox.subjects(), ["offline"], "{upload} {restart}");
+        assert_eq!(fixture.places(), in_folder("Inbox"), "{upload} {restart}");
+        assert_eq!(alerts(&context), [""; 0], "{upload} {restart}");
+    }
 }

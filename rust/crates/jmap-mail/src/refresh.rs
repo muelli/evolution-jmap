@@ -189,6 +189,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             // Send the changes that wait on rows first, as IMAPX does. The
             // listing then already holds them.
             if !matches!(origin, Origin::Unsettled) {
+                crate::deleted_folders::rescue_messages(folder, summary);
                 crate::synchronize::push_queued_keywords(folder, summary);
                 crate::expunge::send_requested_removals(folder, summary);
             }

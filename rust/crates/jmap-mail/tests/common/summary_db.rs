@@ -8,8 +8,9 @@ use std::process::Command;
 
 /// Runs `statement` on `db` through a second connection, as another process would.
 ///
-/// `{inbox}` stands for the table with the rows of the folder `Inbox`. Its name
-/// is `Inbox` up to EDS 3.56, and `messages_<folder_id>` in newer versions.
+/// `{inbox}` stands for the table with the rows of the folder `Inbox`, and
+/// `{work}` for the one of the folder `Work`. The name of the first one is
+/// `Inbox` up to EDS 3.56, and `messages_<folder_id>` in newer versions.
 pub fn sql(db: &Path, statement: &str) {
     let status = Command::new("python3")
         .args([
@@ -17,9 +18,13 @@ pub fn sql(db: &Path, statement: &str) {
             "import sqlite3,sys\n\
              c=sqlite3.connect(sys.argv[1],isolation_level=None)\n\
              new=any(r[1]=='folder_id' for r in c.execute('PRAGMA table_info(folders)'))\n\
-             q=\"SELECT folder_id FROM folders WHERE folder_name='Inbox'\"\n\
-             t='messages_%d'%(c.execute(q).fetchone() or 0) if new else 'Inbox'\n\
-             c.execute(sys.argv[2].replace('{inbox}',t))",
+             q='SELECT folder_id FROM folders WHERE folder_name=?'\n\
+             table=lambda n:'messages_%d'%(c.execute(q,(n,)).fetchone() or 0) if new else n\n\
+             s=sys.argv[2]\n\
+             for n in ('Inbox','Work'):\n\
+             \x20key='{%s}'%n.lower()\n\
+             \x20s=s.replace(key,table(n)) if key in s else s\n\
+             c.execute(s)",
         ])
         .arg(db)
         .arg(statement)

@@ -63,6 +63,8 @@
 //!   when it reads the folder back off disk.
 //! - `moved_folders` keeps the stored rows with their mailbox when another
 //!   client changes its path, because Camel stores them under the path.
+//! - `deleted_folders` moves the messages that wait for their upload to the
+//!   Inbox when another client deletes their folder.
 //! - [`changes`] is the other half of that answer: the uids one listing moved,
 //!   in the `CamelFolderChangeInfo` Camel's `changed` signal carries — which is
 //!   how a message list that is already on screen learns about new mail.
@@ -159,6 +161,7 @@ pub mod append;
 pub mod cache;
 pub mod changes;
 pub mod connect;
+mod deleted_folders;
 pub mod envelope;
 pub mod expunge;
 mod failures;

@@ -1051,7 +1051,7 @@ pub(crate) unsafe fn load_missed_rows(summary: *mut CamelFolderSummary) -> Loade
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-unsafe fn row_uids(summary: *mut CamelFolderSummary) -> BTreeSet<String> {
+pub(crate) unsafe fn row_uids(summary: *mut CamelFolderSummary) -> BTreeSet<String> {
     // SAFETY: `summary_dup_uids` gives an array that this function owns, and
     // each string in it lives as long as the array.
     unsafe {

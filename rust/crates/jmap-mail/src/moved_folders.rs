@@ -46,8 +46,11 @@ use crate::summary::read_header;
 pub(crate) struct RowPaths {
     /// The folder tree that the stored rows agree with.
     settled: Option<Arc<FolderTree>>,
+    /// The folder tree whose deleted folders hold no message that waits for its
+    /// upload.
+    pub(crate) rescued: Option<Arc<FolderTree>>,
     /// The paths of the folders that open now. Camel does not list them yet.
-    opening: Vec<String>,
+    pub(crate) opening: Vec<String>,
 }
 
 /// A folder that opens, until the drop. Its rows stay at their path.
@@ -96,11 +99,46 @@ pub(crate) unsafe fn open_at<'a>(
 }
 
 /// The rows of one folder in the database.
-struct Stored {
+pub(crate) struct Stored {
     /// The path that Camel stores them under.
-    path: String,
+    pub(crate) path: String,
     /// The mailbox that they are from, if it is one of the connected account.
-    mailbox: Option<String>,
+    pub(crate) mailbox: Option<String>,
+}
+
+/// The folders that have rows in the database of `store`. `None` if the read failed.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`.
+pub(crate) unsafe fn stored_folders(store: *mut CamelStore, origin: &str) -> Option<Vec<Stored>> {
+    let mut stored = Vec::new();
+    let mut read = |path: &CStr, bdata: &CStr| {
+        // SAFETY: a NUL-terminated string that lives for the call.
+        let header = unsafe { read_header(bdata.as_ptr()) };
+        stored.push(Stored {
+            path: path.to_string_lossy().into_owned(),
+            // The id names a different mailbox on a different server.
+            mailbox: header
+                .filter(|header| {
+                    (header.origin.as_deref())
+                        .is_some_and(|known| crate::origin::same(known, origin))
+                })
+                .and_then(|header| header.mailbox),
+        });
+    };
+    // SAFETY: the contract above. `read` does not use the database.
+    if !unsafe { store_db_folders(store, &mut read) } {
+        tracing::warn!("could not read the folders of the cache");
+        return None;
+    }
+    Some(stored)
+}
+
+/// The id and the owner of the mailbox that a header names.
+pub(crate) fn mailbox_of_key(key: &str) -> Option<(Id, Option<Id>)> {
+    let (owner, id) = key.split_once('/')?;
+    Some((Id::from(id), (!owner.is_empty()).then(|| Id::from(owner))))
 }
 
 /// One move of rows. The rows of a deleted mailbox have no new path.
@@ -120,34 +158,13 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
     let Some(origin) = tree.origin() else {
         return true;
     };
-    let mut stored = Vec::new();
-    let mut read = |path: &CStr, bdata: &CStr| {
-        // SAFETY: a NUL-terminated string that lives for the call.
-        let header = unsafe { read_header(bdata.as_ptr()) };
-        stored.push(Stored {
-            path: path.to_string_lossy().into_owned(),
-            // The id names a different mailbox on a different server.
-            mailbox: header
-                .filter(|header| {
-                    (header.origin.as_deref())
-                        .is_some_and(|known| crate::origin::same(known, origin))
-                })
-                .and_then(|header| header.mailbox),
-        });
-    };
-    // SAFETY: the contract above. `read` does not use the database.
-    if !unsafe { store_db_folders(store, &mut read) } {
-        tracing::warn!("could not read the folders of the cache");
+    // SAFETY: the contract above.
+    let Some(stored) = (unsafe { stored_folders(store, origin) }) else {
         return false;
-    }
+    };
     let path_of = |mailbox: &str| {
-        let (owner, id) = mailbox.split_once('/')?;
-        let owner = (!owner.is_empty()).then(|| Id::from(owner));
-        Some(
-            tree.by_id_in_account(&Id::from(id), owner.as_ref())?
-                .path
-                .clone(),
-        )
+        let (id, owner) = mailbox_of_key(mailbox)?;
+        Some(tree.by_id_in_account(&id, owner.as_ref())?.path.clone())
     };
     if stored.iter().all(|rows| {
         let path = rows.mailbox.as_deref().and_then(path_of);
@@ -188,7 +205,7 @@ unsafe fn settle(store: *mut CamelStore, tree: &FolderTree, opening: &[String]) 
     !blocked
 }
 
-/// The path of rows that wait for their new path.
+/// The path of rows that wait for their new path. It starts with `/`.
 fn parking_place(mailbox: &str) -> String {
     format!("/{mailbox}")
 }
@@ -249,25 +266,36 @@ fn plan(
 ///
 /// `store` must point at a live `CamelStore`.
 unsafe fn open_paths(store: *mut CamelStore) -> BTreeSet<String> {
+    // SAFETY: the contract above.
+    let folders = unsafe { open_folders(store) };
+    folders.into_iter().map(|(path, _)| path).collect()
+}
+
+/// The open folders of `store`, with their paths.
+///
+/// # Safety
+///
+/// `store` must point at a live `CamelStore`.
+pub(crate) unsafe fn open_folders(store: *mut CamelStore) -> Vec<(String, Owned<CamelFolder>)> {
     // SAFETY: the contract above. The caller owns the array and a reference to
     // each folder in it. `Owned` releases the reference.
     unsafe {
         let folders = camel_store_dup_opened_folders(store);
         if folders.is_null() {
-            return BTreeSet::new();
+            return Vec::new();
         }
-        let paths = (0..(*folders).len as usize)
+        let open = (0..(*folders).len as usize)
             .filter_map(|index| {
                 let folder = (*folders).pdata.add(index).read().cast::<CamelFolder>();
                 let folder = Owned::from_raw(folder)?;
                 let name = camel_folder_dup_full_name(folder.as_ptr());
                 let path = read_string(name);
                 g_free(name.cast());
-                path
+                Some((path?, folder))
             })
             .collect();
         g_ptr_array_free(folders, GTRUE);
-        paths
+        open
     }
 }
 

@@ -339,6 +339,7 @@ unsafe extern "C" fn delete_folder_sync(
                 Ok(folder) => folder,
                 Err(failure) => return fail_bool(error, &failure, StoreError::to_gerror),
             };
+            crate::deleted_folders::forget_messages(store, instance, &removed);
 
             let announcement = FolderInfoChain::from_forest(slice::from_ref(&removed), Some(0));
             // SAFETY: as in `create_folder_sync`.

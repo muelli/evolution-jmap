@@ -631,6 +631,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   not run, the changes that you had made in it offline were lost, for example
   drafts and stars. Now they go to the server. A new folder with the old name no
   longer shows the messages of the renamed one.
+- When somebody deleted a mail folder with another program, a message that you
+  had saved in it offline was lost with no message. Now it goes to the Inbox, and
+  Evolution tells you so.
 
 ## 0.8.2 (2026-12-28)
 
