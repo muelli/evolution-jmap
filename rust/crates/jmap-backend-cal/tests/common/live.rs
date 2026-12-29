@@ -11,14 +11,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use eds_sys::{
-    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_SECURITY,
-    EBackend, ECalBackend, ECalCache, ECalMetaBackend, I_CAL_VEVENT_COMPONENT,
-    e_backend_set_online, e_cal_backend_set_writable, e_cal_cache_get_component_as_string,
-    e_cal_cache_new, e_cal_cache_search_ids, e_cal_component_id_free, e_cal_component_id_get_rid,
-    e_cal_component_id_get_uid, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_RESOURCE,
+    E_SOURCE_EXTENSION_SECURITY, EBackend, ECalBackend, ECalCache, ECalMetaBackend,
+    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cal_backend_set_writable,
+    e_cal_cache_get_component_as_string, e_cal_cache_new, e_cal_cache_search_ids,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
     e_cal_meta_backend_set_connected_writable, e_cal_meta_backend_set_ever_connected,
     e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
-    e_source_security_set_secure,
+    e_source_resource_set_identity, e_source_security_set_secure,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
@@ -143,6 +144,17 @@ impl LiveCalBackend {
             cache,
             _source: source,
             _dir: dir,
+        }
+    }
+
+    /// Names the calendar in the source, as the collection backend does.
+    pub fn name_calendar(&self, calendar_id: &jmap_proto::Id) {
+        let id = CString::new(calendar_id.as_str()).expect("calendar id cstring");
+        // SAFETY: a live source, which owns its extension, and a valid string.
+        unsafe {
+            let name = E_SOURCE_EXTENSION_RESOURCE.as_ptr();
+            let resource = e_source_get_extension(self._source.as_ptr(), name);
+            e_source_resource_set_identity(resource.cast(), id.as_ptr());
         }
     }
 

@@ -375,12 +375,14 @@ pub fn received(opflags: ECalOperationFlags, calobj: &str) -> ECalOperationFlags
 }
 
 /// How an event goes from the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removal {
     /// [`CalSync::remove_component_with`](jmap_cal_sync::CalSync::remove_component_with).
     ThisCalendar(Itip),
     /// [`CalSync::remove_cancelled`](jmap_cal_sync::CalSync::remove_cancelled).
     Cancelled,
+    /// [`CalSync::remove_moved`](jmap_cal_sync::CalSync::remove_moved), with the new calendar.
+    Moved(String, Itip),
 }
 
 impl From<Itip> for Removal {

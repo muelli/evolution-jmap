@@ -60,6 +60,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   deleted the event if both calendars were in the same account. A copy to the
   other calendar showed there, but the server did not have it. Now the event
   moves, and a copy is a new event.
+- When you moved a meeting to another calendar while you were offline, the
+  guests could get a cancellation. The meeting could also lose data that
+  Evolution does not show. Now the server only moves the meeting.
 - When you changed "This and Future" occurrences of a series, the occurrences
   before them disappeared. Now they stay.
 - When you copied an event while offline to a calendar that already had it, the

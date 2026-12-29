@@ -752,6 +752,7 @@ pub unsafe fn remove_component(
     let removed = match removal {
         Removal::ThisCalendar(itip) => sync.remove_component_with(&uid, itip),
         Removal::Cancelled => sync.remove_cancelled(&uid),
+        Removal::Moved(to, itip) => sync.remove_moved(&uid, &to, itip),
     };
     match removed {
         Ok(()) => {
@@ -806,6 +807,7 @@ pub(crate) fn remove_created(
         (None, _) => Ok(()),
         (Some(id), Removal::ThisCalendar(itip)) => sync.remove_component_with(&id, itip),
         (Some(id), Removal::Cancelled) => sync.remove_cancelled(&id),
+        (Some(id), Removal::Moved(to, itip)) => sync.remove_moved(&id, &to, itip),
     });
     let Err(failure) = removed else {
         return LateRemoval::Done;

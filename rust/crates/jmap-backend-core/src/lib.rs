@@ -91,6 +91,7 @@ pub mod subclass;
 pub mod tls;
 pub mod trampoline;
 pub mod version;
+pub mod waiting_moves;
 pub mod weak;
 
 /// The one word that names this backend in four namespaces: the collection,

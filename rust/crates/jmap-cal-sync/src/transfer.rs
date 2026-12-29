@@ -10,13 +10,15 @@
 
 use std::collections::BTreeMap;
 
+use jmap_client::expect_updated;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventQueryFilter, CalendarsCapability};
+use jmap_proto::methods::SetRequest;
 use jmap_proto::session::CAPABILITY_CALENDARS;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
-use crate::{CalSync, SyncError, event_to_ical, ical_to_event};
+use crate::{CalSync, Itip, SyncError, WRITE_TRIES, event_to_ical, ical_to_event};
 
 /// How a moved or copied event gets into this calendar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,40 @@ impl CalSync {
             _ if is_generated_uid(given) => Transfer::Copy(given.to_owned()),
             _ => Transfer::Create,
         })
+    }
+
+    /// Removes the event `id` from this calendar when it waits to join the calendar `to`.
+    ///
+    /// An offline move is a new event there and a deletion here. If the deletion goes to the
+    /// server first, it must not destroy the event: the guests get a CANCEL then. Thus this
+    /// moves the event, and the upload of the other calendar finds it there.
+    pub fn remove_moved(&self, id: &str, to: &str, itip: Itip) -> Result<(), SyncError> {
+        for tries in (0..WRITE_TRIES).rev() {
+            let (event, state) = match self.fetch_with_state(id) {
+                Err(SyncError::NotFound(_)) => break,
+                read => read?,
+            };
+            let calendars = event.calendar_ids.iter().flatten();
+            let mut held = calendars.filter(|(_, held)| **held).map(|(id, _)| id);
+            // In another calendar, the event stays without this change.
+            if held.any(|id| *id != self.calendar_id) {
+                break;
+            }
+            tracing::debug!(id, to, "moving the event to the calendar that waits for it");
+            let id = Id::from(id);
+            let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
+                .update(id.clone(), json!({ "calendarIds": { to: true } }))
+                .if_in_state(state);
+            let moved = self
+                .client
+                .event_set_with_scheduling(&set, false)
+                .and_then(|response| expect_updated(&response, &id));
+            match moved {
+                Err(error) if tries > 0 && error.is_state_mismatch() => {}
+                moved => return Ok(moved?),
+            }
+        }
+        self.remove_component_with(id, itip)
     }
 
     /// The change of `calendarIds` that adds this calendar to `current`.

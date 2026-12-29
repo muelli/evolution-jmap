@@ -9,13 +9,14 @@
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackend, ECalBackendSync, ECalObjModType,
-    ECalOperationFlags, EOfflineState, e_backend_get_source, e_backend_set_online,
+    E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackend, ECalBackendSync, ECalMetaBackend,
+    ECalObjModType, ECalOperationFlags, EOfflineState, e_backend_get_source, e_backend_set_online,
     e_cache_get_offline_state, e_cal_backend_schedule_custom_operation,
     e_cal_backend_sync_create_objects, e_cal_backend_sync_modify_objects,
     e_cal_backend_sync_remove_objects, e_cal_component_id_free, e_cal_component_id_new,
@@ -27,9 +28,11 @@ use glib_sys::{
     GError, GFALSE, GSList, g_error_free, g_free, g_idle_add, g_slist_free, g_slist_free_full,
     g_slist_length, g_slist_prepend, gboolean, gchar, gpointer,
 };
-use jmap_backend_cal::backend::JmapCalBackend;
+use gobject_sys::g_type_class_peek;
+use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::object_data::ObjectData;
+use jmap_backend_core::subclass::register_static;
 use jmap_cal_sync::CalSync;
 use jmap_client::transport::{
     HttpMethod, HttpRequest, HttpResponse, Transport, TransportError, UreqTransport,
@@ -122,6 +125,12 @@ unsafe extern "C" fn tell_the_test(
     unsafe { g_idle_add(Some(send_done), user_data) };
 }
 
+/// `set_online` changes the port. EDS must not sign in again for that, because its own
+/// connection does not use the transport of the test.
+unsafe extern "C" fn needs_no_reconnect(_backend: *mut ECalMetaBackend) -> gboolean {
+    GFALSE
+}
+
 pub struct Fixture<R> {
     pub server: Arc<MockServer>,
     pub client: Client,
@@ -129,11 +138,20 @@ pub struct Fixture<R> {
     pub backend: LiveCalBackend,
     pub refusal: R,
     pub notices: Arc<Mutex<Vec<String>>>,
+    /// Whether each new connection lets the server send the messages of a meeting.
+    pub schedules: AtomicBool,
 }
 
 impl<R: Refuse> Fixture<R> {
     pub fn start() -> Self {
-        Self::of_calendar(Arc::new(MockServer::builder().start()), "Personal")
+        Self::of_calendar(
+            Arc::new(
+                MockServer::builder()
+                    .itip_writer(jmap_ical::scheduling_ical)
+                    .start(),
+            ),
+            "Personal",
+        )
     }
 
     /// The backend of a second calendar of the same account.
@@ -141,11 +159,23 @@ impl<R: Refuse> Fixture<R> {
         Self::of_calendar(Arc::clone(&self.server), "Work")
     }
 
+    /// The backend of a third calendar of the same account.
+    pub fn third_calendar(&self) -> Self {
+        Self::of_calendar(Arc::clone(&self.server), "Club")
+    }
+
     fn of_calendar(server: Arc<MockServer>, name: &str) -> Self {
         let calendar_id = server.with_account_mut(server.account_id(), |account| {
             account.seed_calendar(name, name == "Personal")
         });
         let backend = LiveCalBackend::new(&server, &calendar_id);
+        backend.name_calendar(&calendar_id);
+        // SAFETY: a live backend, whose class stays loaded. Each fixture writes the same value.
+        unsafe {
+            let class = g_type_class_peek(register_static::<JmapCalBackend>());
+            let class = class.cast::<JmapCalBackendClass>();
+            (*class).parent_class.requires_reconnect = Some(needs_no_reconnect);
+        }
         let notices = Arc::new(Mutex::new(Vec::new()));
         // SAFETY: `backend.raw` is a live GObject; `NOTICES` is set once before
         // any refusal is configured and dropped when GObject finalizes `backend.raw`.
@@ -157,6 +187,7 @@ impl<R: Refuse> Fixture<R> {
             backend,
             refusal: R::default(),
             notices,
+            schedules: AtomicBool::new(false),
         };
         fixture.connect(false);
         // Drain the initial refresh started by `e_backend_set_online` in
@@ -383,10 +414,12 @@ impl<R: Refuse> Fixture<R> {
             let source = e_backend_get_source(self.backend.raw.cast());
             let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
             e_source_authentication_set_port(e_source_get_extension(source, name).cast(), port);
-            e_backend_set_online(self.backend.raw.cast(), online.into());
             if online {
-                self.connect(false);
-            } else {
+                // EDS uploads at once, and it signs in itself if there is no connection.
+                self.connect(self.schedules.load(Ordering::Relaxed));
+            }
+            e_backend_set_online(self.backend.raw.cast(), online.into());
+            if !online {
                 let mut error = ptr::null_mut();
                 e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
                 result(error).unwrap();

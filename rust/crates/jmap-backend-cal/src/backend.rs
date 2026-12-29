@@ -89,6 +89,7 @@ use jmap_backend_core::session_news;
 use jmap_backend_core::source::{SourceConfig, backend_source, destination_address};
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
+use jmap_backend_core::waiting_moves;
 use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
@@ -96,7 +97,7 @@ use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::marshal;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
-    self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope,
+    self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
 };
 
 /// The JMAP calendar backend.
@@ -723,6 +724,7 @@ unsafe extern "C" fn get_changes_sync(
                 refused_uploads::mark_pending_again(cache.as_ptr().cast(), |uid| {
                     occurrence_rows(cache.as_ptr(), uid)
                 });
+                waiting_moves::prune(cache.as_ptr().cast());
             }
         }
     });
@@ -1668,7 +1670,8 @@ unsafe extern "C" fn remove_component_sync(
                     set_raw_gerror(error, ops::to_gerror(&SyncError::NotFound(uid)));
                     return GFALSE;
                 }
-                ops::remove_component(sync, uid, scheduling::removal(opflags), &mut refused, error)
+                let removal = removal_of(meta_backend, sync, uid, opflags);
+                ops::remove_component(sync, uid, removal, &mut refused, error)
             },
         );
         // EDS stops the upload of the offline changes at a refusal, and then asks for no changes.
@@ -1682,6 +1685,34 @@ unsafe extern "C" fn remove_component_sync(
             return GTRUE;
         }
         removed
+    }
+}
+
+/// How the event `uid` goes from the server: an offline move is no deletion.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live backend, and `uid` a valid string or NULL.
+unsafe fn removal_of(
+    meta_backend: *mut ECalMetaBackend,
+    sync: &CalSync,
+    uid: *const gchar,
+    opflags: ECalOperationFlags,
+) -> Removal {
+    let removal = scheduling::removal(opflags);
+    let Removal::ThisCalendar(itip @ (Itip::Send | Itip::Suppress)) = removal else {
+        return removal;
+    };
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    let target = unsafe {
+        let here = origin::of_client(sync.client(), sync.account_id());
+        Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
+            .zip(read_string(uid))
+            .and_then(|(cache, id)| waiting_moves::target_of(cache.as_ptr().cast(), &here, &id))
+    };
+    match target {
+        Some(target) => Removal::Moved(target, itip),
+        None => removal,
     }
 }
 
@@ -2580,7 +2611,8 @@ unsafe fn target_of_new(
         }
         match &plan.named {
             Some(named) if *named != plan.uid => {
-                set_x_property(event.as_ptr(), X_JMAP_GIVEN_UID, &plan.uid);
+                let given = waiting_event(backend, &plan.uid).unwrap_or(plan.uid.clone());
+                set_x_property(event.as_ptr(), X_JMAP_GIVEN_UID, &given);
             }
             Some(_) => {}
             None => set_jmap_uid(event.as_ptr(), &plan.uid),
@@ -2600,6 +2632,47 @@ unsafe fn target_of_new(
             None => return Ok(Target::Named),
         };
         Ok(Target::New(with_uid(&event, &uid)))
+    }
+}
+
+/// The JMAP id of the event that waits as the row `row` in another calendar of the account.
+///
+/// The user moves such an event two times before its upload.
+///
+/// # Safety
+///
+/// `backend` must point to a valid `ECalMetaBackend`.
+unsafe fn waiting_event(backend: *mut ECalMetaBackend, row: &str) -> Option<String> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let origin = origin_of_rows(backend)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        waiting_moves::object_of(cache.as_ptr().cast(), &origin, row)
+    }
+}
+
+/// Notes the new row `row` for the calendar that the event `text` comes from, if it moved
+/// here offline.
+///
+/// # Safety
+///
+/// As [`waiting_event`].
+unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &str) {
+    let text = text.to_string_lossy();
+    let (_, given) = edit_base::without_property(&text, ops::GIVEN_UID);
+    let Some(id) = given.map(|given| jmap_cal_sync::unescaped_text(&given)) else {
+        return;
+    };
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    unsafe {
+        let source = SourceConfig::from_source(e_backend_get_source(backend.cast())).ok();
+        let calendar = source.as_ref().and_then(SourceConfig::collection_id);
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend));
+        if let (Some(cache), Some(origin), Some(calendar)) =
+            (cache, origin_of_rows(backend), calendar)
+        {
+            waiting_moves::note(cache.as_ptr().cast(), &origin, calendar, row, &id);
+        }
     }
 }
 
@@ -3083,6 +3156,12 @@ unsafe extern "C" fn create_objects_sync(
                     ) {
                         break;
                     }
+                    let row = objects_in(*uids).last().and_then(|uid| read_string(uid));
+                    if let (Target::New(text), Some(row)) = (&target, row) {
+                        guard("note_waiting_move", (), || {
+                            note_waiting_move(backend.cast(), text, &row);
+                        });
+                    }
                 }
                 e_util_free_nullable_object_slist(old);
             });
@@ -3274,6 +3353,9 @@ unsafe extern "C" fn remove_objects_sync(
                     error,
                 );
             });
+            if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend.cast())) {
+                waiting_moves::prune(cache.as_ptr().cast());
+            }
             remove_uploaded_events(
                 backend.cast(),
                 &new_events,

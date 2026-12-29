@@ -5,6 +5,7 @@
 
 use std::ffi::CString;
 use std::ptr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use eds_sys::{
@@ -29,6 +30,8 @@ struct Faults {
     answered: Arc<Mutex<Option<(String, Value)>>>,
     /// Requests that the server obeys, but whose answer does not arrive.
     unanswered: Arc<Mutex<Option<String>>>,
+    /// As `answered`, for the first of these requests only. The answer is a method error.
+    answered_once: Arc<Mutex<Option<(String, Value)>>>,
     /// The bodies of all requests.
     bodies: Arc<Mutex<Vec<String>>>,
 }
@@ -46,8 +49,16 @@ impl offline_upload::Refuse for Faults {
             let all = json!({"methodResponses": [[name, answer, call]], "sessionState": "1"});
             (200, all.to_string().into_bytes())
         });
+        let mut once = self.answered_once.lock().unwrap();
+        let error = once.take_if(|(text, _)| body.contains(&*text));
+        let error = error.map(|(_, error)| {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let call = &request["methodCalls"][0][2];
+            let all = json!({"methodResponses": [["error", error, call]], "sessionState": "1"});
+            (200, all.to_string().into_bytes())
+        });
         self.bodies.lock().unwrap().push(body);
-        answer
+        answer.or(error)
     }
 
     fn loses_the_answer(&self, body: &[u8]) -> bool {
@@ -313,12 +324,10 @@ fn a_moved_series_keeps_its_occurrences() {
         );
         assert_eq!(overrides["2026-12-29T10:00:00"]["title"], "Sauna");
         assert_eq!(overrides["2026-12-30T10:00:00"], json!({"excluded": true}));
-        if target_first {
-            assert_eq!(
-                overrides["2026-12-29T10:00:00"]["example.com:room"], "7",
-                "{which}"
-            );
-        }
+        assert_eq!(
+            overrides["2026-12-29T10:00:00"]["example.com:room"], "7",
+            "{which}"
+        );
         assert_eq!(calendars.rows(), [0, 3], "{which}");
     }
 }
@@ -559,5 +568,253 @@ fn a_moved_event_keeps_its_file() {
                 assert_eq!(names, ["numbers.txt"], "online: {online}, copy: {is_copy}");
             }
         }
+    }
+}
+
+/// A meeting with one guest. The server sends no messages for a meeting in the past.
+fn meeting(organizer: &str) -> Value {
+    json!({
+        "start": "2126-12-28T10:00:00",
+        "example.com:room": "7",
+        "organizerCalendarAddress": organizer,
+        "participants": {
+            "me": {"@type": "Participant", "calendarAddress": "mailto:alice@example.com",
+                "roles": {"attendee": true}, "participationStatus": "accepted"},
+            "other": {"@type": "Participant", "calendarAddress": "mailto:bob@example.org",
+                "roles": {"attendee": true}, "participationStatus": "accepted"},
+        },
+    })
+}
+
+impl Calendars {
+    /// The server sends messages for the user `alice@example.com` from now on.
+    fn schedule(&self) {
+        let server = &self.from.server;
+        server.with_account_mut(server.account_id(), |account| {
+            account.seed_participant_identity("Alice", "mailto:alice@example.com", true);
+            account.scheduling_outbox.clear();
+        });
+        for calendar in [&self.from, &self.to] {
+            calendar.schedules.store(true, Ordering::Relaxed);
+            calendar.connect(true);
+        }
+    }
+
+    /// The method and the recipient of each message that the server sent.
+    fn messages(&self) -> Vec<(String, String)> {
+        let server = &self.from.server;
+        server.with_account_mut(server.account_id(), |account| {
+            let sent = account.scheduling_outbox.iter();
+            sent.map(|message| (message.method.clone(), message.recipient.clone()))
+                .collect()
+        })
+    }
+}
+
+#[test]
+fn a_meeting_that_moves_offline_sends_no_cancellation() {
+    // The user is the organizer, and then a guest.
+    for organizer in ["mailto:alice@example.com", "mailto:carol@example.org"] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_event(meeting(organizer));
+            calendars.schedule();
+            calendars.set_online(false);
+
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            calendars.go_online(target_first);
+
+            let which = format!("{organizer}, target first: {target_first}");
+            assert_eq!(calendars.messages(), [], "{which}");
+            assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+            let event = calendars.events().remove(0);
+            assert_eq!(event["id"], ID, "{which}");
+            assert_eq!(event["example.com:room"], "7", "{which}");
+            assert_eq!(
+                event["participants"]["other"]["participationStatus"],
+                "accepted"
+            );
+            assert_eq!(calendars.rows(), [0, 1], "{which}");
+            assert_eq!(calendars.from.notices(), [""; 0]);
+        }
+    }
+}
+
+/// The deletion of a meeting still tells the guests, also after a move that the user undid.
+#[test]
+fn a_deleted_meeting_sends_its_cancellation() {
+    for moves_first in [true, false] {
+        let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+        calendars.schedule();
+        calendars.set_online(false);
+        if moves_first {
+            move_event(&calendars.from, &calendars.to, ID).unwrap();
+            let rows = calendars.to.backend.cached_components();
+            let row = rows.keys().next().unwrap().trim().to_owned();
+            calendars.to.remove(&row);
+            assert_eq!(calendars.rows(), [0, 0]);
+        } else {
+            calendars.from.remove(ID);
+        }
+
+        calendars.go_online(false);
+
+        let cancel = ("CANCEL".to_owned(), "mailto:bob@example.org".to_owned());
+        assert_eq!(calendars.messages(), [cancel], "moves first: {moves_first}");
+        assert_eq!(calendars.on_server(), []);
+    }
+}
+
+/// The old calendar moves the event, but the server refuses it. The event must stay.
+#[test]
+fn a_refused_move_of_the_old_calendar_deletes_nothing() {
+    let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+    calendars.schedule();
+    calendars.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    let answer = json!({"accountId": "A1", "newState": "9",
+        "notUpdated": {"CE1": {"type": "forbidden"}}});
+    for calendar in [&calendars.from, &calendars.to] {
+        *calendar.refusal.answered.lock().unwrap() = Some(("CAL2".to_owned(), answer.clone()));
+    }
+
+    calendars.from.set_online(true);
+
+    assert_eq!(calendars.messages(), []);
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+    assert_eq!(calendars.rows(), [1, 1]);
+    assert_eq!(calendars.from.notices().len(), 1);
+}
+
+/// Another client changes the account between the read and the write of the move.
+#[test]
+fn a_move_of_the_old_calendar_reads_again_after_a_change() {
+    let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+    calendars.schedule();
+    calendars.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    let answer = json!({"type": "stateMismatch"});
+    *calendars.from.refusal.answered_once.lock().unwrap() =
+        Some((r#""calendarIds":{"CAL2""#.to_owned(), answer));
+
+    calendars.from.set_online(true);
+
+    let bodies = calendars.from.refusal.bodies.lock().unwrap().clone();
+    let moves: Vec<_> = bodies
+        .iter()
+        .filter(|body| body.contains(r#""calendarIds":{"CAL2""#))
+        .collect();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert!(moves.iter().all(|body| body.contains("ifInState")));
+    assert!(
+        calendars
+            .from
+            .refusal
+            .answered_once
+            .lock()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(calendars.messages(), []);
+    assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+    assert_eq!(calendars.rows()[0], 0);
+}
+
+#[test]
+fn an_event_that_moves_two_times_offline_is_the_same_event() {
+    for order in [[0, 1, 2], [0, 2, 1], [2, 1, 0], [1, 2, 0]] {
+        let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+        let third = calendars.from.third_calendar();
+        third.upload_and_refresh();
+        calendars.schedule();
+        third.schedules.store(true, Ordering::Relaxed);
+        calendars.set_online(false);
+        third.set_online(false);
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        let rows = calendars.to.backend.cached_components();
+        let row = rows.keys().next().unwrap().trim().to_owned();
+        move_event(&calendars.to, &third, &row).unwrap();
+        for index in order {
+            [&calendars.from, &calendars.to, &third][index].set_online(true);
+        }
+        calendars.go_online(true);
+        third.upload_and_refresh();
+
+        assert_eq!(calendars.messages(), [], "{order:?}");
+        assert_eq!(
+            calendars.on_server(),
+            found(&[(TEAM, "Team", "CAL3")]),
+            "{order:?}"
+        );
+        assert_eq!(calendars.events()[0]["id"], ID);
+        assert_eq!(calendars.rows(), [0, 0]);
+        assert_eq!(third.backend.cached_components().len(), 1);
+    }
+}
+
+/// Two servers can use the same id. A move on one of them must not change the other one.
+#[test]
+fn a_move_on_another_server_does_not_keep_a_deleted_event() {
+    let [ours, other] = [(); 2].map(|()| Calendars::with_event(json!({})));
+    ours.set_online(false);
+    other.set_online(false);
+    move_event(&other.from, &other.to, ID).unwrap();
+
+    ours.from.remove(ID);
+    ours.go_online(false);
+
+    assert_eq!(ours.on_server(), []);
+    assert_eq!(ours.from.notices(), [""; 0]);
+    other.go_online(false);
+    assert_eq!(other.on_server(), found(&[(TEAM, "Team", "CAL2")]));
+}
+
+/// Another client moves the event back after the upload. Its deletion is a deletion again.
+#[test]
+fn a_moved_event_that_comes_back_can_be_deleted() {
+    let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+    calendars.schedule();
+    calendars.set_online(false);
+    move_event(&calendars.from, &calendars.to, ID).unwrap();
+    calendars.go_online(true);
+    let server = &calendars.from.server;
+    let id = jmap_proto::Id::from(ID);
+    let back = json!({"calendarIds": {"CAL1": true}});
+    let client = &calendars.from.client;
+    client
+        .event_update(&server.account_id(), &id, back)
+        .unwrap();
+    calendars.from.upload_and_refresh();
+    calendars.to.upload_and_refresh();
+    assert_eq!(calendars.rows(), [1, 0]);
+
+    calendars.from.remove(ID);
+
+    let cancel = ("CANCEL".to_owned(), "mailto:bob@example.org".to_owned());
+    assert_eq!(calendars.messages(), [cancel]);
+    assert_eq!(calendars.on_server(), []);
+}
+
+/// The event is also in a third calendar, and it must stay there.
+#[test]
+fn an_event_in_a_third_calendar_stays_there() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+        let third = calendars.from.third_calendar();
+        let server = &calendars.from.server;
+        let id = jmap_proto::Id::from(ID);
+        third
+            .client
+            .event_update(&server.account_id(), &id, json!({"calendarIds/CAL3": true}))
+            .unwrap();
+        calendars.go_online(true);
+        calendars.schedule();
+        calendars.set_online(false);
+
+        move_event(&calendars.from, &calendars.to, ID).unwrap();
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL2+CAL3")]));
+        assert_eq!(calendars.messages(), []);
     }
 }
