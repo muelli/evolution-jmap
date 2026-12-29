@@ -100,7 +100,7 @@ use jmap_ical::{
     maps_time_zone, maps_virtual_locations, occurrence_ends_after_on_the_wall_clock,
     sends_recurrence_override, time_zone_definition,
 };
-use jmap_object_sync::{whole_set_for_star, without_unedited_text};
+use jmap_object_sync::{OnConflict, whole_set_for_star, without_unedited_text};
 use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 use serde_json::{Map, Value, json};
 
@@ -149,23 +149,26 @@ pub(crate) fn with_restated_length(
 /// answer of a guest that came after the copy.
 ///
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
-/// with the length from [`with_restated_length`]. Returns the override ids whose
-/// `participants` field was edited by the user in this save.
+/// with the length from [`with_restated_length`].
+///
+/// If the user and another client changed the same field of an occurrence, `on_conflict`
+/// decides. Each different field keeps the change of its side.
 pub(crate) fn keep_unedited_occurrences(
     restated: &mut CalendarEvent,
     edited: &CalendarEvent,
     icalendar: &str,
     earlier: &CalendarEvent,
     newer: Option<&CalendarEvent>,
-) -> BTreeSet<String> {
-    let mut edited_guests = BTreeSet::new();
+    on_conflict: OnConflict,
+) -> KeptOccurrences {
+    let mut result = KeptOccurrences::default();
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
     let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
     let series_newer = newer.map(whole);
     let empty = Map::new();
     let Some(overrides) = restated.recurrence_overrides.as_mut() else {
-        return edited_guests;
+        return result;
     };
     for (id, after) in overrides {
         let before = earlier
@@ -185,14 +188,32 @@ pub(crate) fn keep_unedited_occurrences(
         let own = newer
             .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
             .filter(|fields| !fields.contains_key(EXCLUDED));
+        let has_newer = own.is_some();
         let (own, series_of_own) = match (own, &series_newer) {
             (Some(own), Some(series)) => (own, series),
             _ => (before, &series_was),
         };
         let differs =
             |name: &str| value(before, &series_was, name) != value(stated, &series_stated, name);
+        let ends_as_before = |was: &Value| {
+            was.as_str().is_some_and(|length| {
+                occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
+            })
+        };
+        // The two sides gave a field, or a field that belongs to it, different values.
+        let in_conflict = |name: &str| {
+            let unit = fields_of_unit(&name);
+            unit.iter().any(|name| {
+                differs(name)
+                    && !(*name == DURATION && ends_as_before(&value(before, &series_was, name)))
+            }) && unit.iter().any(|name| own.get(*name) != before.get(*name))
+                && unit.iter().any(|name| {
+                    value(own, series_of_own, name) != value(stated, &series_stated, name)
+                })
+        };
+        let of_server = |name: &str| on_conflict == OnConflict::KeepServer && in_conflict(name);
         // The start is a time in the zone, so both come from the same side.
-        let moved = differs(START) || differs(TIME_ZONE);
+        let moved = (differs(START) || differs(TIME_ZONE)) && !of_server(START);
         let mut kept = Map::new();
         let names: BTreeSet<&str> = before
             .keys()
@@ -201,15 +222,16 @@ pub(crate) fn keep_unedited_occurrences(
             .map(String::as_str)
             .chain([DURATION, START, TIME_ZONE])
             .collect();
+        if has_newer && (on_conflict != OnConflict::Fail || !names.iter().any(|n| in_conflict(n))) {
+            result.joined.insert(format!("{OVERRIDES}/{}", escaped(id)));
+        }
         for name in names {
             let was = value(before, &series_was, name);
             let now = value(stated, &series_stated, name);
             let of_the_time = [START, TIME_ZONE].contains(&name);
             let unedited = was == now && !(of_the_time && moved)
-                || (name == DURATION
-                    && was.as_str().is_some_and(|length| {
-                        occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
-                    }));
+                || (name == DURATION && ends_as_before(&was))
+                || of_server(name);
             if unedited {
                 if let Some(own) = own.get(name) {
                     kept.insert(name.to_owned(), own.clone());
@@ -223,7 +245,7 @@ pub(crate) fn keep_unedited_occurrences(
                 }
             } else {
                 if name == PARTICIPANTS {
-                    edited_guests.insert(id.clone());
+                    result.edited_guests.insert(id.clone());
                 }
                 if now != value(&empty, &series_now, name) {
                     kept.insert(name.to_owned(), now);
@@ -232,7 +254,25 @@ pub(crate) fn keep_unedited_occurrences(
         }
         *after = Value::Object(kept);
     }
-    edited_guests
+    result
+}
+
+/// What [`keep_unedited_occurrences`] found out about the overrides.
+#[derive(Default)]
+pub(crate) struct KeptOccurrences {
+    /// The ids of the overrides whose `participants` the user edited in this save.
+    pub edited_guests: BTreeSet<String>,
+    /// The units of the overrides that have the changes of both sides. They are no conflict.
+    pub joined: BTreeSet<String>,
+}
+
+/// The fields of an override that have a meaning only together with `name`.
+fn fields_of_unit<'a>(name: &'a &'a str) -> &'a [&'a str] {
+    match *name {
+        START | TIME_ZONE => &[START, TIME_ZONE],
+        "description" | "descriptionContentType" => &["description", "descriptionContentType"],
+        _ => std::slice::from_ref(name),
+    }
 }
 
 /// Names the zone of the start of an occurrence, when `patch` leaves the series in a different one.

@@ -654,3 +654,127 @@ fn a_name_that_a_different_client_gave_the_organizer_stays_when_evolution_adds_i
     assert_eq!(after.title.as_deref(), Some("Review"));
     assert_eq!(after.participants.unwrap()["o"]["name"], json!("David"));
 }
+
+/// Saves an edit of the occurrence of [`series_with_one_override`] after another client gave
+/// that occurrence `theirs`. Returns the stored override.
+fn occurrence_changed_on_both_sides(
+    edit: (&str, &str),
+    theirs: Value,
+    on_conflict: OnConflict,
+) -> Result<Value, SyncError> {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides/2026-01-20T09:00:00": theirs}),
+    );
+    let edited = loaded.replace(edit.0, edit.1);
+    assert_ne!(edited, loaded);
+    save(&fixture, &id, &edited, &loaded, on_conflict)?;
+    let mut overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    Ok(overrides
+        .remove("2026-01-20T09:00:00")
+        .unwrap_or(Value::Null))
+}
+
+#[test]
+fn two_clients_can_change_different_fields_of_one_occurrence() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let stored = occurrence_changed_on_both_sides(
+            ("SUMMARY:Review", "SUMMARY:Planning"),
+            json!({"title": "Review", "description": "Bring notes"}),
+            on_conflict,
+        );
+        assert_eq!(
+            stored.unwrap(),
+            json!({"title": "Planning", "description": "Bring notes"}),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn both_sides_changing_one_field_of_an_occurrence_is_a_conflict_of_that_field_only() {
+    let edit = (
+        "SUMMARY:Review",
+        "SUMMARY:Planning\r\nDESCRIPTION:Bring notes",
+    );
+    let theirs = json!({"title": "Retro", "priority": 1});
+    let save = |on_conflict| occurrence_changed_on_both_sides(edit, theirs.clone(), on_conflict);
+
+    let refused = save(OnConflict::Fail);
+    assert!(
+        matches!(refused, Err(SyncError::OutOfSync(_))),
+        "{refused:?}"
+    );
+    for (on_conflict, title) in [
+        (OnConflict::KeepLocal, "Planning"),
+        (OnConflict::KeepServer, "Retro"),
+    ] {
+        assert_eq!(
+            save(on_conflict).unwrap(),
+            json!({"title": title, "description": "Bring notes", "priority": 1}),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn the_same_change_of_an_occurrence_on_both_sides_is_no_conflict() {
+    let stored = occurrence_changed_on_both_sides(
+        (
+            "SUMMARY:Review",
+            "SUMMARY:Planning\r\nDESCRIPTION:Bring notes",
+        ),
+        json!({"title": "Planning"}),
+        OnConflict::Fail,
+    );
+    assert_eq!(
+        stored.unwrap(),
+        json!({"title": "Planning", "description": "Bring notes"})
+    );
+}
+
+#[test]
+fn the_start_of_an_occurrence_and_its_zone_come_from_the_same_side() {
+    let edit = (
+        "DTSTART:20260120T090000Z",
+        "DTSTART;TZID=Europe/Berlin:20260120T110000",
+    );
+    let theirs =
+        json!({"title": "Review", "start": "2026-01-20T07:00:00", "timeZone": "Asia/Tokyo"});
+    let save = |on_conflict| occurrence_changed_on_both_sides(edit, theirs.clone(), on_conflict);
+    assert!(matches!(
+        save(OnConflict::Fail),
+        Err(SyncError::OutOfSync(_))
+    ));
+    let kept = save(OnConflict::KeepServer).unwrap();
+    assert_eq!(kept["start"], theirs["start"]);
+    assert_eq!(kept["timeZone"], theirs["timeZone"]);
+    let sent = save(OnConflict::KeepLocal).unwrap();
+    assert_eq!(sent["start"], "2026-01-20T11:00:00");
+    assert_eq!(sent["timeZone"], "Europe/Berlin");
+}
+
+#[test]
+fn an_occurrence_that_a_different_client_deleted_or_reset_is_a_conflict_with_an_edit() {
+    for theirs in [json!({"excluded": true}), Value::Null] {
+        let edit = ("SUMMARY:Review", "SUMMARY:Planning");
+        let save =
+            |on_conflict| occurrence_changed_on_both_sides(edit, theirs.clone(), on_conflict);
+        let refused = save(OnConflict::Fail);
+        assert!(
+            matches!(refused, Err(SyncError::OutOfSync(_))),
+            "{refused:?}"
+        );
+        assert_eq!(save(OnConflict::KeepServer).unwrap(), theirs);
+        assert_eq!(
+            save(OnConflict::KeepLocal).unwrap()["title"],
+            json!("Planning")
+        );
+    }
+}

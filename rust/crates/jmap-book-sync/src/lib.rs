@@ -554,6 +554,7 @@ impl BookSync {
                 base.on_conflict,
                 &resolved,
                 &card,
+                &BTreeSet::new(),
                 uid,
             )
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,

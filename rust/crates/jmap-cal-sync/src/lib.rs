@@ -1278,7 +1278,7 @@ impl CalSync {
             patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
-        let edited_guest_overrides =
+        let kept_occurrences =
             if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
                 let shown = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
                 if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
@@ -1288,12 +1288,13 @@ impl CalSync {
                         icalendar,
                         earlier,
                         shown.as_ref(),
+                        base.map(|base| base.on_conflict).unwrap_or_default(),
                     )
                 } else {
-                    BTreeSet::new()
+                    patch::KeptOccurrences::default()
                 }
             } else {
-                BTreeSet::new()
+                patch::KeptOccurrences::default()
             };
         // The retry below starts from the text again.
         let (stated, event) = (given, &restated);
@@ -1309,6 +1310,7 @@ impl CalSync {
                 base.on_conflict,
                 &current,
                 event,
+                &kept_occurrences.joined,
                 uid,
             )
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
@@ -1321,7 +1323,11 @@ impl CalSync {
             // A received message does not replace the answers that an occurrence has.
             patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);
         } else {
-            patch::propagate_new_series_guests(&mut patch, &current, &edited_guest_overrides);
+            patch::propagate_new_series_guests(
+                &mut patch,
+                &current,
+                &kept_occurrences.edited_guests,
+            );
             if base.is_none() {
                 // With no base, "no answer yet" in the text can be older than the answer of the guest.
                 patch::keep_given_answers(&mut patch);

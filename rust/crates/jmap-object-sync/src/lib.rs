@@ -552,11 +552,15 @@ where
 ///
 /// `base` is the parsed base copy. A base that does not parse gives the plain
 /// [`ObjectKind::diff`], so a bad base does not block every save of the object.
+///
+/// `joined` has the units where `edited` has the changes of both sides already. They are
+/// no conflict.
 pub fn patch_since<K: ObjectKind>(
     base: Result<K::Object, impl Display>,
     on_conflict: OnConflict,
     current: &K::Object,
     edited: &K::Object,
+    joined: &BTreeSet<String>,
     uid: &str,
 ) -> Result<Map<String, Value>, OutOfSync> {
     let base = match base {
@@ -566,7 +570,8 @@ pub fn patch_since<K: ObjectKind>(
             return Ok(K::diff(current, edited));
         }
     };
-    let conflicts = K::conflicts(&base, current, edited);
+    let mut conflicts = K::conflicts(&base, current, edited);
+    conflicts.retain(|unit| !joined.contains(unit));
     if conflicts.is_empty() {
         return Ok(K::diff_since_except(
             &base,
@@ -1157,6 +1162,7 @@ mod tests {
             OnConflict::KeepLocal,
             &current,
             &edited,
+            &BTreeSet::new(),
             "uid",
         )
         .unwrap();
@@ -1179,6 +1185,7 @@ mod tests {
             OnConflict::Fail,
             &current,
             &edited,
+            &BTreeSet::new(),
             "uid",
         )
         .unwrap();
@@ -1205,6 +1212,7 @@ mod tests {
             OnConflict::KeepLocal,
             &current,
             &edited,
+            &BTreeSet::new(),
             "uid",
         )
         .unwrap();
@@ -1215,6 +1223,7 @@ mod tests {
             OnConflict::KeepServer,
             &current,
             &edited,
+            &BTreeSet::new(),
             "uid",
         )
         .unwrap();
@@ -1226,6 +1235,7 @@ mod tests {
                 OnConflict::Fail,
                 &current,
                 &edited,
+                &BTreeSet::new(),
                 "uid"
             ),
             Err(OutOfSync)
