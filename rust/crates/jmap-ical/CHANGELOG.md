@@ -25,7 +25,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 - `event_to_ical` left out the `ORGANIZER` of a meeting with guests when only
   `organizerCalendarAddress` named the organizer and no participant had the `owner`
-  role. It now writes the line, also in each changed occurrence of a series.
+  role. It now writes the line, also in each changed occurrence of a series, and
+  aligns any matching non-owner guest's position, address casing, and `SENT-BY`
+  with the synthesized `ORGANIZER` so round trips reach a fixed point.
 - A reminder offset of `-PT0S` or `-P0D` is now read and written as `PT0S`, as
   libical does. Before, a save of a different change also sent the reminder.
 - `ical_to_event` dropped an organizer or a guest whose address has a Unicode space

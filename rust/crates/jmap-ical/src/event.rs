@@ -1096,16 +1096,62 @@ pub fn drawn_alarms(event: &CalendarEvent) -> Vec<Component> {
 ///
 /// With no owner, the organizer comes from `organizerCalendarAddress`, if the
 /// event has a guest. Evolution makes the user the organizer of a meeting that
-/// shows none, and it does not save an organizer with no guest.
+/// shows none, and it does not save an organizer with no guest. When one of the
+/// guests matches that address case-insensitively, it moves to the front and
+/// uses the organizer address casing on both lines so reading back reaches a
+/// fixed point.
 pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
+    let mut participants: Vec<(&String, &Value, &str)> = event
+        .participants
+        .iter()
+        .flatten()
+        .filter_map(|(key, participant)| Some((key, participant, calendar_address(participant)?)))
+        .collect();
+    participants.sort_by_key(|(key, _, _)| participant_sort_key(key));
+
+    let has_owner = participants
+        .iter()
+        .any(|(_, participant, _)| holds_role(participant, OWNER_ROLE));
+    let fallback_organizer = (!has_owner && !participants.is_empty())
+        .then(|| {
+            event
+                .organizer_calendar_address
+                .as_deref()
+                .filter(|address| names_a_uri(address) && !is_data_uri(address))
+        })
+        .flatten();
+
     let mut lines = Vec::new();
     let mut organizer_drawn = false;
-    let mut participants: Vec<(&String, &Value)> = event.participants.iter().flatten().collect();
-    participants.sort_by_key(|(key, _)| participant_sort_key(key));
-    for (_, participant) in participants {
-        let Some(address) = calendar_address(participant) else {
+    let mut promoted_index = None;
+    if let Some(address) = fallback_organizer {
+        organizer_drawn = true;
+        if let Some(index) = participants
+            .iter()
+            .position(|(_, _, other)| other.eq_ignore_ascii_case(address))
+        {
+            let (_, participant, _) = participants[index];
+            lines.push(
+                make_uri_entry("ORGANIZER", address)
+                    .with_named_params("CN", stated_name(participant))
+                    .with_sent_by(participant),
+            );
+            lines.push(drawn_attendee(
+                participant,
+                address,
+                spelled(&PARTICIPANT_ROLES, participant.get("roles")),
+                event.participants.as_ref(),
+            ));
+            promoted_index = Some(index);
+        } else {
+            lines.push(make_uri_entry("ORGANIZER", address));
+        }
+    }
+
+    for (index, (_, participant, address)) in participants.into_iter().enumerate() {
+        if promoted_index == Some(index) {
             continue;
-        };
+        }
         let owns = holds_role(participant, OWNER_ROLE);
         let role = spelled(&PARTICIPANT_ROLES, participant.get("roles"));
         if owns && !organizer_drawn {
@@ -1119,60 +1165,51 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
         if owns && role.is_none() {
             continue;
         }
-        lines.push(
-            make_uri_entry("ATTENDEE", address)
-                .with_named_params("CN", stated_name(participant))
-                .with_named_params(
-                    "CUTYPE",
-                    spelled(&PARTICIPANT_KINDS, participant.get("kind")),
-                )
-                .with_named_params("ROLE", role)
-                .with_named_params(
-                    "PARTSTAT",
-                    spelled(
-                        &PARTICIPATION_STATUSES,
-                        participant.get("participationStatus"),
-                    ),
-                )
-                .with_named_params("RSVP", expects_reply(participant).then_some("TRUE"))
-                .with_sent_by(participant)
-                .with_uri_params(
-                    ICalendarParameterName::DelegatedFrom,
-                    participant_uri_set(participant, "delegatedFrom", event.participants.as_ref()),
-                )
-                .with_uri_params(
-                    ICalendarParameterName::DelegatedTo,
-                    participant_uri_set(participant, "delegatedTo", event.participants.as_ref()),
-                )
-                .with_uri_params(
-                    ICalendarParameterName::Member,
-                    participant_uri_set(participant, "memberOf", event.participants.as_ref()),
-                ),
-        );
-    }
-    if !organizer_drawn
-        && !lines.is_empty()
-        && let Some(address) = event
-            .organizer_calendar_address
-            .as_deref()
-            .filter(|address| names_a_uri(address) && !is_data_uri(address))
-    {
-        let name = event
-            .participants
-            .iter()
-            .flatten()
-            .map(|(_, participant)| participant)
-            .find(|participant| {
-                calendar_address(participant)
-                    .is_some_and(|other| other.eq_ignore_ascii_case(address))
-            })
-            .and_then(stated_name);
-        lines.insert(
-            0,
-            make_uri_entry("ORGANIZER", address).with_named_params("CN", name),
-        );
+        lines.push(drawn_attendee(
+            participant,
+            address,
+            role,
+            event.participants.as_ref(),
+        ));
     }
     lines
+}
+
+/// Draw one `ATTENDEE` property line for `participant` using `address`.
+fn drawn_attendee(
+    participant: &Value,
+    address: &str,
+    role: Option<&str>,
+    participants: Option<&BTreeMap<String, Value>>,
+) -> ICalendarEntry {
+    make_uri_entry("ATTENDEE", address)
+        .with_named_params("CN", stated_name(participant))
+        .with_named_params(
+            "CUTYPE",
+            spelled(&PARTICIPANT_KINDS, participant.get("kind")),
+        )
+        .with_named_params("ROLE", role)
+        .with_named_params(
+            "PARTSTAT",
+            spelled(
+                &PARTICIPATION_STATUSES,
+                participant.get("participationStatus"),
+            ),
+        )
+        .with_named_params("RSVP", expects_reply(participant).then_some("TRUE"))
+        .with_sent_by(participant)
+        .with_uri_params(
+            ICalendarParameterName::DelegatedFrom,
+            participant_uri_set(participant, "delegatedFrom", participants),
+        )
+        .with_uri_params(
+            ICalendarParameterName::DelegatedTo,
+            participant_uri_set(participant, "delegatedTo", participants),
+        )
+        .with_uri_params(
+            ICalendarParameterName::Member,
+            participant_uri_set(participant, "memberOf", participants),
+        )
 }
 
 /// Resolves a participant URI set (`delegatedFrom`, `delegatedTo`, `memberOf`)
@@ -3018,18 +3055,14 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
             "participants" => {
                 if value.is_null() {
                     instance.participants = None;
-                    modified = true;
+                    check_participants = true;
                 } else if let Some(entries) = value.as_object() {
                     let map: BTreeMap<String, Value> = entries
                         .iter()
                         .map(|(key, entry)| (key.clone(), entry.clone()))
                         .collect();
                     instance.participants = (!map.is_empty()).then_some(map);
-                    if draws_override_field(event, name, value) {
-                        modified = true;
-                    } else {
-                        check_participants = true;
-                    }
+                    check_participants = true;
                 }
                 continue;
             }

@@ -1070,3 +1070,178 @@ fn vtimezone_observance_local_until_across_year_boundary_matches_utc_until() {
         "Pass 2 UTC UNTIL on 2024-12-31Z must still include the 2025-01-01 local transition"
     );
 }
+
+#[test]
+fn override_without_organizer_and_mixed_case_attendee_reaches_fixed_point() {
+    // Minimized fuzz_ical_roundtrip crash: series ORGANIZER has mixed case
+    // (`exampLe.com`), override omits ORGANIZER and lists the same address in
+    // lowercase (`example.com`). Inheriting `organizerCalendarAddress` must
+    // align the synthesized ORGANIZER and matching ATTENDEE on the first export.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:mixed-case-override-org\r\n\
+        DTSTART:20260915T100000\r\n\
+        ORGANIZER;CN=Jane Doe:mailto:jane.doe@exampLe.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:mixed-case-override-org\r\n\
+        RECURRENCE-ID:20261020T100000\r\n\
+        DTSTART:20261020T103000\r\n\
+        ATTENDEE;CN=Jane Doe:mailto:jane.doe@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 import succeeds");
+
+    assert_eq!(ical2, ical3, "Export_2 and Export_3 must match");
+    assert_eq!(event2, event3, "Event_2 and Event_3 must match");
+}
+
+#[test]
+fn override_without_organizer_reorders_matching_attendee_to_fixed_point() {
+    // Override omits ORGANIZER and lists another attendee before the series
+    // organizer. Synthesizing ORGANIZER from inherited organizerCalendarAddress
+    // must place the matching attendee first so export_2 matches export_3.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:reordered-override-org\r\n\
+        DTSTART:20260915T100000\r\n\
+        ORGANIZER;CN=Jane Doe:mailto:jane@example.com\r\n\
+        ATTENDEE;CN=Jane Doe:mailto:jane@example.com\r\n\
+        ATTENDEE;CN=Bob Smith:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:reordered-override-org\r\n\
+        RECURRENCE-ID:20261020T100000\r\n\
+        DTSTART:20261020T103000\r\n\
+        ATTENDEE;CN=Bob Smith:mailto:bob@example.com\r\n\
+        ATTENDEE;CN=Jane Doe:mailto:jane@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 import succeeds");
+
+    assert_eq!(ical2, ical3, "Export_2 and Export_3 must match");
+    assert_eq!(event2, event3, "Event_2 and Event_3 must match");
+}
+
+#[test]
+fn override_without_organizer_copies_sent_by_onto_synthesized_organizer() {
+    // Override omits ORGANIZER, and the ATTENDEE matching the inherited
+    // organizerCalendarAddress carries SENT-BY. Both ORGANIZER and ATTENDEE
+    // must carry SENT-BY on export_2 so export_2 matches export_3.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:sent-by-override-org\r\n\
+        DTSTART:20260915T100000\r\n\
+        ORGANIZER:mailto:jane@example.com\r\n\
+        ATTENDEE:mailto:bob@example.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:sent-by-override-org\r\n\
+        RECURRENCE-ID:20261020T100000\r\n\
+        DTSTART:20261020T103000\r\n\
+        ATTENDEE;SENT-BY=\"mailto:sec@example.com\":mailto:jane@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 import succeeds");
+
+    assert_eq!(ical2, ical3, "Export_2 and Export_3 must match");
+    assert_eq!(event2, event3, "Event_2 and Event_3 must match");
+}
+
+#[test]
+fn override_omitting_only_organizer_reaches_fixed_point() {
+    // Override has no other changes besides omitting ORGANIZER. Once the
+    // inherited organizerCalendarAddress restores the identical guest lines,
+    // modified_instance must not emit a detached VEVENT that disappears on
+    // the next round trip.
+    let ical = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:only-missing-org-override\r\n\
+        DTSTART:20260915T100000\r\n\
+        ORGANIZER;CN=Jane Doe:mailto:jane@example.com\r\n\
+        ATTENDEE;CN=Jane Doe:mailto:jane@example.com\r\n\
+        END:VEVENT\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:only-missing-org-override\r\n\
+        RECURRENCE-ID:20261020T100000\r\n\
+        DTSTART:20261020T100000\r\n\
+        ATTENDEE;CN=Jane Doe:mailto:jane@example.com\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+
+    let event1 = ical_to_event(ical).expect("Pass 1 import succeeds");
+    let ical2 = event_to_ical(&event1);
+    let event2 = ical_to_event(&ical2).expect("Pass 2 import succeeds");
+    let ical3 = event_to_ical(&event2);
+    let event3 = ical_to_event(&ical3).expect("Pass 3 import succeeds");
+
+    assert_eq!(ical2, ical3, "Export_2 and Export_3 must match");
+    assert_eq!(event2, event3, "Event_2 and Event_3 must match");
+}
+
+#[test]
+fn organizer_calendar_address_aligns_matching_non_owner_attendee() {
+    // A JSCalendar event with organizerCalendarAddress and a matching non-owner
+    // participant listed after another guest must emit ORGANIZER and the
+    // matching ATTENDEE first with the organizer address casing, CN, and SENT-BY.
+    let event: jmap_proto::calendars::CalendarEvent = serde_json::from_value(serde_json::json!({
+        "@type": "Event",
+        "uid": "fallback-org-align",
+        "start": "2026-09-15T10:00:00",
+        "organizerCalendarAddress": "mailto:olga@example.com",
+        "participants": {
+            "a": {
+                "@type": "Participant",
+                "name": "Bob",
+                "calendarAddress": "mailto:bob@example.com",
+                "roles": {"attendee": true}
+            },
+            "o": {
+                "@type": "Participant",
+                "name": "Olga",
+                "calendarAddress": "MAILTO:Olga@example.com",
+                "sentBy": "sec@example.com",
+                "roles": {"attendee": true}
+            }
+        }
+    }))
+    .expect("valid event JSON");
+
+    let ical1 = event_to_ical(&event);
+    let event2 = ical_to_event(&ical1).expect("re-import succeeds");
+    let ical2 = event_to_ical(&event2);
+
+    let unfolded = ical1.replace("\r\n ", "");
+    assert_eq!(ical1, ical2, "First export must already be a fixed point");
+    assert!(
+        unfolded.contains(
+            "ORGANIZER;CN=Olga;SENT-BY=\"mailto:sec@example.com\":mailto:olga@example.com"
+        ),
+        "ORGANIZER carries CN, SENT-BY, and organizerCalendarAddress casing:\n{ical1}"
+    );
+    assert!(
+        unfolded.contains(
+            "ATTENDEE;CN=Olga;ROLE=REQ-PARTICIPANT;SENT-BY=\"mailto:sec@example.com\":mailto:olga@example.com"
+        ),
+        "ATTENDEE matches organizerCalendarAddress casing:\n{ical1}"
+    );
+}
