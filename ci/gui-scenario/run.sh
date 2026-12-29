@@ -821,8 +821,9 @@ run_instance() {
 		PIDS+=($!)
 
 		local recording="$run_dir/recording.mp4"
+		# The default preset takes 650 MB for each scenario, this one 100 MB.
 		ffmpeg -f x11grab -video_size "${geometry:-1280x1024}" -framerate 5 -i "$display" \
-			-y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
+			-preset ultrafast -threads 1 -y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
 		local rec_pid=$!
 
 		# Runs under gdb so a fatal signal leaves a backtrace in evolution.log

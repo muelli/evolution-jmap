@@ -73,7 +73,7 @@ run_attempt() {
 
 	local recording="$RECORDING_ROOT/gui-smoke-$$-$n.mp4"
 	ffmpeg -f x11grab -video_size 1280x1024 -framerate 10 -i "$DISPLAY_NUM" \
-		-y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
+		-preset ultrafast -threads 1 -y "$recording" >"$run_dir/ffmpeg.log" 2>&1 &
 	REC_PID=$!
 
 	local session_env=(
