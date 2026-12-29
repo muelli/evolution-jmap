@@ -33,6 +33,7 @@ fn deleted(kind: ChildKind, identity: &str) -> Deleted {
         enabled: false,
         due: Due::from_stamp(NOW as i64 + 30),
         refused: None,
+        ended: None,
     }
 }
 
@@ -167,6 +168,7 @@ fn a_source_is_read_with_its_kind_identity_name_and_due_time() {
             enabled: false,
             due: Some(due),
             refused: None,
+            ended: None,
         })
     );
 
@@ -251,5 +253,39 @@ fn a_refused_delete_gives_a_warning_with_the_reason_until_it_is_shown() {
         // SAFETY: as above.
         unsafe { jmap_config::delete_refused::write(source.0.as_ptr(), None) };
         assert_eq!(refusal(), None, "the user saw it");
+    }
+}
+
+/// The user must see why a calendar that nobody shares any more is still here.
+#[test]
+fn a_share_that_ended_with_unsent_changes_tells_why_it_is_still_here() {
+    let texts = [
+        (
+            E_SOURCE_EXTENSION_CALENDAR,
+            "Calendar \"Team\" is no longer shared with you.",
+            "The calendar is still here because it has changes that are not on the server. To remove it from this computer, delete the calendar. Nothing is deleted on the server.",
+        ),
+        (
+            E_SOURCE_EXTENSION_ADDRESS_BOOK,
+            "Address book \"Team\" is no longer shared with you.",
+            "The address book is still here because it has changes that are not on the server. To remove it from this computer, delete the address book. Nothing is deleted on the server.",
+        ),
+    ];
+    for (extension, primary, secondary) in texts {
+        let source = TestSource::new(Some(extension));
+        let ended = || source.read().expect("a collection").ended_share();
+        // SAFETY: a live source and a NUL-terminated string.
+        unsafe { e_source_set_display_name(source.0.as_ptr(), c"Team".as_ptr()) };
+        assert_eq!(ended(), None, "a usual share");
+
+        // SAFETY: a live source.
+        unsafe { jmap_config::ended_share::write(source.0.as_ptr(), Some(NOW as i64)) };
+        assert_eq!(ended(), Some((primary.to_owned(), secondary.to_owned())));
+
+        // SAFETY: as above.
+        unsafe {
+            jmap_config::pending_delete::write(source.0.as_ptr(), Due::from_stamp(NOW as i64))
+        };
+        assert_eq!(ended(), None, "the user deleted it");
     }
 }

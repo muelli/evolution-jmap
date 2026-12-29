@@ -68,6 +68,8 @@
 //!   backend added to a mail identity.
 //! - [`delete_refused`] is the storage for the reason why this delete failed: the
 //!   `[JMAP Delete Refused]` extension. Evolution shows it once.
+//! - [`ended_share`] is the storage for the mark of a shared collection that ended
+//!   but has unsent changes: the `[JMAP Ended Share]` extension.
 //! - [`server_name`] is the storage for the name that the server gave a child
 //!   at the last fan-out: the `[JMAP Server Name]` extension. A different
 //!   display name is the name of the user, and the fan-out keeps it.
@@ -157,6 +159,7 @@ pub mod complete;
 pub mod config_lookup;
 pub mod defaults;
 pub mod delete_refused;
+pub mod ended_share;
 pub mod lookup_result;
 pub mod mail;
 pub mod module;
@@ -178,6 +181,7 @@ pub mod wizard_ticks;
 #[cfg(feature = "testing")]
 jmap_backend_core::initialise_parents_before_main!(
     delete_refused::Extension,
+    ended_share::Extension,
     oauth2::Extension,
     oauth2_service::Service,
     pending_delete::Extension,

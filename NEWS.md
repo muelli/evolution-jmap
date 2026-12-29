@@ -646,6 +646,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You set a star, marked a message as junk or deleted it, and the connection
   failed at that moment. If Evolution then crashed, the change was lost. Now it
   is on disk, and goes to the server later.
+- When another person stopped sharing a calendar or an address book with you,
+  Evolution removed it together with your changes that were not on the server
+  yet. Now it stays and a message tells why, and you can delete it from this
+  computer without a request to the server.
 
 ## 0.8.2 (2026-12-28)
 

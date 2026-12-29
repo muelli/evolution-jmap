@@ -210,6 +210,13 @@ fn stays_until_the_change_is_sent(kind: ChildKind, collection: &str) {
     let cache = child.cache_with_an_object(true);
 
     assert!(child.survives(), "the unsent change went away");
+    // SAFETY: a live source of this test.
+    let marked = unsafe { jmap_config::ended_share::read(child.source) }.is_some();
+    assert_eq!(
+        marked,
+        collection.contains('/'),
+        "only a share gets the mark"
+    );
 
     let mut error = ptr::null_mut();
     // SAFETY: a live cache. An upload clears the mark in the same way.
@@ -264,15 +271,14 @@ fn a_calendar_that_the_user_deleted_goes_also_with_an_unsent_event() {
     });
 }
 
-/// The user cannot delete a shared collection, so it must not stay for good.
 #[test]
-fn a_shared_calendar_goes_also_with_an_unsent_event() {
-    with_timeout(|| {
-        let child = Registered::new(ChildKind::Calendar, "A2/Cal5");
-        close(child.cache_with_an_object(true));
+fn a_shared_calendar_with_an_unsent_event_stays_until_the_event_is_sent() {
+    with_timeout(|| stays_until_the_change_is_sent(ChildKind::Calendar, "A2/Cal5"));
+}
 
-        assert!(!child.survives());
-    });
+#[test]
+fn a_shared_address_book_with_an_unsent_contact_stays_until_the_contact_is_sent() {
+    with_timeout(|| stays_until_the_change_is_sent(ChildKind::AddressBook, "A2/AB5"));
 }
 
 /// Nobody can tell if a cache that does not open has an unsent change.

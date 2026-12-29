@@ -267,6 +267,8 @@ To show or hide one:
 
 Each change takes effect at once. Evolution then refreshes the account, and the address book or calendar appears in Contacts or Calendar, or goes away. A hidden address book or calendar with offline changes that are not on the server yet stays until they are sent. Hiding deletes nothing on the server.
 
+When another person stops sharing an address book or a calendar with you, it goes away. If it has changes that are not on the server, it stays, and Evolution shows a message with the reason. To remove it from this computer, right-click it and select `Delete`. This deletes nothing on the server, and your changes in it are lost.
+
 ## Stars, labels and categories
 
 Use the star to flag a message. Use a label to put a message in a category, such as Work or Personal. Evolution offers five built-in labels: Important, Work, Personal, To Do, and Later. You can also add a label with your own name.

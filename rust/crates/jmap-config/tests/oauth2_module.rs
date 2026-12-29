@@ -26,6 +26,7 @@ use jmap_backend_core::subclass::register_static;
 use jmap_backend_core::test_module;
 use jmap_config::added_aliases::EXTENSION_NAME as ADDED_ALIASES;
 use jmap_config::delete_refused::EXTENSION_NAME as DELETE_REFUSED;
+use jmap_config::ended_share::EXTENSION_NAME as ENDED_SHARE;
 use jmap_config::module::{load, unload};
 use jmap_config::oauth2::EXTENSION_NAME;
 use jmap_config::pending_delete::EXTENSION_NAME as PENDING_DELETE;
@@ -139,6 +140,13 @@ fn the_module_load_registers_the_oauth2_extension_type() {
     assert!(
         !refused.is_null(),
         "e_module_load did not register the [JMAP Delete Refused] extension type"
+    );
+
+    // SAFETY: as above. The module load also registers the ended-share type.
+    let ended = unsafe { e_source_get_extension(source, ENDED_SHARE.as_ptr()) };
+    assert!(
+        !ended.is_null(),
+        "e_module_load did not register the [JMAP Ended Share] extension type"
     );
 
     // SAFETY: a live source this test created.

@@ -358,6 +358,18 @@ away before the undo window ends. The scenario does these steps and checks:
    reason of the server.
 4. Start Evolution again. The calendar shows, and the warning does not.
 
+### `shared-book-ended`
+
+An owner stops sharing an address book while the cache has a change that is not
+on the server. The scenario does these steps and checks:
+
+1. Share the address book. Contacts shows the contact in it.
+2. Write the mark of an unsent change for that contact into the cache.
+3. Withdraw the share. The address book stays, and an info bar tells why. The
+   info bar shows again after a new start of Evolution.
+4. Delete the address book. It disappears from the source selector. The server
+   still has it.
+
 ### `shared-book-while-running`
 
 An owner shares an address book while Evolution runs. The server sends no

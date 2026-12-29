@@ -117,6 +117,7 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
         }
         jmap_config::added_aliases::ensure_registered();
         jmap_config::delete_refused::ensure_registered();
+        jmap_config::ended_share::ensure_registered();
         jmap_config::oauth2::ensure_registered();
         jmap_config::pending_delete::ensure_registered();
         jmap_config::pending_delete_server::ensure_registered();

@@ -31,6 +31,8 @@ pub struct Deleted {
     pub due: Option<Due>,
     /// The reason why the last delete failed, if the user did not see it yet.
     pub refused: Option<String>,
+    /// The time from which the registry keeps a share that ended.
+    pub ended: Option<i64>,
 }
 
 /// The text and the timer of one info bar.
@@ -75,6 +77,7 @@ impl Deleted {
                 enabled: e_source_get_enabled(source) != GFALSE,
                 due: jmap_config::pending_delete::read(source),
                 refused: jmap_config::delete_refused::read(source),
+                ended: jmap_config::ended_share::read(source),
             })
         }
     }
@@ -100,15 +103,42 @@ impl Deleted {
         })
     }
 
+    /// Whether another user shares this collection.
+    pub fn is_shared(&self) -> bool {
+        split_shared_identity(&self.identity).is_some()
+    }
+
+    /// The two texts about a share that ended and stays because of unsent changes, or
+    /// `None` for each other collection.
+    pub fn ended_share(&self) -> Option<(String, String)> {
+        self.ended.filter(|_| self.due.is_none())?;
+        let name = self.display_name.as_str();
+        Some(match self.kind {
+            ChildKind::Calendar => (
+                // TRANSLATORS: %1$s is the name of the calendar.
+                translate_with(c"Calendar \"%1$s\" is no longer shared with you.", &[name]),
+                translate(
+                    c"The calendar is still here because it has changes that are not on the server. To remove it from this computer, delete the calendar. Nothing is deleted on the server.",
+                ),
+            ),
+            ChildKind::AddressBook => (
+                // TRANSLATORS: %1$s is the name of the address book.
+                translate_with(c"Address book \"%1$s\" is no longer shared with you.", &[name]),
+                translate(
+                    c"The address book is still here because it has changes that are not on the server. To remove it from this computer, delete the address book. Nothing is deleted on the server.",
+                ),
+            ),
+        })
+    }
+
     /// The info bar for this state at `now`, or `None` if no info bar shows.
     pub fn notice(&self, now: SystemTime) -> Option<Notice> {
         let Pending::Wait(left) = decide(self.enabled, self.due, now) else {
             return None;
         };
         let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-        let shared = split_shared_identity(&self.identity).is_some();
         let name = self.display_name.as_str();
-        let (primary, secondary) = match (self.kind, shared) {
+        let (primary, secondary) = match (self.kind, self.is_shared()) {
             (ChildKind::Calendar, true) => (
                 // TRANSLATORS: %1$s is the name of the calendar.
                 translate_with(c"Calendar \"%1$s\" is deleted.", &[name]),

@@ -72,6 +72,7 @@
 //!   [`removal`] removes the source, as in a populate.
 //! - [`deferred_delete`] holds the destroy back for an undo window. The delete
 //!   disables the child at once, and the destroy goes out at the due time.
+//! - [`ended_share`] lets the user remove a share that ended, on this computer only.
 //! - [`populate`] is the vfunc through which EDS first reaches all of this,
 //!   and it needs no server. It claims and exports the cached children of
 //!   previous sessions, so that an account works *offline*. Then it asks EDS
@@ -140,6 +141,7 @@ pub mod color;
 pub mod create_resource;
 pub mod deferred_delete;
 pub mod delete_resource;
+pub mod ended_share;
 pub mod factory;
 pub mod fan_out;
 pub mod follow_push;

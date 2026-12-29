@@ -11,6 +11,9 @@
 //!
 //! If the delete fails later, the registry stores the reason on the source
 //! (`jmap_config::delete_refused`), and the same view shows a warning once.
+//!
+//! A share that ended can stay because of unsent changes
+//! (`jmap_config::ended_share`). Each start of Evolution then shows the reason once.
 
 pub mod notice;
 pub mod shell_ext;

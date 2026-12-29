@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: evolution-jmap\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 04:29+0000\n"
+"POT-Creation-Date: 2026-12-29 05:10+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1940,73 +1940,99 @@ msgid "Close"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the calendar.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:90
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:93
 #, c-format
 msgid "Calendar \"%1$s\" could not be deleted."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason, for example from the server.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:92
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:95
 #, c-format
 msgid "The calendar shows again. The reason: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the address book.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:96
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:99
 #, c-format
 msgid "Address book \"%1$s\" could not be deleted."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason, for example from the server.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:98
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:101
 #, c-format
 msgid "The address book shows again. The reason: %1$s"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the calendar.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:114
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:119
+#, c-format
+msgid "Calendar \"%1$s\" is no longer shared with you."
+msgstr ""
+
 #: rust/crates/jmap-ui/src/undo_delete/notice.rs:121
+msgid ""
+"The calendar is still here because it has changes that are not on the "
+"server. To remove it from this computer, delete the calendar. Nothing is "
+"deleted on the server."
+msgstr ""
+
+#. TRANSLATORS: %1$s is the name of the address book.
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:126
+#, c-format
+msgid "Address book \"%1$s\" is no longer shared with you."
+msgstr ""
+
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:128
+msgid ""
+"The address book is still here because it has changes that are not on the "
+"server. To remove it from this computer, delete the address book. Nothing is "
+"deleted on the server."
+msgstr ""
+
+#. TRANSLATORS: %1$s is the name of the calendar.
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:144
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:151
 #, c-format
 msgid "Calendar \"%1$s\" is deleted."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:116
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:146
 msgid ""
 "The calendar is deleted for all users who share it. To keep it, click Undo "
 "before this message closes."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:123
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:153
 msgid ""
 "The calendar is deleted on the server. To keep it, click Undo before this "
 "message closes."
 msgstr ""
 
 #. TRANSLATORS: %1$s is the name of the address book.
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:128
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:135
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:158
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:165
 #, c-format
 msgid "Address book \"%1$s\" is deleted."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:130
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:160
 msgid ""
 "The address book is deleted for all users who share it. To keep it, click "
 "Undo before this message closes."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/notice.rs:137
+#: rust/crates/jmap-ui/src/undo_delete/notice.rs:167
 msgid ""
 "The address book is deleted on the server. To keep it, click Undo before "
 "this message closes."
 msgstr ""
 
-#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:371
+#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:390
 msgid "_Undo"
 msgstr ""
 
 #. TRANSLATORS: %1$s is the reason from the registry.
-#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:461
+#: rust/crates/jmap-ui/src/undo_delete/shell_ext.rs:480
 #, c-format
 msgid "The delete could not be undone: %1$s"
 msgstr ""

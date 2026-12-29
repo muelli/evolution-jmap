@@ -33,9 +33,9 @@
 //!
 //! The cache can have a change that the user made offline. Another client can
 //! unsubscribe the collection before the change is sent. Thus [`remove_obsolete`]
-//! keeps a collection of the user while the `unsent` module finds such a change, and
-//! a later populate removes it. The user can still delete it. A shared collection
-//! does not wait, because the user cannot delete one that does not leave.
+//! keeps a collection while the `unsent` module finds such a change, and a later
+//! populate removes it. The user can still delete it. For a shared collection,
+//! [`crate::ended_share`] makes that possible without a request to the server.
 //!
 //! ## A failed removal is reported, not raised
 //!
@@ -55,6 +55,7 @@ use glib_sys::{GError, GFALSE, g_error_free};
 use jmap_backend_core::marshal::read_string;
 use jmap_collection_sync::{Fanout, parse_resource_id, split_shared_identity};
 
+use crate::ended_share;
 use crate::resource_id::resource_id_of;
 use crate::unsent::unsent_changes;
 
@@ -132,7 +133,8 @@ pub unsafe fn remove_obsolete(fanout: &Fanout, children: &[*mut ESource]) -> Vec
 
 /// Whether the child `source` must stay because its cache has an unsent change.
 ///
-/// A cache that cannot be read is no proof that nothing waits.
+/// A cache that cannot be read is no proof that nothing waits. A shared child that
+/// stays also gets a mark, and the user can remove it (see [`crate::ended_share`]).
 ///
 /// # Safety
 ///
@@ -141,9 +143,6 @@ unsafe fn waits_for_upload(source: *mut ESource, resource_id: &str) -> bool {
     let Some((kind, identity)) = parse_resource_id(resource_id) else {
         return false;
     };
-    if split_shared_identity(identity.as_str()).is_some() {
-        return false;
-    }
     // The user deleted this collection, so nothing in it has to go out.
     // SAFETY: a valid source by contract.
     if unsafe { jmap_config::pending_delete::read(source) }.is_some() {
@@ -153,7 +152,7 @@ unsafe fn waits_for_upload(source: *mut ESource, resource_id: &str) -> bool {
     let Some(uid) = (unsafe { read_string(e_source_get_uid(source)) }) else {
         return false;
     };
-    match unsent_changes(kind, &uid) {
+    let waits = match unsent_changes(kind, &uid) {
         Ok(0) => false,
         Ok(count) => {
             tracing::info!(
@@ -171,7 +170,13 @@ unsafe fn waits_for_upload(source: *mut ESource, resource_id: &str) -> bool {
             );
             true
         }
+    };
+    if waits && split_shared_identity(identity.as_str()).is_some() {
+        // SAFETY: a valid source by contract. Each child of a collection is an
+        // `EServerSideSource`.
+        unsafe { ended_share::keep(source) };
     }
+    waits
 }
 
 /// Calls `e_source_remove_sync` once and changes a failure into a readable

@@ -459,6 +459,13 @@ unsafe extern "C" fn child_added(backend: *mut ECollectionBackend, child_source:
         // the vfunc. `evolution-source-registry` holds these only as
         // `EServerSideSource`s.
         unsafe { offer_deletion(child_source) };
+        // The share can have ended before the registry stopped.
+        // SAFETY: as above.
+        unsafe {
+            if jmap_config::ended_share::read(child_source).is_some() {
+                crate::ended_share::offer_removal(child_source);
+            }
+        }
 
         // `(transfer none)`. NULL only for a backend that EDS did not
         // construct from a source.

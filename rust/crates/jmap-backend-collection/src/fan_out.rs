@@ -489,6 +489,8 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
             // important. A child from the cache has no publish and no
             // `child_added`. Thus only this call gives it the changed rights.
             collection.set_remote_deletable(source.as_ptr(), remote_deletable);
+            // SAFETY: `source` is alive. Only a child of a collection has the mark.
+            unsafe { crate::ended_share::returned(source.as_ptr()) };
             Adopted::Written { published: is_new }
         }
         Err(setting) => Adopted::Abandoned(setting),

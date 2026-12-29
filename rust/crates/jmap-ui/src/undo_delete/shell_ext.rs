@@ -6,9 +6,10 @@
 //!
 //! An `EExtension` on `E_TYPE_SHELL_VIEW`. It works only on the views with the
 //! names `"calendar"` and `"addressbook"`, and each view shows only its own kind
-//! of collection. The view watches `ESourceRegistry::source-changed`. When a
-//! source gets a due time, the view submits an `EAlert` to its shell content.
-//! The alert has an Undo button and closes at the due time.
+//! of collection. The view watches the `source-added` and `source-changed`
+//! signals of `ESourceRegistry`. When a source gets a due time, the view submits
+//! an `EAlert` to its shell content. The alert has an Undo button and closes at
+//! the due time. A share that ended gives a warning with no button.
 //!
 //! `e_alert_add_widget` adds the button, not `e_alert_add_action`. The action
 //! type of that function is `GtkAction` before 3.55 and `EUIAction` after it.
@@ -79,6 +80,7 @@ const SHOWN: ObjectData<Shown> = ObjectData::new(c"jmap-undo-delete-shown");
 
 /// The deletes that a view showed an info bar for: the uid and the due time.
 /// A new delete of the same source has a new due time, and gets a new info bar.
+/// For a share that ended, the time is that of its mark.
 type Shown = RefCell<HashSet<(String, i64)>>;
 
 /// The Undo button of the info bar this view shows now, if any.
@@ -113,17 +115,20 @@ unsafe fn constructed(extension: *mut EExtension) {
         ACTIVE.set(view.cast(), Active::default());
 
         // The view is the object of the connection, so GLib disconnects the
-        // handler when the view is finalized.
-        g_signal_connect_object(
-            registry.cast(),
-            c"source-changed".as_ptr(),
-            gcallback(
-                on_source_changed
-                    as unsafe extern "C" fn(*mut ESourceRegistry, *mut ESource, gpointer),
-            ),
-            view.cast(),
-            0,
-        );
+        // handlers when the view is finalized.
+        // A share can start while Evolution runs, and end later.
+        for signal in [c"source-added", c"source-changed"] {
+            g_signal_connect_object(
+                registry.cast(),
+                signal.as_ptr(),
+                gcallback(
+                    on_source_changed
+                        as unsafe extern "C" fn(*mut ESourceRegistry, *mut ESource, gpointer),
+                ),
+                view.cast(),
+                0,
+            );
+        }
 
         // Item 174: Ctrl+Z undoes the delete while the bar shows. The key
         // reaches the window before the widget the user's focus is on, so
@@ -245,8 +250,8 @@ unsafe extern "C" fn on_source_changed(
     );
 }
 
-/// Shows the info bar for `source` if a delete of it is pending, and the view
-/// did not show it before.
+/// Shows the info bar for `source` if a delete of it is pending, or if it is a
+/// share that ended, and the view did not show it before.
 ///
 /// # Safety
 ///
@@ -260,6 +265,10 @@ unsafe fn consider(view: *mut EShellView, kind: ChildKind, source: *mut ESource)
     if deleted.kind != kind {
         return;
     }
+    if deleted.is_shared() {
+        // SAFETY: the contract of this function.
+        unsafe { jmap_config::ended_share::watch(source) };
+    }
     if let Some((primary, secondary)) = deleted.refusal() {
         // SAFETY: the contract of this function. The write needs no callback:
         // if it fails, the next start of Evolution shows the warning again.
@@ -271,10 +280,14 @@ unsafe fn consider(view: *mut EShellView, kind: ChildKind, source: *mut ESource)
         }
         return;
     }
-    let Some(notice) = deleted.notice(SystemTime::now()) else {
-        return;
+    let ended = deleted.ended_share();
+    let notice = deleted.notice(SystemTime::now());
+    let since = match (&ended, &notice) {
+        (Some(_), _) => deleted.ended,
+        (None, Some(_)) => deleted.due.map(Due::stamp),
+        (None, None) => None,
     };
-    let Some(due) = deleted.due else {
+    let Some(since) = since else {
         return;
     };
     // SAFETY: a valid source. The uid is a string that the source owns.
@@ -287,11 +300,17 @@ unsafe fn consider(view: *mut EShellView, kind: ChildKind, source: *mut ESource)
         return;
     };
     // Only the main thread uses the set, and no borrow is open.
-    if !shown.borrow_mut().insert((uid, due.stamp())) {
+    if !shown.borrow_mut().insert((uid, since)) {
         return;
     }
     // SAFETY: the contract of this function.
-    unsafe { show(view, source, &notice) };
+    unsafe {
+        if let Some((primary, secondary)) = ended {
+            warn(view, &primary, &secondary);
+        } else if let Some(notice) = notice {
+            show(view, source, &notice);
+        }
+    }
 }
 
 /// Shows a warning in the content of `view`.
