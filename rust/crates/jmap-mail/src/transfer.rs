@@ -246,9 +246,9 @@ use crate::folder::{
 use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
-    copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
-    set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords, set_start_keywords,
-    settle_junk_click, swap_pending_filing, undo_junk_mark,
+    copy_junk_mark, copy_keywords, junk_click, pending_append, pending_filing, row_keywords,
+    server_keywords, set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords,
+    set_start_keywords, settle_junk_click, swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
@@ -1093,7 +1093,7 @@ unsafe fn carried_only_here(folder: *mut CamelFolder, uid: &CStr, waiting: &Fili
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`, and `marked` at a live row whose
-/// keywords go with the message.
+/// junk mark goes with the message.
 unsafe fn join_other_filings(
     walk: &mut JunkWalk,
     folder: *mut CamelFolder,
@@ -1124,7 +1124,11 @@ unsafe fn join_other_filings(
             if let Some(origin) = waiting.out_of_mailbox() {
                 let owner = waiting.origin_owner().cloned();
                 let joined = Filing::moved_from_account(origin.clone(), owner, into.clone());
-                rewrite_origin_row(folder, uid, origin, joined, marked);
+                if let Some(marked) = marked {
+                    // The other marks of that row can be newer than the ones here.
+                    copy_junk_mark(marked, info.as_ptr());
+                }
+                rewrite_origin_row(folder, uid, origin, joined, None);
             } else if swap_pending_filing(info.as_ptr(), Some(&waiting), None).is_ok() {
                 clear_mark_unless_clicked(summary, info.as_ptr());
                 save_row(summary, info.as_ptr());

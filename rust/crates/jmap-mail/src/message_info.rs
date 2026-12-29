@@ -2066,6 +2066,21 @@ pub(crate) unsafe fn copy_keywords(from: *mut CamelMessageInfo, to: *mut CamelMe
     }
 }
 
+/// Gives the junk mark of one row, or its absence, to another row of the message.
+/// A click on that other row does not count any more.
+///
+/// # Safety
+///
+/// `from` and `to` must be live message infos.
+pub(crate) unsafe fn copy_junk_mark(from: *mut CamelMessageInfo, to: *mut CamelMessageInfo) {
+    let marks = CAMEL_MESSAGE_JUNK | CAMEL_MESSAGE_NOTJUNK;
+    // SAFETY: the contract above.
+    unsafe {
+        camel_message_info_set_flags(to, marks, camel_message_info_get_flags(from));
+        set_junk_click(to, None);
+    }
+}
+
 /// Takes the junk mark and the click of the user off the row, and shows the
 /// mark that the server has.
 ///

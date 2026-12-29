@@ -323,6 +323,20 @@ impl Fixture {
         uid
     }
 
+    /// Another client marks the message as read and as important.
+    fn star_and_read_elsewhere(&self, uid: &Id) {
+        self.server
+            .with_account_mut(self.server.account_id(), |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(uid).unwrap().clone();
+                    let keywords = email.keywords.get_or_insert_default();
+                    keywords.insert("$seen".into(), true);
+                    keywords.insert("$flagged".into(), true);
+                    emails.update(uid, email);
+                });
+            });
+    }
+
     /// A new message in the inbox, with a row.
     fn message(&self) -> Id {
         let uid = self.deliver_with(&self.inbox_id, |seed| seed);
@@ -1804,6 +1818,33 @@ fn a_drag_out_of_junk_ends_a_junk_mark_on_the_other_row() {
         fixture.assert_only_in(&uid, &fixture.projects_id);
         assert!(!fixture.has_keyword(&uid, "$junk"), "{inbox_first}");
         fixture.assert_shows_as_good(&projects, &uid);
+    }
+}
+
+/// Another client reads and stars a message that is in the inbox and in Junk. Only the
+/// inbox lists it again. A drag out of Junk joins the waiting move of the inbox, but the
+/// old marks of the Junk row must not go to the server.
+#[test]
+fn a_drag_out_of_junk_keeps_the_newer_marks_of_the_other_row() {
+    for inbox_first in [true, false] {
+        let fixture = Fixture::start();
+        let uid = fixture.message_in_inbox_and_junk();
+        let junk = fixture.open(JUNK);
+        junk.refresh();
+        let projects = fixture.open("Projects");
+        fixture.star_and_read_elsewhere(&uid);
+        fixture.inbox.refresh();
+        fixture.go_offline();
+        fixture.inbox.drag(&uid, &junk);
+        junk.drag(&uid, &projects);
+
+        fixture.go_online();
+        fixture.synchronize_both(&junk, inbox_first);
+        projects.synchronize().unwrap();
+
+        fixture.assert_only_in(&uid, &fixture.projects_id);
+        assert!(fixture.has_keyword(&uid, "$flagged"), "{inbox_first}");
+        assert!(fixture.has_keyword(&uid, "$seen"), "{inbox_first}");
     }
 }
 
