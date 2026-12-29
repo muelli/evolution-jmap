@@ -46,6 +46,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   moved the event to another calendar, the move failed. If you were offline,
   Evolution deleted the event on the server and made it again: the guests got a
   cancellation, and a change from another program was lost. Now the event moves.
+- When you copied a series to another calendar offline, deleted the original, and
+  the connection broke during that deletion, a later offline move of the copy to
+  the first calendar lost the series on the server. Now the series stays.
 - When you deleted a new contact while its upload ran, it came back, also on the
   server. Now it stays deleted.
 - When the connection broke while a new contact went to the server, and you then

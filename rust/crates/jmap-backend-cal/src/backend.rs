@@ -1190,10 +1190,11 @@ unsafe extern "C" fn save_component_sync(
             }
             _ => (overwrite_existing, extra),
         };
-        // EDS keeps no extra when an event takes the row of its own waiting deletion.
+        // EDS keeps no extra when an event takes the row of its own waiting deletion. For a
+        // series it can keep the old one, but the text then tells where the event is from.
         let comes_back = overwrite_existing != GFALSE
-            && extra.is_null()
-            && matches!(&row, Some((_, _, Some(Pending::Modified))));
+            && matches!(&row, Some((_, _, Some(Pending::Modified))))
+            && (extra.is_null() || given_uid_of(instances).is_some());
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
         // The user moved the event here, and this calendar still had the row from before.
@@ -1240,7 +1241,7 @@ unsafe extern "C" fn save_component_sync(
 
                 // ECalBackend implements ETimezoneCache, resolving timezones for appointments.
                 let before = refresh_generation(meta_backend);
-                let mut overwrite = overwrite_existing;
+                let (mut overwrite, mut extra) = (overwrite_existing, extra);
                 let saved = loop {
                     let saved = ops::save_component_with_retry(
                         sync,
@@ -1265,6 +1266,8 @@ unsafe extern "C" fn save_component_sync(
                     // The deletion reached the server before, or another client deleted the event.
                     g_clear_error(error);
                     overwrite = GFALSE;
+                    // The versions of the event that is gone are no text of a create.
+                    extra = ptr::null();
                 };
                 if comes_back {
                     // The next try finds the event by its uid.
@@ -2805,12 +2808,15 @@ unsafe fn target_of_new(
             return Ok(Target::Other(with_uid(&event, &id)));
         }
         let is_id = plan.named.as_ref().is_some_and(|named| *named != plan.uid);
+        // A copy that the server can have is a different event than its deleted original.
+        let created = moved_base::created_uid(backend, CStr::from_ptr(calobj));
+        let is_other = created.is_some_and(|uid| uid != plan.key());
         // A copy is a new event if its original waits in another calendar, or is there.
         let row = deleted_row(backend, plan.key(), cancellable, error)?.filter(|id| {
             let rows = waiting_rows(backend, id);
             let is_copy = !rows.is_empty()
                 || (plan.has_new_uid() && moved_base::is_shown_elsewhere(backend, id));
-            !is_copy || rows.contains(&plan.uid)
+            !is_other && (!is_copy || rows.contains(&plan.uid))
         });
         let uid = match row {
             Some(row) => row,
@@ -2859,6 +2865,19 @@ unsafe fn waiting_rows(backend: *mut ECalMetaBackend, id: &str) -> Vec<String> {
 fn given_uid(text: &CStr) -> Option<String> {
     let (_, given) = edit_base::without_property(&text.to_string_lossy(), ops::GIVEN_UID);
     given.map(|given| jmap_cal_sync::unescaped_text(&given))
+}
+
+/// The [`X_JMAP_GIVEN_UID`] of the series or the event in `instances`.
+///
+/// # Safety
+///
+/// `instances` must be NULL or a valid list of components.
+unsafe fn given_uid_of(instances: *const GSList) -> Option<String> {
+    // SAFETY: the contract of this function. The component owns its event.
+    unsafe {
+        let master = master_of(instances)?;
+        x_property(e_cal_component_get_icalcomponent(master), X_JMAP_GIVEN_UID)
+    }
 }
 
 /// Notes the new row `row` for the calendar that the event `text` comes from, if it moved
@@ -2917,9 +2936,7 @@ unsafe fn note_joined(
         let Some(id) = saved.as_ref().and_then(|saved| read_string(*saved)) else {
             return;
         };
-        let given = master_of(instances).and_then(|event| {
-            x_property(e_cal_component_get_icalcomponent(event), X_JMAP_GIVEN_UID)
-        });
+        let given = given_uid_of(instances);
         if moves_here || given.as_ref() == Some(&id) {
             with_calendar_of_rows(backend, |cache, origin, calendar| {
                 waiting_moves::note_joined(cache, origin, calendar, &id);

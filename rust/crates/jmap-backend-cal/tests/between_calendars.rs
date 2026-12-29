@@ -2445,3 +2445,76 @@ fn a_copy_with_no_answer_moves_beside_its_original() {
         assert_eq!(calendars.rows(), [2, 0]);
     }
 }
+
+/// The server deleted the original, but its answer got lost. The copy then takes the row of
+/// the waiting deletion.
+#[test]
+fn a_copy_that_takes_the_place_of_its_deleted_original_stays() {
+    let mut wrong = Vec::new();
+    for is_series in [false, true] {
+        for first in [true, false] {
+            for landed in [true, false] {
+                let more = if is_series { series() } else { json!({}) };
+                let calendars = Calendars::with_event(more);
+                calendars.set_online(false);
+                copy_event(&calendars.from, &calendars.to).unwrap();
+                calendars.from.remove(ID);
+                if landed {
+                    let faults = &calendars.from.refusal;
+                    *faults.unanswered.lock().unwrap() = Some(r#""destroy":["#.to_owned());
+                    *faults.goes_down.lock().unwrap() = true;
+                    calendars.from.set_online(true);
+                    *faults.unanswered.lock().unwrap() = None;
+                    calendars.from.set_online(false);
+                    *faults.is_down.lock().unwrap() = false;
+                    assert_eq!(calendars.on_server(), []);
+                }
+
+                move_event(&calendars.to, &calendars.from, &row_of(&calendars.to)).unwrap();
+                calendars.go_online(first);
+
+                let context = format!("series: {is_series}, {first}, landed: {landed}");
+                let server = calendars.on_server();
+                if server.len() != 1 || server[0].2 != "CAL1" {
+                    wrong.push(format!(
+                        "{context}: {server:?}, {:?}",
+                        calendars.from.notices()
+                    ));
+                    continue;
+                }
+                let changed = calendars.events()[0]["recurrenceOverrides"].clone();
+                let count = changed.as_object().map_or(0, |all| all.len());
+                let shown = if is_series { 3 } else { 1 };
+                if calendars.rows() != [shown, 0] || (is_series && count != 3) {
+                    let rows = calendars.rows();
+                    wrong.push(format!("{context}: {rows:?}, {changed}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The copy is a second event on the server, so it does not bring the original back.
+#[test]
+fn a_copy_with_no_answer_does_not_bring_its_deleted_original_back() {
+    for is_series in [false, true] {
+        for first in [true, false] {
+            let more = if is_series { series() } else { json!({}) };
+            let calendars = Calendars::with_event(more);
+            calendars.set_online(false);
+            copy_event(&calendars.from, &calendars.to).unwrap();
+            calendars.from.remove(ID);
+            calendars.to.lose_the_create();
+
+            move_event(&calendars.to, &calendars.from, &row_of(&calendars.to)).unwrap();
+            calendars.go_online(first);
+
+            let context = format!("series: {is_series}, target first: {first}");
+            let expected = found(&[(FRESH, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            let rows = if is_series { 3 } else { 1 };
+            assert_eq!(calendars.rows(), [rows, 0], "{context}");
+        }
+    }
+}

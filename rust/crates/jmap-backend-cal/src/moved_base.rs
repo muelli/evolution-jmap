@@ -87,16 +87,8 @@ pub(crate) unsafe fn with_base(
 /// As [`with_base`].
 unsafe fn with_sent(backend: *mut ECalMetaBackend, given: &CStr, text: &CStr) -> Option<CString> {
     let (text, earlier) = edit_base::without_property(&text.to_string_lossy(), GIVEN_SENT);
-    let had_one = earlier.is_some();
     // SAFETY: the contract of this function.
-    let here = unsafe { origin_of_rows(backend) };
-    let row = uid_of(&given.to_string_lossy())?;
-    // SAFETY: the contract of this function.
-    let sent = unsafe { unanswered_create(backend, here.as_deref(), &row) }.or_else(|| {
-        let sent = Sent::decoded(&earlier?, here.as_deref()?)?;
-        (sent.row == row).then_some(sent)
-    });
-    let text = match sent {
+    let text = match unsafe { create_of(backend, given) } {
         Some(sent) => {
             let sent = Sent {
                 row: uid_of(&text)?,
@@ -104,10 +96,39 @@ unsafe fn with_sent(backend: *mut ECalMetaBackend, given: &CStr, text: &CStr) ->
             };
             edit_base::with_property(&text, "VEVENT", GIVEN_SENT, &sent.encoded())
         }
-        None if had_one => text,
+        None if earlier.is_some() => text,
         None => return None,
     };
     CString::new(text).ok()
+}
+
+/// The uid in the create with no answer of the event `given`, which comes from another calendar.
+///
+/// # Safety
+///
+/// As [`with_base`].
+pub(crate) unsafe fn created_uid(backend: *mut ECalMetaBackend, given: &CStr) -> Option<String> {
+    // SAFETY: the contract of this function.
+    let sent = unsafe { create_of(backend, given) }?;
+    jmap_cal_sync::created_name(&sent.text).map(|(uid, _)| uid)
+}
+
+/// The create with no answer of the event `given`, which comes from another calendar.
+///
+/// # Safety
+///
+/// As [`with_base`].
+unsafe fn create_of(backend: *mut ECalMetaBackend, given: &CStr) -> Option<Sent> {
+    let (given, earlier) = edit_base::without_property(&given.to_string_lossy(), GIVEN_SENT);
+    let row = uid_of(&given)?;
+    // SAFETY: the contract of this function.
+    unsafe {
+        let here = origin_of_rows(backend);
+        unanswered_create(backend, here.as_deref(), &row).or_else(|| {
+            let sent = Sent::decoded(&earlier?, here.as_deref()?)?;
+            (sent.row == row).then_some(sent)
+        })
+    }
 }
 
 /// The create with no answer of the new event `row` in another calendar of the account.
