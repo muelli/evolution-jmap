@@ -57,6 +57,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied a series to another calendar offline, deleted the original, and
   the connection broke during that deletion, a later offline move of the copy to
   the first calendar lost the series on the server. Now the series stays.
+- When you saved a new event at the moment its upload finished, the save could
+  fail with "Object not found". Now the save works.
 - When you deleted a new contact while its upload ran, it came back, also on the
   server. Now it stays deleted.
 - When the connection broke while a new contact went to the server, and you then

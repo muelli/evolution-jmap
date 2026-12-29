@@ -1315,6 +1315,26 @@ fn an_edit_during_the_upload_of_its_event_makes_no_second_event() {
     assert_one_corrected_dinner(&fixture, &dinner);
 }
 
+/// The upload replaces the row of the event. A save in that moment finds the new row.
+#[test]
+fn a_save_while_the_upload_replaces_the_row_works() {
+    for wait in 0..12 {
+        let (fixture, dinner, edited) = new_event_with_an_open_editor();
+
+        let saved = thread::scope(|scope| {
+            scope.spawn(|| fixture.upload_and_refresh());
+            while fixture.events_on_the_server().is_empty() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(3 * wait));
+            fixture.modify(&edited, E_CAL_OBJ_MOD_ALL)
+        });
+
+        assert_eq!(saved, Ok(()), "{wait}");
+        assert_one_corrected_dinner(&fixture, &dinner);
+    }
+}
+
 #[test]
 fn an_upload_during_an_edit_of_its_event_does_not_undo_the_edit() {
     let (fixture, dinner, edited) = new_event_with_an_open_editor();

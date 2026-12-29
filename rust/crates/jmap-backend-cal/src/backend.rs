@@ -35,19 +35,19 @@ use eds_sys::{
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
     e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
     e_cal_cache_resolve_timezone_cb, e_cal_cache_search_with_callback,
-    e_cal_cache_set_component_extra, e_cal_client_error_create, e_cal_component_clone,
-    e_cal_component_get_as_string, e_cal_component_get_icalcomponent, e_cal_component_get_id,
-    e_cal_component_get_uid, e_cal_component_has_attachments, e_cal_component_id_free,
-    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_is_instance,
-    e_cal_meta_backend_dup_sync_tag, e_cal_meta_backend_ensure_connected_sync,
-    e_cal_meta_backend_get_type, e_cal_meta_backend_info_free,
-    e_cal_meta_backend_inline_local_attachments_sync, e_cal_meta_backend_process_changes_sync,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
-    e_cal_meta_backend_schedule_refresh, e_cal_meta_backend_set_sync_tag,
-    e_cal_meta_backend_store_inline_attachments_sync, e_cal_util_component_dup_x_property,
-    e_cal_util_component_set_x_property, e_cal_util_is_first_instance,
-    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_client_error_quark,
-    e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_cal_cache_set_component_extra, e_cal_client_error_create, e_cal_client_error_quark,
+    e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
+    e_cal_component_get_id, e_cal_component_get_uid, e_cal_component_has_attachments,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_component_is_instance, e_cal_meta_backend_dup_sync_tag,
+    e_cal_meta_backend_ensure_connected_sync, e_cal_meta_backend_get_type,
+    e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
+    e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
+    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
+    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
+    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
+    e_client_error_quark, e_source_authentication_dup_user, e_source_authentication_get_type,
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_method, i_cal_component_get_next_component,
@@ -3640,36 +3640,56 @@ unsafe extern "C" fn modify_objects_sync(
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
-                    let Ok(target) = target_of(backend.cast(), calobj, cancellable, error) else {
+                    let Ok(mut target) = target_of(backend.cast(), calobj, cancellable, error)
+                    else {
                         break;
                     };
-                    let (text, scope) = match &target {
-                        Target::Named => (calobj, Some(mod_type)),
-                        Target::Other(text) => (text.as_ptr(), Some(mod_type)),
-                        Target::New(text) => (text.as_ptr(), None),
+                    let mut change = |target: &Target, error: *mut *mut GError| {
+                        let (text, scope) = match target {
+                            Target::Named => (calobj, Some(mod_type)),
+                            Target::Other(text) => (text.as_ptr(), Some(mod_type)),
+                            Target::New(text) => (text.as_ptr(), None),
+                        };
+                        if scope.is_none() {
+                            tracing::debug!("the change of a client is a new event");
+                        }
+                        let split =
+                            scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
+                        let text = split.as_ref().map_or(text, |text| text.as_ptr());
+                        let based = text_with_base(backend.cast(), calobj, text);
+                        let text = based.as_ref().map_or(text, |text| text.as_ptr());
+                        let lists = SavedLists {
+                            uids: &raw mut uids,
+                            old: old_components,
+                            new: new_components,
+                        };
+                        save_object(
+                            backend,
+                            cal,
+                            cancellable,
+                            text,
+                            scope,
+                            opflags,
+                            lists,
+                            error,
+                        )
                     };
-                    if scope.is_none() {
-                        tracing::debug!("the change of a client is a new event");
+                    let mut failure = ptr::null_mut();
+                    let mut saved = change(&target, &mut failure);
+                    // An upload can replace the row after `target_of` saw it. EDS stores the new
+                    // row before it removes the old one.
+                    if !saved
+                        && matches!(target, Target::Named)
+                        && is_not_found(failure)
+                        && let Ok(other @ Target::Other(_)) =
+                            target_of(backend.cast(), calobj, cancellable, ptr::null_mut())
+                    {
+                        g_clear_error(&mut failure);
+                        target = other;
+                        saved = change(&target, &mut failure);
                     }
-                    let split = scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
-                    let text = split.as_ref().map_or(text, |text| text.as_ptr());
-                    let based = text_with_base(backend.cast(), calobj, text);
-                    let text = based.as_ref().map_or(text, |text| text.as_ptr());
-                    let lists = SavedLists {
-                        uids: &raw mut uids,
-                        old: old_components,
-                        new: new_components,
-                    };
-                    if !save_object(
-                        backend,
-                        cal,
-                        cancellable,
-                        text,
-                        scope,
-                        opflags,
-                        lists,
-                        error,
-                    ) {
+                    if !saved {
+                        g_propagate_error(error, failure);
                         break;
                     }
                     let row = objects_in(uids).last().and_then(|uid| read_string(uid));
@@ -4275,6 +4295,17 @@ unsafe fn with_cached_extra<R>(
     // SAFETY: Drops the referenced cache object.
     unsafe { g_object_unref(cache.cast()) };
     result
+}
+
+/// Whether `failure` is `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND`.
+///
+/// # Safety
+///
+/// `failure` must be a valid error or NULL.
+unsafe fn is_not_found(failure: *const GError) -> bool {
+    let code = E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND as i32;
+    // SAFETY: the contract of this function.
+    unsafe { g_error_matches(failure, e_cal_client_error_quark(), code) != GFALSE }
 }
 
 /// Sets `E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND` on `error`.
