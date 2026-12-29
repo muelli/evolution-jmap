@@ -2791,6 +2791,8 @@ fn a_rechained_copy_reaches_the_summary_database() {
 /// filing with a `copy_source` naming the row it was copied from, as if
 /// that row held the copy. It does not: only the new destination row does.
 /// A later move out of that destination then rechained onto the wrong row.
+///
+/// The later move goes back to the inbox, so the first move becomes a copy.
 #[test]
 fn a_copy_beside_a_waiting_move_does_not_let_a_later_move_corrupt_that_move() {
     let fixture = Fixture::start();
@@ -2816,11 +2818,11 @@ fn a_copy_beside_a_waiting_move_does_not_let_a_later_move_corrupt_that_move() {
     unsafe { g_object_unref(projects.cast()) };
     assert_eq!(
         still_waiting,
-        Some(Filing::moved(
+        Some(Filing::copied_from(
             fixture.inbox_id.clone(),
             fixture.projects_id.clone()
         )),
-        "the original queued move must survive the copy and move that followed it, got {still_waiting:?}"
+        "the first filing must still go to Projects, but not out of the inbox again"
     );
 
     fixture.reconnect();
@@ -2831,6 +2833,10 @@ fn a_copy_beside_a_waiting_move_does_not_let_a_later_move_corrupt_that_move() {
     assert!(
         mailboxes.contains_key(&fixture.projects_id),
         "the original move must still land, got {mailboxes:?}"
+    );
+    assert!(
+        mailboxes.contains_key(&fixture.inbox_id),
+        "the last move must land, got {mailboxes:?}"
     );
     assert!(
         !mailboxes.contains_key(&fixture.archive_id),
@@ -2917,6 +2923,100 @@ fn a_move_out_of_a_folder_with_the_copy_and_the_original_takes_both() {
         fixture.synchronize(fixture.archive).expect_ok();
         let mailboxes = mailboxes_after_all_walks(&fixture, projects);
         assert_eq!(mailboxes, vec![last_id.clone()], "back: {back}");
+    }
+}
+
+/// Offline, the user moves a message out of the inbox, and puts it back there from a
+/// third folder. The first move must not take it out again.
+#[test]
+fn a_message_that_comes_back_through_a_third_folder_stays() {
+    // The steps into Projects, and whether the last step moves the message.
+    let through_archive: fn(&Fixture, _) -> _ = |fixture, projects| {
+        [
+            (fixture.inbox, fixture.archive, true),
+            (fixture.archive, projects, false),
+        ]
+    };
+    let from_inbox: fn(&Fixture, _) -> _ = |fixture, projects| {
+        [
+            (fixture.inbox, projects, false),
+            (fixture.inbox, fixture.archive, true),
+        ]
+    };
+    for (name, steps) in [
+        ("through archive", through_archive),
+        ("from inbox", from_inbox),
+    ] {
+        for (moves, online, archive_first) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+            (true, true, true),
+        ] {
+            let case = format!("{name}, moves: {moves}, online: {online}, {archive_first}");
+            let fixture = Fixture::start();
+            let projects = open(&fixture.account, "Projects");
+            fixture.list_folders();
+            assert!(fixture.account.jmap().drop_connection());
+            for (from, to, moves) in steps(&fixture, projects) {
+                let step = fixture.transfer_straight(from, to, &[fixture.uid()], moves);
+                step.expect_ok();
+            }
+            if online {
+                fixture.reconnect();
+            }
+
+            let back = fixture.transfer_straight(projects, fixture.inbox, &[fixture.uid()], moves);
+            back.expect_ok();
+
+            let flags = fixture.flags_of(fixture.inbox, fixture.uid());
+            assert_eq!(flags & CAMEL_MESSAGE_DELETED, 0, "hidden: {case}");
+            fixture.reconnect();
+            if archive_first {
+                fixture.synchronize(fixture.archive).expect_ok();
+            }
+            fixture.synchronize(fixture.inbox).expect_ok();
+            fixture.synchronize(fixture.archive).expect_ok();
+            let mailboxes = mailboxes_after_all_walks(&fixture, projects);
+            let mut expected = vec![fixture.inbox_id.clone(), fixture.archive_id.clone()];
+            if !moves {
+                expected.push(fixture.projects_id.clone());
+            }
+            expected.sort();
+            assert_eq!(mailboxes, expected, "{case}");
+        }
+    }
+}
+
+/// Both rows of the old move are on disk as a copy, for a process that ends now.
+#[test]
+fn a_message_that_comes_back_through_a_third_folder_survives_a_crash() {
+    let fixture = Fixture::restartable();
+    let projects = open(&fixture.account, "Projects");
+    fixture.list_folders();
+    assert!(fixture.account.jmap().drop_connection());
+    for (from, to, moves) in [
+        (fixture.inbox, fixture.archive, true),
+        (fixture.archive, projects, false),
+        (projects, fixture.inbox, false),
+    ] {
+        let step = fixture.transfer_straight(from, to, &[fixture.uid()], moves);
+        step.expect_ok();
+    }
+    // SAFETY: the reference this test took from `get_folder_sync`.
+    unsafe { g_object_unref(projects.cast()) };
+
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    for path in ["Inbox", "Archive"] {
+        let folder = open(&restarted, path);
+        let filing = filing_of(folder, fixture.uid());
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(folder.cast()) };
+        let copy = Filing::copied_from(fixture.inbox_id.clone(), fixture.archive_id.clone());
+        assert_eq!(filing, Some(copy), "{path}");
     }
 }
 

@@ -1203,6 +1203,44 @@ fn a_held_filing_into_a_shared_mailbox_stays_when_an_earlier_copy_moves_on() {
     }
 }
 
+/// Offline, the user copies a message, moves the original to Bob, and puts the copy
+/// back. The move to Bob must not remove the message from the Inbox again.
+#[test]
+fn a_held_move_into_a_shared_mailbox_becomes_a_copy_when_the_message_comes_back() {
+    for archive_first in [false, true] {
+        let fixture = Fixture::start();
+        assert!(fixture.account.jmap().drop_connection());
+        for (from, to, moves) in [
+            (fixture.own_inbox, fixture.own_archive, false),
+            (fixture.own_inbox, fixture.shared_archive, true),
+            (fixture.own_archive, fixture.own_inbox, false),
+        ] {
+            fixture
+                .transfer_straight(from, to, &fixture.own_uid, moves)
+                .expect_ok();
+        }
+
+        fixture.reconnect();
+        if archive_first {
+            assert!(synchronize(fixture.own_archive));
+        }
+        assert!(synchronize(fixture.own_inbox));
+        assert!(synchronize(fixture.own_archive));
+
+        let own = fixture.own_mailboxes();
+        assert_eq!(own.len(), 1, "{archive_first}");
+        assert_eq!(own[0].len(), 2, "{archive_first}: {own:?}");
+        assert_eq!(listed(fixture.own_inbox).len(), 1, "{archive_first}");
+        assert_eq!(
+            fixture
+                .in_mailbox(&fixture.shared_account, &fixture.shared_archive_id)
+                .len(),
+            1,
+            "{archive_first}"
+        );
+    }
+}
+
 /// A copy in a second folder waits on the row there. The move into the shared
 /// mailbox must not remove the original from the server before that copy lands.
 #[test]

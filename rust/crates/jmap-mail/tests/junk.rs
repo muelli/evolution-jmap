@@ -1976,6 +1976,43 @@ fn a_copy_back_out_of_junk_keeps_the_message_in_both_folders() {
     }
 }
 
+/// A message leaves Junk while offline, and a copy of it goes back to Junk from a
+/// third folder. The first move must not take it out of Junk again.
+#[test]
+fn a_message_that_comes_back_to_junk_through_a_third_folder_stays() {
+    for (online, moves) in [(false, false), (false, true), (true, false), (true, true)] {
+        let fixture = Fixture::start();
+        let uid = fixture.deliver_with(&fixture.junk_id, |seed| seed.keyword("$junk"));
+        let junk = fixture.open(JUNK);
+        junk.refresh();
+        let archive = fixture.open("Archive");
+        let projects = fixture.open("Projects");
+        fixture.go_offline();
+        junk.drag(&uid, &archive);
+        archive.copy(&uid, &projects);
+        if online {
+            fixture.go_online();
+        }
+
+        match moves {
+            true => projects.drag(&uid, &junk),
+            false => projects.copy(&uid, &junk),
+        }
+
+        let case = format!("online: {online}, moves: {moves}");
+        assert!(junk.shows(&uid), "{case}");
+        fixture.go_online();
+        for folder in [&archive, &junk, &projects] {
+            folder.synchronize().unwrap();
+        }
+        let mut expected = BTreeSet::from([fixture.junk_id.clone(), fixture.archive_id.clone()]);
+        if !moves {
+            expected.insert(fixture.projects_id.clone());
+        }
+        assert_eq!(fixture.mailboxes(&uid), expected, "{case}");
+    }
+}
+
 /// Refreshes `refreshed`, and synchronises `sender` between the answer of the
 /// server and its delivery.
 fn synchronize_during_refresh(gate: &Gate, refreshed: &Folder, sender: &Folder) {

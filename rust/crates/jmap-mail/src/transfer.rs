@@ -118,6 +118,9 @@
 //! opens the folder that row is in, and writes the row to the summary
 //! database before it lets that folder go.
 //!
+//! If the message comes back to its first folder from a third one, the first move
+//! becomes a copy (`keep_returned`).
+//!
 //! A *copy* out of such a row joins nothing. It only adds a mailbox, and the
 //! queued move must still land, so the two requests are independent in any
 //! order. The row keeps the move it waits for, and the new destination row
@@ -482,14 +485,14 @@ unsafe extern "C" fn transfer_messages_to_sync(
                 if added && let Ok(text) = uid.to_str() {
                     arrivals.add(text);
                 }
-                // The user deleted the message there before, and now puts it back.
-                if deleted_there.contains(uid)
-                    && matches!(
-                        filed,
-                        Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
-                    )
-                {
-                    undeleted |= undelete(target, uid);
+                // The user deleted the message there before, or moved it to
+                // another folder, and now puts it back.
+                if matches!(
+                    filed,
+                    Ok(Filed::Landed | Filed::Queued(_) | Filed::Rechained(_))
+                ) {
+                    keep_returned(destination, uid);
+                    undeleted |= deleted_there.contains(uid) && undelete(target, uid);
                 }
                 if leaves {
                     // No listing confirms a notFound refusal. With no state,
@@ -1329,10 +1332,9 @@ pub(crate) unsafe fn open_folder(
 /// Gives back the filing for the other row, or `None` if that folder is open
 /// and has no such row.
 ///
-/// The row can have a newer filing of its own. It keeps a move into a third
-/// folder, unless `joined` is empty. A move into `folder` goes on with the
-/// message. A filing into a different account always stays, as a copy if the
-/// message comes back.
+/// The row can have a newer filing of its own. A move into `folder` goes on with
+/// the message. A move into a third folder and a filing into a different account
+/// stay, as a copy if the message comes back.
 ///
 /// # Safety
 ///
@@ -1358,6 +1360,7 @@ unsafe fn rewrite_origin_row(
     // releases the row's reference when it drops at the end of this function.
     let info = unsafe { Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) }?;
     let mut held = None;
+    let mut third = None;
     // SAFETY: as above.
     if let Some(own) = unsafe { pending_filing(info.as_ptr()) } {
         if let Some(account) = own.other_account() {
@@ -1376,6 +1379,9 @@ unsafe fn rewrite_origin_row(
                 );
             } else if !joined.is_empty() {
                 return Some(joined);
+            } else {
+                held = Some(as_copy(&own));
+                third = Some(own);
             }
         }
     }
@@ -1394,6 +1400,11 @@ unsafe fn rewrite_origin_row(
             settled_elsewhere(summary, uid);
         }
         set_pending_filing(info.as_ptr(), next);
+        if let Some(own) = &third {
+            // The click asked for the move that does not take place now.
+            set_junk_click(info.as_ptr(), None);
+            keep_in_destination(opened.as_ptr(), uid, own);
+        }
         if back {
             // A refresh can have skipped this row while the first move waited.
             forget_saved_state(summary);
@@ -1456,8 +1467,6 @@ unsafe fn save_row(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo
 /// `folder` must point at a live `JmapFolder`.
 unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing) -> Option<Filing> {
     let origin = waiting.out_of_mailbox()?;
-    let owner = waiting.origin_owner().cloned();
-    let kept = Filing::copied_from_account(origin.clone(), owner, waiting.into_mailbox().clone());
     // SAFETY: the contract above. `opened` keeps the summary alive, and `Owned`
     // releases the reference of the row.
     unsafe {
@@ -1467,14 +1476,106 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
             return None;
         }
         let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
-        swap_pending_filing(info.as_ptr(), Some(waiting), Some(kept.clone())).ok()?;
-        // The click asked for the move that does not take place now.
-        set_junk_click(info.as_ptr(), None);
-        camel_message_info_set_flags(info.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
-        camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
-        save_row(summary, info.as_ptr());
+        show_as_copy(summary, info.as_ptr(), waiting).then(|| as_copy(waiting))
     }
-    Some(kept)
+}
+
+/// Changes a queued move of the message out of `folder` into a copy, because the
+/// message came back to `folder` from a third folder.
+///
+/// The walks have no order, so the move can reach the server after the filing that
+/// brought the message back. It would then take the message out again.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn keep_returned(folder: *mut CamelFolder, uid: &CStr) {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        if summary.is_null() {
+            return;
+        }
+        let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr())) else {
+            return;
+        };
+        if let Some(own) = pending_filing(info.as_ptr())
+            && left_here(folder, &own)
+            && show_as_copy(summary, info.as_ptr(), &own)
+        {
+            keep_in_destination(folder, uid, &own);
+        }
+    }
+}
+
+/// The filing that adds the message where `moved` puts it, and removes it nowhere.
+fn as_copy(moved: &Filing) -> Filing {
+    let into = moved.into_mailbox().clone();
+    let copy = match moved.out_of_mailbox() {
+        Some(origin) => {
+            Filing::copied_from_account(origin.clone(), moved.origin_owner().cloned(), into)
+        }
+        None => Filing::copied_into(into),
+    };
+    match moved.other_account() {
+        Some(account) => copy.into_other_account(account.clone()),
+        None => copy,
+    }
+}
+
+/// Changes the queued move `moved` of the row that it hides into a copy, and shows
+/// the row again. Returns `false` if the row has a different filing.
+///
+/// # Safety
+///
+/// `summary` must be a live summary and `info` a live row of it.
+unsafe fn show_as_copy(
+    summary: *mut CamelFolderSummary,
+    info: *mut CamelMessageInfo,
+    moved: &Filing,
+) -> bool {
+    // SAFETY: the contract above.
+    unsafe {
+        if swap_pending_filing(info, Some(moved), Some(as_copy(moved))).is_err() {
+            return false;
+        }
+        // The click asked for the move that does not take place now.
+        set_junk_click(info, None);
+        camel_message_info_set_flags(info, CAMEL_MESSAGE_DELETED, 0);
+        camel_message_info_set_folder_flagged(info, GTRUE);
+        save_row(summary, info);
+    }
+    true
+}
+
+/// Changes the queued move `moved` out of `folder` into a copy on the row that its
+/// destination has. A move into a different account has no such row.
+///
+/// # Safety
+///
+/// `folder` must point at a live `JmapFolder`.
+unsafe fn keep_in_destination(folder: *mut CamelFolder, uid: &CStr, moved: &Filing) {
+    if moved.other_account().is_some() {
+        return;
+    }
+    // SAFETY: the contract above. `opened` keeps the summary alive, and `Owned`
+    // releases the reference of the row.
+    unsafe {
+        let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+        let Some(opened) = open_folder(folder, moved.into_mailbox(), owner.as_ref()) else {
+            return;
+        };
+        let summary = camel_folder_get_folder_summary(opened.as_ptr());
+        if summary.is_null() {
+            return;
+        }
+        if let Some(info) = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))
+            && swap_pending_filing(info.as_ptr(), Some(moved), Some(as_copy(moved))).is_ok()
+        {
+            camel_message_info_set_folder_flagged(info.as_ptr(), GTRUE);
+            save_row(summary, info.as_ptr());
+        }
+    }
 }
 
 /// Gives the destination folder a row for a message whose filing is still
@@ -1636,6 +1737,7 @@ unsafe fn settle_arrival(
             // An old move out of here, which the message has undone.
             Some(waiting) if left_here(destination, &waiting) => {
                 set_pending_filing(row, None);
+                keep_in_destination(destination, uid, &waiting);
                 copy_keywords(sent, row);
                 set_junk_click(row, None);
                 set_server_keywords(row, server_keywords(sent).unwrap_or_default());
