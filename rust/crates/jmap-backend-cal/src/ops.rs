@@ -21,7 +21,8 @@ use jmap_backend_core::origin;
 use jmap_backend_core::refused_uploads::{ClientSave, RefusedSave};
 use jmap_cal_sync::color::hex_color;
 use jmap_cal_sync::{
-    Base, CalSync, ComponentInfo, Itip, SyncError, Transfer, Unscheduled, Unsendable, edit_base,
+    Base, CalSync, ComponentInfo, Itip, OnConflict, SyncError, Transfer, Unscheduled, Unsendable,
+    edit_base,
 };
 use jmap_client::Error;
 use jmap_proto::State;
@@ -552,10 +553,10 @@ pub(crate) unsafe fn save_component_with_retry(
     // The stamp never goes to the server.
     let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
-    let given_base = given_base.and_then(|value| {
-        let here = origin::of_client(sync.client(), sync.account_id());
-        moved_base::decoded(&value, &here)
-    });
+    let here = origin::of_client(sync.client(), sync.account_id());
+    let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
+    let given_sent = moved_base::sent_for(&icalendar, &here);
+    let (icalendar, _) = edit_base::without_property(&icalendar, GIVEN_SENT);
     let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
     let existing_uid = if !is_overwrite {
@@ -644,12 +645,23 @@ pub(crate) unsafe fn save_component_with_retry(
                 Itip::Send | Itip::Suppress => extra.take(),
             };
             let earlier = earlier.map(|text| without_private(&text));
-            let transfer = match itip {
-                Itip::Received { .. } => Ok(Transfer::Create),
-                Itip::Send | Itip::Suppress => {
-                    transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.is_some())
+            let transfer = match (&given_sent, itip) {
+                (_, Itip::Received { .. }) => Ok(Transfer::Create),
+                (Some((_, uid)), _) => {
+                    // The event keeps the uid of that create.
+                    let (text, _) = edit_base::without_property(&icalendar, "X-JMAP-UID");
+                    icalendar = edit_base::with_property(&text, "VEVENT", "X-JMAP-UID", uid);
+                    let id = sync.in_account(uid);
+                    id.map(|id| id.map_or(Transfer::Create, Transfer::Join))
                 }
+                (None, _) => transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.is_some()),
             };
+            // An upload from this calendar is newer than the one from the calendar before.
+            let sent_base = given_sent.as_ref().map(|(sent, _)| Base {
+                icalendar: earlier.as_ref().unwrap_or(sent),
+                on_conflict: OnConflict::KeepLocal,
+            });
+            let base = base.or(sent_base);
             let joined = match transfer {
                 Err(failure) => Some(Err(failure)),
                 Ok(Transfer::Create) => None,
@@ -724,9 +736,16 @@ pub(crate) const GIVEN_UID: &str = "X-JMAP-GIVEN-UID";
 /// See [`moved_base`]. The server never gets it.
 pub(crate) const GIVEN_BASE: &str = "X-JMAP-GIVEN-BASE";
 
+/// The property with the text that a create with no answer sent for an event that then moves
+/// here, as Base64.
+///
+/// See [`moved_base`]. The server never gets it.
+pub(crate) const GIVEN_SENT: &str = "X-JMAP-GIVEN-SENT";
+
 /// `text` without the properties that `backend.rs` adds to a moved event.
 fn without_private(text: &str) -> String {
-    let (text, _) = edit_base::without_property(text, GIVEN_BASE);
+    let (text, _) = edit_base::without_property(text, GIVEN_SENT);
+    let (text, _) = edit_base::without_property(&text, GIVEN_BASE);
     edit_base::without_property(&text, GIVEN_UID).0
 }
 

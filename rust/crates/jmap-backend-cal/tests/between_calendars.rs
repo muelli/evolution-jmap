@@ -2195,3 +2195,253 @@ fn a_new_event_stays_when_its_server_copy_moves_away_and_back() {
         assert_eq!(calendars.rows(), [2, 0]);
     }
 }
+
+/// Loses the answers of a calendar.
+trait LoseAnswers {
+    /// Uploads a new event. The server creates it, but no answer arrives from then on.
+    fn lose_the_create(&self);
+}
+
+impl LoseAnswers for Fixture {
+    fn lose_the_create(&self) {
+        let faults = &self.refusal;
+        *faults.unanswered.lock().unwrap() = Some(r#""create":{"#.to_owned());
+        *faults.goes_down.lock().unwrap() = true;
+        self.set_online(true);
+        *faults.unanswered.lock().unwrap() = None;
+        self.set_online(false);
+        *faults.is_down.lock().unwrap() = false;
+    }
+}
+
+impl Calendars {
+    /// The first calendar has a new event with the text `text`. See [`Self::add_unanswered_event`].
+    fn with_unanswered_event(text: Edit) -> Self {
+        let calendars = Self::with_event(json!({"description": "Old"}));
+        calendars.add_unanswered_event(text);
+        calendars
+    }
+
+    /// Goes offline and adds a new event to the first calendar. The server has it as `CE2`,
+    /// but its answer got lost, so no row shows that.
+    fn add_unanswered_event(&self, text: Edit) {
+        self.set_online(false);
+        let rows = self.from.backend.cached_components();
+        let old = rows.values().next().unwrap();
+        // The text of a new event has nothing from the server.
+        let lines = old.split_inclusive('\n');
+        let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+        let new = text(&own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}")));
+        self.from.save(&new, None).unwrap();
+        self.from.lose_the_create();
+        assert_eq!(self.from.backend.cached_components().len(), 2);
+        assert_eq!(self.on_server().len(), 2);
+    }
+
+    /// Another client writes a description to the new event.
+    fn describe_fresh(&self) {
+        let (client, server) = (&self.from.client, &self.from.server);
+        let id = jmap_proto::Id::from("CE2");
+        let patch = json!({"description": "New"});
+        client
+            .event_update(&server.account_id(), &id, patch)
+            .unwrap();
+    }
+
+    fn forget_messages(&self) {
+        let server = &self.from.server;
+        server.with_account_mut(server.account_id(), |account| {
+            account.scheduling_outbox.clear();
+        });
+    }
+
+    /// The event with the uid `FRESH` on the server.
+    fn fresh(&self) -> Value {
+        let mut events = self.events();
+        events.retain(|event| event["uid"] == FRESH);
+        assert_eq!(events.len(), 1);
+        events.remove(0)
+    }
+}
+
+#[test]
+fn a_new_event_with_no_answer_moves_as_the_same_event() {
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_unanswered_event(str::to_owned);
+        let notices = calendars.from.notices().len();
+        calendars.describe_fresh();
+        calendars.to.set_online(online);
+
+        put(&calendars.from, &calendars.to, FRESH, false, edit).unwrap();
+        calendars.from.remove(FRESH);
+        calendars.go_online(target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let expected = found(&[(FRESH, "Board", "CAL2"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{context}");
+        assert_eq!(calendars.fresh()["id"], "CE2", "{context}");
+        assert_eq!(calendars.fresh()["description"], "New", "{context}");
+        assert_eq!(calendars.rows(), [1, 1], "{context}");
+        assert_eq!(calendars.to.notices(), [""; 0], "{context}");
+        assert_eq!(calendars.from.notices().len(), notices, "{context}");
+    }
+}
+
+/// The deletion in the calendar between the two must not stop the move.
+#[test]
+fn a_new_event_with_no_answer_moves_two_times_or_back() {
+    for goes_back in [false, true] {
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let calendars = Calendars::with_unanswered_event(str::to_owned);
+            let third = calendars.from.third_calendar();
+            let _files = cache_beside_the_others(&third);
+            third.set_online(false);
+            calendars.describe_fresh();
+
+            move_event(&calendars.from, &calendars.to, FRESH).unwrap();
+            let last = if goes_back { &calendars.from } else { &third };
+            move_event(&calendars.to, last, FRESH).unwrap();
+            let all = [&calendars.from, &calendars.to, &third];
+            for calendar in order.map(|index| all[index]) {
+                calendar.set_online(true);
+            }
+            for calendar in all {
+                calendar.upload_and_refresh();
+            }
+
+            let context = format!("back: {goes_back}, order: {order:?}");
+            let place = if goes_back { "CAL1" } else { "CAL3" };
+            let expected = found(&[(FRESH, "Team", place), (TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            assert_eq!(calendars.fresh()["description"], "New", "{context}");
+            assert_eq!(calendars.rows(), [1 + usize::from(goes_back), 0]);
+        }
+    }
+}
+
+#[test]
+fn a_new_event_with_no_answer_can_be_deleted_after_its_move() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_unanswered_event(str::to_owned);
+        move_event(&calendars.from, &calendars.to, FRESH).unwrap();
+
+        calendars.to.remove(FRESH);
+        calendars.go_online(target_first);
+
+        let expected = found(&[(TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.rows(), [1, 0]);
+    }
+}
+
+#[test]
+fn a_copy_of_a_new_event_with_no_answer_is_a_second_event() {
+    let other = "76543210fedcba9876543210fedcba9876543210";
+    for has_moved in [false, true] {
+        for target_first in [true, false] {
+            let calendars = Calendars::with_unanswered_event(str::to_owned);
+            let mut from = &calendars.from;
+            if has_moved {
+                move_event(from, &calendars.to, FRESH).unwrap();
+                from = &calendars.to;
+            }
+
+            copy_row(from, &calendars.to, FRESH, other);
+            calendars.go_online(target_first);
+
+            let place = if has_moved { "CAL2" } else { "CAL1" };
+            let expected = [
+                (FRESH, "Team", place),
+                (other, "Team", "CAL2"),
+                (TEAM, "Team", "CAL1"),
+            ];
+            let context = format!("moved: {has_moved}, target first: {target_first}");
+            assert_eq!(calendars.on_server(), found(&expected), "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_no_answer_moves_as_the_same_event() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let third = calendars.from.third_calendar();
+        let _files = cache_beside_the_others(&third);
+        calendars.set_online(false);
+        third.set_online(false);
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        calendars.to.lose_the_create();
+        calendars.describe_fresh();
+
+        move_event(&calendars.to, &third, &row_of(&calendars.to)).unwrap();
+        if target_first {
+            third.set_online(true);
+        }
+        calendars.go_online(target_first);
+        third.set_online(true);
+
+        let expected = found(&[(FRESH, "Team", "CAL3"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.fresh()["description"], "New", "{target_first}");
+    }
+}
+
+#[test]
+fn a_new_meeting_with_no_answer_moves_with_no_message() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(meeting("mailto:alice@example.com"));
+        calendars.schedule();
+        calendars.add_unanswered_event(str::to_owned);
+        calendars.forget_messages();
+
+        move_event(&calendars.from, &calendars.to, FRESH).unwrap();
+        calendars.go_online(target_first);
+
+        assert_eq!(calendars.messages(), [], "{target_first}");
+        assert_eq!(calendars.fresh()["calendarIds"], json!({"CAL2": true}));
+    }
+}
+
+/// The second calendar sends the event again, because another client deleted it. Then only
+/// that text tells what the user changed since.
+#[test]
+fn a_moved_event_with_no_second_answer_keeps_the_last_title() {
+    let calendars = Calendars::with_unanswered_event(str::to_owned);
+    let (client, server) = (&calendars.from.client, &calendars.from.server);
+    let id = jmap_proto::Id::from("CE2");
+    client.event_destroy(&server.account_id(), &id).unwrap();
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    put(&calendars.from, &calendars.to, FRESH, false, edit).unwrap();
+    calendars.from.remove(FRESH);
+    calendars.to.lose_the_create();
+    assert_eq!(calendars.fresh()["title"], "Board");
+
+    let rows = calendars.to.backend.cached_components();
+    let row = rows.values().next().unwrap();
+    let back = row.replace("SUMMARY:Board", "SUMMARY:Team");
+    calendars.to.modify_all(&back).unwrap();
+    calendars.go_online(true);
+
+    let expected = found(&[(FRESH, "Team", "CAL2"), (TEAM, "Team", "CAL1")]);
+    assert_eq!(calendars.on_server(), expected);
+}
+
+#[test]
+fn a_copy_with_no_answer_moves_beside_its_original() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        calendars.set_online(false);
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        calendars.to.lose_the_create();
+        calendars.describe_fresh();
+
+        move_event(&calendars.to, &calendars.from, &row_of(&calendars.to)).unwrap();
+        calendars.go_online(!target_first);
+
+        let expected = found(&[(FRESH, "Team", "CAL1"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{target_first}");
+        assert_eq!(calendars.fresh()["description"], "New", "{target_first}");
+        assert_eq!(calendars.rows(), [2, 0]);
+    }
+}

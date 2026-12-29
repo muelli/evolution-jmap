@@ -12,6 +12,10 @@
 //! other event, the text would look like no edit, and the save would lose it. Thus the origin
 //! of the version goes with it.
 //!
+//! A new event has no server version, but an earlier create of it can have landed with no
+//! answer. Then the text gets what that create sent. The save here finds the event by its uid,
+//! and sends only the difference.
+//!
 //! EDS runs all calendars of this backend in one process, so a list of them is sufficient.
 
 use std::ffi::{CStr, CString};
@@ -28,11 +32,12 @@ use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
+use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_backend_core::weak::WeakBackend;
 use jmap_cal_sync::edit_base;
 
 use crate::backend::{component_extra, origin_of_rows};
-use crate::ops::GIVEN_BASE;
+use crate::ops::{GIVEN_BASE, GIVEN_SENT};
 
 /// The live calendars of this process.
 static CALENDARS: Mutex<Vec<Arc<WeakBackend>>> = Mutex::new(Vec::new());
@@ -50,7 +55,10 @@ pub(crate) unsafe fn register(backend: *mut GObject) {
     calendars.push(backend);
 }
 
-/// `text` with the server version that its stamp names, if only another calendar has it.
+/// `text` with what the save needs from the calendar that the event moves from.
+///
+/// That is the server version that the stamp of `text` names, if only another calendar has
+/// it. For a new event, it is the text of a create with no answer.
 ///
 /// `given` is the text that Evolution gave, and `text` the one that goes to EDS.
 ///
@@ -62,20 +70,149 @@ pub(crate) unsafe fn with_base(
     given: &CStr,
     text: &CStr,
 ) -> Option<CString> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let based = with_version(backend, given, text);
+        with_sent(backend, given, based.as_deref().unwrap_or(text)).or(based)
+    }
+}
+
+/// `text` with the text that the calendar of a new event sent in a create with no answer.
+///
+/// The event can already have such a text from a calendar before that one. A copy of it is a
+/// different event, so the text names the `UID` of its event, and a copy loses it here.
+///
+/// # Safety
+///
+/// As [`with_base`].
+unsafe fn with_sent(backend: *mut ECalMetaBackend, given: &CStr, text: &CStr) -> Option<CString> {
+    let (text, earlier) = edit_base::without_property(&text.to_string_lossy(), GIVEN_SENT);
+    let had_one = earlier.is_some();
+    // SAFETY: the contract of this function.
+    let here = unsafe { origin_of_rows(backend) };
+    let row = uid_of(&given.to_string_lossy())?;
+    // SAFETY: the contract of this function.
+    let sent = unsafe { unanswered_create(backend, here.as_deref(), &row) }.or_else(|| {
+        let sent = Sent::decoded(&earlier?, here.as_deref()?)?;
+        (sent.row == row).then_some(sent)
+    });
+    let text = match sent {
+        Some(sent) => {
+            let sent = Sent {
+                row: uid_of(&text)?,
+                ..sent
+            };
+            edit_base::with_property(&text, "VEVENT", GIVEN_SENT, &sent.encoded())
+        }
+        None if had_one => text,
+        None => return None,
+    };
+    CString::new(text).ok()
+}
+
+/// The create with no answer of the new event `row` in another calendar of the account.
+///
+/// # Safety
+///
+/// As [`with_base`].
+unsafe fn unanswered_create(
+    backend: *mut ECalMetaBackend,
+    here: Option<&str>,
+    row: &str,
+) -> Option<Sent> {
+    let calendars = lock(&CALENDARS).clone();
+    calendars.iter().find_map(|calendar| {
+        calendar.with_strong(|calendar| {
+            if std::ptr::eq(calendar, backend.cast()) {
+                return None;
+            }
+            // SAFETY: `register` got a calendar, and `with_strong` keeps it alive. This
+            // function owns the reference `cache`.
+            unsafe {
+                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar.cast()))?;
+                let pending = refused_uploads::pending(cache.as_ptr().cast(), row);
+                if pending != Some(Pending::Created) {
+                    return None;
+                }
+                let text = component_extra(cache.as_ptr(), row)?;
+                let origin = origin_of_rows(calendar.cast())?;
+                (!origin::is_other(here, &origin)).then(|| Sent {
+                    origin,
+                    row: row.to_owned(),
+                    text: text.to_string_lossy().into_owned(),
+                })
+            }
+        })?
+    })
+}
+
+/// The value of a [`GIVEN_SENT`]: the lines are the origin, the `UID`, and then the text.
+struct Sent {
+    /// The server and the account.
+    origin: String,
+    /// The `UID` of the event that has the property.
+    row: String,
+    /// The text that the create sent.
+    text: String,
+}
+
+impl Sent {
+    fn encoded(&self) -> String {
+        encoded(&self.origin, &format!("{}\n{}", self.row, self.text))
+    }
+
+    /// The content of `value`, if it is from the account `here`.
+    fn decoded(value: &str, here: &str) -> Option<Self> {
+        let content = decoded(value, here)?;
+        let (row, text) = content.split_once('\n')?;
+        Some(Self {
+            origin: here.to_owned(),
+            row: row.to_owned(),
+            text: text.to_owned(),
+        })
+    }
+}
+
+/// Whether `text` has a [`GIVEN_SENT`].
+pub(crate) fn has_sent(text: &CStr) -> bool {
+    let (_, sent) = edit_base::without_property(&text.to_string_lossy(), GIVEN_SENT);
+    sent.is_some()
+}
+
+/// The text that a create with no answer sent for the event `text`, and the uid in it.
+pub(crate) fn sent_for(text: &str, here: &str) -> Option<(String, String)> {
+    let (text, sent) = edit_base::without_property(text, GIVEN_SENT);
+    let sent = Sent::decoded(&sent?, here)?;
+    let (uid, _) = jmap_cal_sync::created_name(&sent.text)?;
+    (uid_of(&text)? == sent.row).then_some((sent.text, uid))
+}
+
+/// The `UID` of the first event in `text`.
+fn uid_of(text: &str) -> Option<String> {
+    let (_, uid) = edit_base::without_property(text, "UID");
+    uid.map(|uid| jmap_cal_sync::unescaped_text(&uid))
+}
+
+/// `text` with the server version that its stamp names, if only another calendar has it.
+///
+/// # Safety
+///
+/// As [`with_base`].
+unsafe fn with_version(
+    backend: *mut ECalMetaBackend,
+    given: &CStr,
+    text: &CStr,
+) -> Option<CString> {
     let text = text.to_string_lossy();
     if edit_base::without_property(&text, GIVEN_BASE).1.is_some() {
         return None;
     }
     let stamp = edit_base::unstamp(&text).1?;
-    let uid = |text: &str| {
-        let (_, uid) = edit_base::without_property(text, "UID");
-        uid.map(|uid| jmap_cal_sync::unescaped_text(&uid))
-    };
     // SAFETY: the contract of this function.
-    if unsafe { version(backend, &uid(&text)?, &stamp) }.is_some() {
+    if unsafe { version(backend, &uid_of(&text)?, &stamp) }.is_some() {
         return None;
     }
-    let row = uid(&given.to_string_lossy())?;
+    let row = uid_of(&given.to_string_lossy())?;
     // SAFETY: the contract of this function.
     let here = unsafe { origin_of_rows(backend) };
     let calendars = lock(&CALENDARS).clone();
@@ -150,6 +287,5 @@ pub(crate) fn decoded(value: &str, here: &str) -> Option<String> {
 
 /// Whether `version` is a server version of the event `id`.
 pub(crate) fn is_version_of(version: &str, id: &str) -> bool {
-    let (_, uid) = edit_base::without_property(version, "UID");
-    uid.is_some_and(|uid| jmap_cal_sync::unescaped_text(&uid) == id)
+    uid_of(version).is_some_and(|uid| uid == id)
 }

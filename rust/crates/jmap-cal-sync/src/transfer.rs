@@ -55,6 +55,16 @@ impl CalSync {
         })
     }
 
+    /// The id of the only event of the account with the uid `uid`.
+    pub fn in_account(&self, uid: &str) -> Result<Option<String>, SyncError> {
+        let filter = CalendarEventQueryFilter::default().uid(uid);
+        let ids = self.client.event_query(&self.account_id, filter)?.ids;
+        Ok(match ids.as_slice() {
+            [id] => Some(id.to_string()),
+            _ => None,
+        })
+    }
+
     /// Removes the event `id` from this calendar when it waits to join the calendar `to`.
     ///
     /// An offline move is a new event there and a deletion here. If the deletion goes to the

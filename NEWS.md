@@ -38,6 +38,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When the connection broke while a new event went to the server, Evolution could
   show the event two times. If you then went offline, deleted one of the two and
   changed the other one, both were gone after the reconnect. Now the event stays.
+- When the connection broke while a new event went to the server, and you then
+  moved the event to another calendar, the move failed. If you were offline,
+  Evolution deleted the event on the server and made it again: the guests got a
+  cancellation, and a change from another program was lost. Now the event moves.
 - When you deleted a new contact while its upload ran, it came back, also on the
   server. Now it stays deleted.
 - When the connection broke while a new contact went to the server, and you then

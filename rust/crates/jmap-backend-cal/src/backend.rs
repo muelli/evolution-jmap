@@ -1490,7 +1490,9 @@ unsafe fn remove_deleted_creates(
             let is_gone = |id: &str| {
                 !has_row(cache.as_ptr(), id) && deleted.id.as_ref().is_none_or(|own| own == id)
             };
-            let removal = |id: &str| removal_of(meta_backend, sync, id, deleted.flags);
+            // Another calendar knows the event by its uid, because the create had no answer.
+            let names = |id: &str| [id.to_owned(), deleted.uid.clone()];
+            let removal = |id: &str| removal_of(meta_backend, sync, &names(id), deleted.flags);
             let refused = match ops::remove_created(sync, &deleted.uid, removal, is_gone) {
                 LateRemoval::Done => None,
                 LateRemoval::Refused(reason) => Some(reason),
@@ -1721,7 +1723,7 @@ unsafe extern "C" fn remove_component_sync(
                     return GFALSE;
                 }
                 let id = read_string(uid).unwrap_or_default();
-                let removal = removal_of(meta_backend, sync, &id, opflags);
+                let removal = removal_of(meta_backend, sync, std::slice::from_ref(&id), opflags);
                 if matches!(removal, Removal::ThisCalendar(Itip::Send | Itip::Suppress))
                     && is_half_of_move(meta_backend, sync, &id)
                 {
@@ -1791,7 +1793,7 @@ unsafe fn is_kept_by_upload(meta_backend: *mut ECalMetaBackend, uid: *const gcha
     }
 }
 
-/// How the event `id` goes from the server: an offline move is no deletion.
+/// How the event with the `names` goes from the server: an offline move is no deletion.
 ///
 /// # Safety
 ///
@@ -1799,7 +1801,7 @@ unsafe fn is_kept_by_upload(meta_backend: *mut ECalMetaBackend, uid: *const gcha
 unsafe fn removal_of(
     meta_backend: *mut ECalMetaBackend,
     sync: &CalSync,
-    id: &str,
+    names: &[String],
     opflags: ECalOperationFlags,
 ) -> Removal {
     let removal = scheduling::removal(opflags);
@@ -1809,8 +1811,10 @@ unsafe fn removal_of(
     // SAFETY: the contract of this function. This function owns the reference `cache`.
     let target = unsafe {
         let here = origin::of_client(sync.client(), sync.account_id());
-        Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))
-            .and_then(|cache| waiting_moves::target_of(cache.as_ptr().cast(), &here, id))
+        Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend)).and_then(|cache| {
+            let mut names = names.iter();
+            names.find_map(|name| waiting_moves::target_of(cache.as_ptr().cast(), &here, name))
+        })
     };
     match target {
         Some(target) => Removal::Moved(target, itip),
@@ -2860,17 +2864,20 @@ fn given_uid(text: &CStr) -> Option<String> {
 /// Notes the new row `row` for the calendar that the event `text` comes from, if it moved
 /// here offline.
 ///
+/// The other calendar knows a new event only by its uid.
+///
 /// # Safety
 ///
 /// As [`waiting_event`].
 unsafe fn note_waiting_move(backend: *mut ECalMetaBackend, text: &CStr, row: &str) {
-    let Some(id) = given_uid(text) else {
-        return;
-    };
     // SAFETY: the contract of this function.
     unsafe {
         with_calendar_of_rows(backend, |cache, origin, calendar| {
-            waiting_moves::note(cache, origin, calendar, row, &id);
+            let id = given_uid(text)
+                .or_else(|| Some(moved_base::sent_for(&text.to_string_lossy(), origin)?.1));
+            if let Some(id) = id {
+                waiting_moves::note(cache, origin, calendar, row, &id);
+            }
         });
     }
 }
@@ -3462,9 +3469,12 @@ unsafe extern "C" fn create_objects_sync(
                         break;
                     }
                     let row = objects_in(*uids).last().and_then(|uid| read_string(uid));
-                    if let (Target::New(text), Some(row)) = (&target, row) {
+                    if let Some(row) = row.filter(|_| !text.is_null()) {
                         guard("note_waiting_move", (), || {
-                            note_waiting_move(backend.cast(), text, &row);
+                            let text = CStr::from_ptr(text);
+                            if matches!(target, Target::New(_)) || moved_base::has_sent(text) {
+                                note_waiting_move(backend.cast(), text, &row);
+                            }
                         });
                     }
                 }
