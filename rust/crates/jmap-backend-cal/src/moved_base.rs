@@ -8,6 +8,10 @@
 //! what another client changed. Thus the text of the moved event gets the version when it
 //! arrives. The upload of an offline move can then use it after a restart.
 //!
+//! The version is a base only for the same event: the same id in the same account. For each
+//! other event, the text would look like no edit, and the save would lose it. Thus the origin
+//! of the version goes with it.
+//!
 //! EDS runs all calendars of this backend in one process, so a list of them is sufficient.
 
 use std::ffi::{CStr, CString};
@@ -17,12 +21,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use eds_sys::{ECalMetaBackend, e_cal_meta_backend_ref_cache};
 use gobject_sys::GObject;
+use jmap_backend_core::origin;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
 use jmap_backend_core::weak::WeakBackend;
 use jmap_cal_sync::edit_base;
 
-use crate::backend::component_extra;
+use crate::backend::{component_extra, origin_of_rows};
 use crate::ops::GIVEN_BASE;
 
 /// The live calendars of this process.
@@ -67,14 +72,20 @@ pub(crate) unsafe fn with_base(
         return None;
     }
     let row = uid(&given.to_string_lossy())?;
+    // SAFETY: the contract of this function.
+    let here = unsafe { origin_of_rows(backend) };
     let calendars = lock(&CALENDARS).clone();
     let base = calendars.iter().find_map(|calendar| {
         calendar.with_strong(|calendar| {
             // SAFETY: `register` got a calendar, and `with_strong` keeps it alive.
-            unsafe { version(calendar.cast(), &row, &stamp) }
+            unsafe {
+                let version = version(calendar.cast(), &row, &stamp)?;
+                let origin = origin_of_rows(calendar.cast())?;
+                (!origin::is_other(here.as_deref(), &origin)).then(|| encoded(&origin, &version))
+            }
         })?
     })?;
-    let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &STANDARD.encode(base));
+    let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &base);
     CString::new(text).ok()
 }
 
@@ -94,7 +105,20 @@ unsafe fn version(calendar: *mut ECalMetaBackend, row: &str, stamp: &str) -> Opt
     versions.find(|version| edit_base::revision_of(version) == stamp)
 }
 
-/// The server version in the value of a [`GIVEN_BASE`].
-pub(crate) fn decoded(value: &str) -> Option<String> {
-    String::from_utf8(STANDARD.decode(value).ok()?).ok()
+/// The value of a [`GIVEN_BASE`]: the origin of the version, and then the version.
+fn encoded(origin: &str, version: &str) -> String {
+    STANDARD.encode(format!("{origin}\n{version}"))
+}
+
+/// The server version in the value of a [`GIVEN_BASE`], if it is from the account `here`.
+pub(crate) fn decoded(value: &str, here: &str) -> Option<String> {
+    let text = String::from_utf8(STANDARD.decode(value).ok()?).ok()?;
+    let (origin, version) = text.split_once('\n')?;
+    origin::same(origin, here).then(|| version.to_owned())
+}
+
+/// Whether `version` is a server version of the event `id`.
+pub(crate) fn is_version_of(version: &str, id: &str) -> bool {
+    let (_, uid) = edit_base::without_property(version, "UID");
+    uid.is_some_and(|uid| jmap_cal_sync::unescaped_text(&uid) == id)
 }

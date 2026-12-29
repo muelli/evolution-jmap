@@ -694,7 +694,7 @@ unsafe fn settle_origin(meta_backend: *mut ECalMetaBackend, sync: &CalSync) -> R
 /// # Safety
 ///
 /// `meta_backend` must be a live backend.
-unsafe fn origin_of_rows(meta_backend: *mut ECalMetaBackend) -> Option<String> {
+pub(crate) unsafe fn origin_of_rows(meta_backend: *mut ECalMetaBackend) -> Option<String> {
     guard("origin_of_rows", None, || {
         // SAFETY: the contract of this function. The cache is a reference that this function owns.
         unsafe {

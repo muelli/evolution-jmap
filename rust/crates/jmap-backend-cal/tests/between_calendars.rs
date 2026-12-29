@@ -1526,3 +1526,107 @@ fn a_move_with_a_conflict_keeps_the_event() {
         assert_eq!(calendars.to.notices(), [""; 0], "{online} {target_first}");
     }
 }
+
+/// Both accounts have the meeting, with a different title and id. The user moves it.
+#[test]
+fn an_event_of_another_account_brings_no_base() {
+    for online in [true, false] {
+        let from = Fixture::start();
+        let to = Fixture::start();
+        let _files = [&from, &to].map(cache_beside_the_others);
+        let add = |calendar: &Fixture, uid: &str, title: &str| {
+            let id = calendar.calendar_id.clone();
+            let mut event = CalendarEvent::simple(id, title, "2026-12-28T10:00:00", "PT1H");
+            event.uid = Some(uid.to_owned());
+            calendar.create(&event)
+        };
+        assert_eq!(add(&from, TEAM, "My title").as_str(), ID);
+        // The id of the moved event is the id of a different event here.
+        assert_eq!(add(&to, "lunch@example.com", "Lunch").as_str(), ID);
+        add(&to, TEAM, "Team");
+        for calendar in [&from, &to] {
+            calendar.upload_and_refresh();
+            calendar.set_online(online);
+        }
+
+        let moved = put(&from, &to, ID, false, str::to_owned);
+        to.set_online(true);
+        to.upload_and_refresh();
+
+        let titles = to.titles();
+        let kept = titles.iter().any(|(_, title)| title == "My title");
+        let told = !to.notices().is_empty();
+        assert!(
+            moved.is_err() || kept || told,
+            "online: {online}, {moved:?}, {titles:?}"
+        );
+    }
+}
+
+/// The occurrences come after the series, as edits. They are new in the other account.
+#[test]
+fn a_series_brings_its_occurrences_to_another_account() {
+    for waits in [false, true] {
+        for online in [true, false] {
+            let calendars = Calendars::with_event(series());
+            let other = Fixture::start();
+            let _files = cache_beside_the_others(&other);
+            other.upload_and_refresh();
+            other.set_online(online);
+            let (from, row) = if waits {
+                calendars.set_online(false);
+                move_event(&calendars.from, &calendars.to, ID).unwrap();
+                (&calendars.to, row_of(&calendars.to))
+            } else {
+                (&calendars.from, ID.to_owned())
+            };
+
+            put(from, &other, &row, false, str::to_owned).unwrap();
+            other.set_online(true);
+            other.upload_and_refresh();
+
+            let context = format!("waits: {waits}, online: {online}");
+            let titles = other.titles();
+            assert_eq!(titles.len(), 1, "{context}: {titles:?}");
+            let overrides = other.overrides(&titles[0].0);
+            let titles = overrides
+                .values()
+                .filter_map(|value| value["title"].as_str());
+            let titles: Vec<_> = titles.collect();
+            assert_eq!(titles, ["Sauna", "Run"], "{context}: {overrides:?}");
+        }
+    }
+}
+
+/// Another client deleted the series, so the move makes a new one.
+#[test]
+fn a_moved_series_that_is_gone_keeps_its_occurrences() {
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(series());
+        calendars.from.set_online(false);
+        calendars.to.set_online(online);
+        let (client, server) = (&calendars.from.client, &calendars.from.server);
+        let id = jmap_proto::Id::from(ID);
+        client.event_destroy(&server.account_id(), &id).unwrap();
+
+        put(&calendars.from, &calendars.to, ID, false, str::to_owned).unwrap();
+        calendars.from.remove(ID);
+        calendars.go_online(target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let events = calendars.events();
+        assert_eq!(events.len(), 1, "{context}: {events:?}");
+        let overrides = &events[0]["recurrenceOverrides"];
+        let title = |date: &str| overrides[date]["title"].as_str();
+        assert_eq!(
+            title("2026-12-29T10:00:00"),
+            Some("Sauna"),
+            "{context}: {overrides}"
+        );
+        assert_eq!(
+            title("2026-12-31T10:00:00"),
+            Some("Run"),
+            "{context}: {overrides}"
+        );
+    }
+}

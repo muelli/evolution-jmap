@@ -552,7 +552,10 @@ pub(crate) unsafe fn save_component_with_retry(
     // The stamp never goes to the server.
     let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
-    let given_base = given_base.and_then(|value| moved_base::decoded(&value));
+    let given_base = given_base.and_then(|value| {
+        let here = origin::of_client(sync.client(), sync.account_id());
+        moved_base::decoded(&value, &here)
+    });
     let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
     let existing_uid = if !is_overwrite {
@@ -575,6 +578,12 @@ pub(crate) unsafe fn save_component_with_retry(
             }
         }
     };
+
+    // A series that moved here can be a new event, and its occurrences then come as edits.
+    let given_base = given_base.filter(|base| {
+        let id = existing_uid.as_deref();
+        id.is_none_or(|id| moved_base::is_version_of(base, id))
+    });
 
     // SAFETY: the caller guarantees a valid string or NULL.
     let mut extra = unsafe { read_string(extra) };
