@@ -126,6 +126,7 @@
 //! and the rows after the stop stay on the work list for the next
 //! synchronisation.
 
+use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_changed, summary_free_uids};
@@ -217,6 +218,7 @@ unsafe extern "C" fn synchronize_sync(
             let offline = taken_offline(folder);
             let mut kept = false;
             let mut unsent_keywords = false;
+            let mut refused = HashSet::new();
             let queued = queued_rows(summary);
             for unwritten in push_rows(folder, summary, &not_removed(summary, &queued)) {
                 unsent_keywords |= !unwritten.problem.refuses_retry();
@@ -255,7 +257,12 @@ unsafe extern "C" fn synchronize_sync(
                         }
                     }
                     Ok(Replayed::Nothing) => {}
-                    Err(problem) => failures.add(problem),
+                    Err(problem) => {
+                        if problem.refuses_retry() {
+                            refused.insert(uid.clone());
+                        }
+                        failures.add(problem);
+                    }
                 }
                 // The keyword walk skips such a row, but the user can change it.
                 kept |= landed.is_none() && is_unsaved_in_queue(summary, &uid);
@@ -308,7 +315,7 @@ unsafe extern "C" fn synchronize_sync(
             } else {
                 Walk::FileInTrash
             };
-            crate::expunge::expunge_folder(folder, walk, &mut failures);
+            crate::expunge::expunge_folder(folder, walk, &refused, &mut failures);
 
             match failures.report(folder) {
                 Some(problem) => fail_bool(error, &problem, StoreError::to_gerror),

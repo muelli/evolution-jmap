@@ -38,9 +38,9 @@ use jmap_proto::mail::role;
 use jmap_test_support::{Fault, FaultHandle, FaultTransport, Gate, LateOutcome};
 
 mod common;
-use common::Account;
 use common::array::StringArray;
 use common::summary_db::sql;
+use common::{Account, calls_of};
 
 const DRAFT: &[u8] = b"From: Alice <alice@example.com>\r\n\
 To: Bob <bob@example.com>\r\n\
@@ -555,4 +555,82 @@ fn a_deletion_that_does_not_reach_the_server_survives_a_crash() {
 
         assert_eq!(queued.mailboxes(), ["Trash"]);
     }
+}
+
+/// Offline, the user saves a message in Drafts on `server` with a trash, and deletes it.
+fn deleted_before_the_upload(server: MockServer) -> Queued {
+    server.with_account_mut(server.account_id(), |account| {
+        account.seed_mailbox("Trash", Some(role::TRASH));
+    });
+    let queued = Queued::on(server);
+    queued.set_flag(&queued.local_uid, CAMEL_MESSAGE_DELETED, true);
+    queued
+}
+
+/// The bytes on this computer are the only copy, and the user can still want the message back.
+#[test]
+fn a_deleted_message_whose_upload_fails_goes_to_the_trash_later() {
+    let busy = Fault::ProxyHtmlError {
+        status: 503,
+        forward_first: false,
+    };
+    for (name, fault) in [
+        ("no request", Fault::DropRequest),
+        ("no answer", Fault::DropResponse),
+        ("busy", busy),
+    ] {
+        for crashes in [false, true] {
+            let case = format!("{name}, crashes: {crashes}");
+            let server = MockServer::builder().without_event_source().start();
+            let mut queued = deleted_before_the_upload(server);
+            queued.faults.on_next("Email/import", fault.clone());
+            assert!(!synchronize(queued.folder), "{case}");
+            if crashes {
+                queued.crash();
+            }
+
+            assert!(synchronize(queued.folder), "{case}");
+
+            assert_eq!(queued.mailboxes(), ["Trash"], "{case}");
+        }
+    }
+}
+
+/// "Expunge" does not upload. The next synchronise does.
+#[test]
+fn an_expunged_message_that_waits_for_its_upload_goes_to_the_trash() {
+    let server = MockServer::builder().without_event_source().start();
+    let mut queued = deleted_before_the_upload(server);
+    assert!(expunge(queued.folder));
+
+    queued.crash();
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(queued.mailboxes(), ["Trash"]);
+}
+
+/// With no trash, an "Expunge" destroys the message, so an upload has no use.
+#[test]
+fn an_expunge_with_no_trash_removes_a_message_that_waits_for_its_upload() {
+    let queued = Queued::on(MockServer::builder().without_event_source().start());
+    queued.set_flag(&queued.local_uid, CAMEL_MESSAGE_DELETED, true);
+
+    assert!(expunge(queued.folder));
+    assert!(synchronize(queued.folder));
+
+    assert_eq!(calls_of(&queued.server, "Email/import"), 0);
+}
+
+/// No later upload can land, so the deletion is the way out for the user.
+#[test]
+fn a_deleted_message_that_the_server_refuses_for_good_goes_away() {
+    let server = MockServer::builder()
+        .without_event_source()
+        .reject_email_import("forbidden")
+        .start();
+    let queued = deleted_before_the_upload(server);
+
+    assert!(!synchronize(queued.folder), "the refusal is reported");
+
+    assert!(synchronize(queued.folder), "the message waits for ever");
 }

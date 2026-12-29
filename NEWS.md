@@ -94,6 +94,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   when you move the original after the connection came back.
 - When you deleted a message in a folder and then moved or copied it back there
   from another folder, it could leave the folder again. Now it stays.
+- When you deleted a message that you had saved offline and its upload failed,
+  the message was gone. Now it waits for the upload and then goes to the trash.
 - When you moved a message while offline and then deleted it in the new folder,
   the message could come back after a crash. Now it stays deleted.
 - A message that waited for its upload could disappear when the cache on this

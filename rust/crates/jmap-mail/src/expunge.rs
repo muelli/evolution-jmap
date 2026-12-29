@@ -46,6 +46,11 @@
 //! Only the row in the other folder knows of that copy. So the walk sends such
 //! copies before it destroys a message, and a copy that does not land keeps it.
 //!
+//! ## A message that waits for its upload
+//!
+//! Outside the trash, such a message stays until its upload lands. It leaves at
+//! once if no upload can land, because that is the way out for the user.
+//!
 //! ## Failures
 //!
 //! The walk tries every marked row and reports the first failure at the end. A
@@ -104,7 +109,7 @@
 //! also in the trash, so "Expunge" or "Empty Trash" never destroys a message
 //! that is only mid-move.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 
 use eds_sys::compat::{summary_dup_uids, summary_free_uids};
@@ -167,7 +172,7 @@ unsafe extern "C" fn expunge_sync(
             // below when the user clicks Stop.
             let _cancel = observe(cancellable);
             let mut failures = Failures::default();
-            expunge_folder(folder, Walk::Expunge, &mut failures);
+            expunge_folder(folder, Walk::Expunge, &HashSet::new(), &mut failures);
             match failures.report(folder) {
                 None => GTRUE,
                 Some(problem) => {
@@ -214,7 +219,7 @@ pub(crate) unsafe fn send_requested_removals(
             return;
         }
         let mut failures = Failures::default();
-        if let Err(problem) = walk_rows(folder, Walk::Requested, &mut failures) {
+        if let Err(problem) = walk_rows(folder, Walk::Requested, &HashSet::new(), &mut failures) {
             tracing::debug!(%problem, "a removal waits");
         }
     }
@@ -232,12 +237,19 @@ pub(crate) unsafe fn send_requested_removals(
 /// a real trash. A marked message outside the trash moves into the trash, and
 /// a destroy occurs only in the trash. If not, a marked message is destroyed.
 ///
+/// `refused` has the rows whose upload the server refused for good.
+///
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-pub(crate) unsafe fn expunge_folder(folder: *mut CamelFolder, walk: Walk, failures: &mut Failures) {
+pub(crate) unsafe fn expunge_folder(
+    folder: *mut CamelFolder,
+    walk: Walk,
+    refused: &HashSet<CString>,
+    failures: &mut Failures,
+) {
     // SAFETY: the contract above.
-    if let Err(problem) = unsafe { walk_rows(folder, walk, failures) } {
+    if let Err(problem) = unsafe { walk_rows(folder, walk, refused, failures) } {
         failures.add(problem);
     }
     // SAFETY: as above.
@@ -259,6 +271,7 @@ pub(crate) unsafe fn expunge_folder(folder: *mut CamelFolder, walk: Walk, failur
 unsafe fn walk_rows(
     folder: *mut CamelFolder,
     walk: Walk,
+    refused: &HashSet<CString>,
     failures: &mut Failures,
 ) -> Result<(), StoreError> {
     // SAFETY: the contract above.
@@ -406,7 +419,10 @@ unsafe fn walk_rows(
                 batch.push((Id::new(text), marked));
                 continue;
             }
-            if !store.is_connected() {
+            // The bytes on this computer are the only copy. The next synchronise uploads
+            // the message, and then it moves into the trash.
+            let uploads = !refused.contains(&uid) && store.still_too_large(text).is_none();
+            if !store.is_connected() || (move_into.is_some() && uploads) {
                 wait(&uid, marked);
                 continue;
             }
