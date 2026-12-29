@@ -11,7 +11,7 @@ use std::ptr;
 use std::thread;
 use std::time::Duration;
 
-use common::live::LiveBookBackend;
+use common::live::{LiveBookBackend, wait_for_the_first_refresh};
 use eds_sys::{EContact, e_book_meta_backend_load_contact_sync};
 use glib_sys::{GError, GFALSE, gchar};
 use jmap_backend_book::marshal;
@@ -36,6 +36,7 @@ impl Fixture {
             account.seed_address_book("Personal", true)
         });
         let backend = LiveBookBackend::new(&server, &book);
+        wait_for_the_first_refresh(backend.raw);
         backend.refresh();
         Self { server, backend }
     }

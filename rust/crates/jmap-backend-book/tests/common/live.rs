@@ -8,21 +8,27 @@ use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Once, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use eds_sys::compat::e_vcard_to_string_without_loss;
 use eds_sys::{
     E_CONTACT_EMAIL_1, E_CONTACT_NOTE, E_CONTACT_UID, E_SOURCE_EXTENSION_ADDRESS_BOOK,
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_SECURITY, EBackend, EBookBackend,
     EBookBackendSync, EBookCache, EBookMetaBackend, EContact, e_backend_set_online,
-    e_book_backend_set_writable, e_book_backend_sync_create_contacts,
-    e_book_backend_sync_modify_contacts, e_book_cache_get_contact, e_book_cache_get_contact_extra,
-    e_book_cache_new, e_book_cache_search_uids, e_book_meta_backend_refresh_sync,
-    e_book_meta_backend_set_cache, e_book_meta_backend_set_connected_writable,
-    e_book_meta_backend_set_ever_connected, e_contact_get_const, e_source_authentication_set_host,
-    e_source_authentication_set_port, e_source_get_extension, e_source_security_set_secure,
+    e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
+    e_book_backend_sync_create_contacts, e_book_backend_sync_modify_contacts,
+    e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_new,
+    e_book_cache_search_uids, e_book_meta_backend_refresh_sync, e_book_meta_backend_set_cache,
+    e_book_meta_backend_set_connected_writable, e_book_meta_backend_set_ever_connected,
+    e_contact_get_const, e_source_authentication_set_host, e_source_authentication_set_port,
+    e_source_get_extension, e_source_security_set_secure,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar};
+use glib_sys::{
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_free, g_slist_free_full, gchar, gpointer,
+};
 use gobject_sys::{g_object_new, g_object_unref};
 use jmap_backend_book::backend::JmapBookBackend;
 use jmap_backend_core::marshal::read_string;
@@ -32,6 +38,54 @@ use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(1);
+
+/// Runs the default main context in one thread for the life of the process.
+///
+/// EDS ends an operation there, and only then starts the next one.
+fn run_main_loop() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                // SAFETY: NULL is the default main context.
+                unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
+            }
+        });
+    });
+}
+
+unsafe extern "C" fn tell_the_test(
+    _backend: *mut EBookBackend,
+    user_data: gpointer,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) {
+    // SAFETY: `user_data` is the boxed sender that `wait_for_the_first_refresh` gave.
+    let done = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<()>>()) };
+    let _ = done.send(());
+}
+
+/// Waits for the end of the refresh that `LiveBookBackend::new` starts on another thread.
+///
+/// Until then the server counts the requests of that refresh too, and EDS ignores a request for a refresh.
+pub fn wait_for_the_first_refresh(backend: *mut EBookMetaBackend) {
+    run_main_loop();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let data = Box::into_raw(Box::new(done_tx));
+    // SAFETY: a live backend. The operation goes to the end of its queue and takes the box once.
+    unsafe {
+        e_book_backend_schedule_custom_operation(
+            backend.cast(),
+            ptr::null_mut(),
+            Some(tell_the_test),
+            data.cast(),
+            None,
+        );
+    }
+    done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the first refresh ends");
+}
 
 pub struct TempDir(PathBuf);
 
