@@ -1326,6 +1326,49 @@ fn an_offline_edit_of_a_list_keeps_a_contact_of_the_same_offline_time() {
     }
 }
 
+/// Another client adds Cid to the list before the upload.
+#[test]
+fn an_offline_edit_of_a_list_keeps_a_member_that_another_client_added() {
+    for names in [&["Ann"][..], &["Ann", "Ben", "Dan"]] {
+        let fixture = Fixture::start();
+        let people = ["Ann", "Ben", "Cid", "Dan"].map(|name| (name, fixture.add_contact(name)));
+        let uid_of = |name: &str| {
+            let card = fixture.card_with(&format!(r#""full":"{name}""#));
+            card["uid"].as_str().unwrap().to_owned()
+        };
+        let vcard = |uid: &str, names: &[&str]| {
+            let people = people.iter().filter(|(name, _)| names.contains(name));
+            let members: Vec<_> = people
+                .map(|(_, id)| (id.as_str(), "a@example.com"))
+                .collect();
+            list_vcard(uid, &members)
+        };
+        let created = fixture
+            .backend
+            .create_contact(&vcard("new", &["Ann", "Ben"]));
+        let (list, _) = created.expect("the server made the list");
+        fixture.upload_and_refresh();
+        let base = fixture.backend.cached_extra(&list);
+        fixture.save_offline(&vcard(&list, names), base.as_deref());
+        let patch = json!({format!("members/{}", uid_of("Cid")): true});
+        let account = fixture.server.account_id();
+        let id = Id::from(list.as_str());
+        let updated = fixture.client.contact_update(&account, &id, patch);
+        updated.expect("the server takes the change");
+
+        fixture.upload_and_refresh();
+
+        let card = fixture.card_with("Friends");
+        let members = card["members"].as_object().unwrap();
+        let expected = names
+            .iter()
+            .chain(&["Cid"])
+            .map(|name| (uid_of(name), json!(true)));
+        assert_eq!(*members, expected.collect(), "{names:?}");
+        assert_eq!(fixture.notices(), [""; 0]);
+    }
+}
+
 /// The user imports a contact, deletes it, and imports it again with a list, all offline
 /// but the first import.
 #[test]

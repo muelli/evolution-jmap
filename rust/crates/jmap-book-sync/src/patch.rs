@@ -115,7 +115,7 @@ use jmap_vcard::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{derived_file_as, stated_file_as};
+use crate::{derived_file_as, member_details, stated_file_as};
 
 type RelationPredicate = fn(&str, &Relation) -> bool;
 
@@ -145,8 +145,8 @@ fn diff_edits(current: &ContactCard, edited: &ContactCard) -> Map<String, Value>
     )
 }
 
-/// [`diff`] with an entry for each changed email and phone, also where [`diff`]
-/// replaces the whole map.
+/// [`diff`] with an entry for each changed email, phone, tag and list member, also
+/// where [`diff`] replaces the whole map.
 ///
 /// A save with a base copy compares the edits entry by entry. Thus, a removal
 /// of each email does not remove an email that another client added.
@@ -156,7 +156,67 @@ pub(crate) fn diff_by_entry(current: &ContactCard, edited: &ContactCard) -> Map<
     split_whole_map(&mut patch, "emails", current.emails.as_ref());
     split_whole_map(&mut patch, "phones", current.phones.as_ref());
     split_whole_map(&mut patch, "keywords", current.keywords.as_ref());
+    split_whole_map(&mut patch, "members", current.members.as_ref());
+    split_member_details(&mut patch, current);
     patch
+}
+
+/// Replaces the member details in `patch` with one entry for each changed member.
+fn split_member_details(patch: &mut Map<String, Value>, current: &ContactCard) {
+    let Some(wanted) = patch.remove(VENDOR_MEMBER_DETAILS) else {
+        return;
+    };
+    let mut wanted = wanted.as_object().cloned().unwrap_or_default();
+    for (uid, held) in member_details(&with_current_vendor_names(current)) {
+        if wanted.get(&uid) == Some(&held) {
+            wanted.remove(&uid);
+        } else {
+            wanted.entry(uid).or_insert(Value::Null);
+        }
+    }
+    for (uid, detail) in wanted {
+        patch.insert(detail_path(&uid), detail);
+    }
+}
+
+fn detail_path(uid: &str) -> String {
+    format!("{VENDOR_MEMBER_DETAILS}/{}", escape(uid))
+}
+
+/// Joins the entries for the member details in `patch` into the whole property.
+///
+/// The details of a member that `patch` removes go with it. A member that another
+/// client removed gets no details.
+fn join_member_details(
+    patch: &mut Map<String, Value>,
+    current: &ContactCard,
+    edited: &ContactCard,
+) {
+    let current = &*with_current_vendor_names(current);
+    let held = member_details(current);
+    let mut details = held.clone();
+    let uids = held.iter().map(|(uid, _)| uid.clone());
+    let uids: BTreeSet<String> = uids
+        .chain(member_details(edited).into_iter().map(|(uid, _)| uid))
+        .collect();
+    for uid in uids {
+        let entry = patch.remove(&detail_path(&uid));
+        let member = patch.get(&format!("members/{}", escape(&uid)));
+        if member.or(entry.as_ref()) == Some(&Value::Null) {
+            details.remove(&uid);
+        } else if let Some(detail) = entry
+            && (member.is_some() || shows_member(current, &uid))
+        {
+            details.insert(uid, detail);
+        }
+    }
+    if details != held {
+        let details = (!details.is_empty()).then_some(Value::Object(details));
+        patch.insert(
+            VENDOR_MEMBER_DETAILS.to_owned(),
+            details.unwrap_or(Value::Null),
+        );
+    }
 }
 
 /// Replaces a `property` entry of `patch` with one entry for each key.
@@ -185,7 +245,7 @@ fn split_whole_map<T>(
     }
 }
 
-/// Makes the entries of [`diff_by_entry`] for `emails`, `phones` and `keywords` a valid patch of `current`.
+/// Makes the entries of [`diff_by_entry`] a valid patch of `current`.
 ///
 /// RFC 8620 §5.3: the parent of a patch path must exist. A card with no entries
 /// gets the whole map. A patch that removes each entry removes the map.
@@ -208,6 +268,10 @@ pub(crate) fn complete_entries(
     );
     join_keywords(patch, current, edited);
     whole_set_for_star(patch, "keywords", current.keywords.as_ref());
+    join_member_details(patch, current, edited);
+    if current.members.as_ref().is_none_or(BTreeMap::is_empty) {
+        join_entries::<bool>(patch, "members", None, edited.members.as_ref());
+    }
 }
 
 fn join_keywords(patch: &mut Map<String, Value>, current: &ContactCard, edited: &ContactCard) {
@@ -1087,13 +1151,16 @@ fn rekey_new_keys<T>(
 /// Returns the part of a card that the patch entry `path` changes, for the
 /// conflict check of a save with a base copy.
 ///
-/// An entry of `emails`, `phones` or `keywords` is its own unit, so that changes of two
-/// different entries do not conflict. Every other property is one unit.
+/// An entry of `emails`, `phones` or `keywords`, a member of a list and its details are
+/// units of their own, so that changes of two different entries do not conflict. Every
+/// other property is one unit.
 pub(crate) fn conflict_unit(path: &str) -> String {
     let mut segments = path.splitn(3, '/');
     let property = segments.next().unwrap_or(path);
     match (property, segments.next()) {
-        ("emails" | "phones" | "keywords", Some(key)) => format!("{property}/{key}"),
+        ("emails" | "phones" | "keywords" | "members" | VENDOR_MEMBER_DETAILS, Some(key)) => {
+            format!("{property}/{key}")
+        }
         _ => property.to_owned(),
     }
 }
@@ -2983,5 +3050,32 @@ mod tests {
             Value::Object(patch),
             json!({"phones": {"p1": {"number": "+41 44 111 11 11"}}})
         );
+    }
+
+    /// RFC 8620 §5.3: the same for the members of a list. The details are one property.
+    #[test]
+    fn a_list_with_no_members_on_the_server_gets_the_whole_map() {
+        let current = card(json!({
+            "@type": "Card", "version": "1.0", "kind": "group", "uid": "u"
+        }));
+        let edited = card(json!({
+            "@type": "Card", "version": "1.0", "kind": "group", "uid": "u",
+            "members": {"urn:a/b": true},
+            VENDOR_MEMBER_DETAILS: {"urn:a/b": {"email": "a@example.com"}}
+        }));
+
+        let mut patch = diff_by_entry(&current, &edited);
+        let entries = json!({
+            "members/urn:a~1b": true,
+            format!("{VENDOR_MEMBER_DETAILS}/urn:a~1b"): {"email": "a@example.com"},
+        });
+        assert_eq!(Value::Object(patch.clone()), entries);
+        complete_entries(&mut patch, &current, &edited);
+
+        assert_eq!(
+            Value::Object(patch.clone()),
+            Value::Object(diff(&current, &edited))
+        );
+        assert_eq!(patch["members"], json!({"urn:a/b": true}));
     }
 }

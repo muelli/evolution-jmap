@@ -490,37 +490,30 @@ fn removing_a_member_keeps_the_members_that_the_user_did_not_see() {
     );
 }
 
-/// A change of the members on both sides follows the conflict choice.
+/// A different member that another client added is no conflict.
 #[test]
-fn a_member_that_another_client_added_makes_a_conflict() {
-    let fixture = Fixture::start();
-    let sync = fixture.sync();
-    let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
-    let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
-    let two_uid = fixture.card(&two).uid.unwrap();
-    let created = sync
-        .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
-        .unwrap();
-    let id = Id::from(created.uid.as_str());
-    fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
-    let before = member_keys(&fixture.card(&id));
+fn removing_the_last_member_keeps_one_that_another_client_added() {
+    for on_conflict in [OnConflict::Fail, OnConflict::KeepServer] {
+        let fixture = Fixture::start();
+        let sync = fixture.sync();
+        let one = fixture.seed(&fixture.ours, "Vera Oldenburg", "vera@example.com");
+        let two = fixture.seed(&fixture.ours, "Alex Bauer", "alex@example.com");
+        let two_uid = fixture.card(&two).uid.unwrap();
+        let created = sync
+            .save_contact(&group_vcard("Book Club", &[one.as_str()]), None)
+            .unwrap();
+        let id = Id::from(created.uid.as_str());
+        fixture.patch(&id, json!({format!("members/{two_uid}"): true}));
 
-    let edited = group_vcard("Book Club", &[]);
-    let save = |on_conflict| {
         let base = Base {
             vcard: &created.vcard,
             on_conflict,
         };
+        let edited = group_vcard("Book Club", &[]);
         sync.save_contact_since(Some(base), &edited, Some(&created.uid))
-    };
-
-    let refused = save(OnConflict::Fail);
-    assert!(
-        matches!(refused, Err(jmap_book_sync::SyncError::OutOfSync(_))),
-        "{refused:?}"
-    );
-    save(OnConflict::KeepServer).unwrap();
-    assert_eq!(member_keys(&fixture.card(&id)), before);
+            .unwrap();
+        assert_eq!(member_keys(&fixture.card(&id)), [two_uid].into());
+    }
 }
 
 /// A new name is no change of the members, so a member of another client is no conflict.
@@ -562,6 +555,120 @@ fn list_with_details(name: &str, members: &[(&Id, &str, &str)]) -> String {
     }
     text.push_str("END:VCARD\r\n");
     text
+}
+
+/// The user and another client change one list. Each member follows the side that
+/// changed it, and `on_conflict` decides only a member with two different addresses.
+#[test]
+fn each_member_of_a_list_merges_on_its_own() {
+    merge_lists(OnConflict::KeepServer);
+}
+
+#[test]
+fn each_member_of_a_list_merges_on_its_own_with_the_text_of_the_user() {
+    merge_lists(OnConflict::KeepLocal);
+}
+
+fn merge_lists(on_conflict: OnConflict) {
+    const NAMES: [&str; 4] = ["Ann", "Ben", "Cid", "Dan"];
+    // The addresses of the members. An empty text is no member.
+    const BASE: [&str; 4] = ["a@old", "b@old", "", ""];
+    let choices = |choices: [&[&'static str]; 4]| -> Vec<[&'static str; 4]> {
+        let mut all = vec![[""; 4]];
+        for (at, addresses) in choices.into_iter().enumerate() {
+            let with = |row: [&'static str; 4]| {
+                addresses.iter().map(move |address| {
+                    let mut row = row;
+                    row[at] = address;
+                    row
+                })
+            };
+            all = all.into_iter().flat_map(with).collect();
+        }
+        all
+    };
+    let ours = choices([&["a@old", "", "a@ours"], &["b@old"], &["", "c@ours"], &[""]]);
+    let theirs = choices([
+        &["a@old", "", "a@theirs"],
+        &["b@old", ""],
+        &["", "c@theirs"],
+        &["", "d@theirs"],
+    ]);
+    let fixture = Fixture::start();
+    let sync = fixture.sync();
+    let ids = NAMES.map(|name| fixture.seed(&fixture.ours, name, "x@example.com"));
+    let uids = ids.each_ref().map(|id| fixture.card(id).uid.unwrap());
+    let vcard = |addresses: &[&str; 4]| {
+        let members: Vec<_> = (0..4)
+            .filter(|&at| !addresses[at].is_empty())
+            .map(|at| (&ids[at], NAMES[at], addresses[at]))
+            .collect();
+        list_with_details("Club", &members)
+    };
+    let detail = |at: usize, address: &str| json!({ "name": NAMES[at], "email": address });
+    let mut wrong = Vec::new();
+    for (ours, theirs) in ours.iter().flat_map(|o| theirs.iter().map(move |t| (o, t))) {
+        let created = sync.save_contact(&vcard(&BASE), None).unwrap();
+        let id = Id::from(created.uid.as_str());
+        let mut patch = serde_json::Map::new();
+        for at in (0..4).filter(|&at| theirs[at] != BASE[at]) {
+            let (member, address) = (!theirs[at].is_empty(), theirs[at]);
+            let uid = &uids[at];
+            let value = |value| if member { value } else { json!(null) };
+            patch.insert(format!("members/{uid}"), value(json!(true)));
+            let path = format!("{VENDOR_MEMBER_DETAILS}/{uid}");
+            patch.insert(path, value(detail(at, address)));
+        }
+        if !patch.is_empty() {
+            fixture.patch(&id, patch.into());
+        }
+
+        let base = Base {
+            vcard: &created.vcard,
+            on_conflict,
+        };
+        let saved = sync.save_contact_since(Some(base), &vcard(ours), Some(&created.uid));
+
+        let expected: [&str; 4] = std::array::from_fn(|at| {
+            let (base, ours, theirs) = (BASE[at], ours[at], theirs[at]);
+            if ours == base {
+                theirs
+            } else if theirs == base {
+                ours
+            } else if ours.is_empty() || (theirs.is_empty() && !base.is_empty()) {
+                ""
+            } else if on_conflict == OnConflict::KeepLocal {
+                ours
+            } else {
+                theirs
+            }
+        });
+        let there = (0..4).filter(|&at| !expected[at].is_empty());
+        let details: serde_json::Map<_, _> = there
+            .clone()
+            .map(|at| (uids[at].clone(), detail(at, expected[at])))
+            .collect();
+        let card = fixture.card(&id);
+        let stored = card.extra.get(VENDOR_MEMBER_DETAILS).cloned();
+        if saved.is_err()
+            || member_keys(&card) != there.map(|at| uids[at].clone()).collect()
+            || stored.unwrap_or_else(|| json!({})) != json!(details)
+        {
+            wrong.push(format!(
+                "{on_conflict:?}: ours {ours:?}, theirs {theirs:?}, expected {expected:?}: \
+                 {:?} {:?}, {:?}",
+                card.members,
+                card.extra.get(VENDOR_MEMBER_DETAILS),
+                saved.err()
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// A member that the user removed after another client deleted its card

@@ -24,7 +24,7 @@
 
 use std::collections::BTreeSet;
 
-use jmap_book_sync::BookSync;
+use jmap_book_sync::{Base, BookSync, OnConflict};
 use jmap_proto::Id;
 use jmap_proto::contacts::{ContactCard, Name};
 use jmap_proto::session::CAPABILITY_CONTACTS;
@@ -131,12 +131,13 @@ fn a_contact_list_round_trips_through_the_real_server() {
         added.vcard
     );
 
-    // Remove the first member.
+    // Remove the first member, from the version that does not show the second one.
+    let base = Base {
+        vcard: &created.vcard,
+        on_conflict: OnConflict::KeepServer,
+    };
     let removed = sync
-        .save_contact(
-            &group_vcard(&list_name, &[&member_two.uid]),
-            Some(&added.uid),
-        )
+        .save_contact_since(Some(base), &group_vcard(&list_name, &[]), Some(&added.uid))
         .expect("ContactCard/set update (remove a member) failed against the real server");
     assert!(
         !removed

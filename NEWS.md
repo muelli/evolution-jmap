@@ -61,6 +61,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   changed since. Now Evolution saves exactly what you change in the editor.
 - The same loss occurred in the contact editor, also for the members of a contact
   list. Now a field that you set back to its old value is saved.
+- When you added or removed a member of a contact list offline, and another
+  program changed a different member before the reconnect, your change was lost
+  with no message. Now the list has both changes.
 - When you deleted a new event at the moment its upload finished, the deletion
   could fail with "Object not found". Now the event goes.
 - When the connection broke while a new event went to the server, and you then
