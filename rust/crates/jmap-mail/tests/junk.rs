@@ -2304,3 +2304,26 @@ fn a_mark_on_a_moved_message_takes_the_deletion_in_junk_back() {
     fixture.assert_only_in(&uid, &fixture.junk_id);
     assert!(junk.shows(&uid));
 }
+
+/// The user deletes the message in the inbox while the request of "Not Junk" runs. The
+/// deletion is the last step, so it stays.
+#[test]
+fn a_deletion_during_the_request_of_a_mark_stays() {
+    let fixture = Fixture::start();
+    let uid = fixture.message_in_inbox_and_junk();
+    let junk = fixture.open(JUNK);
+    junk.refresh();
+    junk.mark_not_junk(&uid);
+    let gate = fixture.go_online_with_a_gate();
+    std::thread::scope(|scope| {
+        let walked = Walked(&junk);
+        let walk = scope.spawn(move || walked.synchronize());
+        gate.wait_for_start();
+        fixture
+            .inbox
+            .set_flags(&uid, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_DELETED);
+        gate.release();
+        walk.join().unwrap().unwrap();
+    });
+    assert!(!fixture.inbox.shows(&uid));
+}

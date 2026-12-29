@@ -255,6 +255,20 @@ impl JunkWalk {
         true
     }
 
+    /// Whether the user deleted the message in the folder of `mailbox`.
+    ///
+    /// # Safety
+    ///
+    /// `folder` must point at a live `JmapFolder`.
+    unsafe fn deleted_there(&mut self, folder: *mut CamelFolder, uid: &CStr, mailbox: &Id) -> bool {
+        // SAFETY: the contract above, and an open folder is live for the walk.
+        unsafe {
+            let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
+            self.other(folder, mailbox, owner.as_ref())
+                .is_some_and(|(target, _)| deleted_in(target, uid).is_some())
+        }
+    }
+
     /// Takes back a deletion of the user in the folder of `mailbox`, and with it a removal
     /// that waits: a later mark brought the message there again.
     ///
@@ -676,6 +690,9 @@ unsafe fn refile(
         };
         let owner = JmapFolder::borrow(folder).and_then(JmapFolder::owner);
         let filing = Filing::moved_from_account(mailbox.clone(), owner.clone(), target.clone());
+        // Read before the first request: the user can also delete the message there while a
+        // request runs, and that deletion stays.
+        let deleted = walk.deleted_there(folder, uid, target);
         match land_late_filings(walk, folder, summary, uid) {
             Ok(()) | Err(StoreError::Disconnected) => {}
             Err(problem) => return Err(problem),
@@ -719,14 +736,16 @@ unsafe fn refile(
                     // After the arrival, which ends a reverse mark in `target`.
                     join_other_filings(walk, folder, uid, target, Some(row));
                 }
-                if waits || replay.failure.is_none() {
+                if deleted && (waits || replay.failure.is_none()) {
                     walk.undelete(folder, uid, target);
                 }
                 filed(replay.remove, replay.failure)
             }
             Filed::Rechained(joined) => {
                 walk.arrive(folder, summary, uid, &joined, true);
-                walk.undelete(folder, uid, target);
+                if deleted {
+                    walk.undelete(folder, uid, target);
+                }
                 filed(true, None)
             }
             _ => Ok(Marked::Plain),
