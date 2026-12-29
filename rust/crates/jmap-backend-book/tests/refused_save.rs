@@ -1582,14 +1582,20 @@ fn an_imported_list_does_not_name_a_person_of_another_file() {
 /// list with the copy. The upload of the list can create the copy first.
 #[test]
 fn a_copy_from_another_address_book_shows_one_time_beside_its_new_list() {
-    for (list, edited) in LIST_FIRST_OR_LAST
+    let cases = LIST_FIRST_OR_LAST.map(|list| [(list, false), (list, true)]);
+    for (long_id, (list, edited)) in [false, true]
         .into_iter()
-        .flat_map(|list| [(list, false), (list, true)])
+        .flat_map(|long_id| cases.into_iter().flatten().map(move |case| (long_id, case)))
     {
         let other = Fixture::start();
         let dora = exported("other", "Dora Dean", "dora@example.com");
         let (id, _) = other.backend.create_contact(&dora).unwrap();
-        let copied = other.backend.cached_contact_vcard(&id);
+        let mut copied = other.backend.cached_contact_vcard(&id);
+        if long_id {
+            // Some servers have ids that no local uid can be confused with.
+            let id = format!("UID:{id}\r");
+            copied = copied.replace(&id, "UID:4c1d6b7e-long-id-of-a-server\r");
+        }
         let fixture = Fixture::start();
         fixture.set_online(false);
 
@@ -1614,7 +1620,7 @@ fn a_copy_from_another_address_book_shows_one_time_beside_its_new_list() {
 /// of the copy gets lost. The next try must not take the original for that copy.
 #[test]
 fn a_copy_with_a_lost_answer_does_not_undo_an_offline_edit_of_the_original() {
-    for edited in [false, true] {
+    for (edited, is_refused) in [(false, false), (true, false), (true, true)] {
         let fixture = Fixture::start();
         let dora = exported("other", "Dora Dean", "dora@example.com");
         let (original, _) = fixture.backend.create_contact(&dora).unwrap();
@@ -1623,7 +1629,16 @@ fn a_copy_with_a_lost_answer_does_not_undo_an_offline_edit_of_the_original() {
         let copy = copy.replace(&format!("UID:{original}\r"), "UID:waiting-copy-of-dora\r");
         fixture.set_online(false);
         if edited {
-            fixture.edit_offline(&Id::from(original.as_str()), "NOTE:corrected");
+            let note = if is_refused { BAD } else { "corrected" };
+            fixture.edit_offline(&Id::from(original.as_str()), &format!("NOTE:{note}"));
+        }
+        if is_refused {
+            fixture
+                .refusal
+                .refuse("forbidden", "the word is not permitted");
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            fixture.set_online(false);
         }
         fixture.backend.create_contact(&copy).unwrap();
 
@@ -1636,10 +1651,38 @@ fn a_copy_with_a_lost_answer_does_not_undo_an_offline_edit_of_the_original() {
 
         let cards = fixture.cards_on_the_server();
         let corrected = cards.iter().filter(|card| card.contains("corrected"));
-        assert_eq!(corrected.count(), usize::from(edited), "{cards:#?}");
+        let is_saved = edited && !is_refused;
+        assert_eq!(corrected.count(), usize::from(is_saved), "{cards:#?}");
+        let shown = fixture.cached(&original);
+        assert_eq!(shown.contains(BAD), is_refused, "{shown}");
         assert_eq!(cards.len(), 2, "edited: {edited}: {cards:#?}");
         assert_eq!(fixture.backend.cached_contacts().len(), 2);
     }
+}
+
+/// As above, with a connection. The server refused the edit of the original, so it waits.
+#[test]
+fn a_second_try_to_add_a_copy_does_not_undo_a_refused_edit_of_the_original() {
+    let fixture = Fixture::start();
+    let dora = exported("other", "Dora Dean", "dora@example.com");
+    let (original, _) = fixture.backend.create_contact(&dora).unwrap();
+    fixture.upload_and_refresh();
+    let copy = fixture.backend.cached_contact_vcard(&original);
+    let copy = copy.replace(&format!("UID:{original}\r"), "UID:copy-of-dora\r");
+    fixture.edit_offline(&Id::from(original.as_str()), &format!("NOTE:{BAD}"));
+    fixture
+        .refusal
+        .refuse("forbidden", "the word is not permitted");
+    fixture.upload_and_refresh();
+
+    fixture.refusal.lose_create_answers(true);
+    fixture.backend.create_contact(&copy).unwrap_err();
+    fixture.refusal.lose_create_answers(false);
+    let (added, _) = fixture.backend.create_contact(&copy).unwrap();
+
+    assert_ne!(added, original);
+    let shown = fixture.cached(&original);
+    assert!(shown.contains(BAD), "{shown}");
 }
 
 /// The user sees a contact, adds a copy of it offline, and deletes the copy again after the
