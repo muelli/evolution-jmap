@@ -2880,6 +2880,23 @@ impl Calendars {
     }
 }
 
+impl Calendars {
+    /// The user moves the event away and back offline, and it is gone on the server. The first
+    /// calendar makes it again with the uid of the original, and gets no answer.
+    fn with_event_that_came_back(more: Value) -> Self {
+        let calendars = Self::with_event(more);
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.set_online(false);
+        move_event(from, to, ID).unwrap();
+        let account = from.server.account_id();
+        from.client.event_destroy(&account, &ID.into()).unwrap();
+        move_event(to, from, &row_of(to)).unwrap();
+        from.lose_the_create();
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Team", "CAL1")]));
+        calendars
+    }
+}
+
 /// The first edit then looks like a change of another client.
 #[test]
 fn a_second_offline_edit_after_a_lost_answer_reaches_the_server() {
@@ -3570,4 +3587,85 @@ fn a_move_to_an_older_row_with_no_answer_can_change_again() {
     let event = &calendars.events()[0];
     assert_eq!(event["title"], "Chess");
     assert_eq!(event["description"], "New");
+}
+
+/// The create of an event and then an update got no answer, and the row still waits.
+#[test]
+fn an_offline_edit_after_two_lost_answers_reaches_the_server() {
+    // `Remote` is a change of another client. The other steps are titles.
+    const ANSWER: &str = "the answer is lost";
+    const REQUEST: &str = "the request is lost";
+    let cases: [(&[&str], &str); 7] = [
+        (&["1", ANSWER, "Team"], "Team"),
+        (&["1", ANSWER, "2"], "2"),
+        (&["1", ANSWER, "2", ANSWER, "Team"], "Team"),
+        (&["1", ANSWER, "2", REQUEST, "Team"], "Team"),
+        (&["1", REQUEST, "Team"], "Team"),
+        // The user did not change the title since the create.
+        (&["1", REQUEST, "Remote", "Team"], "Remote"),
+        (&["Remote"], "Remote"),
+    ];
+    for (comes_back, moves) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (steps, title) in cases {
+            let calendars = if comes_back {
+                Calendars::with_event_that_came_back(json!({}))
+            } else {
+                Calendars::with_unanswered_event(str::to_owned)
+            };
+            let row = if comes_back { ID } else { FRESH };
+            let events = calendars.events();
+            let id = events.iter().find(|event| event["id"] != ID).unwrap()["id"].clone();
+            let id = jmap_proto::Id::from(id.as_str().unwrap());
+            let patch = |patch: Value| {
+                let from = &calendars.from;
+                let account = from.server.account_id();
+                from.client.event_update(&account, &id, patch).unwrap();
+            };
+            for step in steps {
+                match *step {
+                    ANSWER => calendars.lose_the_update(false),
+                    REQUEST => calendars.lose_the_update(true),
+                    "Remote" => patch(json!({"title": "Remote"})),
+                    title => calendars.edit_line(&format!("\nUID:{row}\r"), "SUMMARY", title),
+                }
+            }
+            patch(json!({"description": "New"}));
+            if moves {
+                move_event(&calendars.from, &calendars.to, row).unwrap();
+            }
+
+            calendars.go_online(true);
+
+            let events = calendars.events();
+            let which = format!("comes back: {comes_back}, moves: {moves}, {steps:?}: {events:?}");
+            assert_eq!(events.len(), if comes_back { 1 } else { 2 }, "{which}");
+            let event = events.iter().find(|event| event["id"] == id.as_str());
+            let event = event.expect(&which);
+            assert_eq!(event["title"], title, "{which}");
+            assert_eq!(event["description"], "New", "{which}");
+            let moved = usize::from(moves);
+            let rows = [events.len() - moved, moved];
+            assert_eq!(calendars.rows(), rows, "{which}");
+        }
+    }
+}
+
+/// Some clients keep no property that they do not know.
+#[test]
+fn an_edit_with_no_private_property_changes_an_event_that_came_back() {
+    for more in [json!({}), series()] {
+        let calendars = Calendars::with_event_that_came_back(more);
+        let rows = calendars.from.backend.cached_components();
+        let row = |text: &&String| !text.contains("RECURRENCE-ID");
+        let text = rows.values().find(row).unwrap().replace("\r\n ", "");
+        let lines = text.split_inclusive('\n');
+        let text: String = lines.filter(|line| !line.starts_with("X-JMAP")).collect();
+        let text = text.replace("SUMMARY:Team", "SUMMARY:Later");
+        calendars.from.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+
+        calendars.go_online(true);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Later", "CAL1")]));
+        assert_eq!(calendars.rows(), [rows.len(), 0]);
+    }
 }

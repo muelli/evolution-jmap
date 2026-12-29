@@ -138,7 +138,7 @@ unsafe fn with_sent(backend: *mut ECalMetaBackend, given: &CStr, text: &CStr) ->
 pub(crate) unsafe fn created_uid(backend: *mut ECalMetaBackend, given: &CStr) -> Option<String> {
     // SAFETY: the contract of this function.
     let sent = unsafe { create_of(backend, given) }?;
-    jmap_cal_sync::created_name(&sent.text).map(|(uid, _)| uid)
+    ops::sent_name(&sent.text).map(|(uid, _)| uid)
 }
 
 /// The create with no answer of the event `given`, which comes from another calendar.
@@ -180,7 +180,7 @@ unsafe fn unanswered_create(
             let text = text.to_string_lossy().into_owned();
             match refused_uploads::pending(cache.as_ptr().cast(), row)? {
                 Pending::Created => Some(text),
-                Pending::Modified => ops::sent_on_return(&text),
+                Pending::Modified => ops::is_extra_of_return(&text).then_some(text),
             }
         }
     };
@@ -199,7 +199,7 @@ struct Sent {
     origin: String,
     /// The `UID` of the event that has the property.
     row: String,
-    /// The text that the create sent.
+    /// The extra of its row in the calendar before, which starts with the text of the create.
     text: String,
 }
 
@@ -226,11 +226,11 @@ pub(crate) fn has_sent(text: &CStr) -> bool {
     sent.is_some()
 }
 
-/// The text that a create with no answer sent for the event `text`, and the uid in it.
+/// The extra of a create with no answer of the event `text`, and the uid in it.
 pub(crate) fn sent_for(text: &str, here: &str) -> Option<(String, String)> {
     let (text, sent) = edit_base::without_property(text, GIVEN_SENT);
     let sent = Sent::decoded(&sent?, here)?;
-    let (uid, _) = jmap_cal_sync::created_name(&sent.text)?;
+    let (uid, _) = ops::sent_name(&sent.text)?;
     (uid_of(&text)? == sent.row).then_some((sent.text, uid))
 }
 

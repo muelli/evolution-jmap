@@ -557,7 +557,10 @@ pub(crate) unsafe fn save_component_with_retry(
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
     let here = origin::of_client(sync.client(), sync.account_id());
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
-    let given_sent = moved_base::sent_for(&icalendar, &here);
+    let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(extra, uid)| {
+        let base = base_after_create(sync, &extra, &uid)?;
+        Some((base, uid))
+    });
     let (icalendar, _) = edit_base::without_property(&icalendar, GIVEN_SENT);
     let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
@@ -658,7 +661,11 @@ pub(crate) unsafe fn save_component_with_retry(
                 Itip::Received { .. } => None,
                 Itip::Send | Itip::Suppress => extra.take(),
             };
-            let earlier = earlier.map(|text| without_private(&text));
+            let earlier = earlier.and_then(|extra| {
+                let (uid, _) = sent_name(&extra)?;
+                Some((base_after_create(sync, &extra, &uid)?, uid))
+            });
+            let (earlier, sent_uid) = earlier.unzip();
             let transfer = match (&given_sent, itip) {
                 (_, Itip::Received { .. }) => Ok(Transfer::Create),
                 (Some((_, uid)), _) => {
@@ -669,7 +676,7 @@ pub(crate) unsafe fn save_component_with_retry(
                     id.map(|id| id.map_or(Transfer::Create, Transfer::Join))
                 }
                 (None, _) => {
-                    transfer_of(sync, &icalendar, given_uid.as_deref(), earlier.as_deref())
+                    transfer_of(sync, &icalendar, given_uid.as_deref(), sent_uid.as_deref())
                 }
             };
             // An upload from this calendar is newer than the one from the calendar before.
@@ -677,7 +684,8 @@ pub(crate) unsafe fn save_component_with_retry(
                 icalendar: earlier.as_ref().unwrap_or(sent),
                 on_conflict: OnConflict::KeepLocal,
             });
-            let base = base.or(sent_base);
+            // The create came after the move that brought a server version of the original.
+            let base = sent_base.or(base);
             let joined = match transfer {
                 Err(failure) => Some(Err(failure)),
                 Ok(Transfer::Create) => None,
@@ -770,10 +778,36 @@ pub(crate) fn extra_of_return(sent: &str) -> String {
     edit_base::with_property(sent, "VEVENT", CREATED_AGAIN, "TRUE")
 }
 
-/// The text in an extra from [`extra_of_return`]. `None` for each other extra.
-pub(crate) fn sent_on_return(extra: &str) -> Option<String> {
-    let (sent, mark) = edit_base::without_property(extra, CREATED_AGAIN);
-    mark.map(|_| sent)
+/// Whether `extra` is from [`extra_of_return`].
+pub(crate) fn is_extra_of_return(extra: &str) -> bool {
+    let sent = edit_base::versions_of(extra).into_iter().next();
+    sent.is_some_and(|sent| {
+        edit_base::without_property(&sent, CREATED_AGAIN)
+            .1
+            .is_some()
+    })
+}
+
+/// The uid and the title in the create with no answer whose text is in `extra`.
+pub(crate) fn sent_name(extra: &str) -> Option<(String, String)> {
+    let sent = edit_base::versions_of(extra).into_iter().next()?;
+    jmap_cal_sync::created_name(&sent)
+}
+
+/// The base of the next save of the event `uid`, whose create got no answer.
+///
+/// `extra` has the text of that create, and of the updates after it that also got no answer.
+fn base_after_create(sync: &CalSync, extra: &str, uid: &str) -> Option<String> {
+    let sent = edit_base::versions_of(extra).into_iter().next()?;
+    let updates = edit_base::sent_after(extra, &sent);
+    let shown = if updates.is_empty() {
+        None
+    } else {
+        // The save asks the server again, and reports an error.
+        let id = sync.in_account(uid).ok().flatten();
+        id.and_then(|id| sync.version_after(&id, &sent, &updates))
+    };
+    Some(shown.unwrap_or_else(|| without_private(&sent)))
 }
 
 /// `text` without the properties that `backend.rs` adds.
@@ -781,22 +815,29 @@ pub(crate) fn without_private(text: &str) -> String {
     let (text, _) = edit_base::without_property(text, EDITION);
     let (text, _) = edit_base::without_property(&text, GIVEN_SENT);
     let (text, _) = edit_base::without_property(&text, GIVEN_BASE);
+    let (text, _) = edit_base::without_property(&text, CREATED_AGAIN);
     edit_base::without_property(&text, GIVEN_UID).0
 }
 
 /// How the new event `icalendar` gets into the calendar, if Evolution moved or copied it.
+///
+/// `sent` is the uid in an earlier create of the event that got no answer.
 fn transfer_of(
     sync: &CalSync,
     icalendar: &str,
     given_uid: Option<&str>,
-    earlier: Option<&str>,
+    sent: Option<&str>,
 ) -> Result<Transfer, SyncError> {
-    let sent = earlier.and_then(jmap_cal_sync::created_name);
     match (given_uid, jmap_cal_sync::created_name(icalendar)) {
         (Some(given), Some((uid, _))) => {
             let given = jmap_cal_sync::unescaped_text(given);
-            sync.transfer(&uid, &given, sent.as_ref().map(|(uid, _)| uid.as_str()))
+            sync.transfer(&uid, &given, sent)
         }
+        // The client did not keep our properties, so the text has the uid of the row.
+        (None, Some((uid, _))) => match sent.filter(|sent| *sent != uid) {
+            Some(sent) if sync.holding(sent)?.is_some() => Ok(Transfer::Copy(sent.to_owned())),
+            _ => Ok(Transfer::Create),
+        },
         _ => Ok(Transfer::Create),
     }
 }

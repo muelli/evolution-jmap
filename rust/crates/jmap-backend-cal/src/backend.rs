@@ -1001,7 +1001,8 @@ unsafe fn set_component_extra(cache: *mut ECalCache, uid: &str, extra: &str) {
 
 /// Keeps the text of an update with no answer in the extra of the row `row`.
 ///
-/// The server can have the update. Then the next save compares with this text.
+/// The server can have the update. Then the next save compares with this text. With
+/// `is_create`, the extra has the text of a create and no server version.
 ///
 /// # Safety
 ///
@@ -1011,17 +1012,20 @@ unsafe fn note_sent_update(
     cache: *mut ECalCache,
     row: &str,
     instances: *const GSList,
+    is_create: bool,
 ) {
     // SAFETY: the contract of this function. A refresh cannot write the extra under the lock.
     unsafe {
         let Some(saved) = marshal::icalendar_from_instances(instances, meta_backend.cast()) else {
             return;
         };
-        let (text, mut stamp) = edit_base::unstamp(&saved.icalendar);
+        let (text, stamp) = edit_base::unstamp(&saved.icalendar);
+        let mut stamp = stamp.filter(|_| !is_create);
         // The base of a move or of an open editor is in the text, and not in the row.
         let given = edit_base::without_property(&text, ops::GIVEN_BASE).1;
-        let base =
-            given.and_then(|given| moved_base::decoded(&given, &origin_of_rows(meta_backend)?));
+        let base = given
+            .filter(|_| !is_create)
+            .and_then(|given| moved_base::decoded(&given, &origin_of_rows(meta_backend)?));
         if let Some(base) = &base {
             stamp = Some(edit_base::revision_of(base));
         }
@@ -1296,10 +1300,13 @@ unsafe extern "C" fn save_component_sync(
             && matches!(&row, Some((_, _, Some(Pending::Modified))))
             && (extra.is_null() || given_uid_of(instances).is_some());
         // An earlier try can have created the event. That text is no version of the original.
-        let created_again = guard("sent_on_return", None, || {
-            let sent = ops::sent_on_return(&read_string(extra).filter(|_| comes_back)?)?;
-            Some(cstring_lossy(&sent))
+        let created_again = guard("is_extra_of_return", None, || {
+            let is_waiting = matches!(&row, Some((_, _, Some(Pending::Modified))));
+            let extra =
+                read_string(extra).filter(|_| overwrite_existing != GFALSE && is_waiting)?;
+            ops::is_extra_of_return(&extra).then(|| cstring_lossy(&extra))
         });
+        let comes_back = comes_back || created_again.is_some();
         let extra = created_again.as_ref().map_or(extra, |_| ptr::null());
         // Read it before the connection, because a refresh takes the two locks in this order.
         let of_rows = origin_of_rows(meta_backend);
@@ -1419,13 +1426,14 @@ unsafe extern "C" fn save_component_sync(
             deleted_creates::forget(cache.as_ptr().cast(), uid);
         }
         if saved == GFALSE
-            && overwrite_existing != GFALSE
-            && created_again.is_none()
+            && sent.is_none()
             && refused.is_none()
             && let Some((cache, row, _)) = &row
         {
+            // The text of a create has no stamp.
+            let is_create = overwrite_existing == GFALSE || created_again.is_some();
             guard("note_sent_update", (), || {
-                note_sent_update(meta_backend, cache.as_ptr(), row, instances);
+                note_sent_update(meta_backend, cache.as_ptr(), row, instances, is_create);
             });
         }
         // A save of a row with no offline change does not wait for the cache here.
@@ -1824,9 +1832,9 @@ unsafe extern "C" fn remove_component_sync(
 ) -> gboolean {
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
-        let created_again = guard("sent_on_return", None, || {
-            let sent = ops::sent_on_return(&read_string(extra)?)?;
-            jmap_cal_sync::created_name(&sent).map(|(uid, _)| uid)
+        let created_again = guard("is_extra_of_return", None, || {
+            let extra = read_string(extra).filter(|extra| ops::is_extra_of_return(extra))?;
+            ops::sent_name(&extra).map(|(uid, _)| uid)
         });
         if guard("is_kept_by_upload", false, || {
             is_kept_by_upload(meta_backend, uid)
@@ -4328,7 +4336,7 @@ unsafe fn new_events_in(meta_backend: *mut ECalMetaBackend, ids: *const GSList) 
                 index,
                 row,
                 earlier_id: earlier_id.filter(|_| extra.is_none()),
-                sent: extra.and_then(|sent| jmap_cal_sync::created_name(&sent.to_string_lossy())),
+                sent: extra.and_then(|extra| ops::sent_name(&extra.to_string_lossy())),
                 moved,
             });
         }
