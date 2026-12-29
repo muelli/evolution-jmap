@@ -24,6 +24,7 @@
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::ptr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eds_sys::{
@@ -37,8 +38,9 @@ use glib_sys::{
     g_main_context_pop_thread_default, g_main_context_push_thread_default, g_main_context_unref,
     gchar, gpointer,
 };
-use gobject_sys::{g_object_add_weak_pointer, g_object_unref, g_signal_connect_data};
+use gobject_sys::{g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::{CHandler, gcallback};
+use jmap_backend_core::object_data::ObjectData;
 
 /// A main context owned by this test, pushed as the thread default for as long
 /// as it is held.
@@ -151,25 +153,28 @@ unsafe extern "C" fn on_changed(
     EMISSIONS.with(|seen| seen.borrow_mut().push(emission));
 }
 
+/// Lives as long as the folder that has it, for [`close`].
+static OPEN: ObjectData<Arc<()>> = ObjectData::new(c"test-open-folder");
+
 /// Drops the last reference of `folder`, so that the next open makes a new
 /// folder from the disk. The idle calls of Camel hold references until the
 /// main loop of `context` runs. Push `context` before the account opens: on
 /// the global context, one test releases the folders of another test.
 pub fn close(context: &Context, folder: *mut CamelFolder) {
-    let mut alive: gpointer = folder.cast();
-    // SAFETY: a live folder whose reference this function takes. `alive` stays
-    // in place until the weak pointer is gone or removed.
+    let open = Arc::new(());
+    // SAFETY: a live folder whose reference this function takes. GObject drops the clone
+    // when it finalizes the folder, possibly on a push thread.
     unsafe {
-        g_object_add_weak_pointer(folder.cast(), &mut alive);
+        OPEN.set(folder.cast(), Arc::clone(&open));
         g_object_unref(folder.cast());
-        // A push thread can hold a reference for a short time.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !ptr::addr_of!(alive).read_volatile().is_null() && Instant::now() < deadline {
-            context.pump();
-            std::thread::sleep(Duration::from_millis(1));
-        }
     }
-    assert!(alive.is_null(), "the folder is still open");
+    // A push thread can hold a reference for a short time.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Arc::strong_count(&open) > 1 && Instant::now() < deadline {
+        context.pump();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(Arc::strong_count(&open), 1, "the folder is still open");
 }
 
 /// Everything the folder has announced since [`watch`], after giving the
