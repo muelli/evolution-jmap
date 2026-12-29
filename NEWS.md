@@ -7,6 +7,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.3 (unreleased)
 
+`0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
+
 - The German translation is complete again.
 - After the computer woke up from a suspend, the first save could wait for 30
   seconds and then fail, because the old connection to the server was dead.
@@ -92,9 +94,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   when you move the original after the connection came back.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
-- When you saved an event with files, Evolution downloaded each file one more
-  time after the save. Now it uses the copy that it already has, so the save of
-  an event with a large file is faster.
 - When you saved an event with files, Evolution downloaded its files again, also
   if you changed only the title. Now it uses the copies that it already has, so
   the save of an event with a large file is faster.

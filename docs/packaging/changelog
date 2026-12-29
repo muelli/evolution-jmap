@@ -1,3 +1,636 @@
+evolution-jmap (0.8.3~rc1) unstable; urgency=medium
+
+  * First release candidate for 0.8.3.
+  * The German translation is complete again.
+  * After the computer woke up from a suspend, the first save could wait for
+    30 seconds and then fail, because the old connection to the server was
+    dead. Now the save uses a new connection at once.
+  * With a server or a proxy that offers no WebSocket, a change on the
+    server could stay unseen for up to 5 minutes after a suspend or a change
+    of the network. Now it is at most about one minute.
+  * On a slow connection, a large answer of the server could end the
+    connection while it still arrived, and a save that ran at that time
+    could fail. Now the connection stays open for as long as data arrives.
+  * When you read or flagged a message in the trash, went offline and
+    emptied the trash, the message came back after the reconnect. Now it is
+    deleted.
+  * When you emptied the trash while offline, another program took a message
+    out of the trash and deleted it again, and the server was busy at the
+    reconnect, Evolution could delete that message for good. Now it stays,
+    and shows again.
+  * When you declined an invitation, the connection failed, and you then
+    accepted the invitation or one meeting of its series, Evolution could
+    delete the meeting. Now it stays.
+  * When the first address of the server never answered, as with a broken
+    IPv6 network, new mail and other changes on the server showed only at
+    the next refresh. Now the client also tries the other addresses in time.
+  * When you deleted a new event while its upload ran, it came back, also on
+    the server. Now it stays deleted, and the server tells the guests.
+  * When the connection broke while a new event went to the server, and you
+    then deleted the event, it could come back. Now it stays deleted, also
+    when you deleted it offline or closed Evolution in between.
+  * When you deleted a new contact while its upload ran, it came back, also
+    on the server. Now it stays deleted.
+  * When the connection broke while a new contact went to the server, and
+    you then deleted the contact, it could come back. Now it stays deleted,
+    also when you deleted it offline or closed Evolution in between.
+  * When you imported contacts from another JMAP account, for example from
+    an exported file, some could be missing with no message: the file names
+    each contact by its id in the other account, and a different contact
+    could have that id here. Now all of them are imported, and contact lists
+    in the file keep their contacts. A list that a different program made
+    could also name the wrong persons after the import, so a mail to the
+    list went to them.
+  * When you copied or moved an event from another JMAP account to a
+    calendar, it could replace a different event there, because the two
+    accounts can use the same id for different events. Now it is a new
+    event. A series that you move keeps its changed occurrences. If the id
+    of a series is already in use there, Evolution now says so. Before, the
+    message was only "Object not found".
+  * When you deleted an event while offline and then copied or moved the
+    same event back from a calendar of another kind, such as CalDAV, the
+    event disappeared after the reconnect. Now it stays.
+  * A pasted event replaced the event that you copied, and Cut and Paste in
+    one calendar deleted the event. Now a pasted event is a new event. The
+    same is true for "Edit as New", for a copy with the mouse and for "Make
+    this Occurrence Movable", which replaced the whole series with one
+    event.
+  * "Move to Calendar", Cut and Paste, and a new calendar in the event
+    editor deleted the event if both calendars were in the same account. A
+    copy to the other calendar showed there, but the server did not have it.
+    Now the event moves, and a copy is a new event.
+  * When you moved a meeting to another calendar while you were offline, the
+    guests could get a cancellation. The meeting could also lose data that
+    Evolution does not show. Now the server only moves the meeting.
+  * When you changed "This and Future" occurrences of a series, the
+    occurrences before them disappeared. Now they stay.
+  * When you copied an event while offline to a calendar that already had
+    it, the calendar showed it two times. If you then deleted one of the
+    two, both were gone after the reconnect. Now the copy changes the event
+    that is there.
+  * With about five or more calendars in one account, a change on the server
+    could stay unseen until the next refresh, and a login or a save could
+    fail: all calendars asked at the same time, and a server with a limit
+    for this (Stalwart allows four requests) refused some of them. Now the
+    refused requests wait a moment and go out again.
+  * When you added a contact or an event and only the read back from the
+    server failed, Evolution showed an error even though the server had
+    already saved it, and a second click on Save could create a duplicate.
+    Now the save succeeds with the copy you sent. When the answer of the
+    server got lost, a second click on Save now finds the contact that the
+    first one made.
+  * When an event attachment failed to download while loading one event or
+    saving with no change, the cached event could lose its file and never
+    retry it. Now Evolution keeps cached files during a failed save
+    download, retries failed loads on the next refresh, and downloads at
+    most 32 files per event while leaving any extra files untouched on the
+    server.
+  * When the mail server refused all recipients of a message, for example
+    because of a wrong address, Evolution showed the message as sent. Now it
+    shows the reason, and the message stays in Drafts. When the server
+    refuses only some recipients, a warning names them. `Send Later` does
+    the same.
+  * When you copied a message to a folder while offline and then moved the
+    original to a shared account, the copy could be lost. Now it stays, also
+    when you move the original after the connection came back.
+  * A message that waited for its upload could disappear when the cache on
+    this computer could not be read during a refresh. Now it stays.
+  * When you saved an event with files, Evolution downloaded its files
+    again, also if you changed only the title. Now it uses the copies that
+    it already has, so the save of an event with a large file is faster.
+  * When an event with files changed, each refresh downloaded all its files
+    again, also after a change of only the title. Now it downloads only
+    files that are new.
+  * When a meeting was in two of your calendars and the organizer cancelled
+    it, the cancellation deleted it from one calendar only. Now it goes from
+    both.
+  * An import or a copy of many messages into a JMAP folder is now about two
+    times as fast on a server that reports its changes at once.
+  * When you disabled a mail account while new mail came in, the account
+    could connect to the server again by itself. Now it stays disconnected.
+  * "Send / Receive" and new mail on the server are faster in an account
+    with many folders. Evolution asked the server what changed one time for
+    each folder. Now it asks one time for all of them.
+  * When one occurrence of a recurring meeting had a changed reply or guest
+    edit of its own, a new guest added to the series could be missing on
+    that occurrence. Now the occurrence gets the new guest and keeps the
+    reply.
+  * When one occurrence of a recurring meeting had a reply of its own and
+    the organizer changed the time, the title or the place of that
+    occurrence, the change was lost. Now it takes effect, and the reply
+    stays.
+  * When you changed the time zone of one occurrence and another device
+    moved that occurrence at the same moment, it got a time that nobody
+    chose. Now it gets the time and the zone that you saved.
+  * When you or an organizer changed the time of an event and another device
+    changed its time zone in the meantime, the event got a time that nobody
+    chose. Now it gets the time and the zone that were saved, also for one
+    date of a series.
+  * When another device changed the time zone of a series and you then moved
+    the series, a date that the other device had moved could get a wrong
+    time. Now such a date keeps its time. When one of you made an event last
+    all day in the meantime, the event no longer gets a length of 24 hours
+    by mistake.
+  * When you gave a whole series a new time zone, a date with a time of its
+    own could stay in the old zone, although you changed that date too. When
+    another device moved such a date in the meantime, it could get a wrong
+    time. Now each date gets the zone that belongs to its time.
+  * On an account whose login name is not an email address, local free/busy
+    lookups for your own calendar were empty after restarting Evolution
+    offline. Evolution now remembers your calendar email address on disk for
+    that account and server, so local free/busy works after an offline
+    restart.
+  * With Evolution 3.62, the delete of a calendar or an address book could
+    be dropped with no message. The calendar stayed in the list and on the
+    server. Now the delete takes place.
+  * Free/busy lookups and calendar colour changes now refresh an expired
+    OAuth 2.0 access token automatically instead of failing with an
+    authentication error.
+  * Reconnect and rate-limit backoffs now spread retries with jitter so
+    clients do not hammer a restarting server at the same instant, and sleep
+    without waking the processor every 20 to 50 ms while waiting.
+  * Calendar colour changes and declined invitations now recover from brief
+    network faults. A calendar colour change that fails to upload retries on
+    the next refresh instead of staying unsent. A declined invitation whose
+    server cleanup fails is removed on the next refresh so it does not
+    appear in the calendar.
+  * A draft or another message that you saved into a folder while offline
+    did not open before it was on the server. Now it opens, also offline.
+  * A message that you saved into a folder while offline was lost, with no
+    notice, when it was too large for the server. Now it stays in the folder
+    on this computer, and a warning tells you. You can copy it to a local
+    folder or delete it. A move to another folder of the account gives an
+    error.
+  * A message that you saved into a folder while offline stopped each later
+    synchronisation of that folder when the server or a proxy refused its
+    size without a limit in advance. Now the warning about its size comes
+    here too.
+  * When the content of such a message was missing on this computer, the
+    message went away with no notice. Now a warning tells you.
+  * When you moved a message out of a shared folder that you may only read,
+    into a folder of your own account, Evolution showed an error but left a
+    copy there. Now nothing changes, and the error tells you the reason. You
+    can still copy the message.
+  * When a move between two accounts failed because the connection broke,
+    and you set a star on the message before the next try, the star was
+    lost. Now the moved message has it.
+  * When the server refused several changes for different reasons, you saw
+    only the first reason. Now a warning shows the others.
+  * A folder whose last message another client had deleted could fail to
+    open while offline. Now it opens and is empty.
+  * When the connection broke while you saved a draft, the draft could be in
+    the folder two times after the next save. Now Evolution looks for the
+    first one.
+  * When Evolution crashed while offline, a deleted message could come back,
+    for example the old version of a draft. Now the deletion stays.
+  * When the server sent a message but could not move it from Drafts to
+    Sent, the message stayed in Drafts as an unsent draft, with no notice.
+    Now Evolution tries the move again. If that fails too, the message is no
+    longer marked as a draft, and Evolution saves its own copy in Sent. For
+    some of these failures, `Send Later` said that the message was not sent.
+    Evolution also does this for a message whose send lost the connection.
+  * When the connection was lost during a send, and you moved or deleted the
+    sent copy before Evolution tried again, the message went out a second
+    time. Now it goes out one time.
+  * When you redirected a message to two people, one after the other, and
+    their addresses had the same length, the second redirect did not go out.
+    Evolution showed no error. Now both go out.
+  * When Evolution crashed before or during the upload of a message that you
+    saved while offline, a star, a label or a move of that message could be
+    lost. Now they stay.
+  * In a shared folder where you may change only the read state, a message
+    that you read and starred at the same time stayed unread on the server.
+    Now the read state goes to the server.
+  * A star, a label or a read mark that you set at the moment when a folder
+    refreshed could go away again. Now it stays.
+  * A message that you moved or copied while offline could later appear
+    again in a folder that it had left, for example when you moved it one
+    more time after the reconnect. Now it stays only where you moved it
+    last.
+  * When you saved a message into a folder while offline, and moved it to
+    another folder before the reconnect, the message went into the Trash.
+    Now it goes into the folder that you moved it to. A copy made while
+    offline was missing in the second folder; now it is there. While you are
+    offline, a second move or copy of that message gives an error until the
+    first one is on the server. Before, the second one replaced the first.
+  * A message that you put into a folder while offline was lost when its
+    local copy could not be read at the reconnect, for example because
+    Evolution had too many files open. Now it waits for the next try. After
+    a crash during the upload, the local entry could stay in the folder next
+    to the uploaded message for good. Now the next refresh removes it.
+  * When you changed the server of an account, a change that still waited
+    for the old server could go to a different message on the new server. An
+    expunge could delete that message. Now such a change is dropped. A
+    message that waits for its upload stays, and goes to the new server.
+  * When you made a new calendar or address book, it could show two times in
+    the list, if the hourly refresh ran at the same moment. Now it shows
+    once.
+  * When you changed the server of an account, the contacts and events of
+    the old server could stay in the list, and those of the new server did
+    not show. A change or a deletion that still waited for the old server
+    could go to a different contact or event on the new server. Now the list
+    comes from the new server, and such a change is dropped with a message.
+    A new contact or event that waits for its upload goes to the new server.
+  * When you added or changed a contact offline and the server refused it,
+    the upload stopped there each time, and your later changes did not go to
+    the server. When the picture was too large, your change was lost. Now
+    the change stays on your computer, a message gives the reason of the
+    server, and the other changes go on. You can correct the contact and
+    save it again.
+  * When you added a contact offline and saved it again at the moment of the
+    reconnect, the server got two copies of it. Now there is one, with your
+    last change.
+  * When you added a contact offline and the connection broke before the
+    answer of the server arrived, the next upload added the contact one more
+    time. Now the upload finds the contact that the server already has.
+  * When you changed or deleted a contact offline, and another client
+    changed it too, a notice from the server could replace your change
+    before its upload. Your change was lost with no message. Now it stays,
+    and the upload brings both changes together.
+  * When you changed a contact or an event offline and it was deleted on the
+    server in the meantime, the upload stopped there each time. Changes from
+    the server could also not arrive. Now the contact or event goes away, a
+    message tells you, and the other changes go on.
+  * When you added or changed an event offline and the server refused it,
+    the upload stopped there each time. Your later changes did not go to the
+    server, and changes from the server did not arrive. Now the change stays
+    on your computer, a message gives the reason of the server, and the
+    other changes go on. You can correct the event and save it again.
+  * When you deleted a contact or an event offline and the server refused
+    the deletion, the upload stopped there each time. Your later changes did
+    not go to the server, and changes from the server did not arrive. Now
+    the contact or event comes back, a message gives the reason of the
+    server, and the other changes go on.
+  * When you changed the server of an account and opened a message before
+    the folder refreshed, a different message could open. Now you get an
+    error until the refresh is done, or the old message if it is in the
+    cache.
+  * The text of an error could contain invisible characters from the server
+    or from an invitation, and these could show the text in a wrong order.
+    Now such characters are removed.
+  * When you changed the server of an account, an open mail folder could
+    show a different folder of the new server. A message that you saved or
+    moved into it, or that waited for its upload, could go to that folder.
+    Now the folder keeps its path, and such a message goes to the folder
+    with the same path.
+  * When you saved a message offline into a folder that another person
+    shares with you, and then changed the server of the account, the message
+    could be lost. Now it waits, and goes to the same shared folder on the
+    new server.
+  * When you changed the server of an account and then moved a message with
+    no connection, the message could go to a different folder, or a
+    different message could move. Now the move gives an error until you are
+    online.
+  * When you moved a message into another account while another program
+    filed it into a second folder, the move deleted the message in the
+    second folder too. Now the message stays in the second folder.
+  * When you moved a message that was in two folders into another account
+    while another program took it out of the second folder, the move failed
+    and the message was in the two accounts. Now the move removes the
+    original.
+  * When you deleted an event while another program added it to a second
+    calendar, the event was deleted from both calendars. Now it stays in the
+    second calendar.
+  * When you deleted a contact while another program put it into a second
+    address book, the contact was deleted from both address books. Now it
+    stays in the second address book.
+  * When you expunged a message from a folder while another program put it
+    into a second folder, the message was deleted from both folders. Now it
+    stays in the second folder.
+  * When the local mail cache could not be read as a folder opened, the
+    folder stayed empty, and a message that was deleted on the server in
+    that time came back later and stayed. Now the next refresh reads the
+    cache again.
+  * When the server said that a message you expunged does not exist, but
+    still listed it, the message stayed away from the folder for good. Now
+    the next refresh shows it again.
+  * After a crash during a refresh, or after you expunged or moved a message
+    that was already gone on the server, a restart without a connection
+    could not open the folder. Now the folder opens with the messages in the
+    cache.
+  * To mark, move, copy or delete many messages, or to empty the Trash, is
+    much faster. Evolution sent one or two requests for each message, so to
+    delete 500 messages took about 52 seconds on a connection with a delay
+    of 50 ms. Now one or two requests are enough for up to 100 messages.
+  * A message that you marked and then moved to a shared mailbox while
+    offline could lose the mark when the server was busy at the reconnect.
+    Now the move waits until the server has the mark.
+  * A message that you open for the first time opens faster on a slow
+    network: Evolution sends one request for it, not two. This also halves
+    the requests of "Download messages for offline use". A message from
+    before the update needs the second request once.
+  * The first time that you open a mail folder, the message list appears
+    sooner on a slow connection, because it needs one request and not three.
+  * When a server gives a very large mail folder in parts, a message could
+    stay hidden if another client deleted a message at the same moment. Now
+    the list has each message.
+  * To save a contact or an event is faster. Evolution asked the server two
+    more times for the saved contact or event, and downloaded each new
+    attachment of an event two times. Now the answer to the save has the
+    contact or event, and there is one download. On a connection with a
+    delay of 50 ms, an import of 500 contacts waits about 50 seconds less.
+  * An import of a file with many events is faster. Evolution asked the
+    server for your addresses again for each event. On a connection with a
+    delay of 50 ms, an import of 500 events waits about 25 seconds less.
+  * The save or the deletion of a contact or an event could fail when
+    another program wrote other contacts or events of the account at the
+    same time, for example during an import. Now Evolution tries up to five
+    times.
+  * When you changed a contact list after another program had deleted the
+    contact of one of its members, that member lost its name and address, or
+    the save failed. Now the member keeps them.
+  * When you accepted an updated invitation or deleted one occurrence of a
+    series, and another program changed the same event at that moment,
+    Evolution could show the event without that change until the next
+    change. The same was possible when only a part of several changed
+    contacts or events was saved. Now Evolution shows the version of the
+    server.
+  * When a server gives a very large address book, calendar or folder list
+    in parts, a contact, an event or a folder could stay hidden if another
+    client deleted a different one at the same moment. Now the list has each
+    of them.
+  * When you deleted a contact or an event that is also in another address
+    book or calendar, and the connection failed for a moment, it could be
+    deleted there too. The guests of a meeting then got a cancellation. Now
+    the delete fails with an error and changes nothing, and you can try
+    again.
+  * When you removed a member from a contact list, and the connection failed
+    for a moment during the save, the member could come back with no notice.
+    Now the save fails with an error and changes nothing.
+  * When you answered one date of a repeating meeting, and the answer of the
+    server was lost, the next try could send your reply to the organizer
+    again. Now it is sent one time.
+  * A new address book or calendar appears sooner on a slow connection,
+    because its first list needs one request and not three.
+  * With a server that has WebSocket, each mail account and each calendar
+    woke the processor about 70 times each second when nothing happened,
+    which used battery. Without WebSocket it was five times each second. Now
+    they sleep until the server sends something.
+  * Evolution waited up to 0.2 seconds for each mail account when you closed
+    it. Now it does not wait.
+  * When you saved a message into a folder while offline, and the connection
+    broke during its upload, a star or a label that you changed after that
+    went away. Now the change goes to the server.
+  * When you copied or moved a message to an account that already had it,
+    and the connection broke at that moment, the account could get a second
+    copy. Now you get an error, and you can try again.
+  * When you deleted a folder and the connection broke before the answer of
+    the server, the folder stayed in the list, and a second delete gave an
+    error. Now the second delete removes it from the list.
+  * When the connection failed while you sent a message, Evolution sent it
+    at the next try, but a copy of it stayed in Drafts. Now no copy stays
+    there.
+  * A flag that you set offline could get lost when you moved the message to
+    a shared mailbox offline, and then moved it again. Now the message keeps
+    it.
+  * When you deleted an address book or a calendar and the server gave no
+    answer at the end of the undo time, for example offline, it came back
+    with no message. Now it stays deleted, and Evolution deletes it on the
+    server at the next login.
+  * When you emptied the trash while offline, nothing was deleted, also not
+    after the reconnect, and no message told you. The same was true for an
+    expunge in an account with no trash folder. Now the messages go away in
+    the list at once, and on the server after the reconnect. A message that
+    you undelete or move out of the trash before that stays. A message that
+    another program changed in the meantime also stays, and shows again.
+  * When you made a contact offline and put it into a contact list before
+    the reconnect, the list kept only its name and address, or the save of
+    the list failed. Now the contact is a member of the list.
+  * When the server refused a new flag or label of a message for good, the
+    folder tried it again at each synchronisation, and each one failed. Now
+    the message goes back to the flags and labels that the server has, and
+    an error tells you the reason one time. A deleted message that the
+    server does not let you delete shows again in the same way.
+  * While an account was offline, the background service still tried to
+    connect to its server for news about calendars and address books. Now it
+    stops, and it connects again when the account is online. It also stops
+    when you turn off both the contacts and the calendars of the account.
+  * When the sign-in of an OAuth 2.0 account ran out in the middle of a
+    large change on a settings page, for example the rights of a delegate
+    for many folders, the page gave an error. Now it signs in again and
+    finishes.
+  * `Send Later` did not see that Evolution went offline or online while the
+    message window was open. After you wrote a message offline and connected
+    again, it stayed disabled. Now it follows the connection at once.
+  * `Snooze` was in the context menu while Evolution was offline, and a
+    click could still go to the server. Now it is not there until you
+    reconnect.
+  * `Load image` for the photo of a contact gave no message when the photo
+    did not load. Now the preview tells you, and while you are offline it
+    asks you to reconnect and does not try.
+  * When Evolution went offline while the account settings were open, a save
+    of `Server Filters` or `Vacation Responder`, and a search with `Find…`,
+    still used the network. Now each one tells you that you are offline, and
+    sends nothing. The text of a filter script that you changed before that
+    is saved after the reconnect.
+  * When the connection dropped while you moved or copied a message to a
+    folder of a different account, a second try could make a second copy
+    there. Now the second try finds the first copy. A sign-in that ends
+    during the move makes no second copy any more.
+  * A move of a message to another account could keep only the first part of
+    the message, when the connection ended early during the move. Now the
+    message stays where it is, and you get an error.
+  * The same could happen when you moved a message to a local folder or to a
+    different account. Now the download runs again, and if the message still
+    does not arrive complete, it stays where it is and you get an error.
+  * When another program added a tag to a contact or an event, and you
+    changed its tags from an older copy, the new tag was lost. The same
+    occurred to a guest of a meeting when you removed all guests, or added
+    the first one. Now each tag and each guest that you did not change
+    stays.
+  * On an account with a browser sign-in, push could stop when the sign-in
+    token expired and the push connection ended after that. New mail and
+    other changes then came only with the next check for new messages. This
+    was so on a server that has no WebSocket push. Now Evolution gets a new
+    token at once, and push starts again.
+  * A file of an event or a photo of a contact stayed missing when its
+    download failed during a refresh, until somebody changed the event or
+    the contact. Now each refresh tries again.
+  * When you removed a file from an event or a photo from a contact while
+    the server could not send it, the file or the photo came back without an
+    error. Now you get an error, or the change waits for the next try.
+  * When you removed the active filter script and the server refused a part
+    of the save, or the connection broke, the account could be left with no
+    active script. The server then did not filter your mail. Now the old
+    script is active again. If that also fails, the message tells you.
+  * A change to the text of the vacation responder, while it was off, could
+    activate an old filter script again. Now this occurs only when you turn
+    the responder off. If the script cannot be activated again, a message
+    tells you.
+  * "Send Later" reported a failure when the server accepted the message but
+    gave no time for it. If you then sent it again, it went out two times.
+    Now the composer closes, as after each accepted message.
+  * While offline, the Server Filters page showed old scripts after a change
+    that you made on the same page. Now it shows the changed scripts.
+  * When you changed all occurrences of a recurring event, an occurrence
+    that was moved or changed before kept the old title, place, length and
+    guests. A new guest was not invited to it. Now it gets each change, and
+    keeps only the values that were changed for that occurrence.
+  * Some servers and clients store the organizer of a meeting without an
+    entry in the guest list. Evolution did not show that organizer. When you
+    changed such a meeting, for example its title, you became its organizer
+    on the server. Now Evolution shows the organizer, and your change keeps
+    it.
+  * A text with a NUL character in an event or a contact was changed on the
+    server when you edited a different field. Now it stays.
+  * The name of a file of an event could look like a different type of file.
+    A hidden character that changes the text direction can show a program as
+    a PDF. Evolution now shows the name without such characters. The name on
+    the server stays the same.
+  * A calendar colour that you changed offline was lost when you logged out
+    or restarted the computer before you were online again. The calendar got
+    its old colour back. Now the new colour stays, and goes to the server
+    when you are online. If the colour changed on the server in the
+    meantime, that one wins.
+  * When you changed an event with an online meeting that has two or more
+    features, for example audio and video, the server lost the list of
+    features. Now it stays.
+  * When a guest answered for one occurrence of a meeting, your later
+    changes to that occurrence were lost without an error. A deleted
+    occurrence came back. Now the change goes to the server, and the answer
+    of the guest stays.
+  * When the organizer cancelled one occurrence that you had answered, the
+    cancelled occurrence stayed in the calendar. Now it goes away.
+  * When you changed a filter script and clicked OK at once in the account
+    editor, on a slow connection the save could fail with the message that
+    the filters on the server had changed. Now the save works.
+  * When a different page of the account editor had an error after your
+    filter scripts were saved, the next OK also failed: it said that the
+    filters on the server had changed. Now the next OK works.
+  * When the answer of the server was lost while you turned the vacation
+    autoresponder off, your filter script stayed off. Now it is active
+    again.
+  * The page of the autoresponder said that another program had changed it
+    when only a filter script had changed, or when you clicked OK a second
+    time. Now these saves work.
+  * When the server refused a part of the access that you gave to a
+    delegate, the Delegates page did not show the part that the delegate had
+    already. Now the list shows it, and a second Change writes all of it.
+  * On the Delegates and Sharing pages, a change that was saved looked like
+    a failure when the list could not be read after it. Now the message says
+    that the change is saved.
+  * When you typed in a filter script while the page saved it, and another
+    program changed the same script at that moment, your next save replaced
+    that change. Now the page keeps your text and says that the filters on
+    the server changed.
+  * A filter script with a NUL character on the server lost the text after
+    that character when you opened it. Now nothing is saved before you
+    change it.
+  * A tag of an event with a space at an edge, or with two spaces in a row,
+    came back after you removed it. Now it stays removed.
+  * When the Undo of a deleted calendar or address book could not be saved,
+    the Undo button was gone, and the delete went on. Now the button shows
+    again for the time that is left.
+  * When the connection broke while a new event that you made offline went
+    to the server, the next upload could set the answer of a guest back to
+    "no answer", and replace what another person had changed in the event
+    since then. Now the next upload sends only what you changed.
+  * When the server refused the delete of a calendar or an address book, it
+    came back to the list after one minute with no message. Now a warning
+    tells you the reason.
+  * When you changed the colour of a calendar while offline, your colour
+    could in rare cases replace a newer one that another client had set. Now
+    the newer colour stays.
+  * "Mark as Junk" only set a keyword, and the message stayed in its folder.
+    Now the message moves to the Junk folder, also after a mark made
+    offline. "Mark as Not Junk" in the Junk folder moves it back to the
+    folder it came from, or to the Inbox. A drag out of the Junk folder also
+    takes the junk mark away. The Defaults page of the account settings has
+    the two folder choices, as for IMAP.
+  * Offline, a second move of a message could hide it, or leave it in two
+    folders, if the first move had reached the server and only one of the
+    two folders was synchronized. Now the second move starts from the folder
+    that the message is in.
+  * A message from an address that the server lists no identity for was
+    refused by Evolution itself. Now Evolution asks which identity of the
+    account to try, for Send and for Send Later. The From address stays as
+    you wrote it. If the server refuses the message, Evolution shows its
+    error.
+  * `Send Later` refused a message from an address with an internationalized
+    domain, such as `bücher.example`, although Send accepted it. Now both
+    use the ASCII form of the domain for the delivery.
+  * The other addresses that your account can send from are now in the alias
+    list of the mail account, so you can select them in the From line. They
+    come from the server. Aliases that you added yourself stay, and an alias
+    that you remove does not come back.
+  * When another client unsubscribed or deleted a calendar or an address
+    book, Evolution removed it with the changes that you made offline and
+    that were not on the server yet. Now it stays until these changes are
+    sent, or until you delete it. This does not apply to shared collections.
+  * The Flatpak extension was only in English, and its editor for filter
+    scripts had no colours. Now it has the translations and the colours, and
+    also the licence files.
+  * In a Flatpak, the bar about different versions after an upgrade named a
+    command that does not stop the services. Now the bar and the log name
+    `flatpak kill org.gnome.Evolution`. The bar is also in German now.
+  * In a Flatpak, an account on a server with a certificate from a private
+    CA did not connect, also when the CA was installed on the computer. Now
+    it connects, as an IMAP account does.
+  * In a Flatpak, `Edit in External Editor` can now open a program of the
+    computer. The user guide has the steps, and also the steps for logs and
+    backtraces in a Flatpak.
+  * When the external editor for a filter script failed, the Server Filters
+    page showed nothing. Now it shows a message.
+  * A log that goes to a file has no colour codes now.
+  * Offline, a message that you moved to a folder and then copied back was
+    only in the new folder after the reconnect. Now it is in both folders. A
+    message that you copied and then moved could get into the Trash too,
+    when the folder of the copy was gone on the server. Now it does not.
+  * Offline, a copy into a shared account was lost with no message, when you
+    had also copied the message inside your account and then moved that
+    copy. Now both reach the server.
+  * When you imported a file with contacts and a contact list that names
+    them, the list could lose its link to these contacts and keep only their
+    names and addresses. The same happened offline. Now the contacts stay in
+    the list, also if the list comes first in the file, or if you deleted
+    the contacts and import the file again.
+  * A contact list that you copied or imported from another account could
+    name different persons, because both accounts can use the same short id
+    for a contact. Mail to the list then went to these persons. Now such a
+    list keeps the names and addresses that it came with.
+  * When you removed an address from an open contact list, and the list got
+    the contact of this address before you saved, the contact stayed in the
+    list. Now it goes away.
+  * When you changed a contact at the moment its upload ended, the server
+    could get two copies of it, or your change could be lost. Now there is
+    one copy, with your change.
+  * When you changed a new event while its upload ran, for example because
+    its editor was open when the computer went online, the save could fail
+    with "already exists", or the upload could undo your change. Now the
+    server has one event, with your change.
+  * A contact that you added offline could be on the server two times when
+    the disk was full or busy at the end of its upload. Now it is there one
+    time.
+  * When a move, a copy or a junk mark reached the server during a refresh,
+    the message could be missing in its new folder until the next refresh,
+    or show again in the old one. Now each folder shows it correctly at
+    once.
+  * A message that you had moved or copied offline could stay in a folder
+    for good, when it was deleted on the server before the change went out.
+    Now it goes away with the next refresh.
+  * When the server refused a move, a copy or a junk mark that you made
+    offline, the message could be missing in the folder where another
+    program had put it, or stay in the folder that it had left. Now the next
+    refresh corrects both.
+  * The same could happen when you took such an offline move back, or moved
+    the message on to a third folder. Now the next refresh corrects this
+    too.
+  * You copied a message offline, and another program moved the original.
+    The message then stayed in the list of the first folder. Now it goes
+    away.
+  * When another program moved an event to a second calendar and you moved
+    it back before the first calendar was up to date, the event was deleted
+    on the server. Now Evolution shows an error, the event stays, and you
+    can try again.
+  * When you copied an event to a second calendar offline, changed the copy
+    and then moved the original there too, the original replaced the copy.
+    Now both stay.
+  * When you moved an event out of a calendar and back while offline, and
+    the server had the first move but its answer got lost, the event was
+    deleted on the server. Now it stays.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Tue, 29 Dec 2026 02:57:42 +0000
+
 evolution-jmap (0.8.2) unstable; urgency=medium
 
   * Release 0.8.2. One fix since 0.8.2~rc5.
