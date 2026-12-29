@@ -618,6 +618,18 @@ pub fn after_update<K: ObjectKind<Object: Serialize + DeserializeOwned>>(
     serde_json::from_value(object).ok()
 }
 
+/// `base` with the edits that lead to `edited`, and without other differences of its text.
+pub fn with_edits<K: ObjectKind<Object: Serialize + DeserializeOwned>>(
+    base: &K::Object,
+    edited: &K::Object,
+) -> Option<K::Object> {
+    let mut object = serde_json::to_value(base).ok()?;
+    for (path, value) in K::edits(base, edited) {
+        apply_at(&mut object, &path, value);
+    }
+    serde_json::from_value(object).ok()
+}
+
 /// Sets the member of `target` at the PatchObject path `path` to `value`. Null removes it.
 fn apply_at(target: &mut Value, path: &str, value: Value) {
     let Value::Object(members) = target else {

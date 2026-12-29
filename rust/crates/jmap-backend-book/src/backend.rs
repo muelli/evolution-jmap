@@ -80,6 +80,7 @@ use gobject_sys::{GParamSpec, g_object_ref, g_object_unref, g_signal_connect_dat
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::deleted_creates::{self, DeletedCreate};
+use jmap_backend_core::editions::Editions;
 use jmap_backend_core::error::{
     cstring_lossy, fail_bool, fail_invalid, message_cstring, set_raw_gerror, visible_text,
 };
@@ -103,7 +104,7 @@ use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool};
 use jmap_book_sync::{
     BookSync, ContactInfo, CreateAttempt, SyncError, content_key, edit_base, is_other_contact,
-    is_other_than_member, own_uid,
+    is_other_than_member, own_uid, with_edits,
 };
 use jmap_client::Credentials;
 
@@ -135,6 +136,8 @@ pub struct JmapBookBackend {
     imported: Slot<ImportedContacts>,
     /// Held during the create of an offline contact, so that two threads do not create it.
     creates: Slot<Mutex<()>>,
+    /// The texts of the offline saves of this process.
+    editions: Slot<Mutex<Editions>>,
 }
 
 /// A reference to the cancellable that stops the push refreshes.
@@ -171,6 +174,7 @@ impl JmapBookBackend {
         backend.online_creates.init(OnlineCreates::default());
         backend.imported.init(ImportedContacts::default());
         backend.creates.init(Mutex::new(()));
+        backend.editions.init(Mutex::default());
         backend
     }
 
@@ -202,6 +206,7 @@ impl JmapBookBackend {
             online_creates,
             imported,
             creates,
+            editions,
         } = self;
         state.session.get().is_some()
             || state.push.get().is_some()
@@ -210,6 +215,7 @@ impl JmapBookBackend {
             || online_creates.get().is_some()
             || imported.get().is_some()
             || creates.get().is_some()
+            || editions.get().is_some()
     }
 
     /// Stops the push refreshes that run or wait in the queue.
@@ -295,7 +301,10 @@ unsafe impl ObjectSubclass for JmapBookBackend {
             (*instance).imported.init(ImportedContacts::default());
         }
         // SAFETY: as above.
-        unsafe { (*instance).creates.init(Mutex::new(())) };
+        unsafe {
+            (*instance).creates.init(Mutex::new(()));
+            (*instance).editions.init(Mutex::default());
+        }
         // SAFETY: a live instance and a handler with the signature of `notify`.
         // GObject removes the handler when it finalizes the instance.
         unsafe {
@@ -342,6 +351,7 @@ unsafe impl ObjectSubclass for JmapBookBackend {
             (*instance).online_creates.clear();
             (*instance).imported.clear();
             (*instance).creates.clear();
+            (*instance).editions.clear();
         };
     }
 }
@@ -974,6 +984,9 @@ unsafe extern "C" fn save_contact_sync(
         let book_cache = cache.as_ptr();
         let cache = book_cache.cast();
         if saved != GFALSE {
+            guard("note_uploaded_edition", (), || {
+                note_uploaded_edition(meta_backend, &uid, contact);
+            });
             guard("forget_refused_save", (), || {
                 refused_uploads::forget(cache, &uid);
                 if pending == Pending::Created {
@@ -1057,19 +1070,32 @@ unsafe fn note_sent_update(cache: *mut EBookCache, uid: &str, contact: *mut ECon
         } = create_attempts::row(cache, uid)
             && let Some(extra) = edit_base::with_sent(&extra, stamp.as_deref(), &vcard)
         {
-            let stored = e_book_cache_set_contact_extra(
-                cache,
-                cstring_lossy(uid).as_ptr(),
-                cstring_lossy(&extra).as_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-            if stored == GFALSE {
-                tracing::warn!("could not note the upload of a contact");
-            }
+            set_contact_extra(cache, uid, &extra);
         }
         e_cache_unlock(cache.cast(), E_CACHE_UNLOCK_COMMIT);
     }
+}
+
+/// Sets the extra of the row `uid`. Returns whether the cache has it.
+///
+/// # Safety
+///
+/// `cache` must be a live `EBookCache`.
+unsafe fn set_contact_extra(cache: *mut EBookCache, uid: &str, extra: &str) -> bool {
+    // SAFETY: a live cache and NUL-terminated strings.
+    let stored = unsafe {
+        e_book_cache_set_contact_extra(
+            cache,
+            cstring_lossy(uid).as_ptr(),
+            cstring_lossy(extra).as_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if stored == GFALSE {
+        tracing::warn!("could not store the versions of a contact");
+    }
+    stored != GFALSE
 }
 
 /// What an earlier save did with a contact that the user added offline.
@@ -1664,6 +1690,7 @@ unsafe fn with_free_uid(
 /// ran concurrently with the save's unlocked save and load round trips.
 ///
 /// EDS refuses an edit of a contact that is not in the cache, thus see [`with_server_id`].
+/// For an editor that was open during an upload, see [`vcard_after_upload`].
 unsafe extern "C" fn modify_contacts_sync(
     backend: *mut EBookBackendSync,
     vcards: *const *const gchar,
@@ -1684,11 +1711,34 @@ unsafe extern "C" fn modify_contacts_sync(
             error,
             |parent, vcards| {
                 let modify = parent.modify_contacts_sync?;
-                let named =
-                    || marshal::with_changes(vcards, |vcard| with_server_id(backend.cast(), vcard));
+                let named = || {
+                    marshal::with_changes(vcards, |vcard| {
+                        with_server_id(backend.cast(), vcard)
+                            .or_else(|| vcard_after_upload(backend.cast(), vcard))
+                    })
+                };
                 let save = |named: &Option<marshal::VcardArray>| {
                     let vcards = named.as_ref().map_or(vcards, marshal::VcardArray::as_ptr);
-                    modify(backend, vcards, opflags, out_contacts, cancellable, error)
+                    let mut editions = Vec::new();
+                    let with_editions = marshal::with_changes(vcards, |vcard| {
+                        let edition = take_string(e_util_generate_uid())?;
+                        let named = edit_base::with_edition(vcard, "VCARD", &edition)?;
+                        let contact = Owned::from_raw(marshal::contact_from_vcard(vcard))?;
+                        editions.push((marshal::contact_uid(contact.as_ptr())?, edition));
+                        Some(named)
+                    });
+                    let vcards = with_editions
+                        .as_ref()
+                        .map_or(vcards, marshal::VcardArray::as_ptr);
+                    let ok = modify(backend, vcards, opflags, out_contacts, cancellable, error);
+                    if ok != GFALSE {
+                        guard("keep_edition", (), || {
+                            for (uid, edition) in editions {
+                                keep_edition(backend.cast(), &uid, edition, cancellable);
+                            }
+                        });
+                    }
+                    ok
                 };
                 let first = named();
                 let ok = save(&first);
@@ -1704,6 +1754,136 @@ unsafe extern "C" fn modify_contacts_sync(
                 Some(save(&second))
             },
         )
+    }
+}
+
+/// Keeps the vCard with the name `edition` that EDS stored in the row `uid`.
+///
+/// Online, EDS stores the vCard of the server, which has no edition.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type, and `cancellable` valid or NULL.
+unsafe fn keep_edition(
+    meta_backend: *mut EBookMetaBackend,
+    uid: &str,
+    edition: String,
+    cancellable: *mut GCancellable,
+) {
+    // SAFETY: the contract of this function. `Owned` frees `cache` and `contact`.
+    unsafe {
+        let Some(editions) = instance(meta_backend).and_then(|one| one.editions.get()) else {
+            return;
+        };
+        let Some(cache) = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend)) else {
+            return;
+        };
+        let mut contact = ptr::null_mut();
+        e_book_cache_get_contact(
+            cache.as_ptr(),
+            cstring_lossy(uid).as_ptr(),
+            GFALSE,
+            &mut contact,
+            cancellable,
+            ptr::null_mut(),
+        );
+        let Some(contact) = Owned::from_raw(contact) else {
+            return;
+        };
+        let name = |contact| edition_of(contact).map(|(_, name)| name);
+        if name(contact.as_ptr()).as_deref() != Some(&edition) {
+            return;
+        }
+        // EDS does the same before each save, and the file can go in the meantime.
+        e_book_meta_backend_inline_local_photos_sync(
+            meta_backend,
+            contact.as_ptr(),
+            cancellable,
+            ptr::null_mut(),
+        );
+        let Some(vcard) = marshal::vcard_from_contact(contact.as_ptr()) else {
+            return;
+        };
+        let (vcard, stamp) = edit_base::unstamp(&vcard);
+        let extra = match create_attempts::row(cache.as_ptr(), uid) {
+            Row::Waits { uploaded } => uploaded,
+            Row::Gone => return,
+        };
+        let base = edit_base::base_for(extra.as_deref(), stamp.as_deref());
+        let base = base.ok().flatten();
+        let text = base.and_then(|base| with_edits(&base, &vcard));
+        lock(editions).add(edition, uid.to_owned(), text.unwrap_or(vcard));
+    }
+}
+
+/// The vCard of `contact` with no stamp, and the name of its edition.
+///
+/// # Safety
+///
+/// `contact` must be a live `EContact`.
+unsafe fn edition_of(contact: *mut EContact) -> Option<(String, String)> {
+    // SAFETY: the contract of this function.
+    let (vcard, stamp) = edit_base::unstamp(&unsafe { marshal::vcard_from_contact(contact) }?);
+    let edition = edit_base::edition_in(&stamp?)?.to_owned();
+    Some((vcard, edition))
+}
+
+/// Notes that the server has the edition in `contact`, which an upload of the row `uid` sent.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type, and `contact` a live `EContact`.
+unsafe fn note_uploaded_edition(
+    meta_backend: *mut EBookMetaBackend,
+    uid: &str,
+    contact: *mut EContact,
+) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let editions = instance(meta_backend).and_then(|one| one.editions.get());
+        if let (Some(editions), Some((_, edition))) = (editions, edition_of(contact)) {
+            lock(editions).uploaded(uid, &BTreeSet::from([edition]), uid);
+        }
+    }
+}
+
+/// `vcard`, an edit from an editor that was open during the upload of an offline change.
+///
+/// The stamp names the server version before that change. A field that the user sets back to
+/// that version then looks like no edit. Thus the vCard that the editor showed goes into the
+/// extra of the row, and the stamp of the result names it. `None` means "no change".
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance of this type.
+unsafe fn vcard_after_upload(meta_backend: *mut EBookMetaBackend, vcard: &str) -> Option<String> {
+    // SAFETY: the contract of this function. `Owned` frees `cache` and `contact`. A refresh
+    // cannot write the extra under the lock.
+    unsafe {
+        let contact = Owned::from_raw(marshal::contact_from_vcard(vcard))?;
+        let (plain, edition) = edition_of(contact.as_ptr())?;
+        let (saved, id) = lock(instance(meta_backend)?.editions.get()?).on_server(&edition)?;
+        // A file can have the stamp of a different contact.
+        if marshal::contact_uid(contact.as_ptr())? != id {
+            return None;
+        }
+        let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+        e_cache_lock(cache.as_ptr().cast(), E_CACHE_LOCK_WRITE);
+        let mut stored = false;
+        if let Row::Waits {
+            uploaded: Some(extra),
+        } = create_attempts::row(cache.as_ptr(), &id)
+        {
+            let extra = edit_base::with_base(&extra, &saved.text);
+            stored = set_contact_extra(cache.as_ptr(), &id, &extra);
+        }
+        e_cache_unlock(cache.as_ptr().cast(), E_CACHE_UNLOCK_COMMIT);
+        tracing::debug!(
+            id,
+            stored,
+            "an editor was open during the upload of its contact"
+        );
+        stored.then(|| edit_base::stamp(&plain, "VCARD", &edit_base::revision_of(&saved.text)))
     }
 }
 

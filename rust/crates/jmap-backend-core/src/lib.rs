@@ -55,6 +55,7 @@ pub mod cancel;
 pub mod connect;
 pub mod deadline;
 pub mod deleted_creates;
+pub mod editions;
 pub mod error;
 pub mod extension;
 pub mod factory;

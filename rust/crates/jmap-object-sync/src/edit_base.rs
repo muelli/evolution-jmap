@@ -11,6 +11,8 @@
 //!
 //! An update can get no answer. The server can have it, and it then looks like a
 //! change of another client. Thus the extra also keeps the text of such an update.
+//!
+//! A stamp can also have a name for the text of an offline save, see [`with_edition`].
 
 pub use crate::revision_of;
 
@@ -90,6 +92,25 @@ pub fn without_property(text: &str, name: &str) -> (String, Option<String>) {
     (kept, found.map(|value| value.trim().to_owned()))
 }
 
+/// `text` with the name `edition` in the stamp of its first `kind` component.
+///
+/// `None` means that `text` has no stamp. An earlier name goes.
+pub fn with_edition(text: &str, kind: &str, edition: &str) -> Option<String> {
+    let (text, given) = unstamp(text);
+    let given = given?;
+    let base = revision_in(&given);
+    Some(stamp(&text, kind, &format!("{base}.{edition}")))
+}
+
+/// The name that [`with_edition`] gave to the text with `stamp`.
+pub fn edition_in(stamp: &str) -> Option<&str> {
+    stamp.split_once('.').map(|(_, edition)| edition)
+}
+
+fn revision_in(stamp: &str) -> &str {
+    stamp.split_once('.').map_or(stamp, |(base, _)| base)
+}
+
 fn is_property(line: &str, name: &str) -> bool {
     line.get(..name.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(name))
@@ -152,13 +173,15 @@ fn sent_from(entry: &str) -> Option<(&str, &str)> {
 }
 
 /// `extra` that also keeps `base`, the base of an edit that no version of `extra` names.
+///
+/// It comes directly after the version of the server, so that the next refreshes keep it.
 pub fn with_base(extra: &str, base: &str) -> String {
     let (sent, mut versions): (Vec<_>, Vec<_>) = entries_of(extra)
         .into_iter()
         .partition(|entry| entry.starts_with(SENT));
     if !versions.iter().any(|version| version == base) {
         versions.truncate(KEPT - 1);
-        versions.push(base.to_owned());
+        versions.insert(versions.len().min(1), base.to_owned());
     }
     joined(versions, sent)
 }
@@ -254,7 +277,7 @@ pub fn base_for(extra: Option<&str>, stamp: Option<&str>) -> Result<Option<Strin
     match stamp {
         None => Ok(versions.next()),
         Some(stamp) => versions
-            .find(|version| revision_of(version) == stamp)
+            .find(|version| revision_of(version) == revision_in(stamp))
             .map(Some)
             .ok_or(OutOfSync),
     }
@@ -341,7 +364,7 @@ mod tests {
             all = extra(&format!("v{index}"), Some(&all));
         }
         let all = with_base(&all, V2);
-        assert_eq!(versions_of(&all), ["v3", "v2", "v1", V2]);
+        assert_eq!(versions_of(&all), ["v3", V2, "v2", "v1"]);
         let all = with_sent(&all, Some(&revision_of(V2)), "sent").unwrap();
         assert_eq!(sent_after(&all, V2), ["sent"]);
         assert_eq!(sent_after(&with_base(&all, V2), V2), ["sent"]);
@@ -398,6 +421,24 @@ mod tests {
         assert_eq!(versions_of(&last), [V2]);
         assert_eq!(sent_after(&last, V2), ["second"]);
         assert_eq!(only_version(&two, "0123"), None);
+    }
+
+    #[test]
+    fn an_edition_in_the_stamp_does_not_change_the_base() {
+        let revision = revision_of(V1);
+        assert_eq!(with_edition(V1, "VEVENT", "a-1"), None);
+        let mut text = stamp(V1, "VEVENT", &revision);
+        for edition in ["a-1", "b-2"] {
+            text = with_edition(&text, "VEVENT", edition).unwrap();
+            let (plain, given) = unstamp(&text);
+            assert_eq!(plain, V1);
+            assert_eq!(edition_in(given.as_deref().unwrap()), Some(edition));
+            assert_eq!(
+                base_for(Some(V1), given.as_deref()),
+                Ok(Some(V1.to_owned()))
+            );
+        }
+        assert_eq!(edition_in(&revision), None);
     }
 
     #[test]

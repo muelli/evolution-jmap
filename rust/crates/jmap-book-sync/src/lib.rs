@@ -979,6 +979,25 @@ impl ContactInfo {
     }
 }
 
+/// The server version `base` with the edits that lead to `edited`, a vCard of the cache.
+///
+/// EDS adds a structured name and a file-as to a vCard, and both can be older than the full
+/// name. As the base of the next save, they would look like a change of another client.
+pub fn with_edits(base: &str, edited: &str) -> Option<String> {
+    let mut base = vcard_to_card(base).ok()?;
+    let mut edited = vcard_to_card(edited).ok()?;
+    let stated = stated_file_as(&base).map(|(_, stated)| stated);
+    if stated.is_some()
+        && stated == derived_file_as(&base)
+        && let Some(name) = &mut base.name
+    {
+        name.extra.remove("fileAs");
+    }
+    patch::rekey_to_base(&base, &mut edited);
+    let card = jmap_object_sync::with_edits::<Cards>(&base, &edited)?;
+    Some(card_to_vcard(&default_file_as(&card)).replace('\0', "\u{fffd}"))
+}
+
 /// Give a card with no file-as of its own one derived from its name.
 ///
 /// `card_to_vcard` already does this for a group's own name (comment at its

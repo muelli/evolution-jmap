@@ -4495,3 +4495,209 @@ fn a_second_offline_edit_of_a_list_after_a_lost_answer_changes_its_members() {
         }
     }
 }
+
+#[test]
+fn a_second_offline_name_of_a_list_after_a_lost_answer_keeps_a_member_of_another_client() {
+    let fixture = Fixture::start();
+    let ann = fixture.add_contact("Ann");
+    fixture.add_contact("Cid");
+    let members = [(ann.as_str(), "a@example.com")];
+    let created = fixture.backend.create_contact(&list_vcard("new", &members));
+    let (list, _) = created.expect("the server made the list");
+    let name_offline = |name: &str| {
+        let vcard = list_vcard(&list, &members).replace("FN:Friends", &format!("FN:{name}"));
+        fixture.save_offline(&vcard, fixture.backend.cached_extra(&list).as_deref());
+    };
+    name_offline("Pals");
+    fixture.lose_the_update();
+    let cid = fixture.card_with(r#""full":"Cid""#);
+    let member = format!("members/{}", cid["uid"].as_str().unwrap());
+    let account = fixture.server.account_id();
+    let patch = json!({member: true});
+    let updated = fixture
+        .client
+        .contact_update(&account, &list.as_str().into(), patch);
+    updated.expect("the server takes the member");
+
+    name_offline("Mates");
+    fixture.upload_and_refresh();
+
+    let card = fixture.card_with(r#""kind":"group""#);
+    assert_eq!(card["name"]["full"], "Mates", "{card}");
+    assert_eq!(card["members"].as_object().unwrap().len(), 2, "{card}");
+}
+
+impl Fixture {
+    /// Saves `vcard` as the contact editor does it, with the connection or without it.
+    fn save_from_editor(&self, vcard: &str, online: bool) {
+        self.set_online(online);
+        let saved = self.backend.modify_contact(vcard);
+        self.set_online(true);
+        saved.map(drop).expect("the save succeeds");
+    }
+
+    /// `shown`, the text in an editor, with `value` in the line `name`.
+    fn in_editor(shown: &str, name: &str, value: &str) -> String {
+        let shown = shown.replace("\r\n ", "");
+        let old = shown.lines().find(|line| line.starts_with(name)).unwrap();
+        shown.replace(old, &format!("{name}{value}"))
+    }
+}
+
+/// The editor shows the text of an offline edit, and stays open during the upload.
+#[test]
+fn an_editor_open_during_the_upload_can_set_a_field_back() {
+    let gif = |size: &str| format!(";ENCODING=b;TYPE=GIF:R0lGODlh{size}AAAAADs=");
+    let cases = [
+        ("NOTE", [":Old", ":First", ":Third"].map(str::to_owned)),
+        ("ORG", [":Old", ":First", ":Third"].map(str::to_owned)),
+        ("FN", [":Alice Adams", ":Alice", ":Ally"].map(str::to_owned)),
+        ("TEL", [":+491", ":+492", ":+493"].map(str::to_owned)),
+        (
+            "EMAIL",
+            [":a@example.com", ":b@example.com", ":c@example.com"].map(str::to_owned),
+        ),
+        ("PHOTO", ["AQAB", "AgAC", "AwAD"].map(gif)),
+    ];
+    for (name, [old, first, third]) in &cases {
+        for (last, online) in [(old, true), (third, true), (old, false), (third, false)] {
+            let fixture = Fixture::start();
+            let alice = fixture.add_contact("Alice Adams");
+            fixture.upload_and_refresh();
+            let cached = || fixture.backend.cached_contact_vcard(alice.as_str());
+            if !["FN", "EMAIL"].contains(name) {
+                let vcard = fixture.with_line(alice.as_str(), &format!("{name}{old}"));
+                fixture.backend.modify_contact(&vcard).unwrap();
+            }
+            fixture.save_from_editor(&Fixture::in_editor(&cached(), name, first), false);
+            let open = cached();
+            fixture.upload_and_refresh();
+            let account = fixture.server.account_id();
+            let patch = json!({"nicknames": {"n": {"name": "Al"}}});
+            let updated = fixture.client.contact_update(&account, &alice, patch);
+            updated.expect("the server takes the change");
+            fixture.upload_and_refresh();
+
+            fixture.save_from_editor(&Fixture::in_editor(&open, name, last), online);
+            fixture.upload_and_refresh();
+
+            let extra = fixture.backend.cached_extra(alice.as_str()).unwrap();
+            let shown = edit_base::versions_of(&extra).swap_remove(0);
+            let shown = shown.replace("\r\n ", "");
+            let context = format!("{name}{last}, online: {online}: {shown}");
+            let line = shown.lines().find(|line| line.starts_with(name));
+            let value = last.rsplit(':').next().unwrap();
+            assert!(line.is_some_and(|line| line.ends_with(value)), "{context}");
+            assert!(shown.contains("Al\r\n"), "{context}");
+            assert!(!shown.contains("X-JMAP-BASE"), "{context}");
+            let state = fixture.offline_state(alice.as_str());
+            assert_eq!(state, E_OFFLINE_STATE_SYNCED, "{context}");
+        }
+    }
+}
+
+#[test]
+fn an_editor_of_a_list_open_during_the_upload_can_set_its_members_back() {
+    let edits = [
+        ("Pals", &["Ann", "Ben"][..]),
+        ("Friends", &["Ann", "Ben", "Cid"]),
+        ("Friends", &["Ann"]),
+    ];
+    for (title, names) in edits {
+        for online in [true, false] {
+            let fixture = Fixture::start();
+            let people = ["Ann", "Ben", "Cid"].map(|name| (name, fixture.add_contact(name)));
+            let vcard = |uid: &str, title: &str, names: &[&str]| {
+                let people = people.iter().filter(|(name, _)| names.contains(name));
+                let members: Vec<_> = people
+                    .map(|(_, id)| (id.as_str(), "a@example.com"))
+                    .collect();
+                list_vcard(uid, &members).replace("FN:Friends", &format!("FN:{title}"))
+            };
+            let stamped = |shown: &str, vcard: &str| {
+                let (_, stamp) = edit_base::unstamp(shown);
+                edit_base::stamp(vcard, "VCARD", &stamp.unwrap())
+            };
+            let created = fixture
+                .backend
+                .create_contact(&vcard("new", "Friends", &["Ann", "Ben"]));
+            let (list, _) = created.expect("the server made the list");
+            fixture.upload_and_refresh();
+            let cached = || fixture.backend.cached_contact_vcard(&list);
+            let edited = stamped(&cached(), &vcard(&list, title, names));
+            fixture.save_from_editor(&edited, false);
+            let open = cached();
+            fixture.upload_and_refresh();
+
+            let back = stamped(&open, &vcard(&list, "Friends", &["Ann", "Ben"]));
+            fixture.save_from_editor(&back, online);
+            fixture.upload_and_refresh();
+
+            let card = fixture.card_with(r#""kind":"group""#);
+            let context = format!("{title} {names:?}, online: {online}: {card}");
+            assert_eq!(card["name"]["full"], "Friends", "{context}");
+            let members = card["members"].as_object().unwrap();
+            assert_eq!(members.len(), 2, "{context}");
+            for name in ["Ann", "Ben"] {
+                let person = fixture.card_with(&format!(r#""full":"{name}""#));
+                let uid = person["uid"].as_str().unwrap();
+                assert!(members.contains_key(uid), "{context}");
+            }
+        }
+    }
+}
+
+/// The note of another client wins at the upload, and the editor does not show it.
+#[test]
+fn an_editor_open_during_the_upload_does_not_undo_the_change_of_another_client() {
+    for online in [true, false] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        let cached = || fixture.backend.cached_contact_vcard(alice.as_str());
+        let vcard = fixture.with_line(alice.as_str(), "NOTE:Old\r\nORG:Shop");
+        fixture.backend.modify_contact(&vcard).unwrap();
+        fixture.save_from_editor(&Fixture::in_editor(&cached(), "NOTE", ":First"), false);
+        let open = cached();
+        let account = fixture.server.account_id();
+        let patch = json!({"notes/n1/note": "Remote"});
+        let updated = fixture.client.contact_update(&account, &alice, patch);
+        updated.expect("the server takes the change");
+        fixture.upload_and_refresh();
+
+        fixture.save_from_editor(&Fixture::in_editor(&open, "ORG", ":Bank"), online);
+        fixture.upload_and_refresh();
+
+        let card = fixture.card_with("Alice Adams");
+        assert_eq!(card["notes"]["n1"]["note"], "Remote", "{card}");
+        assert!(card["organizations"].to_string().contains("Bank"), "{card}");
+    }
+}
+
+/// The user saves two more times offline. Evolution reads the contact again after each save.
+#[test]
+fn an_editor_open_during_the_upload_can_change_a_field_two_times_offline() {
+    for steps in [[":Third", ":Old"], [":Old", ":First"]] {
+        let fixture = Fixture::start();
+        let alice = fixture.add_contact("Alice Adams");
+        fixture.upload_and_refresh();
+        let cached = || fixture.backend.cached_contact_vcard(alice.as_str());
+        let vcard = fixture.with_line(alice.as_str(), "NOTE:Old");
+        fixture.backend.modify_contact(&vcard).unwrap();
+        fixture.save_from_editor(&Fixture::in_editor(&cached(), "NOTE", ":First"), false);
+        let mut open = cached();
+        fixture.upload_and_refresh();
+
+        for step in steps {
+            fixture.save_from_editor(&Fixture::in_editor(&open, "NOTE", step), false);
+            open = cached();
+        }
+        fixture.upload_and_refresh();
+
+        let card = fixture.card_with("Alice Adams");
+        let expected = steps[1].trim_start_matches(':');
+        assert_eq!(card["notes"]["n1"]["note"], expected, "{card}");
+        let sent = card.to_string();
+        assert!(!sent.contains("jmap-base") && !sent.contains("JMAP-BASE"));
+    }
+}

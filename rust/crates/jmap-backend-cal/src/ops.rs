@@ -27,7 +27,6 @@ use jmap_cal_sync::{
 use jmap_client::Error;
 use jmap_proto::State;
 
-use crate::editions::EDITION;
 use crate::marshal;
 use crate::moved_base;
 use crate::scheduling::Removal;
@@ -830,6 +829,11 @@ fn base_after_create(sync: &CalSync, extra: &str, uid: &str) -> Option<String> {
     };
     Some(shown.unwrap_or_else(|| without_private(&sent)))
 }
+
+/// The property with the name of a text that waits for its upload, see [`jmap_backend_core::editions`].
+///
+/// The server never gets it.
+pub(crate) const EDITION: &str = "X-JMAP-EDITION";
 
 /// `text` without the properties that `backend.rs` adds.
 pub(crate) fn without_private(text: &str) -> String {

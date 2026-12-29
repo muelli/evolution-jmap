@@ -7,41 +7,38 @@
 //! save. After the upload, a field that the user sets back to that version looks like no edit,
 //! and the save would drop it.
 //!
-//! Thus each offline save gives its text a new name, the [`EDITION`]. After the upload, the
+//! Thus each offline save gives its text a new name, its edition. After the upload, the
 //! text with that name is the base of the next save from the editor.
 //!
 //! The texts are only in memory. After a restart of the process, the stamp counts again.
 
 use std::collections::{BTreeSet, VecDeque};
 
-/// The property with the name of a text that waits for its upload. The server never gets it.
-pub(crate) const EDITION: &str = "X-JMAP-EDITION";
-
-/// The number of texts that a calendar keeps.
+/// The number of texts that a backend keeps.
 const KEPT: usize = 64;
 
-/// The size of all texts that a calendar keeps. An attachment can be in the text.
+/// The size of all texts that a backend keeps. An attachment or a photo can be in the text.
 const KEPT_BYTES: usize = 8 * 1024 * 1024;
 
 /// One text of an offline save.
 #[derive(Clone)]
-pub(crate) struct Saved {
+pub struct Saved {
     name: String,
     /// The `UID` of the row.
     row: String,
-    /// The text in the row, one event or one occurrence.
-    pub(crate) text: String,
-    /// The id of the event on the server, after the upload.
+    /// The text in the row, one event, one occurrence or one contact.
+    pub text: String,
+    /// The id of the object on the server, after the upload.
     id: Option<String>,
 }
 
-/// The texts of one calendar, the oldest first.
+/// The texts of one calendar or address book, the oldest first.
 #[derive(Default)]
-pub(crate) struct Editions(VecDeque<Saved>);
+pub struct Editions(VecDeque<Saved>);
 
 impl Editions {
     /// Keeps `text`, the edition `name` of the row `row`.
-    pub(crate) fn add(&mut self, name: String, row: String, text: String) {
+    pub fn add(&mut self, name: String, row: String, text: String) {
         self.0.push_back(Saved {
             name,
             row,
@@ -57,11 +54,11 @@ impl Editions {
         }
     }
 
-    /// Notes that the server has the row `row` as the event `id`.
+    /// Notes that the server has the row `row` as the object `id`.
     ///
     /// `names` are the editions in the text that the upload sent. The user can save again
     /// during the upload, and that edition still waits.
-    pub(crate) fn uploaded(&mut self, row: &str, names: &BTreeSet<String>, id: &str) {
+    pub fn uploaded(&mut self, row: &str, names: &BTreeSet<String>, id: &str) {
         let Some(last) = self.0.iter().rposition(|saved| names.contains(&saved.name)) else {
             return;
         };
@@ -72,8 +69,8 @@ impl Editions {
         }
     }
 
-    /// The edition `name`, and the id of its event, if the server has it.
-    pub(crate) fn on_server(&self, name: &str) -> Option<(Saved, String)> {
+    /// The edition `name`, and the id of its object, if the server has it.
+    pub fn on_server(&self, name: &str) -> Option<(Saved, String)> {
         let saved = self.0.iter().find(|saved| saved.name == name)?;
         Some((saved.clone(), saved.id.clone()?))
     }

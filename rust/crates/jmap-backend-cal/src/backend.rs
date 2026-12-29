@@ -73,6 +73,7 @@ use gobject_sys::{GObject, g_object_ref, g_object_unref, g_signal_connect_data};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::cancel::observe;
 use jmap_backend_core::deleted_creates::{self, DeletedCreate};
+use jmap_backend_core::editions::Editions;
 use jmap_backend_core::error::{
     cstring_lossy, fail_bool, message_cstring, refusal, set_raw_gerror, visible_text,
 };
@@ -98,7 +99,6 @@ use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
-use crate::editions::{EDITION, Editions};
 use crate::marshal;
 use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
@@ -3544,7 +3544,7 @@ const X_JMAP_UID: &CStr = c"X-JMAP-UID";
 /// server never gets it.
 const X_JMAP_GIVEN_UID: &CStr = c"X-JMAP-GIVEN-UID";
 
-/// The [`EDITION`] of a text.
+/// The [`ops::EDITION`] of a text.
 const X_JMAP_EDITION: &CStr = c"X-JMAP-EDITION";
 
 /// The uid of the event itself, when `UID` has its JMAP id.
@@ -3914,7 +3914,7 @@ unsafe fn keep_edition(
         };
         let rows = cached_texts(backend, row, cancellable, ptr::null_mut()).unwrap_or_default();
         let has_name = |text: &str| {
-            let (_, edition) = edit_base::without_property(text, EDITION);
+            let (_, edition) = edit_base::without_property(text, ops::EDITION);
             edition.as_deref() == Some(name)
         };
         let mut rows = rows.iter().map(|text| text.to_string_lossy());
@@ -3995,9 +3995,12 @@ unsafe fn save_object(
         let edition = generated_uid();
         let named = (!text.is_null()).then(|| {
             let text = CStr::from_ptr(text).to_string_lossy();
-            let (text, _) = edit_base::without_property(&text, EDITION);
+            let (text, _) = edit_base::without_property(&text, ops::EDITION);
             cstring_lossy(&edit_base::with_property(
-                &text, "VEVENT", EDITION, &edition,
+                &text,
+                "VEVENT",
+                ops::EDITION,
+                &edition,
             ))
         });
         let one = list_of([named.as_ref().map_or(text, |text| text.as_ptr())]);

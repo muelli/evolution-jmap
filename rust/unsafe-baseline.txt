@@ -8,7 +8,7 @@
 # the same commit as the unsafe code that earned them.
 eds-sys 57
 evo-sys 0
-jmap-backend-book 288
+jmap-backend-book 298
 jmap-backend-book-module 4
 jmap-backend-cal 367
 jmap-backend-cal-module 4
