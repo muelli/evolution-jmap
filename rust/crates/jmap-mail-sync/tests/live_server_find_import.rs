@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests `MailSync::find_exact_import_as` against a real JMAP server: the
+//! Tests `MailSync::find_import_as` against a real JMAP server: the
 //! server must list a message directly after its import, and give back the
 //! exact bytes.
 //!
@@ -50,8 +50,8 @@ fn an_import_is_found_by_its_exact_bytes() {
         .import_message(&drafts, message("One"), &keywords, None)
         .expect("imported");
 
-    let same = sync.find_exact_import_as(&account_id, &drafts, &message("One"), None);
-    let other = sync.find_exact_import_as(&account_id, &drafts, &message("Two"), None);
+    let same = sync.find_import_as(&account_id, &drafts, &message("One"), None);
+    let other = sync.find_import_as(&account_id, &drafts, &message("Two"), None);
     sync.expunge_message(&uid, &drafts).expect("expunged");
 
     assert_eq!(same.expect("searched"), Some(uid));

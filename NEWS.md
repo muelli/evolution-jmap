@@ -612,6 +612,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   contact moves back, without the question.
 - When you moved an event to another calendar, the move undid a change that
   another program made after the last refresh. Now the move keeps that change.
+- When you copied two messages without a `Message-ID` into a folder while you
+  were offline, the second one could get lost. This needed the same size and
+  the same time of arrival. Now the text must also be the same before
+  Evolution takes a message as already copied.
 
 ## 0.8.2 (2026-12-28)
 

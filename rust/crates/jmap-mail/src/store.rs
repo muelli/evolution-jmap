@@ -1817,7 +1817,7 @@ impl JmapStore {
         }
         let (sync, account) = self.connection_for(owner).ok()?;
         match self.retried(&sync, || {
-            sync.find_exact_import_as(&account, mailbox, source, received_at)
+            sync.find_import_as(&account, mailbox, source, received_at)
         }) {
             Ok(found) => found,
             Err(error) => {

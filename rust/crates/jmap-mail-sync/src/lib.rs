@@ -1959,31 +1959,14 @@ impl MailSync {
     /// `source` made, or `None`.
     ///
     /// The server can run an import and lose the answer, for example when the
-    /// connection drops. Call this before the import of a queued append runs
-    /// again, so the message does not land two times.
+    /// connection drops. Call this after such an import, and before the import
+    /// of a queued append runs again, so the message does not land two times.
     ///
-    /// A match has the same size and the same `Message-ID`, and the same
-    /// `receivedAt` second if the import set one (RFC 8621 Section 4.4.1).
-    /// The query does not use the `header` filter, because Stalwart 1.2.1
-    /// does not match `Message-ID` with it. With no `Message-ID` and no date,
-    /// the answer is `None`.
+    /// A match has the exact bytes of `source`, because the caller then drops
+    /// its own copy. It also has the same `receivedAt` second if the import set
+    /// one (RFC 8621 Section 4.4.1). With no `Message-ID` and no date, the
+    /// answer is `None`.
     pub fn find_import_as(
-        &self,
-        account: &Id,
-        mailbox: &Id,
-        source: &[u8],
-        received_at: Option<i64>,
-    ) -> Result<Option<Id>, SyncError> {
-        let found = self.imports_of(account, mailbox, source, received_at)?;
-        Ok(found.into_iter().next())
-    }
-
-    /// [`Self::find_import_as`], for an email with the exact bytes of `source`.
-    ///
-    /// Call this after an import that got no answer. The caller then reports
-    /// the message as saved, so an older text with the same `Message-ID` must
-    /// not match.
-    pub fn find_exact_import_as(
         &self,
         account: &Id,
         mailbox: &Id,
@@ -2007,7 +1990,10 @@ impl MailSync {
         Ok(None)
     }
 
-    /// The emails that [`Self::find_import_as`] matches.
+    /// The emails with the size, the `Message-ID` and the date of `source`.
+    ///
+    /// The query does not use the `header` filter, because Stalwart 1.2.1
+    /// does not match `Message-ID` with it.
     fn imports_of(
         &self,
         account: &Id,
@@ -3453,8 +3439,7 @@ mod tests {
     }
 
     /// `find_import_as` finds the message an earlier `Email/import` of the
-    /// same source made. A match needs the same size and the same
-    /// `Message-ID`. A different size, or a different `Message-ID`, is not a
+    /// same source made. A different size, or a different `Message-ID`, is not a
     /// match. With no `Message-ID` and no `receivedAt`, it finds nothing.
     #[test]
     fn find_import_as_matches_only_the_same_size_and_message_id() {
@@ -3582,6 +3567,39 @@ mod tests {
             Some(imported),
             "a message received at exactly the given second is the earlier import"
         );
+    }
+
+    /// Two messages with no `Message-ID` can have the same size and the same
+    /// second. The caller drops its bytes after a match, so they must be equal.
+    #[test]
+    fn find_import_as_does_not_match_a_different_text() {
+        let server = MockServer::builder().start();
+        let account_id = server.account_id();
+        let mailbox = {
+            let state = server.state();
+            let mut state = state.lock().unwrap();
+            let account = state.account_mut(&account_id).unwrap();
+            account.seed_mailbox("Inbox", None)
+        };
+        let client = Client::connect(server.origin(), Credentials::none()).unwrap();
+        let sync = MailSync::new(client, account_id);
+
+        let first = b"Subject: disk 1\r\n\r\nHi\r\n".to_vec();
+        let second = b"Subject: disk 2\r\n\r\nHi\r\n".to_vec();
+        let received = Some(1_768_000_000);
+        let keywords = Keywords::default();
+        let import = |source: &Vec<u8>| {
+            sync.import_message(&mailbox, source.clone(), &keywords, received)
+                .unwrap()
+        };
+        let find = |source: &Vec<u8>| {
+            sync.find_import_as(&sync.account_id, &mailbox, source, received)
+                .unwrap()
+        };
+        import(&first);
+        assert_eq!(find(&second), None, "the server has only the first text");
+        let id = import(&second);
+        assert_eq!(find(&second), Some(id), "the first text does not hide it");
     }
 
     #[test]
