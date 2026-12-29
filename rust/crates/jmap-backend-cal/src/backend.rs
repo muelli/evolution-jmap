@@ -2627,6 +2627,15 @@ unsafe fn target_of(
         if plan.kept || (plan.taken && plan.named.is_none()) {
             return Ok(Target::Named);
         }
+        // After an online move of a new series, its occurrences come with the old `UID`. The
+        // `X-JMAP-UID` of a copy names the original.
+        if !calobj.is_null()
+            && let Some(uid) = moved_base::created_uid(backend, CStr::from_ptr(calobj))
+            && let Some(id) = shown_row(backend, &uid, |_| true, cancellable, error)?
+        {
+            set_jmap_uid(event.as_ptr(), &uid);
+            return Ok(Target::Other(with_uid(&event, &id)));
+        }
         // An occurrence of a pasted series comes after the series, with the same new `UID`.
         if plan.has_new_uid()
             && let Some(id) = shown_row(backend, &plan.uid, |_| true, cancellable, error)?

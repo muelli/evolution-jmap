@@ -592,6 +592,10 @@ pub(crate) unsafe fn save_component_with_retry(
     let base_icalendar = match (&existing_uid, itip) {
         // The cache does not have the version of an event that moved here.
         (_, Itip::Send | Itip::Suppress) if given_base.is_some() => given_base,
+        // An occurrence of a new series that moved here comes after the series.
+        (Some(_), Itip::Send | Itip::Suppress) if given_sent.is_some() => {
+            given_sent.as_ref().map(|(sent, _)| sent.clone())
+        }
         (None, _) => None,
         (Some(_), Itip::Received { .. }) if stamp.is_none() => None,
         (Some(uid), _) => match edit_base::base_for(extra.as_deref(), stamp.as_deref()) {

@@ -2518,3 +2518,137 @@ fn a_copy_with_no_answer_does_not_bring_its_deleted_original_back() {
         }
     }
 }
+
+/// The event is a new series or a copy of one. Evolution gives the occurrences after the series.
+#[test]
+fn a_series_with_no_answer_moves_with_its_occurrences() {
+    let edit: Edit = |text| text.replace("SUMMARY:Sauna", "SUMMARY:Bath");
+    for is_copy in [false, true] {
+        for (online, target_first) in WAYS {
+            let calendars = Calendars::with_event(series());
+            let third = calendars.from.third_calendar();
+            let _files = cache_beside_the_others(&third);
+            calendars.set_online(false);
+            third.set_online(false);
+            if is_copy {
+                copy_event(&calendars.from, &calendars.to).unwrap();
+            } else {
+                add_new_series(&calendars);
+            }
+            calendars.to.lose_the_create();
+            let (client, server) = (&calendars.from.client, &calendars.from.server);
+            let patch = json!({
+                "description": "New",
+                "recurrenceOverrides/2026-12-31T10:00:00/title": "Swim",
+                "recurrenceOverrides/2027-01-01T10:00:00": {"title": "Rest"},
+            });
+            let id = jmap_proto::Id::from("CE2");
+            client
+                .event_update(&server.account_id(), &id, patch)
+                .unwrap();
+
+            third.set_online(online);
+            let row = row_of(&calendars.to);
+            put(&calendars.to, &third, &row, false, edit).unwrap();
+            calendars.to.remove(&row);
+            third.set_online(target_first);
+            calendars.go_online(target_first);
+            third.set_online(true);
+
+            let context = format!("copy: {is_copy}, online: {online}, first: {target_first}");
+            let expected = found(&[(FRESH, "Team", "CAL3"), (TEAM, "Team", "CAL1")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            let event = calendars.fresh();
+            assert_eq!(event["description"], "New", "{context}");
+            let overrides = &event["recurrenceOverrides"];
+            let title = |day: &str| overrides[format!("{day}T10:00:00")]["title"].clone();
+            let days = ["2026-12-29", "2026-12-31", "2027-01-01"];
+            assert_eq!(days.map(title), ["Bath", "Swim", "Rest"], "{context}");
+            assert_eq!(
+                overrides["2026-12-30T10:00:00"],
+                json!({"excluded": true}),
+                "{context}"
+            );
+        }
+    }
+}
+
+/// Adds the series of the first calendar to the second one, as a new event of the user.
+fn add_new_series(calendars: &Calendars) {
+    let rows = calendars.from.backend.cached_components();
+    for (index, text) in rows.values().enumerate() {
+        let lines = text.split_inclusive('\n');
+        let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+        let new = own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+        let scope = (index > 0).then_some(E_CAL_OBJ_MOD_THIS);
+        calendars.to.save(&new, scope).unwrap();
+    }
+}
+
+/// The copy names its original, but an occurrence of the copy must not change it.
+#[test]
+fn a_copied_series_with_no_answer_moves_beside_its_original() {
+    let edit: Edit = |text| text.replace("SUMMARY:Sauna", "SUMMARY:Bath");
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(series());
+        calendars.set_online(false);
+        copy_event(&calendars.from, &calendars.to).unwrap();
+        calendars.to.lose_the_create();
+
+        calendars.from.set_online(online);
+        let row = row_of(&calendars.to);
+        put(&calendars.to, &calendars.from, &row, false, edit).unwrap();
+        calendars.to.remove(&row);
+        calendars.go_online(!target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let expected = found(&[(FRESH, "Team", "CAL1"), (TEAM, "Team", "CAL1")]);
+        assert_eq!(calendars.on_server(), expected, "{context}");
+        for event in calendars.events() {
+            let title = if event["uid"] == TEAM {
+                "Sauna"
+            } else {
+                "Bath"
+            };
+            let overrides = &event["recurrenceOverrides"];
+            assert_eq!(
+                overrides["2026-12-29T10:00:00"]["title"], title,
+                "{context}"
+            );
+        }
+        assert_eq!(calendars.rows(), [6, 0], "{context}");
+    }
+}
+
+/// The calendar between the two waits for its upload, so only the text knows the create.
+#[test]
+fn a_copied_series_with_no_answer_moves_two_times() {
+    let edit: Edit = |text| text.replace("SUMMARY:Sauna", "SUMMARY:Bath");
+    let calendars = Calendars::with_event(series());
+    let third = calendars.from.third_calendar();
+    let _files = cache_beside_the_others(&third);
+    calendars.set_online(false);
+    third.set_online(false);
+    copy_event(&calendars.from, &calendars.to).unwrap();
+    calendars.to.lose_the_create();
+    move_event(&calendars.to, &third, &row_of(&calendars.to)).unwrap();
+
+    calendars.from.set_online(true);
+    let row = row_of(&third);
+    put(&third, &calendars.from, &row, false, edit).unwrap();
+    third.remove(&row);
+    calendars.go_online(true);
+    third.set_online(true);
+
+    let expected = found(&[(FRESH, "Team", "CAL1"), (TEAM, "Team", "CAL1")]);
+    assert_eq!(calendars.on_server(), expected);
+    for event in calendars.events() {
+        let title = if event["uid"] == TEAM {
+            "Sauna"
+        } else {
+            "Bath"
+        };
+        let overrides = &event["recurrenceOverrides"];
+        assert_eq!(overrides["2026-12-29T10:00:00"]["title"], title);
+    }
+}
