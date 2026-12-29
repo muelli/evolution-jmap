@@ -302,7 +302,7 @@ fn a_deletion_in_the_destination_during_a_filing_stays() {
 }
 
 /// As above, but the user moves the message out of the Archive before the answer
-/// comes, and the connection is gone.
+/// comes, and the connection is gone. In the second case, the message was deleted there.
 #[test]
 fn a_move_out_of_the_destination_during_a_filing_stays_a_move() {
     struct User<'a>(&'a Fixture, *mut CamelFolder);
@@ -315,44 +315,53 @@ fn a_move_out_of_the_destination_during_a_filing_stays_a_move() {
         }
     }
 
-    let fixture = Fixture::start();
-    fixture.file(false);
-    FolderPtr(fixture.archive).refresh();
-    // SAFETY: a live store and a NUL-terminated path.
-    let plans = unsafe {
-        camel_store_get_folder_sync(
-            fixture.account.store,
-            c"Plans".as_ptr(),
-            CAMEL_STORE_FOLDER_NONE,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    };
-    assert!(!plans.is_null(), "the folder would not open");
-    let _push = fixture.server.hold_event_source();
-    let gate = Arc::new(Gate::default());
-    let client = Client::builder()
-        .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/set"))
-        .connect(fixture.server.origin(), Credentials::none())
-        .expect("connected");
-    fixture
-        .account
-        .connect(MailSync::new(client, fixture.server.account_id()));
-
-    let user = User(&fixture, plans);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let user = user;
-            gate.wait_for_start();
-            user.move_out();
-            gate.release();
-        });
+    for deleted in [false, true] {
+        let fixture = Fixture::start();
         fixture.file(false);
-    });
+        let archive = FolderPtr(fixture.archive);
+        archive.refresh();
+        if deleted {
+            archive.mark(&fixture.uid, CAMEL_MESSAGE_DELETED);
+        }
+        // SAFETY: a live store and a NUL-terminated path.
+        let plans = unsafe {
+            camel_store_get_folder_sync(
+                fixture.account.store,
+                c"Plans".as_ptr(),
+                CAMEL_STORE_FOLDER_NONE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert!(!plans.is_null(), "the folder would not open");
+        let _push = fixture.server.hold_event_source();
+        let gate = Arc::new(Gate::default());
+        let client = Client::builder()
+            .transport(DelayedDeliveryTransport::new(gate.clone(), "Email/set"))
+            .connect(fixture.server.origin(), Credentials::none())
+            .expect("connected");
+        fixture
+            .account
+            .connect(MailSync::new(client, fixture.server.account_id()));
 
-    let archive = FolderPtr(fixture.archive);
-    let flags = archive.mark(&fixture.uid, 0);
-    assert_ne!(flags & CAMEL_MESSAGE_DELETED, 0, "the move is not hidden");
-    // SAFETY: the reference that the store gave.
-    unsafe { g_object_unref(plans.cast()) };
+        let user = User(&fixture, plans);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let user = user;
+                gate.wait_for_start();
+                user.move_out();
+                gate.release();
+            });
+            fixture.file(false);
+        });
+
+        let flags = archive.mark(&fixture.uid, 0);
+        assert_ne!(
+            flags & CAMEL_MESSAGE_DELETED,
+            0,
+            "the move is not hidden, deleted before: {deleted}"
+        );
+        // SAFETY: the reference that the store gave.
+        unsafe { g_object_unref(plans.cast()) };
+    }
 }

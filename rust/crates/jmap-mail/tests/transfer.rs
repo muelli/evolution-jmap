@@ -1815,6 +1815,71 @@ fn a_message_that_comes_back_to_a_folder_is_not_deleted_there() {
     }
 }
 
+/// The same, but the row that the user deletes also waits for its copy into the other folder.
+#[test]
+fn a_message_that_comes_back_beside_its_waiting_copy_is_not_deleted_there() {
+    for (online, moves) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("online: {online}, moves: {moves}");
+        let fixture = Fixture::start();
+        let account_id = fixture.server.account_id();
+        fixture.server.with_account_mut(account_id, |account| {
+            account.create_mailbox("Trash", Some(role::TRASH), None);
+        });
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        let copy =
+            fixture.transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false);
+        copy.expect_ok();
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_DELETED);
+        if online {
+            fixture.reconnect();
+        }
+
+        let back =
+            fixture.transfer_straight(fixture.archive, fixture.inbox, &[fixture.uid()], moves);
+        back.expect_ok();
+
+        let flags = fixture.flags_of(fixture.inbox, fixture.uid());
+        assert_eq!(flags & CAMEL_MESSAGE_DELETED, 0, "{case}");
+        fixture.reconnect();
+        for folder in [fixture.inbox, fixture.archive] {
+            fixture.synchronize(folder).expect_ok();
+        }
+        let mut expected = BTreeMap::from([(fixture.inbox_id.clone(), true)]);
+        if !moves {
+            expected.insert(fixture.archive_id.clone(), true);
+        }
+        let mailboxes = fixture.mailboxes_on_server(fixture.uid());
+        assert_eq!(mailboxes, expected, "{case}");
+    }
+}
+
+/// As above, and the process ends before the folder is saved again.
+#[test]
+fn a_message_that_comes_back_beside_its_waiting_copy_survives_a_crash() {
+    let fixture = Fixture::restartable();
+    fixture.list_folders();
+    assert!(fixture.account.jmap().drop_connection());
+    let copy = fixture.transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false);
+    copy.expect_ok();
+    fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_DELETED);
+    save_summary(fixture.inbox);
+    let back = fixture.transfer_straight(fixture.archive, fixture.inbox, &[fixture.uid()], false);
+    back.expect_ok();
+
+    let restarted = Account::open_at(fixture.account.directory());
+    restarted.set_online(false);
+    let inbox = open(&restarted, "Inbox");
+    let flags = fixture.flags_of(inbox, fixture.uid());
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(inbox.cast()) };
+    assert_eq!(
+        flags & CAMEL_MESSAGE_DELETED,
+        0,
+        "the message is hidden again"
+    );
+}
+
 /// A row that was read offline and saved is not saved again for its mark only.
 #[test]
 fn an_offline_copy_of_a_read_message_survives_a_restart() {

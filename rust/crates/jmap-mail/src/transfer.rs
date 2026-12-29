@@ -235,7 +235,6 @@ use jmap_proto::Id;
 use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
 use crate::connect::StoreError;
-use crate::expunge::{undelete, user_deletion};
 use crate::folder::{
     JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
 };
@@ -385,14 +384,11 @@ unsafe extern "C" fn transfer_messages_to_sync(
             let mut undeleted = false;
             // Read before the first request: the user can also delete or move one of them
             // there while a request runs, and that change stays.
-            let target = camel_folder_get_folder_summary(destination);
             let deleted_there: HashSet<&CStr> = uids
                 .iter()
                 .flatten()
                 .map(CString::as_c_str)
-                .filter(|uid| {
-                    !target.is_null() && user_deletion(target, uid.as_ptr()) == Some(true)
-                })
+                .filter(|uid| deleted_in(destination, uid).is_some())
                 .collect();
             let moved_out: HashMap<&CStr, Filing> = uids
                 .iter()
@@ -499,7 +495,12 @@ unsafe extern "C" fn transfer_messages_to_sync(
                     if let Some(own) = moved_out.get(uid) {
                         keep_returned(destination, uid, own);
                     }
-                    undeleted |= deleted_there.contains(uid) && undelete(target, uid);
+                    if deleted_there.contains(uid)
+                        && let Some(row) = deleted_in(destination, uid)
+                    {
+                        camel_message_info_set_flags(row.as_ptr(), CAMEL_MESSAGE_DELETED, 0);
+                        undeleted = true;
+                    }
                 }
                 if leaves {
                     // No listing confirms a notFound refusal. With no state,
@@ -1529,6 +1530,28 @@ unsafe fn keep_in_origin(folder: *mut CamelFolder, uid: &CStr, waiting: &Filing)
         }
         let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
         show_as_copy(summary, info.as_ptr(), waiting).then(|| as_copy(waiting))
+    }
+}
+
+/// The row of the message in `folder`, if the user deleted it there.
+///
+/// The mark of a row that waits for a move out of `folder` is not a deletion: it hides
+/// the row. A row that waits for a copy, or for its arrival, is deleted by the mark.
+///
+/// # Safety
+///
+/// `folder` must point at a live `CamelFolder`.
+unsafe fn deleted_in(folder: *mut CamelFolder, uid: &CStr) -> Option<Owned<CamelMessageInfo>> {
+    // SAFETY: the contract above. `Owned` releases the reference of the row.
+    unsafe {
+        let summary = camel_folder_get_folder_summary(folder);
+        if summary.is_null() {
+            return None;
+        }
+        let info = Owned::from_raw(camel_folder_summary_get(summary, uid.as_ptr()))?;
+        let marked = camel_message_info_get_flags(info.as_ptr()) & CAMEL_MESSAGE_DELETED != 0;
+        let hidden = pending_filing(info.as_ptr()).is_some_and(|own| left_here(folder, &own));
+        (marked && !hidden).then_some(info)
     }
 }
 

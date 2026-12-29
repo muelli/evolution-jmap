@@ -647,7 +647,7 @@ unsafe fn take_back_changed(
 /// # Safety
 ///
 /// `summary` must point at a live `CamelFolderSummary`.
-pub(crate) unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
+unsafe fn undelete(summary: *mut CamelFolderSummary, uid: &CStr) -> bool {
     // SAFETY: the contract above. `Owned` releases the reference of the row.
     unsafe {
         if user_deletion(summary, uid.as_ptr()) != Some(true) {
