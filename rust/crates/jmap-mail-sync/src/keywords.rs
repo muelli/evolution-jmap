@@ -254,6 +254,34 @@ impl KeywordChange {
             && (names(&self.set, keyword::NOT_JUNK) || names(&self.cleared, keyword::JUNK))
     }
 
+    /// The part of this change that `row` shows: the set keywords that it has, and the
+    /// cleared keywords that it does not have.
+    pub fn shown_by(&self, row: &Keywords) -> Self {
+        let kept = |names: &[String], has: bool| {
+            let shows = |name: &&String| row.0.contains_key(&name.to_ascii_lowercase()) == has;
+            names.iter().filter(shows).cloned().collect()
+        };
+        Self {
+            set: kept(&self.set, true),
+            cleared: kept(&self.cleared, false),
+        }
+    }
+
+    /// This change without its junk mark, which can also move the message.
+    pub fn without_junk(&self) -> Self {
+        let other = |names: &[String]| {
+            let marks = [keyword::JUNK, keyword::NOT_JUNK];
+            let names = names
+                .iter()
+                .filter(|name| !marks.iter().any(|mark| name.eq_ignore_ascii_case(mark)));
+            names.cloned().collect()
+        };
+        Self {
+            set: other(&self.set),
+            cleared: other(&self.cleared),
+        }
+    }
+
     /// The patch that also removes the opposite of the new junk mark. Another
     /// client can have set that keyword after the last listing.
     pub(crate) fn exclusive_patch(&self) -> Value {
@@ -343,6 +371,25 @@ mod tests {
             assert_eq!(change.marks_junk(), junk, "{before:?} to {after:?}");
             assert_eq!(change.marks_not_junk(), not_junk, "{before:?} to {after:?}");
         }
+    }
+
+    #[test]
+    fn a_row_shows_only_a_part_of_a_change() {
+        let row = ["$SEEN".to_owned(), "work".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            between(&["Work", "$draft"], &["$seen", "$flagged"]).shown_by(&row),
+            between(&["$draft"], &["$seen"])
+        );
+    }
+
+    #[test]
+    fn a_change_without_its_junk_mark_keeps_the_other_keywords() {
+        assert_eq!(
+            between(&["$Junk", "Work"], &["$notjunk", "$seen"]).without_junk(),
+            between(&["Work"], &["$seen"])
+        );
     }
 
     #[test]

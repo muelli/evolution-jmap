@@ -160,6 +160,7 @@ pub mod api_token;
 pub mod append;
 pub mod cache;
 pub mod changes;
+mod clicks;
 pub mod connect;
 mod deleted_folders;
 pub mod envelope;

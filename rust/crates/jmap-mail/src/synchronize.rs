@@ -151,6 +151,7 @@ use jmap_proto::Id;
 
 use crate::append::{Replayed, announce_too_large, replay_append};
 use crate::changes::Changes;
+use crate::clicks::{share_clicks, tell_sent};
 use crate::connect::StoreError;
 use crate::expunge::Walk;
 use crate::failures::Failures;
@@ -218,6 +219,14 @@ unsafe extern "C" fn synchronize_sync(
             let mut unsent_keywords = false;
             let mut refused = HashSet::new();
             let queued = queued_rows(summary);
+            let mut walk = JunkWalk::default();
+            // Without a connection, nothing goes out. The mode of the store does
+            // not tell this: it can still be offline just after a connect.
+            let mut shared = Vec::new();
+            if parent_store(folder).is_some_and(JmapStore::is_connected) {
+                let uids = queued.iter().map(CString::as_c_str);
+                shared = share_clicks(&mut walk, folder, summary, uids);
+            }
             for unwritten in push_rows(folder, summary, &not_removed(summary, &queued)) {
                 unsent_keywords |= !unwritten.problem.refuses_retry();
                 unwritten.undo_if_final(summary);
@@ -227,7 +236,7 @@ unsafe extern "C" fn synchronize_sync(
                     problem => failures.add(problem),
                 }
             }
-            let mut walk = JunkWalk::default();
+            tell_sent(&walk, summary, shared);
             for uid in &queued {
                 // The upload goes first: until it lands, the uid of the row names
                 // no message, so nothing can file or mark it. The new row takes
@@ -402,10 +411,18 @@ pub(crate) unsafe fn push_queued_keywords(
     // reads, and the error out-parameter is writable and NULL.
     unsafe {
         let queued = queued_rows(summary);
+        // Camel holds the name of a folder that opens for the first time, so this
+        // walk must open no other folder then.
+        let mut shared = Vec::new();
+        if summary_state(summary).is_some() {
+            let uids = queued.iter().map(CString::as_c_str);
+            shared = share_clicks(&mut walk, folder, summary, uids);
+        }
         let rows = not_removed(summary, &queued);
         for Unwritten { problem, .. } in push_rows(folder, summary, &rows) {
             tracing::debug!(%problem, "a queued keyword change waits");
         }
+        tell_sent(&walk, summary, shared);
         for uid in &queued {
             if !waits_for_a_move(summary, uid) {
                 continue;

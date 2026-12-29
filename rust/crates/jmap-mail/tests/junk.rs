@@ -787,6 +787,31 @@ fn a_mark_made_offline_moves_the_message_at_once_and_reaches_the_server_once() {
     }
 }
 
+/// The two rows of a copy share a star that the user takes back, but not a junk mark:
+/// the mark moves only the row that the user clicked.
+#[test]
+fn a_junk_mark_on_a_queued_copy_leaves_the_original_in_the_inbox() {
+    let star = eds_sys::CAMEL_MESSAGE_FLAGGED;
+    for inbox_first in [true, false] {
+        let fixture = Fixture::start();
+        let uid = fixture.message();
+        let projects = fixture.open("Projects");
+        fixture.go_offline();
+        fixture.inbox.set_flags(&uid, star, star);
+        fixture.inbox.copy(&uid, &projects);
+        projects.set_flags(&uid, star, 0);
+        projects.mark_junk(&uid);
+
+        fixture.go_online();
+        fixture.synchronize_both(&projects, inbox_first);
+
+        let expected = BTreeSet::from([fixture.inbox_id.clone(), fixture.junk_id.clone()]);
+        assert_eq!(fixture.mailboxes(&uid), expected, "{inbox_first}");
+        assert!(!fixture.has_keyword(&uid, "$flagged"), "{inbox_first}");
+        assert!(fixture.has_keyword(&uid, "$junk"), "{inbox_first}");
+    }
+}
+
 /// The message gets its id from the server only with the upload, so the mark
 /// waits for it. The user then sees one message, in the Junk folder.
 #[test]

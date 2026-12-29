@@ -234,6 +234,7 @@ use jmap_proto::Id;
 
 use crate::append::{Replayed, replay_append};
 use crate::changes::Changes;
+use crate::clicks::{give_to_arrival, share_clicks, start_clone};
 use crate::connect::StoreError;
 use crate::folder::{
     JmapFolder, folder_type, follow_junk_setting, has_role, parent_store, settle_place,
@@ -242,8 +243,8 @@ use crate::folders::from_cache;
 use crate::junk::{JunkWalk, drop_not_junk_mark, has_junk_mark};
 use crate::message_info::{
     copy_keywords, junk_click, pending_append, pending_filing, row_keywords, server_keywords,
-    set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords, settle_junk_click,
-    swap_pending_filing, undo_junk_mark,
+    set_junk_click, set_junk_origin, set_pending_filing, set_server_keywords, set_start_keywords,
+    settle_junk_click, swap_pending_filing, undo_junk_mark,
 };
 use crate::refresh::{Origin, forget_saved_state, settle_origin};
 use crate::summary::{remove_settled_row, settled_elsewhere, summary_origin};
@@ -410,6 +411,12 @@ unsafe extern "C" fn transfer_messages_to_sync(
             } else {
                 Drag::Move
             };
+            share_clicks(
+                &mut walk,
+                source,
+                summary,
+                uids.iter().flatten().map(CString::as_c_str),
+            );
             for (index, uid) in uids.iter().enumerate() {
                 if index % limit == 0 {
                     let batch = &uids[index..uids.len().min(index + limit)];
@@ -1503,7 +1510,7 @@ unsafe fn save_summary(summary: *mut CamelFolderSummary) {
 /// # Safety
 ///
 /// `summary` must be a live summary and `info` a live row of it.
-unsafe fn save_row(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo) {
+pub(crate) unsafe fn save_row(summary: *mut CamelFolderSummary, info: *mut CamelMessageInfo) {
     // SAFETY: the contract above.
     unsafe {
         camel_message_info_set_dirty(info, GTRUE);
@@ -1749,7 +1756,10 @@ pub(crate) unsafe fn arrive(
         set_junk_origin(copy.as_ptr(), origin.clone());
         let marks = CAMEL_MESSAGE_DELETED | CAMEL_MESSAGE_JUNK_LEARN;
         camel_message_info_set_flags(copy.as_ptr(), marks, 0);
-        if !waits {
+        if waits {
+            start_clone(info.as_ptr(), copy.as_ptr());
+        } else {
+            set_start_keywords(copy.as_ptr(), None);
             // A click during the request goes with the message.
             set_junk_click(copy.as_ptr(), junk_click(info.as_ptr()));
             settled_elsewhere(target, uid);
@@ -1779,6 +1789,10 @@ pub(crate) unsafe fn arrive(
         camel_folder_summary_unlock(target);
         !arrived
     };
+    if waits && !added {
+        // SAFETY: the contract above.
+        unsafe { give_to_arrival(info.as_ptr(), target, uid) };
+    }
     if !waits {
         // SAFETY: the contract above. A row of the summary is live.
         unsafe {
@@ -2336,7 +2350,9 @@ pub(crate) unsafe fn land_other_arrivals(
 /// # Safety
 ///
 /// `folder` must point at a live `JmapFolder`.
-unsafe fn cached_siblings(folder: *mut CamelFolder) -> Result<Vec<Owned<CamelFolder>>, StoreError> {
+pub(crate) unsafe fn cached_siblings(
+    folder: *mut CamelFolder,
+) -> Result<Vec<Owned<CamelFolder>>, StoreError> {
     // SAFETY: the contract above.
     let here = unsafe { JmapFolder::borrow(folder) };
     let owner = here.and_then(JmapFolder::owner);

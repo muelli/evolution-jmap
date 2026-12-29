@@ -94,15 +94,15 @@ use common::array::StringArray;
 use common::signals::{Context, Emission, close, emissions, watch};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
 use eds_sys::{
-    CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_DELETED, CAMEL_MESSAGE_FOLDER_FLAGGED,
-    CAMEL_MESSAGE_SEEN, CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder,
-    CamelFolderClass, CamelMessageInfo, CamelStoreClass, camel_folder_error_quark,
-    camel_folder_expunge_sync, camel_folder_get_folder_summary, camel_folder_info_free,
-    camel_folder_lock, camel_folder_refresh_info_sync, camel_folder_summary_get,
-    camel_folder_summary_save, camel_folder_synchronize_sync,
-    camel_folder_transfer_messages_to_sync, camel_folder_unlock, camel_message_info_get_flags,
-    camel_message_info_get_subject, camel_message_info_set_flags, camel_mime_message_new,
-    camel_store_get_folder_sync,
+    CAMEL_FOLDER_ERROR_INVALID_UID, CAMEL_MESSAGE_ANSWERED, CAMEL_MESSAGE_DELETED,
+    CAMEL_MESSAGE_FLAGGED, CAMEL_MESSAGE_FOLDER_FLAGGED, CAMEL_MESSAGE_SEEN,
+    CAMEL_STORE_FOLDER_INFO_REFRESH, CAMEL_STORE_FOLDER_NONE, CamelFolder, CamelFolderClass,
+    CamelMessageInfo, CamelStoreClass, camel_folder_error_quark, camel_folder_expunge_sync,
+    camel_folder_get_folder_summary, camel_folder_info_free, camel_folder_lock,
+    camel_folder_refresh_info_sync, camel_folder_summary_get, camel_folder_summary_save,
+    camel_folder_synchronize_sync, camel_folder_transfer_messages_to_sync, camel_folder_unlock,
+    camel_message_info_get_flags, camel_message_info_get_subject, camel_message_info_set_flags,
+    camel_mime_message_new, camel_offline_store_set_online_sync, camel_store_get_folder_sync,
 };
 use eds_sys::{CamelDataWrapper, camel_data_wrapper_construct_from_data_sync};
 use glib_sys::{
@@ -481,6 +481,11 @@ impl Fixture {
     }
 
     fn mark(&self, folder: *mut CamelFolder, uid: &Id, flag: u32) {
+        self.click(folder, uid, flag, true);
+    }
+
+    /// Sets the flag on the row, or takes it off.
+    fn click(&self, folder: *mut CamelFolder, uid: &Id, flag: u32, set: bool) {
         let uid = CString::new(uid.as_str()).expect("a uid with no NUL");
         // SAFETY: a live folder with a summary, a NUL-terminated uid alive
         // across the call, and one reference to the row, released here.
@@ -489,7 +494,7 @@ impl Fixture {
             assert!(!summary.is_null(), "the folder has no summary");
             let info: *mut CamelMessageInfo = camel_folder_summary_get(summary, uid.as_ptr());
             assert!(!info.is_null(), "the refresh left no row for the message");
-            camel_message_info_set_flags(info, flag, flag);
+            camel_message_info_set_flags(info, flag, if set { flag } else { 0 });
             g_object_unref(info.cast());
         }
     }
@@ -3386,6 +3391,314 @@ fn a_message_that_comes_back_through_a_third_folder_survives_a_crash() {
         unsafe { g_object_unref(folder.cast()) };
         let copy = Filing::copied_from(fixture.inbox_id.clone(), fixture.archive_id.clone());
         assert_eq!(filing, Some(copy), "{path}");
+    }
+}
+
+/// Offline, the user stars and reads the message, files it, and undoes both in the
+/// new folder. The last click counts, whichever folder synchronises first.
+#[test]
+fn a_mark_that_the_user_takes_back_after_an_offline_filing_is_gone() {
+    for (moves, inbox_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("moves: {moves}, inbox first: {inbox_first}");
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        // The mode stays: a walk can run after the connect, and before the store is
+        // online.
+        set_store_offline(&fixture.account);
+        fixture.account.jmap().drop_connection();
+        let marks = CAMEL_MESSAGE_SEEN | CAMEL_MESSAGE_FLAGGED;
+        fixture.click(fixture.inbox, fixture.uid(), marks, true);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], moves)
+            .expect_ok();
+        fixture.click(fixture.archive, fixture.uid(), marks, false);
+        fixture.reconnect();
+
+        synchronize_both(&fixture, inbox_first);
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        assert_eq!(keywords, BTreeMap::new(), "{case}");
+        fixture.refresh(fixture.archive);
+        let flags = fixture.flags_of(fixture.archive, fixture.uid());
+        assert_eq!(flags & marks, 0, "{case}");
+        if !moves {
+            let flags = fixture.flags_of(fixture.inbox, fixture.uid());
+            assert_eq!(flags & marks, 0, "{case}");
+        }
+    }
+}
+
+/// Puts the store in the mode of "Work Offline".
+fn set_store_offline(account: &Account) {
+    let mut error: *mut GError = ptr::null_mut();
+    // SAFETY: a live store of a subclass of `CamelOfflineStore`, and an
+    // out-parameter that is writable and currently NULL.
+    let done = unsafe {
+        camel_offline_store_set_online_sync(
+            account.store.cast(),
+            GFALSE,
+            ptr::null_mut(),
+            &mut error,
+        )
+    };
+    assert_ne!(done, GFALSE, "the store would not go offline");
+}
+
+/// Puts the message in both folders. A copy with [`Fixture::transfer`] would also
+/// refresh the inbox in the background, and the next click races with that.
+fn show_in_both(fixture: &Fixture) {
+    let account_id = fixture.server.account_id();
+    fixture.server.with_account_mut(account_id, |account| {
+        account.emails.transaction(|emails| {
+            let mut email = emails.get(fixture.uid()).unwrap().clone();
+            let folders = [&fixture.inbox_id, &fixture.archive_id];
+            email.mailbox_ids = Some(folders.map(|id| (id.clone(), true)).into());
+            emails.update(fixture.uid(), email);
+        });
+    });
+    fixture.refresh(fixture.archive);
+}
+
+/// Two walks of the two folders, in both orders.
+fn synchronize_both(fixture: &Fixture, inbox_first: bool) {
+    let folders = match inbox_first {
+        true => [fixture.inbox, fixture.archive],
+        false => [fixture.archive, fixture.inbox],
+    };
+    for folder in folders.into_iter().chain(folders) {
+        fixture.synchronize(folder).expect_ok();
+    }
+}
+
+/// The walk of the inbox sends the star and the filing. The row in the archive must
+/// know that, or it does not send that the user takes the star back later.
+#[test]
+fn a_mark_that_the_user_takes_back_after_the_other_row_sent_it_is_gone() {
+    for moves in [true, false] {
+        for there_before in [true, false] {
+            let case = format!("moves: {moves}, there before: {there_before}");
+            let fixture = Fixture::start();
+            let _no_push = fixture.server.hold_event_source();
+            if there_before {
+                show_in_both(&fixture);
+            }
+            fixture.list_folders();
+            assert!(fixture.account.jmap().drop_connection());
+            if there_before {
+                fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_ANSWERED);
+            }
+            fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+            fixture
+                .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], moves)
+                .expect_ok();
+            fixture.reconnect();
+            fixture.synchronize(fixture.inbox).expect_ok();
+            let keywords = fixture.keywords_on_server(fixture.uid());
+            assert_eq!(keywords.get("$flagged"), Some(&true), "{case}");
+
+            fixture.click(fixture.archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED, false);
+            synchronize_both(&fixture, false);
+
+            let keywords = fixture.keywords_on_server(fixture.uid());
+            let answered = there_before.then(|| ("$answered".to_owned(), true));
+            assert_eq!(keywords, answered.into_iter().collect(), "{case}");
+        }
+    }
+}
+
+/// A click on one of the two rows does not undo a click on the other one.
+#[test]
+fn clicks_on_both_rows_of_a_queued_copy_reach_the_server() {
+    for inbox_first in [true, false] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.mark_read();
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false)
+            .expect_ok();
+        fixture.mark(fixture.archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_ANSWERED);
+        fixture.reconnect();
+
+        synchronize_both(&fixture, inbox_first);
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        let expected = ["$answered", "$flagged", "$seen"].map(|name| (name.to_owned(), true));
+        assert_eq!(keywords, expected.into(), "inbox first: {inbox_first}");
+    }
+}
+
+/// A refresh also sends the marks that wait, and can run before the first walk.
+#[test]
+fn a_refresh_sends_no_mark_that_the_user_took_back() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    fixture.list_folders();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false)
+        .expect_ok();
+    fixture.click(fixture.archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED, false);
+    fixture.reconnect();
+
+    fixture.refresh(fixture.inbox);
+
+    let keywords = fixture.keywords_on_server(fixture.uid());
+    assert_eq!(keywords, BTreeMap::new());
+}
+
+/// The row in the archive shows a star of another client. That is no click of this
+/// user, so the walk of the inbox must not send it.
+#[test]
+fn a_star_of_another_client_is_not_sent_as_a_click() {
+    let fixture = Fixture::start();
+    let _no_push = fixture.server.hold_event_source();
+    show_in_both(&fixture);
+    fixture.list_folders();
+    assert!(fixture.account.jmap().drop_connection());
+    fixture.mark_read();
+    fixture
+        .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
+        .expect_ok();
+    fixture.reconnect();
+    let star = |set: bool| {
+        fixture
+            .server
+            .with_account_mut(fixture.server.account_id(), |account| {
+                account.emails.transaction(|emails| {
+                    let mut email = emails.get(fixture.uid()).unwrap().clone();
+                    let mut keywords = email.keywords.take().unwrap_or_default();
+                    keywords.remove("$flagged");
+                    keywords.extend(set.then(|| ("$flagged".to_owned(), true)));
+                    email.keywords = Some(keywords);
+                    emails.update(fixture.uid(), email);
+                });
+            });
+    };
+    star(true);
+    fixture.refresh(fixture.archive);
+    let flags = fixture.flags_of(fixture.archive, fixture.uid());
+    assert_ne!(
+        flags & CAMEL_MESSAGE_FLAGGED,
+        0,
+        "the star of the other client"
+    );
+    star(false);
+
+    fixture.synchronize(fixture.inbox).expect_ok();
+
+    let keywords = fixture.keywords_on_server(fixture.uid());
+    assert_eq!(keywords, [("$seen".to_owned(), true)].into());
+}
+
+/// The folder has a row of the message before the move, so it gets no new row.
+#[test]
+fn a_mark_taken_back_on_a_row_that_was_there_before_the_move_is_gone() {
+    for inbox_first in [true, false] {
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        show_in_both(&fixture);
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
+            .expect_ok();
+        let flags = fixture.flags_of(fixture.archive, fixture.uid());
+        assert_ne!(flags & CAMEL_MESSAGE_FLAGGED, 0, "the star goes along");
+        fixture.click(fixture.archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED, false);
+        fixture.reconnect();
+
+        synchronize_both(&fixture, inbox_first);
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        assert_eq!(keywords, BTreeMap::new(), "inbox first: {inbox_first}");
+    }
+}
+
+/// The user moves the message on before the first walk, or back to the inbox.
+#[test]
+fn a_mark_taken_back_between_two_filings_is_gone() {
+    for (back, online) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("back: {back}, online: {online}");
+        let fixture = Fixture::start();
+        let _no_push = fixture.server.hold_event_source();
+        let projects = open(&fixture.account, "Projects");
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], true)
+            .expect_ok();
+        fixture.click(fixture.archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED, false);
+        if online {
+            fixture.reconnect();
+        }
+        let target = if back { fixture.inbox } else { projects };
+        fixture
+            .transfer_straight(fixture.archive, target, &[fixture.uid()], true)
+            .expect_ok();
+        if !online {
+            fixture.reconnect();
+        }
+
+        synchronize_both(&fixture, true);
+        fixture.synchronize(projects).expect_ok();
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        assert_eq!(keywords, BTreeMap::new(), "{case}");
+        fixture.refresh(target);
+        let flags = fixture.flags_of(target, fixture.uid());
+        assert_eq!(flags & CAMEL_MESSAGE_FLAGGED, 0, "{case}");
+        // SAFETY: the reference this test took from `get_folder_sync`.
+        unsafe { g_object_unref(projects.cast()) };
+    }
+}
+
+/// The user quits offline before and after the click that takes the mark back.
+#[test]
+fn a_mark_taken_back_after_a_restart_is_gone() {
+    for inbox_first in [true, false] {
+        let fixture = Fixture::restartable();
+        fixture.list_folders();
+        assert!(fixture.account.jmap().drop_connection());
+        fixture.mark(fixture.inbox, fixture.uid(), CAMEL_MESSAGE_FLAGGED);
+        fixture
+            .transfer_straight(fixture.inbox, fixture.archive, &[fixture.uid()], false)
+            .expect_ok();
+        save_summary(fixture.inbox);
+        save_summary(fixture.archive);
+
+        let click = Account::open_at(fixture.account.directory()).keep_directory();
+        click.set_online(false);
+        let archive = open(&click, "Archive");
+        fixture.click(archive, fixture.uid(), CAMEL_MESSAGE_FLAGGED, false);
+        save_summary(archive);
+        // SAFETY: the reference that `open` gave this test.
+        unsafe { g_object_unref(archive.cast()) };
+        drop(click);
+
+        let last = Account::open_at(fixture.account.directory());
+        let client =
+            Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+        last.connect(MailSync::new(client, fixture.server.account_id()));
+        let mut paths = ["Inbox", "Archive"];
+        if !inbox_first {
+            paths.reverse();
+        }
+        for path in paths {
+            let folder = open(&last, path);
+            fixture.synchronize(folder).expect_ok();
+            // SAFETY: the reference that `open` gave this test.
+            unsafe { g_object_unref(folder.cast()) };
+        }
+
+        let keywords = fixture.keywords_on_server(fixture.uid());
+        assert_eq!(keywords, BTreeMap::new(), "inbox first: {inbox_first}");
     }
 }
 

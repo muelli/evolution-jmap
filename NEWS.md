@@ -98,6 +98,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the message was gone. Now it waits for the upload and then goes to the trash.
 - When you moved a message while offline and then deleted it in the new folder,
   the message could come back after a crash. Now it stays deleted.
+- When you set a star or read a message while offline, moved or copied it to a
+  folder, and took the mark back there, the mark came back after the reconnect.
+  Now the last click counts.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
 - When you saved an event with files, Evolution downloaded its files again, also

@@ -136,6 +136,10 @@
 //! ## The junk click of the user
 //!
 //! The column after the mailbox. `JunkClick` tells why the flags are not sufficient.
+//!
+//! ## The keywords that a second row of a message started with
+//!
+//! The last column. `crate::clicks` tells its purpose.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -227,8 +231,8 @@ struct RowData {
     /// The removal that the user asked for with no connection. Boxed, because
     /// few rows have it.
     removal: Option<Box<Removal>>,
-    /// What only a junk message has. Boxed, because few rows have it.
-    junk: Option<Box<JunkState>>,
+    /// The columns that few rows have. Boxed, so that each other row stays small.
+    rare: Option<Box<RareColumns>>,
 }
 
 /// A removal that waits for a connection.
@@ -237,13 +241,15 @@ struct Removal {
     state: Option<State>,
 }
 
-/// The junk columns of a row.
+/// The junk columns of a row, and the start of a clone.
 #[derive(Default, PartialEq)]
-struct JunkState {
+struct RareColumns {
     /// In a Junk folder, the mailbox that the message came from. Not Junk
     /// moves the message back there.
     origin: Option<Id>,
     click: Option<JunkClick>,
+    /// See [`start_keywords`].
+    start: Option<KeywordNames>,
 }
 
 /// A click on Mark as Junk or on Not Junk that this provider has not settled.
@@ -495,6 +501,31 @@ pub(crate) unsafe fn set_server_keywords(info: *mut CamelMessageInfo, keywords: 
     if let Some(mut data) = row.data() {
         data.server = keywords.iter().map(Box::from).collect();
     }
+}
+
+/// The keywords that the row got from a different row of the same message, whose
+/// change is not on the server. `None` for each other row ([`crate::clicks`]).
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn start_keywords(info: *mut CamelMessageInfo) -> Option<Keywords> {
+    // SAFETY: the contract above, and `borrow` checks the type.
+    let row = unsafe { JmapMessageInfo::borrow(info) }?;
+    let data = row.data()?;
+    let names = data.rare.as_ref()?.start.as_deref()?;
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+/// Writes the column of [`start_keywords`]. The caller marks the row for a save.
+///
+/// # Safety
+///
+/// `info` must be NULL or point at a live `CamelMessageInfo`.
+pub(crate) unsafe fn set_start_keywords(info: *mut CamelMessageInfo, start: Option<Keywords>) {
+    let start = start.map(|names| names.iter().map(Box::from).collect());
+    // SAFETY: the contract above.
+    unsafe { change_rare(info, |rare| rare.start = start) };
 }
 
 /// The thread id that the server assigned to `info`, or `None` if this
@@ -753,7 +784,7 @@ pub unsafe fn junk_origin(info: *mut CamelMessageInfo) -> Option<Id> {
     // SAFETY: the contract above.
     unsafe { JmapMessageInfo::borrow(info) }?
         .data()?
-        .junk
+        .rare
         .as_deref()?
         .origin
         .clone()
@@ -766,7 +797,7 @@ pub unsafe fn junk_origin(info: *mut CamelMessageInfo) -> Option<Id> {
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
 pub(crate) unsafe fn set_junk_origin(info: *mut CamelMessageInfo, origin: Option<Id>) {
     // SAFETY: the contract above.
-    unsafe { change_junk(info, |junk| junk.origin = origin) };
+    unsafe { change_rare(info, |junk| junk.origin = origin) };
 }
 
 /// The junk click that waits on the row.
@@ -778,7 +809,7 @@ pub(crate) unsafe fn junk_click(info: *mut CamelMessageInfo) -> Option<JunkClick
     // SAFETY: the contract above.
     unsafe { JmapMessageInfo::borrow(info) }?
         .data()?
-        .junk
+        .rare
         .as_deref()?
         .click
 }
@@ -790,7 +821,7 @@ pub(crate) unsafe fn junk_click(info: *mut CamelMessageInfo) -> Option<JunkClick
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
 pub(crate) unsafe fn set_junk_click(info: *mut CamelMessageInfo, click: Option<JunkClick>) -> bool {
     // SAFETY: the contract above.
-    unsafe { change_junk(info, |junk| std::mem::replace(&mut junk.click, click)) }
+    unsafe { change_rare(info, |junk| std::mem::replace(&mut junk.click, click)) }
         .is_some_and(|before| before != click)
 }
 
@@ -802,29 +833,29 @@ pub(crate) unsafe fn set_junk_click(info: *mut CamelMessageInfo, click: Option<J
 pub(crate) unsafe fn settle_junk_click(info: *mut CamelMessageInfo, sent: Option<JunkClick>) {
     // SAFETY: the contract above.
     unsafe {
-        change_junk(info, |junk| {
+        change_rare(info, |junk| {
             junk.click = junk.click.filter(|now| Some(*now) != sent)
         })
     };
 }
 
-/// Changes the junk columns of a row, and frees them when they are empty.
+/// Changes the rare columns of a row, and frees them when they are empty.
 ///
 /// # Safety
 ///
 /// `info` must be NULL or point at a live `CamelMessageInfo`.
-unsafe fn change_junk<T>(
+unsafe fn change_rare<T>(
     info: *mut CamelMessageInfo,
-    change: impl FnOnce(&mut JunkState) -> T,
+    change: impl FnOnce(&mut RareColumns) -> T,
 ) -> Option<T> {
     // SAFETY: the contract above.
     let mut data = unsafe { JmapMessageInfo::borrow(info) }?.data()?;
-    let mut junk = data
-        .junk
+    let mut rare = data
+        .rare
         .take()
-        .map_or_else(JunkState::default, |junk| *junk);
-    let answer = change(&mut junk);
-    data.junk = (junk != JunkState::default()).then(|| Box::new(junk));
+        .map_or_else(RareColumns::default, |rare| *rare);
+    let answer = change(&mut rare);
+    data.rare = (rare != RareColumns::default()).then(|| Box::new(rare));
     Some(answer)
 }
 
@@ -1112,6 +1143,19 @@ unsafe extern "C" fn save(
                 None => camel_util_bdata_put_number(bdata, 0),
             }
         }
+
+        // SAFETY: as above. The number of start keywords plus one, then the names.
+        // 0 is a row with no start.
+        unsafe {
+            if let Some(start) = start_keywords(info.cast_mut()) {
+                camel_util_bdata_put_number(bdata, start.len() as i64 + 1);
+                for name in start.iter() {
+                    camel_util_bdata_put_string(bdata, c_string(name).as_ptr());
+                }
+            } else {
+                camel_util_bdata_put_number(bdata, 0);
+            }
+        }
         GTRUE
     })
 }
@@ -1165,23 +1209,13 @@ unsafe extern "C" fn load(
         // SAFETY: the cursor belongs to Camel and points into the `bdata` of
         // the record. `get_string` moves it forward and returns a `g_malloc`ed
         // string, or NULL when no data remains.
-        let names: Vec<String> = unsafe {
-            let count = camel_util_bdata_get_number(cursor, 0).max(0) as u64;
-            (0..count)
-                .map_while(|_| {
-                    let name = camel_util_bdata_get_string(cursor, ptr::null());
-                    if name.is_null() {
-                        return None;
-                    }
-                    let text = CStr::from_ptr(name).to_string_lossy().into_owned();
-                    g_free(name.cast());
-                    Some(text)
-                })
-                .collect()
+        let names = unsafe {
+            let count = camel_util_bdata_get_number(cursor, 0);
+            read_names(cursor, count)
         };
 
         // SAFETY: `info` is a row of this type, because of the guard above.
-        unsafe { set_server_keywords(info, names.into_iter().collect()) };
+        unsafe { set_server_keywords(info, names) };
 
         // SAFETY: after the reads above, the cursor is immediately after the
         // keywords column. `save` wrote the thread-id column at that position.
@@ -1252,13 +1286,41 @@ unsafe extern "C" fn load(
             set_junk_click(info, click);
         }
 
-        // SAFETY: as above. The state of the removal is the last column.
+        // SAFETY: as above. The state of the removal is the next column.
         unsafe {
             let state = read_id_column(cursor).map(|state| State::new(state.as_str()));
             set_removal(info, removal.then_some(Removal { state }));
         }
+
+        // SAFETY: as above. The start keywords are the last column.
+        unsafe {
+            let count = camel_util_bdata_get_number(cursor, 0);
+            let start = (count > 0).then(|| read_names(cursor, count - 1));
+            set_start_keywords(info, start);
+        }
         GTRUE
     })
+}
+
+/// Reads up to `count` keywords, and stops at the end of the data.
+///
+/// # Safety
+///
+/// `cursor` must be the cursor [`load`] receives, already advanced past
+/// every column before this one.
+unsafe fn read_names(cursor: *mut *mut gchar, count: i64) -> Keywords {
+    // SAFETY: the contract above. `get_string` moves the cursor and returns a
+    // `g_malloc`ed string, or NULL when no data remains.
+    let name = |_| unsafe {
+        let name = camel_util_bdata_get_string(cursor, ptr::null());
+        if name.is_null() {
+            return None;
+        }
+        let text = CStr::from_ptr(name).to_string_lossy().into_owned();
+        g_free(name.cast());
+        Some(text)
+    };
+    (0..count).map_while(name).collect()
 }
 
 /// Reads a presence flag and, if set, an id: the shape every optional
@@ -1433,6 +1495,7 @@ unsafe extern "C" fn clone(
                 set_removal(copy, Some(Removal { state }));
             }
             set_junk_origin(copy, junk_origin(info.cast_mut()));
+            set_start_keywords(copy, start_keywords(info.cast_mut()));
         }
         copy
     })
@@ -1700,7 +1763,9 @@ pub(crate) unsafe fn update_listed_columns(
         camel_message_info_freeze_notifications(info);
         // A click between the read and the write would be undone.
         camel_message_info_property_lock(info);
-        let replayed = match outstanding_change(info) {
+        let outstanding = outstanding_change(info);
+        let waits = outstanding.is_some();
+        let replayed = match outstanding {
             Some((before, after)) => without_removed_labels(
                 listed.patched(&KeywordChange::between(&before, &after)),
                 &before,
@@ -1716,6 +1781,16 @@ pub(crate) unsafe fn update_listed_columns(
             let labels = set_user_flags(info, &tags);
             (word, labels)
         });
+        // A change of another client is not a later click of the user here. A row
+        // that waits for nothing has no click at all.
+        if let Some(start) = start_keywords(info) {
+            let before = server_keywords(info).unwrap_or_default();
+            let start = match waits {
+                true => start.patched(&KeywordChange::between(&before, &listed)),
+                false => listed.clone(),
+            };
+            set_start_keywords(info, Some(start));
+        }
         // Renew the remembered set too, but do not include it in the result.
         // The message list does not show it, so a listing that only spells a
         // keyword differently is not a change. A keyword that the server
@@ -1783,6 +1858,30 @@ pub(crate) unsafe fn undo_refused_change(
             set_user_flags(info, &tags);
         });
         !newer.is_empty()
+    }
+}
+
+/// Applies `change`, a click on a different row of the message, to what the row
+/// shows and to its [`start_keywords`]. The row then waits for the server.
+///
+/// # Safety
+///
+/// `info` must be a live message info.
+pub(crate) unsafe fn take_clicks(info: *mut CamelMessageInfo, change: &KeywordChange) {
+    // SAFETY: the contract above. The thaw comes after the unlock, because it
+    // notifies the folder. The mask is that of `update_listed_columns`.
+    unsafe {
+        camel_message_info_freeze_notifications(info);
+        camel_message_info_property_lock(info);
+        let (mut flags, tags) = row_keywords(info).patched(change).split();
+        flags.attachments = message_flags(camel_message_info_get_flags(info)).attachments;
+        camel_message_info_set_flags(info, FLAGS_FROM_JMAP, flags_word(&flags));
+        set_user_flags(info, &tags);
+        if let Some(start) = start_keywords(info) {
+            set_start_keywords(info, Some(start.patched(change)));
+        }
+        camel_message_info_property_unlock(info);
+        camel_message_info_thaw_notifications(info);
     }
 }
 
@@ -2325,6 +2424,28 @@ mod pending_filing_tests {
             set_pending_filing(info, Some(filing.clone()));
             assert_eq!(pending_filing(info), Some(filing));
             g_object_unref(info.cast());
+        }
+    }
+
+    /// A row with no waiting change takes the listing. What it showed before is then
+    /// no click of the user, so its start follows the listing too.
+    #[test]
+    fn a_listing_on_a_row_that_waits_for_nothing_leaves_no_later_click() {
+        let message = row("Em0050");
+        // SAFETY: NULL is a valid summary for a row that no folder holds, and the
+        // test owns the one reference to it.
+        unsafe {
+            let info = new_message_info(ptr::null_mut(), &message);
+            set_start_keywords(info, Some(row_keywords(info)));
+            let seen: Keywords = ["$seen".to_owned()].into_iter().collect();
+            take_clicks(info, &KeywordChange::between(&Keywords::default(), &seen));
+            assert_eq!(start_keywords(info), Some(seen));
+            clear_pending_write(info);
+
+            update_message_info(info, &message);
+
+            assert_eq!(start_keywords(info), Some(row_keywords(info)));
+            gobject_sys::g_object_unref(info.cast());
         }
     }
 
