@@ -2389,3 +2389,53 @@ fn a_move_after_a_copy_keeps_the_junk_mark_on_the_copy() {
     fixture.assert_only_in(&uid, &fixture.junk_id);
     assert!(fixture.has_keyword(&uid, "$junk"));
 }
+
+/// Online, the user copied a message into Junk. Offline, the user copies it to a second folder,
+/// marks that copy as junk, and then takes the message out of Junk. The mark was for the copy,
+/// so the original stays in the inbox, or the message goes where the user moves it.
+#[test]
+fn a_move_out_of_junk_after_a_mark_on_a_copy_leaves_the_original() {
+    let mut wrong = Vec::new();
+    for into in ["Inbox", "Later", "Trash"] {
+        for junk_first in [true, false] {
+            let fixture = Fixture::start();
+            let account_id = fixture.server.account_id();
+            let ids = fixture.server.with_account_mut(account_id, |account| {
+                ["Later", "Trash"].map(|name| {
+                    let role = (name == "Trash").then_some(role::TRASH);
+                    account.create_mailbox(name, role, None)
+                })
+            });
+            fixture.list_folders();
+            let uid = fixture.message();
+            let (junk, projects) = (fixture.open(JUNK), fixture.open("Projects"));
+            fixture.inbox.copy(&uid, &junk);
+            junk.refresh();
+            let target = fixture.open(into);
+            target.refresh();
+            fixture.go_offline();
+            fixture.inbox.copy(&uid, &projects);
+            projects.mark_junk(&uid);
+            projects.synchronize().unwrap();
+            junk.drag(&uid, &target);
+
+            fixture.go_online();
+            for _ in 0..2 {
+                fixture.synchronize_both(&junk, !junk_first);
+                projects.synchronize().unwrap();
+                target.synchronize().unwrap();
+            }
+            let mut expected = BTreeSet::from([fixture.inbox_id.clone()]);
+            match into {
+                "Later" => expected.extend([ids[0].clone()]),
+                "Trash" => expected.extend([ids[1].clone()]),
+                _ => {}
+            }
+            let found = fixture.mailboxes(&uid);
+            if found != expected || fixture.has_keyword(&uid, "$junk") {
+                wrong.push(format!("{into}, junk first {junk_first}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -1240,6 +1240,8 @@ pub(crate) unsafe fn join_other_filings(
         // SAFETY: the contract above.
         walk.cached = unsafe { cached_siblings(folder) }.ok();
     }
+    // SAFETY: the contract above.
+    let from_junk = unsafe { follow_junk_setting(folder) };
     for other in walk.cached.iter().flatten() {
         // SAFETY: the contract above. `walk` keeps the folder, thus also its summary,
         // alive. `Owned` releases the reference of the row.
@@ -1265,6 +1267,10 @@ pub(crate) unsafe fn join_other_filings(
                 }
                 rewrite_origin_row(folder, uid, origin, joined, None);
             } else if swap_pending_filing(info.as_ptr(), Some(&waiting), None).is_ok() {
+                // A junk mark on a copy brought that filing here, and gave the mark to this row.
+                if from_junk && junk_click(info.as_ptr()).is_none() {
+                    undo_junk_mark(info.as_ptr());
+                }
                 clear_mark_unless_clicked(summary, info.as_ptr());
                 save_row(summary, info.as_ptr());
             }
