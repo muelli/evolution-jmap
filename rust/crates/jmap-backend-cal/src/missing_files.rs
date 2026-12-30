@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 use base64::Engine as _;
@@ -46,6 +46,7 @@ struct Lost {
 }
 
 /// Writes the missing local files of the events in `calobj` again, if a server version has them.
+/// Then does the same for the other rows of these events.
 ///
 /// # Safety
 ///
@@ -53,26 +54,88 @@ struct Lost {
 pub(crate) unsafe fn restore(backend: *mut ECalMetaBackend, calobj: *const gchar) {
     // SAFETY: the contract of this function. `Owned` frees each object.
     unsafe {
-        let Some(text) = read_string(calobj).filter(|text| text.contains("\nATTACH")) else {
+        let Some(events) = events_in(calobj) else {
             return;
         };
-        let text = cstring_lossy(&text);
-        let Some(component) = Owned::from_raw(i_cal_component_new_from_string(text.as_ptr()))
-        else {
-            return;
-        };
-        let events = events_of(component.as_ptr());
-        if !events.iter().any(|event| has_missing(event.as_ptr())) {
-            return;
-        }
         let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
             return;
         };
-        for event in events {
-            if let Err(error) = restore_event(backend, cache.as_ptr(), event.as_ptr()) {
-                tracing::warn!(%error, "could not write a missing local file again");
+        for event in &events {
+            restore_or_warn(backend, cache.as_ptr(), event.as_ptr());
+        }
+        restore_rows(backend, &uids_of(&events));
+    }
+}
+
+/// Does [`restore_rows`] for the events in `calobj`.
+///
+/// # Safety
+///
+/// As for [`restore`].
+pub(crate) unsafe fn restore_rows_of(backend: *mut ECalMetaBackend, calobj: *const gchar) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        if let Some(events) = events_in(calobj) {
+            restore_rows(backend, &uids_of(&events));
+        }
+    }
+}
+
+/// Writes the missing local files of the rows of `uids` again, if a server version has them.
+///
+/// EDS reads the files of a series and of all its occurrences for a save of one of them.
+///
+/// # Safety
+///
+/// `backend` must be live.
+pub(crate) unsafe fn restore_rows(backend: *mut ECalMetaBackend, uids: &BTreeSet<String>) {
+    // SAFETY: the contract of this function. `Owned` frees the cache, and `Rows` its components.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+            return;
+        };
+        for uid in uids {
+            let rows = Rows::of(cache.as_ptr(), &cstring_lossy(uid));
+            for event in rows.events() {
+                restore_or_warn(backend, cache.as_ptr(), event);
             }
         }
+    }
+}
+
+/// The events in the text `calobj`.
+///
+/// # Safety
+///
+/// `calobj` must be a valid string or NULL.
+unsafe fn events_in(calobj: *const gchar) -> Option<Vec<Owned<ICalComponent>>> {
+    // SAFETY: the contract of this function. `Owned` frees the component.
+    unsafe {
+        let text = cstring_lossy(&read_string(calobj)?);
+        let component = Owned::from_raw(i_cal_component_new_from_string(text.as_ptr()))?;
+        Some(events_of(component.as_ptr()))
+    }
+}
+
+fn uids_of(events: &[Owned<ICalComponent>]) -> BTreeSet<String> {
+    // SAFETY: each event is live, and gives a string of its own.
+    let uid = |event: &Owned<_>| unsafe { read_string(i_cal_component_get_uid(event.as_ptr())) };
+    events.iter().filter_map(uid).collect()
+}
+
+/// Does [`restore_event`]. A save with a file that is still gone fails, and tells the user.
+///
+/// # Safety
+///
+/// As for [`restore_event`].
+unsafe fn restore_or_warn(
+    backend: *mut ECalMetaBackend,
+    cache: *mut ECalCache,
+    event: *mut ICalComponent,
+) {
+    // SAFETY: the contract of this function.
+    if let Err(error) = unsafe { restore_event(backend, cache, event) } {
+        tracing::warn!(%error, "could not write a missing local file again");
     }
 }
 
@@ -218,7 +281,9 @@ unsafe fn restore_event(
                 .map(|name| name.to_string_lossy().into_owned());
             let name = name.or(of_file).unwrap_or_default();
             // The text can come from another person, so write only to the folders of the calendars.
-            let is_cached = folder.is_some() && path.parent().and_then(Path::parent) == folder;
+            let has_dots = path.components().any(|part| part == Component::ParentDir);
+            let is_cached =
+                !has_dots && folder.is_some() && path.parent().and_then(Path::parent) == folder;
             let content = versions
                 .iter()
                 .filter(|_| is_cached)

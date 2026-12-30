@@ -2013,3 +2013,104 @@ fn a_file_that_comes_back_before_the_upload_goes_to_the_server() {
         [("disk.txt".to_owned(), "disk".to_owned())]
     );
 }
+
+/// The folder above the folders of the calendars has files of other programs.
+#[test]
+fn a_missing_file_with_dots_in_its_path_is_not_written() {
+    let h = Harness::start(MockServer::builder());
+    let agenda = seed_file(&h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    let row = h
+        .backend
+        .cached_component_ical(id.as_str())
+        .replace("\r\n ", "");
+    let old = extract_file_uris(&row).remove(0);
+    let calendars = h.cache_dir.parent().unwrap();
+    let name = format!("probe-{}.pdf", std::process::id());
+    let uri = format!("file://{}/../{name}", calendars.display());
+
+    let _ = h.modify_object(&retitled(&row).replace(&old, &uri));
+
+    let written = calendars.parent().unwrap().join(&name);
+    let is_there = written.exists();
+    let _ = std::fs::remove_file(&written);
+    assert!(!is_there, "{}", written.display());
+}
+
+/// The files of the whole series are gone, and EDS reads all of them for each save.
+fn series_with_lost_files(h: &Harness) -> Id {
+    let id = seed_series(h);
+    let own = seed_file(h, "own.pdf", b"own");
+    let change = json!({ "title": "Longer", "links/b1": own });
+    patch_links(h, &id, json!({ "recurrenceOverrides": { DAY: change } }));
+    h.backend.refresh();
+    let rows = h.backend.cached_components();
+    let paths: std::collections::BTreeSet<_> =
+        rows.values().flat_map(|row| local_paths(row)).collect();
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    for path in paths {
+        std::fs::remove_file(path).unwrap();
+    }
+    id
+}
+
+#[test]
+fn an_online_change_of_an_occurrence_works_after_the_files_of_the_series_are_gone() {
+    let h = Harness::start(MockServer::builder());
+    let id = series_with_lost_files(&h);
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    let edited = row.replace("SUMMARY:Longer", "SUMMARY:Longest");
+
+    h.modify(&edited, E_CAL_OBJ_MOD_THIS).unwrap();
+
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY]["title"], "Longest");
+    assert_eq!(server_files(&h).len(), 1);
+}
+
+#[test]
+fn an_online_change_of_the_series_works_after_the_files_of_an_occurrence_are_gone() {
+    let h = Harness::start(MockServer::builder());
+    let id = series_with_lost_files(&h);
+    let series = h.backend.cached_component_ical(id.as_str());
+
+    h.modify_object(&retitled(&series)).unwrap();
+
+    let event = h.server_events().remove(0);
+    assert_eq!(event.title.as_deref(), Some("Moved"));
+    let overrides = event.recurrence_overrides.unwrap();
+    assert_eq!(overrides[DAY]["title"], "Longer");
+}
+
+#[test]
+fn an_online_deletion_of_an_occurrence_works_after_the_files_are_gone() {
+    let h = Harness::start(MockServer::builder());
+    let id = series_with_lost_files(&h);
+
+    delete_occurrence(&h, &id);
+
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY], json!({ "excluded": true }));
+    assert_eq!(server_files(&h).len(), 1);
+}
+
+/// An invitation gives a new version of the event, and EDS reads the files of the old one too.
+#[test]
+fn a_received_change_of_an_occurrence_works_after_the_files_are_gone() {
+    let h = Harness::start(MockServer::builder());
+    let id = series_with_lost_files(&h);
+    let uid = h.server_events()[0].uid.clone().unwrap();
+    let change = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSEQUENCE:9\r\n\
+         RECURRENCE-ID:20261212T100000Z\r\nDTSTART:20261212T120000Z\r\nDURATION:PT1H\r\n\
+         SUMMARY:Later\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+
+    h.receive_objects(&change).unwrap();
+
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides["2026-12-12T10:00:00"]["title"], "Later", "{id}");
+    assert_eq!(overrides[DAY]["title"], "Longer");
+    assert_eq!(server_files(&h).len(), 1);
+}

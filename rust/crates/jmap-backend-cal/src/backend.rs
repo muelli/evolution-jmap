@@ -2448,6 +2448,9 @@ unsafe extern "C" fn receive_objects_sync(
                     return;
                 };
                 let calobj = now.as_ref().map_or(calobj, |text| text.as_ptr());
+                guard("restore_files", (), || {
+                    missing_files::restore_rows_of(backend.cast(), calobj);
+                });
                 let text = read_string(calobj).unwrap_or_default();
                 let mut opflags = scheduling::received(opflags, &text);
                 if scheduling::itip(opflags) == (Itip::Received { reply: true })
@@ -4200,6 +4203,15 @@ unsafe extern "C" fn remove_objects_sync(
             };
             let mut new_events = new_events_in(backend.cast(), ids);
             let rows = g_slist_copy_deep(ids.cast_mut(), Some(copy_component_id), ptr::null_mut());
+            guard("restore_files", (), || {
+                let ids = objects_in(rows).map(|id| id.cast_mut().cast::<ECalComponentId>());
+                // Only the deletion of an occurrence saves the event.
+                let of_occurrence =
+                    ids.filter(|id| !id.is_null() && !e_cal_component_id_get_rid(*id).is_null());
+                let uids =
+                    of_occurrence.filter_map(|id| read_string(e_cal_component_id_get_uid(id)));
+                missing_files::restore_rows(backend.cast(), &uids.collect());
+            });
             let mut replaced = Vec::new();
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut link = rows;
