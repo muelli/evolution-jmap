@@ -481,6 +481,21 @@ The account has one event, and its connection goes through
 4. Set the old summary back in the same editor, and save. The server must
    get the old summary.
 
+### `event-file-of-one-occurrence`
+
+The account has a daily series of three days, and the series has one file.
+The scenario does these steps and checks:
+
+1. Open the occurrence of today. The editor shows the file of the series.
+2. Attach a second file with **Insert > Attachment**, and save. In the
+   dialog, use **This Instance Only**.
+3. The server must have the new file, with its content, in the override of
+   today only. The series must keep its one file.
+4. Start Evolution again and open the occurrence of today. The editor must
+   show both files.
+5. Open the occurrence of tomorrow. The editor must show only the file of
+   the series.
+
 ### `send-later`
 
 Two standalone mail accounts use the same mock account. The server has an
