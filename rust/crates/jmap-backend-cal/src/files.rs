@@ -22,10 +22,10 @@ use eds_sys::{
     i_cal_attach_get_is_url, i_cal_attach_get_url, i_cal_attach_new_from_url,
     i_cal_component_as_ical_string, i_cal_component_get_first_property,
     i_cal_component_get_next_property, i_cal_component_get_recurrenceid, i_cal_component_get_uid,
-    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_set_uid,
-    i_cal_parameter_new_filename, i_cal_property_get_attach, i_cal_property_get_first_parameter,
-    i_cal_property_set_attach, i_cal_property_take_parameter, i_cal_time_as_ical_string,
-    i_cal_time_is_null_time,
+    i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_remove_property,
+    i_cal_component_set_uid, i_cal_parameter_get_filename, i_cal_parameter_new_filename,
+    i_cal_property_get_attach, i_cal_property_get_first_parameter, i_cal_property_set_attach,
+    i_cal_property_take_parameter, i_cal_time_as_ical_string, i_cal_time_is_null_time,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -325,6 +325,75 @@ unsafe fn own_copies_of_event(
             }
             copies.push(copy);
         }
+    }
+}
+
+/// Points `event` and `before` to the local files in `rows` if EDS deleted their own.
+///
+/// `event` is the edit from an editor that was open during an upload, and `before` the text that
+/// it showed. The upload gave the event a new row, whose texts are `rows`, and EDS deleted the
+/// files of the old one. A file that the new row does not have goes from both, so the save does
+/// not change it.
+///
+/// # Safety
+///
+/// `event` and `before` must be live.
+pub(crate) unsafe fn replace_deleted(
+    event: &Owned<ICalComponent>,
+    before: &Owned<ICalComponent>,
+    rows: &[CString],
+) {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let gone = |event: &Owned<ICalComponent>| {
+            let mut files = local_files(event.as_ptr());
+            files.retain(|(_, path)| !path.exists());
+            files
+        };
+        let old = gone(before);
+        if old.is_empty() {
+            return;
+        }
+        let occurrence = occurrence_of(event.as_ptr());
+        let current = rows.iter().find_map(|row| {
+            let row = Owned::from_raw(i_cal_component_new_from_string(row.as_ptr()))?;
+            (occurrence_of(row.as_ptr()) == occurrence).then(|| local_files(row.as_ptr()))
+        });
+        let current = current.unwrap_or_default();
+        for (event, files) in [(event, gone(event)), (before, gone(before))] {
+            for (property, path) in files {
+                // The save must fail for a new file that does not exist.
+                if !old.iter().any(|(_, old)| *old == path) {
+                    continue;
+                }
+                let name = file_name(&property);
+                let same = current
+                    .iter()
+                    .find(|(other, _)| name.is_some() && file_name(other) == name);
+                let same = same.and_then(|(other, _)| {
+                    Owned::from_raw(i_cal_property_get_attach(other.as_ptr()))
+                });
+                if let Some(attach) = same {
+                    i_cal_property_set_attach(property.as_ptr(), attach.as_ptr());
+                } else {
+                    i_cal_component_remove_property(event.as_ptr(), property.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+/// The `FILENAME` of the `ATTACH` property `property`.
+///
+/// # Safety
+///
+/// `property` must be live.
+unsafe fn file_name(property: &Owned<ICalProperty>) -> Option<String> {
+    // SAFETY: the contract of this function. `Owned` frees the parameter after its last use.
+    unsafe {
+        let name = i_cal_property_get_first_parameter(property.as_ptr(), I_CAL_FILENAME_PARAMETER);
+        let name = Owned::from_raw(name)?;
+        read_string(i_cal_parameter_get_filename(name.as_ptr()))
     }
 }
 

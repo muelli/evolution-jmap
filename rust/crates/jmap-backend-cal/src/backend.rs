@@ -3821,7 +3821,12 @@ unsafe fn text_after_upload(
         if is_shown == GFALSE {
             return None;
         }
-        let uid = jmap_uid(event.as_ptr())
+        // The text of a copied event has the uid of its original, and the new row its own.
+        let rows = cached_texts(backend, &id, cancellable, ptr::null_mut()).unwrap_or_default();
+        let uid = rows
+            .iter()
+            .find_map(|row| jmap_uid(parsed_event(row.as_ptr())?.as_ptr()))
+            .or_else(|| jmap_uid(event.as_ptr()))
             .or_else(|| read_string(i_cal_component_get_uid(event.as_ptr())))?;
         let text = cstring_lossy(&ops::without_private(&saved.text));
         let before = parsed_event(text.as_ptr())?;
@@ -3829,6 +3834,7 @@ unsafe fn text_after_upload(
             i_cal_component_set_uid(event.as_ptr(), cstring_lossy(&id).as_ptr());
             set_jmap_uid(event.as_ptr(), &uid);
         }
+        files::replace_deleted(&event, &before, &rows);
         // With "all", EDS changes the series and not the occurrence in the text.
         let occurrence = match scope {
             E_CAL_OBJ_MOD_ALL => None,

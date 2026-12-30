@@ -3759,6 +3759,194 @@ fn an_editor_open_during_the_upload_keeps_the_file() {
     }
 }
 
+#[test]
+fn an_editor_open_during_the_upload_of_a_copy_can_set_a_field_back() {
+    for (same, remote) in [false, true]
+        .into_iter()
+        .flat_map(|same| [Remote::Never, Remote::AfterTheUpload].map(|remote| (same, remote)))
+    {
+        for title in ["Team", "Chess"] {
+            let calendars = Calendars::with_event(json!({"description": "Old"}));
+            calendars.set_online(false);
+            let from = &calendars.from;
+            let to = if same { from } else { &calendars.to };
+            paste(&texts_of(from), to);
+            let mut copies = texts_of(to);
+            copies.retain(|text| !text.contains(&format!("\nUID:{ID}\r")));
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            to.modify_all(&BOARD(&copies[0])).unwrap();
+            let open = board_in(to);
+            let saved = set_title_after_upload(&calendars, to, FRESH, &open, remote, title);
+            assert_saved(saved, title, remote);
+            assert_eq!(calendars.rows(), if same { [2, 0] } else { [1, 1] });
+            let events = calendars.events();
+            let original = events.iter().find(|event| event["uid"] == TEAM).unwrap();
+            assert_eq!(original["title"], "Team");
+        }
+    }
+}
+
+/// The name and the content of each local file in the text of an event.
+fn files_in(text: &str) -> Vec<(String, String)> {
+    let text = text.replace("\r\n ", "");
+    let files = text.lines().filter_map(|line| line.split_once(":file://"));
+    let files = files.map(|(name, path)| {
+        let path = path.replace('\\', "");
+        let content = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
+        (name.replace("ATTACH;FILENAME=", ""), content)
+    });
+    files.collect()
+}
+
+/// What the user does with the files in the editor that is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Files {
+    Keep,
+    Add,
+    Remove,
+    /// Another client removes the file after the upload.
+    Gone,
+}
+
+/// EDS gives the event a new row and deletes the local files of the old one.
+#[test]
+fn an_editor_open_during_the_upload_can_name_deleted_local_files() {
+    // The content of each file is its name.
+    let file = |name: &str| {
+        let data = base64::engine::general_purpose::STANDARD.encode(name);
+        format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME={name}:{data}\r\nEND:VEVENT")
+    };
+    let kinds = ["copy", "move", "new"];
+    let steps = [Files::Keep, Files::Add, Files::Remove, Files::Gone];
+    for (kind, files) in kinds
+        .into_iter()
+        .flat_map(|kind| steps.map(|one| (kind, one)))
+    {
+        for online in [true, false] {
+            let case = format!("{kind} {files:?} online: {online}");
+            let calendars = Calendars::with_event(json!({}));
+            let (from, to) = (&calendars.from, &calendars.to);
+            let with_file = |text: &str| {
+                let text = BOARD(text).replace("END:VEVENT", &file("four.txt"));
+                text.replace("END:VEVENT", &file("one.txt"))
+            };
+            let uid = if kind == "move" { TEAM } else { FRESH };
+            if kind == "new" {
+                calendars.set_online(false);
+                let text = texts_of(from).remove(0);
+                let lines = text.split_inclusive('\n');
+                let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+                let own = own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+                to.save(&with_file(&own), None).unwrap();
+            } else {
+                from.modify_all(&with_file(&texts_of(from)[0])).unwrap();
+                calendars.set_online(false);
+                put(from, to, ID, kind == "copy", str::to_owned).unwrap();
+                if kind == "move" {
+                    from.remove(ID);
+                }
+            }
+            let open = board_in(to);
+            calendars.go_online(true);
+            let event = || {
+                let mut events = calendars.events();
+                events.retain(|event| event["uid"] == uid);
+                assert_eq!(events.len(), 1, "{case}: {events:?}");
+                events.remove(0)
+            };
+            if files == Files::Gone {
+                let id = event()["id"].as_str().unwrap().into();
+                let account = from.server.account_id();
+                let patch = json!({"links": null});
+                from.client.event_update(&account, &id, patch).unwrap();
+                to.upload_and_refresh();
+            }
+            calendars.set_online(online);
+
+            let open = open
+                .replace("\r\n ", "")
+                .replace("SUMMARY:Board", "SUMMARY:Chess");
+            let edited = match files {
+                Files::Keep | Files::Gone => open,
+                Files::Add => open.replace("END:VEVENT", &file("two.txt")),
+                Files::Remove => {
+                    let lines = open.split_inclusive('\n');
+                    lines.filter(|line| !line.contains("one.txt")).collect()
+                }
+            };
+            to.modify_all(&edited).expect(&case);
+
+            let names: &[&str] = match files {
+                Files::Keep => &["four.txt", "one.txt"],
+                Files::Add => &["four.txt", "one.txt", "two.txt"],
+                Files::Remove => &["four.txt"],
+                Files::Gone => &[],
+            };
+            // Also with no network, the user can open each file. A new event has the data of its
+            // file in the text, so its row can show a file that is gone until the upload.
+            let row = texts_of(to).remove(0).replace("\r\n ", "");
+            let shown = files_in(&row);
+            if (kind, files) != ("new", Files::Gone) {
+                assert_eq!(shown.len(), names.len(), "{case}: {row}");
+            }
+            for (name, content) in shown {
+                assert_eq!(name, content, "{case}");
+            }
+            calendars.go_online(true);
+            let event = event();
+            assert_eq!(event["title"], "Chess", "{case}: {:?}", to.notices());
+            let links = event["links"].as_object().cloned().unwrap_or_default();
+            let mut titles: Vec<_> = links.values().map(|link| &link["title"]).collect();
+            titles.sort_by_key(|title| title.to_string());
+            assert_eq!(titles, names, "{case}");
+        }
+    }
+}
+
+/// The new row of an occurrence has files of its own, too.
+#[test]
+fn an_editor_of_an_occurrence_open_during_the_upload_can_name_deleted_local_files() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let this = Some(E_CAL_OBJ_MOD_THIS);
+    let file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=one.txt:b25lIHR3bw==\r\nEND:VEVENT";
+    for online in [true, false] {
+        let calendars = Calendars::with_event(series());
+        let (from, to) = (&calendars.from, &calendars.to);
+        let edited = retitled(from, "Sauna", "Board").replace("END:VEVENT", file);
+        from.save(&edited, this).unwrap();
+        let of_series = retitled(from, "Team", "Team").replace("END:VEVENT", file);
+        let of_series = of_series.replace("one.txt", "nine.txt");
+        from.modify_all(&of_series).unwrap();
+        calendars.set_online(false);
+        move_event(from, to, ID).unwrap();
+        let open = board_in(to).replace("\r\n ", "");
+        assert!(open.contains(":file://"), "{open}");
+        calendars.go_online(true);
+        calendars.set_online(online);
+
+        // This text names a file that never was in the event.
+        let mut lines: Vec<_> = open.split_inclusive('\n').collect();
+        lines.retain(|line| line.starts_with("ATTACH"));
+        let other = lines.concat().replace("one.txt", "two.txt");
+        let wrong = open.replace("END:VEVENT", &format!("{other}END:VEVENT"));
+        if online {
+            assert!(to.save(&wrong, this).is_err());
+        }
+        let edited = open.replace("SUMMARY:Board", "SUMMARY:Chess");
+        to.save(&edited, this).unwrap();
+        let chess = retitled(to, "Chess", "Chess");
+        let own = ("one.txt".to_owned(), "one two".to_owned());
+        assert!(files_in(&chess).contains(&own), "online: {online}, {chess}");
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        let sauna = &event["recurrenceOverrides"][SAUNA];
+        assert_eq!(sauna["title"], "Chess", "online: {online}");
+        assert!(sauna.to_string().contains("one.txt"), "{sauna}");
+        assert_eq!(event["links"].as_object().unwrap().len(), 1);
+    }
+}
+
 /// The save from the open editor gets no answer, and the user changes the field again.
 #[test]
 fn a_field_set_back_with_no_answer_can_change_again() {
