@@ -15,11 +15,12 @@ use std::time::Duration;
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
     E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache, ECalBackendSync, EDataCal, e_cache_get_filename,
-    e_cache_lock, e_cache_unlock, e_cal_backend_get_cache_dir, e_cal_backend_set_cache_dir,
-    e_cal_cache_get_component_extra, e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_save_component_sync,
-    e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_new_from_string,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_SYNCED, ECache, ECalBackendSync, EDataCal,
+    e_cache_get_filename, e_cache_lock, e_cache_unlock, e_cal_backend_get_cache_dir,
+    e_cal_backend_set_cache_dir, e_cal_cache_get_component_extra, e_cal_component_new_from_string,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
+    e_cal_meta_backend_save_component_sync, e_timezone_cache_add_timezone,
+    i_cal_component_get_timezone, i_cal_component_new_from_string,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_free, g_slist_free, g_slist_prepend, gchar};
@@ -6995,6 +6996,10 @@ fn a_deletion_of_later_occurrences_ends_the_series_in_its_time_zone() {
                 from.remove_scope(ID, Some(&id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
                 let context = format!("{zone}, {id}, {end}, online: {online}");
                 assert_eq!(texts_of(from).len(), 2, "{context}");
+                if online {
+                    let state = from.offline_state(&jmap_proto::Id::from(ID));
+                    assert_eq!(state, E_OFFLINE_STATE_SYNCED, "{context}");
+                }
                 if online && end["count"].is_null() {
                     let rule = &calendars.events()[0]["recurrenceRule"];
                     assert!(
@@ -7020,6 +7025,162 @@ fn a_deletion_of_later_occurrences_ends_the_series_in_its_time_zone() {
                 }
                 assert_eq!(texts_of(from).len(), 2, "{context}");
                 assert_eq!(from.notices(), [""; 0], "{context}");
+            }
+        }
+    }
+}
+
+/// EDS compares the local time of a changed occurrence with UTC.
+#[test]
+fn a_deletion_of_later_occurrences_keeps_a_change_a_few_hours_earlier() {
+    for (zone, id) in [
+        ("Europe/Berlin", "20261228T110000Z"),
+        ("Europe/Berlin", "20261228T120000"),
+        ("Pacific/Kiritimati", "20261227T220000Z"),
+        ("America/New_York", "20261228T170000Z"),
+    ] {
+        for (count, online) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut rule = json!({"@type": "RecurrenceRule", "frequency": "hourly"});
+            if count {
+                rule["count"] = json!(6);
+            }
+            let calendars = Calendars::with_event(json!({
+                "timeZone": zone, "recurrenceRule": rule,
+                "recurrenceOverrides": {
+                    "2026-12-28T11:00:00": {"title": "Sauna"},
+                    "2026-12-28T12:00:00": {"title": "Run"},
+                },
+            }));
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            from.remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            let context = format!("{zone}, {id}, count: {count}, online: {online}");
+            let titles = |texts: Vec<String>| {
+                let is = |title: &str| texts.iter().any(|text| text.contains(title));
+                (texts.len(), is("SUMMARY:Sauna"))
+            };
+            assert_eq!(titles(texts_of(from)), (2, true), "{context}");
+            calendars.go_online(true);
+
+            let event = &calendars.events()[0];
+            let left = json!({"2026-12-28T11:00:00": {"title": "Sauna"}});
+            assert_eq!(event["recurrenceOverrides"], left, "{context}");
+            let rule = &event["recurrenceRule"];
+            if count {
+                assert_eq!(rule["count"], 2, "{context}");
+            } else {
+                assert_eq!(rule["until"], "2026-12-28T11:59:59", "{context}");
+            }
+            assert_eq!(titles(texts_of(from)), (2, true), "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// EDS does not keep the row of a new offline change that it drops.
+#[test]
+fn a_deletion_of_later_occurrences_keeps_an_offline_change_a_few_hours_earlier() {
+    let calendars = Calendars::with_event(json!({
+        "timeZone": "Europe/Berlin",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "hourly", "count": 6},
+    }));
+    let from = &calendars.from;
+    calendars.set_online(false);
+    // An imported event also has this form.
+    let id = ";TZID=Europe/Berlin:20261228T110000";
+    let text = from_time(from, id, "20261228T110000").replace("RECURRENCE-ID:;", "RECURRENCE-ID;");
+    from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    assert_eq!(texts_of(from).len(), 2);
+
+    from.remove_scope(ID, Some("20261228T110000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+    assert_eq!(texts_of(from).len(), 2);
+    calendars.go_online(true);
+
+    let event = &calendars.events()[0];
+    let left = json!({"2026-12-28T11:00:00": {"title": "Chess"}});
+    assert_eq!(event["recurrenceOverrides"], left);
+    assert_eq!(event["recurrenceRule"]["count"], 2);
+    assert_eq!(texts_of(from).len(), 2);
+}
+
+#[test]
+fn a_deletion_of_later_occurrences_keeps_an_earlier_deletion_of_another_client() {
+    for (zone, id) in [
+        ("Europe/Berlin", "20261230T090000Z"),
+        ("America/New_York", "20261230T150000Z"),
+    ] {
+        let calendars = Calendars::with_event(json!({
+            "timeZone": zone,
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+            "recurrenceOverrides": {
+                "2026-12-29T10:00:00": {"title": "Sauna"}, "2026-12-31T10:00:00": {"title": "Run"},
+            },
+        }));
+        let gone = json!({"excluded": true});
+        let path = "recurrenceOverrides/2026-12-29T10:00:00";
+        calendars.change_on_the_server(json!({ path: gone }));
+
+        let from = &calendars.from;
+        from.remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        assert_eq!(texts_of(from).len(), 1, "{zone}");
+        calendars.go_online(true);
+
+        let left = json!({"2026-12-29T10:00:00": gone});
+        assert_eq!(calendars.events()[0]["recurrenceOverrides"], left, "{zone}");
+        assert_eq!(texts_of(from).len(), 1, "{zone}");
+    }
+}
+
+/// EDS shows `Etc/GMT-5` as UTC, but libical reads the start of the series in the correct zone.
+#[test]
+fn a_deletion_of_later_occurrences_ends_the_series_in_a_zone_that_eds_does_not_know() {
+    let ends = [
+        json!({}),
+        json!({"count": 8}),
+        json!({"until": "2026-12-28T17:00:00"}),
+    ];
+    for frequency in ["hourly", "daily"] {
+        for (end, online) in ends.iter().flat_map(|end| [(end, true), (end, false)]) {
+            for mark in ["Z", ""] {
+                let step = |n: u32| match frequency {
+                    "hourly" => format!("2026-12-28T{}:00:00", 10 + n),
+                    _ => format!("2026-12-{}T10:00:00", 28 + n),
+                };
+                let mut rule = json!({"@type": "RecurrenceRule", "frequency": frequency});
+                let members = rule.as_object_mut().unwrap();
+                members.extend(end.as_object().unwrap().clone());
+                if frequency == "daily" && !end["until"].is_null() {
+                    rule["until"] = json!("2027-01-05T10:00:00");
+                }
+                let calendars = Calendars::with_event(json!({
+                    "timeZone": "Etc/GMT-5", "recurrenceRule": rule,
+                    "recurrenceOverrides": {
+                        step(1): {"title": "Sauna"}, step(2): {"title": "Run"},
+                    },
+                }));
+                let from = &calendars.from;
+                calendars.set_online(online);
+
+                let id = step(2).replace(['-', ':'], "") + mark;
+                from.remove_scope(ID, Some(&id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+                calendars.go_online(true);
+
+                let context = format!("{frequency}, {end}, {id}, online: {online}");
+                let event = &calendars.events()[0];
+                let left = json!({step(1): {"title": "Sauna"}});
+                assert_eq!(event["recurrenceOverrides"], left, "{context}");
+                let rule = &event["recurrenceRule"];
+                if end["count"].is_null() {
+                    let until = rule["until"].as_str().unwrap();
+                    assert!(
+                        (step(1)..step(2)).contains(&until.to_owned()),
+                        "{context}: {until}"
+                    );
+                } else {
+                    assert_eq!(rule["count"], 2, "{context}");
+                }
+                assert_eq!(texts_of(from).len(), 2, "{context}");
             }
         }
     }
@@ -7070,6 +7231,8 @@ fn a_deletion_from_the_first_occurrence_on_keeps_an_earlier_additional_one() {
     for (zone, id) in [
         ("Etc/UTC", "20261228T100000Z"),
         ("America/New_York", "20261228T150000Z"),
+        // EDS shows this zone as UTC.
+        ("Etc/GMT-5", "20261228T100000Z"),
     ] {
         for (rule, title, online) in [
             (&count, json!({}), true),
@@ -7088,6 +7251,16 @@ fn a_deletion_from_the_first_occurrence_on_keeps_an_earlier_additional_one() {
             calendars.set_online(online);
 
             from.remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            // Without its zone, the calendar would still show the start until the upload.
+            let date = match zone {
+                "Etc/UTC" => "EXDATE:20261228T100000Z".to_owned(),
+                _ => format!("EXDATE;TZID={zone}:20261228T100000"),
+            };
+            let has_date = |text: &String| text.replace("\r\n ", "").contains(&date);
+            assert!(
+                texts_of(from).iter().any(has_date),
+                "{zone}, online: {online}"
+            );
             calendars.go_online(true);
 
             let context = format!("{zone}, {rule}, {title}, online: {online}");

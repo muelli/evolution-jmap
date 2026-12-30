@@ -10,11 +10,12 @@ use std::ptr::{self, NonNull};
 
 use eds_sys::{
     ECalCache, I_CAL_DTSTART_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
-    ICalComponent, ICalPropertyKind, ICalTime, ICalTimezone, e_cal_cache_resolve_timezone_cb,
-    e_cal_component_datetime_free, e_cal_component_datetime_new, e_cal_component_get_icalcomponent,
-    e_cal_component_new_from_icalcomponent, e_cal_component_set_dtend, e_cal_component_set_dtstart,
-    e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_first_property,
-    i_cal_component_get_recurrenceid, i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid,
+    ICalComponent, ICalParameter, ICalPropertyKind, ICalTime, ICalTimezone,
+    e_cal_cache_resolve_timezone_cb, e_cal_component_datetime_free, e_cal_component_datetime_new,
+    e_cal_component_get_icalcomponent, e_cal_component_new_from_icalcomponent,
+    e_cal_component_set_dtend, e_cal_component_set_dtstart, e_cal_recur_generate_instances_sync,
+    i_cal_component_clone, i_cal_component_get_first_property, i_cal_component_get_recurrenceid,
+    i_cal_component_set_recurrenceid, i_cal_parameter_clone, i_cal_parameter_get_tzid,
     i_cal_property_get_first_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
     i_cal_time_convert_to_zone, i_cal_time_get_tzid, i_cal_time_is_null_time,
     i_cal_time_new_from_string, i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
@@ -122,6 +123,22 @@ pub(crate) unsafe fn zone_of_start(
 ) -> Option<NonNull<ICalTimezone>> {
     // SAFETY: the contract of this function.
     unsafe { zone_of(cache, series, I_CAL_DTSTART_PROPERTY) }
+}
+
+/// A copy of the `TZID` of the start of `series`, or `None` for UTC, a date and a time with no zone.
+///
+/// # Safety
+///
+/// `series` must be live.
+pub(crate) unsafe fn zone_name_of_start(series: *mut ICalComponent) -> Option<*mut ICalParameter> {
+    // SAFETY: the contract of this function. `Owned` frees each object after the last use.
+    unsafe {
+        let start = i_cal_component_get_first_property(series, I_CAL_DTSTART_PROPERTY);
+        let start = Owned::from_raw(start)?;
+        let name = i_cal_property_get_first_parameter(start.as_ptr(), I_CAL_TZID_PARAMETER);
+        let name = i_cal_parameter_clone(Owned::from_raw(name)?.as_ptr());
+        (!name.is_null()).then_some(name)
+    }
 }
 
 /// Whether a rule or a date of `series` gives an occurrence at `time`.

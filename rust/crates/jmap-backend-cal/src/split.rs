@@ -9,7 +9,8 @@
 //! of EDS removes them, and this module does the same.
 //!
 //! For a deletion of an occurrence and all later ones, EDS reads some times in a wrong time zone.
-//! This module then corrects the rows and the end of the rule.
+//! This module then corrects the rows and the end of the rule. It also puts back a changed
+//! occurrence before the end that EDS drops, because EDS compares its local time with UTC.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -17,19 +18,23 @@ use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
-    E_CACHE_EXCLUDE_DELETED, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalCache,
-    ECalComponent, ECalComponentId, ECalMetaBackend, ECalObjModType, I_CAL_RRULE_PROPERTY,
-    ICalComponent, ICalTime, ICalTimezone, e_cal_backend_notify_component_removed,
-    e_cal_cache_contains, e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb,
-    e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
-    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
-    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates,
-    i_cal_component_as_ical_string, i_cal_component_get_first_property, i_cal_component_get_uid,
+    E_CACHE_EXCLUDE_DELETED, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
+    E_OFFLINE_STATE_SYNCED, ECalCache, ECalComponent, ECalComponentId, ECalMetaBackend,
+    ECalObjModType, I_CAL_RRULE_PROPERTY, ICalComponent, ICalTime, ICalTimezone,
+    e_cal_backend_notify_component_created, e_cal_backend_notify_component_removed,
+    e_cal_cache_contains, e_cal_cache_get_offline_state, e_cal_cache_remove_component,
+    e_cal_cache_resolve_timezone_cb, e_cal_component_clone, e_cal_component_get_icalcomponent,
+    e_cal_component_get_id, e_cal_component_has_recurrences, e_cal_component_id_free,
+    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_new_from_string,
+    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_as_ical_string,
+    i_cal_component_get_dtstart, i_cal_component_get_first_property, i_cal_component_get_uid,
     i_cal_component_take_property, i_cal_property_get_rrule, i_cal_property_new_exdate,
-    i_cal_property_set_rrule, i_cal_recurrence_get_count, i_cal_recurrence_get_until,
-    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_convert_to_zone, i_cal_time_is_date, i_cal_time_is_null_time, i_cal_time_is_utc,
-    i_cal_time_new_from_string, i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
+    i_cal_property_set_rrule, i_cal_property_take_parameter, i_cal_recur_iterator_new,
+    i_cal_recur_iterator_next, i_cal_recurrence_get_count, i_cal_recurrence_get_until,
+    i_cal_recurrence_set_count, i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_clone,
+    i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
+    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use glib_sys::{
     GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
@@ -48,22 +53,33 @@ struct End {
     /// The `RECURRENCE-ID` of each row that goes.
     gone: BTreeSet<String>,
     until: Option<Until>,
+    /// The changed occurrences that stay after a deletion.
+    kept: Vec<Owned<ECalComponent>>,
 }
 
 /// The `UNTIL` for a deletion.
 struct Until {
     /// The first deleted occurrence.
     from: Owned<ICalTime>,
-    /// EDS before 3.57.3 reads the UTC time in the time zone of the series.
-    misread: Option<Owned<ICalTime>>,
+    /// The same time in the time zone of the start.
+    local: Owned<ICalTime>,
+    /// The ends that EDS can write. EDS before 3.57.3 reads the UTC time in the time zone of the
+    /// series, and each EDS shows a zone such as `Etc/GMT-5` as UTC.
+    misread: Vec<Owned<ICalTime>>,
     correct: Owned<ICalTime>,
+    /// The number of occurrences that stay, for a rule with a `COUNT`.
+    count: Option<i32>,
 }
 
 impl Until {
     /// # Safety
     ///
-    /// `from` must be live, and `zone` valid.
-    unsafe fn before(from: Owned<ICalTime>, zone: Option<NonNull<ICalTimezone>>) -> Option<Self> {
+    /// `from` and `series` must be live, and `zone` valid.
+    unsafe fn before(
+        from: Owned<ICalTime>,
+        zone: Option<NonNull<ICalTimezone>>,
+        series: *mut ICalComponent,
+    ) -> Option<Self> {
         // SAFETY: the contract of this function. `Owned` frees each new time.
         unsafe {
             let Some(zone) = zone else {
@@ -72,25 +88,76 @@ impl Until {
                 let (days, seconds) = if is_date { (-1, 0) } else { (0, -1) };
                 i_cal_time_adjust(correct.as_ptr(), days, 0, 0, seconds);
                 return Some(Self {
+                    local: Owned::from_raw(i_cal_time_clone(from.as_ptr()))?,
                     from,
-                    misread: None,
+                    misread: Vec::new(),
                     correct,
+                    count: None,
                 });
             };
+            let start = Owned::from_raw(i_cal_component_get_dtstart(series))?;
+            // libical knows the correct zone of the start, also if EDS does not.
+            let own_zone = NonNull::new(i_cal_time_get_timezone(start.as_ptr())).unwrap_or(zone);
             let utc = i_cal_timezone_get_utc_timezone();
+            let in_zone = |time: &Owned<ICalTime>, zone: *mut ICalTimezone| {
+                let time = Owned::from_raw(i_cal_time_clone(time.as_ptr()))?;
+                i_cal_time_set_timezone(time.as_ptr(), zone);
+                Some(time)
+            };
             let one_second_before = |time: &Owned<ICalTime>| {
                 let end = Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), utc))?;
                 i_cal_time_adjust(end.as_ptr(), 0, 0, 0, -1);
                 Some(end)
             };
-            let misread = Owned::from_raw(i_cal_time_convert_to_zone(from.as_ptr(), utc))?;
-            i_cal_time_set_timezone(misread.as_ptr(), zone.as_ptr());
+            let local = Owned::from_raw(i_cal_time_convert_to_zone(from.as_ptr(), zone.as_ptr()))?;
+            let from_utc = Owned::from_raw(i_cal_time_convert_to_zone(from.as_ptr(), utc))?;
+            let count = count_before(series, &in_zone(&start, utc)?, &in_zone(&local, utc)?);
+            i_cal_time_set_timezone(local.as_ptr(), own_zone.as_ptr());
             Some(Self {
-                misread: Some(one_second_before(&misread)?),
-                correct: one_second_before(&from)?,
+                misread: vec![
+                    one_second_before(&in_zone(&from_utc, own_zone.as_ptr())?)?,
+                    one_second_before(&from_utc)?,
+                ],
+                correct: one_second_before(&local)?,
+                count,
+                local,
                 from,
             })
         }
+    }
+}
+
+/// The number of occurrences that the rule of `series` gives from `start` until before `end`.
+///
+/// The result is `None` for a rule with no `COUNT`.
+///
+/// # Safety
+///
+/// `series`, `start` and `end` must be live.
+unsafe fn count_before(
+    series: *mut ICalComponent,
+    start: &Owned<ICalTime>,
+    end: &Owned<ICalTime>,
+) -> Option<i32> {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let line = Owned::from_raw(i_cal_component_get_first_property(
+            series,
+            I_CAL_RRULE_PROPERTY,
+        ))?;
+        let rule = Owned::from_raw(i_cal_property_get_rrule(line.as_ptr()))?;
+        let all = i_cal_recurrence_get_count(rule.as_ptr());
+        if all <= 0 {
+            return None;
+        }
+        let times = Owned::from_raw(i_cal_recur_iterator_new(rule.as_ptr(), start.as_ptr()))?;
+        let is_before = |_: &i32| {
+            Owned::from_raw(i_cal_recur_iterator_next(times.as_ptr())).is_some_and(|time| {
+                i_cal_time_is_null_time(time.as_ptr()) == GFALSE
+                    && i_cal_time_compare(time.as_ptr(), end.as_ptr()) < 0
+            })
+        };
+        i32::try_from((0..all).take_while(is_before).count()).ok()
     }
 }
 
@@ -142,6 +209,7 @@ impl Split {
                 uid,
                 gone,
                 until: None,
+                kept: Vec::new(),
             }));
             Some(Self {
                 text: text.map(|text| cstring_lossy(&text)),
@@ -183,9 +251,21 @@ impl Split {
                     .is_some_and(|time| i_cal_time_compare(time.as_ptr(), from.as_ptr()) >= 0)
             };
             let gone = rows.events().filter(goes);
-            let gone = gone.filter_map(|row| files::occurrence_of(row)).collect();
-            let until = Until::before(from, zone);
-            END.set(Some(End { uid, gone, until }));
+            let gone: BTreeSet<_> = gone.filter_map(|row| files::occurrence_of(row)).collect();
+            let stays = |row: &*mut ECalComponent| {
+                let id = files::occurrence_of(e_cal_component_get_icalcomponent(*row));
+                id.is_some_and(|id| !gone.contains(&id))
+            };
+            let kept = rows.components().filter(stays);
+            let kept = kept.filter_map(|row| Owned::from_raw(e_cal_component_clone(row)));
+            let kept = kept.collect();
+            let until = Until::before(from, zone, series_in(&rows)?);
+            END.set(Some(End {
+                uid,
+                gone,
+                until,
+                kept,
+            }));
         }
         Some(Self { text: None })
     }
@@ -221,6 +301,25 @@ impl Split {
             self.drop_rows(backend);
             let extra = component_extra(cache, &uid.to_string_lossy());
             let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
+            // Online, the answer of the server gave the rows.
+            let (series, none) = (ptr::null(), ptr::null_mut());
+            let state =
+                e_cal_cache_get_offline_state(cache, uid.as_ptr(), series, none, ptr::null_mut());
+            let waits = state != E_OFFLINE_STATE_SYNCED;
+            let kept =
+                END.with_borrow_mut(|end| end.as_mut().map(|end| std::mem::take(&mut end.kept)));
+            let is_lost = |row: &Owned<ECalComponent>| waits && !has_row(cache, row.as_ptr());
+            let lost: Vec<_> = kept.into_iter().flatten().filter(is_lost).collect();
+            for row in &lost {
+                if missing_files::put_waiting_row(cache, &uid, row.as_ptr(), extra) {
+                    e_cal_backend_notify_component_created(backend.cast(), row.as_ptr());
+                } else {
+                    tracing::warn!("could not put back an occurrence before the end of a series");
+                }
+            }
+            if !lost.is_empty() {
+                missing_files::restore_rows(backend, &[uid.to_string_lossy().into_owned()].into());
+            }
             for row in Rows::of(cache, &uid).components() {
                 if write_until(cache, row)
                     && !missing_files::put_waiting_row(cache, &uid, row, extra)
@@ -341,23 +440,27 @@ pub(crate) unsafe fn deletes_all(
     }
 }
 
-/// A list that does not own its components.
-pub(crate) struct Left(*mut GSList);
+/// The components of a save. The list does not own those of EDS.
+pub(crate) struct Left {
+    list: *mut GSList,
+    /// The components that EDS dropped.
+    _put_back: Vec<Owned<ECalComponent>>,
+}
 
 impl Left {
     pub(crate) fn as_ptr(&self) -> *const GSList {
-        self.0
+        self.list
     }
 }
 
 impl Drop for Left {
     fn drop(&mut self) {
         // SAFETY: this value owns the list.
-        unsafe { g_slist_free(self.0) };
+        unsafe { g_slist_free(self.list) };
     }
 }
 
-/// The components of `instances` that the series still has, or `None` for "all of them".
+/// The components that the series of `instances` has after the split, or `None` for no change.
 ///
 /// # Safety
 ///
@@ -366,14 +469,70 @@ pub(crate) unsafe fn instances_left(instances: *const GSList) -> Option<Left> {
     // SAFETY: the contract of this function.
     unsafe {
         let links = || std::iter::successors(instances.as_ref(), |link| link.next.as_ref());
-        if !links().any(|link| is_after_end(link.data.cast())) {
+        let components = || links().map(|link| link.data.cast::<ECalComponent>());
+        let put_back = lost_from(components());
+        if put_back.is_empty() && !components().any(|one| is_after_end(one)) {
             return None;
         }
-        let left = links().filter(|link| !is_after_end(link.data.cast()));
-        let list = left.fold(ptr::null_mut(), |list, link| {
-            g_slist_prepend(list, link.data)
+        let left = components().filter(|one| !is_after_end(*one));
+        let left = left.chain(put_back.iter().map(Owned::as_ptr));
+        let list = left.fold(ptr::null_mut(), |list, one| {
+            g_slist_prepend(list, one.cast())
         });
-        Some(Left(g_slist_reverse(list)))
+        Some(Left {
+            list: g_slist_reverse(list),
+            _put_back: put_back,
+        })
+    }
+}
+
+/// The occurrences that stay after the deletion of this thread and that `rows` does not have.
+///
+/// The result is empty if `rows` is not the series of the deletion.
+///
+/// # Safety
+///
+/// Each of `rows` must be NULL or live.
+unsafe fn lost_from(rows: impl Iterator<Item = *mut ECalComponent>) -> Vec<Owned<ECalComponent>> {
+    END.with_borrow(|end| {
+        let Some(end) = end.as_ref().filter(|end| !end.kept.is_empty()) else {
+            return Vec::new();
+        };
+        // SAFETY: the contract of this function, and `kept` has live components.
+        unsafe {
+            let id_of = |row| files::occurrence_of(e_cal_component_get_icalcomponent(row));
+            let mut present = BTreeSet::new();
+            for row in rows.filter(|row| !row.is_null()) {
+                let uid = i_cal_component_get_uid(e_cal_component_get_icalcomponent(row));
+                if read_string(uid).as_ref() != Some(&end.uid) {
+                    return Vec::new();
+                }
+                present.insert(id_of(row));
+            }
+            let lost = end.kept.iter().map(Owned::as_ptr);
+            let lost = lost.filter(|row| !present.contains(&id_of(*row)));
+            lost.filter_map(|row| Owned::from_raw(e_cal_component_clone(row)))
+                .collect()
+        }
+    })
+}
+
+/// Whether `cache` has `row`, and not only its deletion that waits for the upload.
+///
+/// # Safety
+///
+/// `cache` and `row` must be live.
+unsafe fn has_row(cache: *mut ECalCache, row: *mut ECalComponent) -> bool {
+    // SAFETY: the contract of this function. The id is freed here.
+    unsafe {
+        let id = e_cal_component_get_id(row);
+        let (uid, rid) = (
+            e_cal_component_id_get_uid(id),
+            e_cal_component_id_get_rid(id),
+        );
+        let has_row = e_cal_cache_contains(cache, uid, rid, E_CACHE_EXCLUDE_DELETED);
+        e_cal_component_id_free(id.cast());
+        has_row != GFALSE
     }
 }
 
@@ -430,23 +589,31 @@ unsafe fn write_until(cache: *mut ECalCache, component: *mut ECalComponent) -> b
                 let rule = Owned::from_raw(i_cal_property_get_rrule(line.as_ptr()))?;
                 let now = Owned::from_raw(i_cal_recurrence_get_until(rule.as_ptr()));
                 let now = now.filter(|now| i_cal_time_is_null_time(now.as_ptr()) == GFALSE);
-                let is_wrong = match (&now, &until.misread) {
-                    (Some(now), Some(misread)) => {
-                        let is = |time: &Owned<_>| i_cal_time_compare(now.as_ptr(), time.as_ptr());
-                        is(misread) == 0 && is(&until.correct) != 0
+                let count = i_cal_recurrence_get_count(rule.as_ptr());
+                let is_wrong = match &now {
+                    Some(now) => {
+                        let is =
+                            |time: &Owned<_>| i_cal_time_compare(now.as_ptr(), time.as_ptr()) == 0;
+                        until.misread.iter().any(is) && !is(&until.correct)
                     }
-                    (Some(_), None) => false,
                     // From the first occurrence on, EDS writes a `COUNT` of 0, which is no end.
-                    (None, _) => i_cal_recurrence_get_count(rule.as_ptr()) == 0,
+                    None => count == 0 || until.count.is_some_and(|correct| correct != count),
                 };
                 if is_wrong {
-                    i_cal_recurrence_set_until(rule.as_ptr(), until.correct.as_ptr());
+                    let correct = until.count.unwrap_or(0);
+                    i_cal_recurrence_set_count(rule.as_ptr(), correct);
+                    if correct == 0 {
+                        i_cal_recurrence_set_until(rule.as_ptr(), until.correct.as_ptr());
+                    }
                     i_cal_property_set_rrule(line.as_ptr(), rule.as_ptr());
                 }
                 // The start is an occurrence also if the rule ends before it.
                 let has_start = occurrence::has_occurrence(cache, event, &until.from);
                 if has_start {
-                    let date = i_cal_property_new_exdate(until.from.as_ptr());
+                    let date = i_cal_property_new_exdate(until.local.as_ptr());
+                    if let Some(name) = occurrence::zone_name_of_start(event) {
+                        i_cal_property_take_parameter(date, name);
+                    }
                     i_cal_component_take_property(event, date);
                 }
                 (is_wrong || has_start).then_some(())
