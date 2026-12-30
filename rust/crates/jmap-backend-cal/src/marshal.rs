@@ -76,9 +76,40 @@ pub fn info_list(infos: &[ComponentInfo]) -> *mut GSList {
     list
 }
 
-/// The iCalendar of `info` with the stamp of its revision in each `VEVENT`.
+/// The iCalendar of `info` with the stamp of its revision in each `VEVENT`, and a
+/// name for EDS in each `VALARM`.
 pub fn stamped(info: &ComponentInfo) -> String {
-    edit_base::stamp(&info.icalendar, "VEVENT", &info.revision)
+    let stamped = edit_base::stamp(&info.icalendar, "VEVENT", &info.revision);
+    with_reminder_names(&stamped)
+}
+
+/// Repeats the `UID` of each `VALARM` as `X-EVOLUTION-ALARM-UID`.
+///
+/// EDS dismisses a reminder by this name, and makes a new random one for each text
+/// that has none. A reminder on the screen keeps its name while the event changes.
+fn with_reminder_names(icalendar: &str) -> String {
+    let mut named = String::with_capacity(icalendar.len());
+    let mut in_alarm = false;
+    let mut name = String::new();
+    for line in icalendar.split_inclusive('\n') {
+        // The rest of a folded line starts with a space.
+        let folded = line.starts_with([' ', '\t']);
+        if !folded {
+            named.push_str(&std::mem::take(&mut name));
+        }
+        match line.trim_end() {
+            "BEGIN:VALARM" => in_alarm = true,
+            "END:VALARM" => in_alarm = false,
+            _ => {}
+        }
+        named.push_str(line);
+        if folded && !name.is_empty() {
+            name.push_str(line);
+        } else if in_alarm && line.starts_with("UID:") {
+            name = format!("X-EVOLUTION-ALARM-{line}");
+        }
+    }
+    named
 }
 
 /// Adds the server versions that the cache keeps to the extra of each node of `list`.

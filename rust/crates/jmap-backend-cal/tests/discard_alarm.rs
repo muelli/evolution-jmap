@@ -20,9 +20,10 @@ use eds_sys::{
 use glib_sys::{GError, GFALSE, g_error_free, g_free, g_slist_free_full, gchar};
 use gobject_sys::{g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
+use jmap_backend_cal::marshal::stamped;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::subclass::register_static;
-use jmap_cal_sync::CalSync;
+use jmap_cal_sync::{CalSync, ComponentInfo};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
@@ -102,6 +103,10 @@ fn discard_alarm(
 }
 
 fn first_alarm_uid(backend: &LiveCalBackend, uid: &str, rid: Option<&str>) -> String {
+    alarm_uids(backend, uid, rid).swap_remove(0)
+}
+
+fn alarm_uids(backend: &LiveCalBackend, uid: &str, rid: Option<&str>) -> Vec<String> {
     let c_uid = CString::new(uid).unwrap();
     let c_rid = rid.map(|s| CString::new(s).unwrap());
     let mut comp: *mut ECalComponent = ptr::null_mut();
@@ -125,10 +130,15 @@ fn first_alarm_uid(backend: &LiveCalBackend, uid: &str, rid: Option<&str>) -> St
     unsafe {
         let uids = e_cal_component_get_alarm_uids(comp);
         assert!(!uids.is_null(), "component has no alarms");
-        let first = read_string((*uids).data.cast::<gchar>()).expect("first alarm uid");
+        let mut names = Vec::new();
+        let mut link = uids;
+        while !link.is_null() {
+            names.push(read_string((*link).data.cast::<gchar>()).expect("alarm uid"));
+            link = (*link).next;
+        }
         g_slist_free_full(uids, Some(g_free));
         g_object_unref(comp.cast());
-        first
+        names
     }
 }
 
@@ -416,4 +426,80 @@ fn dismissing_null_or_unknown_auid_reports_object_not_found_and_leaves_event_unc
             .is_none(),
         "invalid auid must not acknowledge the alert: {alerts:?}"
     );
+}
+
+/// An event with a reminder for each of `keys`, in a calendar that shows it.
+fn event_with_reminders(keys: &[&str]) -> (MockServer, LiveCalBackend, Id) {
+    let (server, calendar) = server_with_calendar();
+    let id = server.with_account_mut(server.account_id(), |account| {
+        let id = account.calendar_events.alloc_id();
+        let mut event = CalendarEvent::simple(calendar.clone(), "Dentist", START, "PT30M");
+        event.id = Some(id.clone());
+        event.uid = Some("urn:example:discard:shown".to_owned());
+        event.alerts = Some(
+            keys.iter()
+                .map(|key| ((*key).to_owned(), reminder()))
+                .collect(),
+        );
+        account.calendar_events.seed_with_id(id.clone(), event);
+        id
+    });
+    let backend = LiveCalBackend::new(&server, &calendar);
+    backend.refresh();
+    (server, backend, id)
+}
+
+fn acknowledged(server: &MockServer, id: &Id) -> Vec<String> {
+    let alerts = server_event_alerts(server, id).into_iter();
+    let done = alerts.filter(|(_, alert)| alert.get("acknowledged").is_some());
+    done.map(|(key, _)| key).collect()
+}
+
+/// The reminder window keeps the names of the reminders that it shows.
+#[test]
+fn two_shown_reminders_of_one_event_are_both_dismissed() {
+    // The text folds these two before the place where they differ.
+    let long = ["1", "2"].map(|end| "k".repeat(120) + end);
+    let keys = ["r1", "r2", long[0].as_str(), long[1].as_str()];
+    let (server, backend, id) = event_with_reminders(&keys);
+    let shown = alarm_uids(&backend, id.as_str(), None);
+    assert_eq!(shown.len(), keys.len());
+    for (count, auid) in (1..).zip(&shown) {
+        let error = discard_alarm(backend.raw, Some(id.as_str()), None, Some(auid));
+        assert!(error.is_null(), "{auid}");
+        assert_eq!(acknowledged(&server, &id).len(), count, "{auid}");
+    }
+}
+
+#[test]
+fn a_shown_reminder_is_dismissed_after_another_client_changed_the_event() {
+    let (server, backend, id) = event_with_reminders(&["r1"]);
+    let shown = first_alarm_uid(&backend, id.as_str(), None);
+    server.with_account_mut(server.account_id(), |account| {
+        let mut event = account.calendar_events.get(&id).unwrap().clone();
+        event.title = Some("Dentist, floor 2".to_owned());
+        let events = &mut account.calendar_events;
+        assert!(events.transaction(|events| events.update(&id, event)));
+    });
+    backend.refresh();
+    let error = discard_alarm(backend.raw, Some(id.as_str()), None, Some(&shown));
+    assert!(error.is_null());
+    assert_eq!(acknowledged(&server, &id), ["r1"]);
+}
+
+#[test]
+fn only_a_reminder_gets_a_name_for_eds() {
+    let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:E1\r\nBEGIN:VALARM\r\nUID:r1\r\n \
+                -rest\r\nACTION:DISPLAY\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+                END:VALARM\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:E1\r\nEND:VEVENT\r\n\
+                END:VCALENDAR\r\n";
+    let info = ComponentInfo {
+        uid: "E1".to_owned(),
+        revision: "v1".to_owned(),
+        icalendar: text.to_owned(),
+    };
+    let stamped = stamped(&info).replace("X-JMAP-BASE:v1\r\n", "");
+    let name = "UID:r1\r\n -rest\r\n";
+    let named = format!("{name}X-EVOLUTION-ALARM-{name}");
+    assert_eq!(stamped, text.replace(name, &named));
 }
