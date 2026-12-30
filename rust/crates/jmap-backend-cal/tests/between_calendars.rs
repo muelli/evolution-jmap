@@ -5241,15 +5241,23 @@ fn a_save_of_the_series_in_an_old_editor_keeps_an_occurrence_deleted() {
 fn a_series_that_becomes_a_single_event_in_an_old_editor_stays_visible() {
     const FIRST: &str = "2026-12-28T10:00:00";
     for online in [true, false] {
-        for own in [json!({}), json!({FIRST: {"title": "Quiz"}})] {
+        for (has_rule, own) in [
+            (true, json!({})),
+            (true, json!({FIRST: {"title": "Quiz"}})),
+            (false, json!({"2027-01-05T10:00:00": {}})),
+        ] {
             let mut event = series();
             event["recurrenceOverrides"] = own.clone();
+            if !has_rule {
+                event["recurrenceRule"] = Value::Null;
+            }
             let calendars = Calendars::with_event(event);
             let from = &calendars.from;
             let texts = texts_of(from);
-            let open = texts.iter().find(|text| text.contains("RRULE")).unwrap();
-            let lines = open.split_inclusive('\n');
-            let edited: String = lines.filter(|line| !line.starts_with("RRULE")).collect();
+            let is_rule = |line: &str| line.starts_with("RRULE") || line.starts_with("RDATE");
+            let open = texts.iter().find(|text| text.lines().any(is_rule));
+            let lines = open.unwrap().split_inclusive('\n');
+            let edited: String = lines.filter(|line| !is_rule(line)).collect();
             calendars.change_on_the_server(json!({
                 "recurrenceOverrides": {FIRST: {"excluded": true}},
             }));

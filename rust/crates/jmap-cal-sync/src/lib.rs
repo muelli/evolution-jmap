@@ -1342,7 +1342,7 @@ impl CalSync {
             && !matches!(itip, Itip::Received { .. })
         {
             let on_server = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
-            patch::drop_unseen_deletions_with_rule(&mut patch, &current, was);
+            patch::drop_unseen_deletions_of_single_event(&mut patch, &current, was, event);
             let events = [was, event, on_server.as_ref().unwrap_or(&current)];
             let last = last_counted_start(icalendar);
             let (last, how) = (last.as_deref(), base.on_conflict);

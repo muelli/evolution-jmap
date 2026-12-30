@@ -106,3 +106,45 @@ fn a_known_deletion_in_the_text_stays_without_the_rule() {
     known[THIRD] = json!({"title": "Quiz"});
     assert_eq!(event["recurrenceOverrides"], known);
 }
+
+/// Another client deletes the first day of a series that has only additional dates.
+#[test]
+fn a_deletion_hides_no_event_that_has_lost_its_additional_dates() {
+    const FIRST: &str = "2026-12-10T10:00:00";
+    let rule = json!({"@type": "RecurrenceRule", "frequency": "daily"});
+    let deleted = json!({"excluded": true});
+    let dates = json!({DAY: {}});
+    let now = json!({"recurrenceOverrides": {DAY: {}, FIRST: deleted}});
+    let mut with_rule = now.clone();
+    with_rule["recurrenceRule"] = rule;
+    for (before, removes_dates, now, expected) in [
+        (&dates, true, &now, Value::Null),
+        (&dates, false, &now, now["recurrenceOverrides"].clone()),
+        // The event is still a series, because another client gave it a rule.
+        (&dates, true, &with_rule, json!({FIRST: deleted})),
+        // The editor showed a single event.
+        (&Value::Null, true, &now, now["recurrenceOverrides"].clone()),
+    ] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Weekly", FIRST);
+        fixture.patch(&id, json!({"recurrenceOverrides": before}));
+        let sync = fixture.sync();
+        let base = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, now.clone());
+
+        let lines = base.split_inclusive('\n');
+        let is_kept = |line: &&str| !(removes_dates && line.starts_with("RDATE"));
+        let edited: String = lines.filter(is_kept).collect();
+        let edited = edited.replace("SUMMARY:Weekly", "SUMMARY:Mine");
+        let since = Base {
+            icalendar: &base,
+            on_conflict: OnConflict::KeepLocal,
+        };
+        sync.save_component_since(Some(since), &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+        let event = serde_json::to_value(fixture.event(&id)).unwrap();
+        assert_eq!(event["title"], "Mine");
+        let own = &event["recurrenceOverrides"];
+        assert_eq!(*own, expected, "{before}, {removes_dates}, {now}");
+    }
+}

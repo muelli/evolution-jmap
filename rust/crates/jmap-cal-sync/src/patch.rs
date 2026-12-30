@@ -1827,16 +1827,26 @@ fn is_cut_off(
     }
 }
 
-/// Removes each deletion of an occurrence that is not in `earlier`, if `patch` removes the rule.
+/// Removes each deletion of an occurrence that is not in `earlier`, if `edited` makes a single
+/// event of the series.
 ///
-/// Evolution removes each `EXDATE` that it knows with the rule. One that stays at the start of
-/// the single event hides that event.
-pub(crate) fn drop_unseen_deletions_with_rule(
+/// Evolution removes each `EXDATE` that it knows with the rule and the additional dates. One that
+/// stays at the start of the single event hides that event.
+pub(crate) fn drop_unseen_deletions_of_single_event(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
     earlier: &CalendarEvent,
+    edited: &CalendarEvent,
 ) {
-    if patch.get(RECURRENCE_RULE) != Some(&Value::Null) {
+    // An `RDATE` reads as an override with no value.
+    let repeats = |event: &CalendarEvent| {
+        let mut own = event.recurrence_overrides.iter().flatten();
+        event.recurrence_rule.is_some() || own.any(|(_, own)| *own == json!({}))
+    };
+    let keeps_rule = patch
+        .get(RECURRENCE_RULE)
+        .map_or(current.recurrence_rule.is_some(), |rule| !rule.is_null());
+    if keeps_rule || !repeats(earlier) || repeats(edited) {
         return;
     }
     let unseen: Vec<&String> = overrides_left(patch, current)
