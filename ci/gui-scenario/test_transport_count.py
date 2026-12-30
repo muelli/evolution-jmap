@@ -203,7 +203,8 @@ class _Upstream:
 class RelayTest(unittest.TestCase):
     def test_the_relay_writes_the_counts_to_its_count_file(self):
         upstream = _Upstream()
-        with tempfile.TemporaryDirectory() as directory:
+        # The relay thread goes on, and can write a file during the cleanup.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = os.path.join(directory, "transport.json")
             listen = socket.socket()
             listen.bind(("127.0.0.1", 0))
