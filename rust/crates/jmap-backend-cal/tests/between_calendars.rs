@@ -4840,6 +4840,75 @@ fn a_new_occurrence_with_no_answer_can_change_again() {
     }
 }
 
+/// EDS asks to keep the value of the server if both sides changed a field.
+///
+/// The occurrence had no change before. EDS calls its first offline edit a create.
+#[test]
+fn a_first_edit_of_an_occurrence_keeps_the_value_of_the_server() {
+    const KEY: &str = "2027-01-01T10:00:00";
+    const ANSWER: &str = "participants/ann/participationStatus";
+    let guest = json!({
+        "@type": "Participant", "calendarAddress": "mailto:ann@example.com",
+        "roles": {"attendee": true}, "participationStatus": "needs-action",
+    });
+    for saves in 1..=2 {
+        let mut event = series();
+        event["participants"] = json!({"ann": guest});
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let of_series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+        let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Chess\r\nLOCATION:Pub\r\n\
+                   DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+        let edited = occurrence_of_series(of_series, own);
+        let edited = edited.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=TENTATIVE");
+        let this = Some(E_CAL_OBJ_MOD_THIS);
+        calendars.set_online(false);
+        from.save(&edited, this).unwrap();
+        if saves == 2 {
+            from.save(&retitled(from, "Chess", "Golf"), this).unwrap();
+        }
+        let theirs = json!({"title": "Tennis", ANSWER: "accepted", "priority": 7});
+        calendars.change_on_the_server(json!({format!("recurrenceOverrides/{KEY}"): theirs}));
+        calendars.go_online(true);
+
+        let own = calendars.events()[0]["recurrenceOverrides"][KEY].take();
+        assert_eq!(own["title"], "Tennis", "{saves}: {own}");
+        assert_eq!(own[ANSWER], "accepted", "{saves}: {own}");
+        assert_eq!(own["priority"], 7, "{saves}: {own}");
+        // Only the user changed the place.
+        assert!(own.to_string().contains("Pub"), "{saves}: {own}");
+    }
+}
+
+/// The create of an event got no answer, and both sides change its title since then.
+#[test]
+fn a_new_event_keeps_the_value_of_the_user() {
+    let calendars = Calendars::with_event(json!({}));
+    let to = &calendars.to;
+    calendars.set_online(false);
+    put(&calendars.from, to, ID, true, str::to_owned).unwrap();
+    *to.refusal.unanswered.lock().unwrap() = Some(r#""create":{"#.to_owned());
+    to.set_online(true);
+    *to.refusal.unanswered.lock().unwrap() = None;
+    to.set_online(false);
+    let events = calendars.events();
+    let copy = events.iter().find(|event| event["id"] != ID).unwrap();
+    let id = jmap_proto::Id::from(copy["id"].as_str().unwrap());
+    let theirs = json!({"title": "Tennis", "priority": 7});
+    let account = to.server.account_id();
+    to.client.event_update(&account, &id, theirs).unwrap();
+
+    to.modify_all(&retitled(to, "Team", "Chess")).unwrap();
+    calendars.go_online(true);
+
+    let events = calendars.events();
+    assert_eq!(events.len(), 2);
+    let copy = events.iter().find(|event| event["id"] != ID).unwrap();
+    assert_eq!(copy["title"], "Chess");
+    assert_eq!(copy["priority"], 7);
+}
+
 /// The save from the open editor gets no answer, and the user changes the field again.
 #[test]
 fn a_field_set_back_with_no_answer_can_change_again() {

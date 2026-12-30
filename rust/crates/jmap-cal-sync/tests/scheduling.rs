@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
-use jmap_cal_sync::{CalSync, Itip, SyncError, Unscheduled};
+use jmap_cal_sync::{Base, CalSync, Itip, OnConflict, SyncError, Unscheduled};
 use jmap_client::{Client, Credentials};
 use jmap_mock::MockServer;
 use jmap_proto::Id;
@@ -201,7 +201,10 @@ fn a_create_that_goes_again_keeps_the_title_of_the_user() {
 
     let again = sync
         .save_new_component(
-            Some(&sent),
+            Some(Base {
+                icalendar: &sent,
+                on_conflict: OnConflict::KeepLocal,
+            }),
             &sent.replace("Planning", "Review"),
             Itip::Send,
             &mut || creates += 1,

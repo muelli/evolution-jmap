@@ -710,6 +710,9 @@ pub(crate) unsafe fn save_component_with_retry(
             // An editor that was open during an upload gives the text that it showed.
             let shown = edited_row.as_ref().zip(base);
             let shown = shown.filter(|(row, base)| moved_base::is_version_of(base.icalendar, row));
+            // Another client can have taken back the changes of an older occurrence. The edit
+            // then has no value to give way to.
+            let gives_way = has_versions && shown.is_none();
             let earlier = shown.map(|(_, base)| base.icalendar.to_owned()).or(earlier);
             let transfer = match (&given_sent, itip) {
                 (_, Itip::Received { .. }) => Ok(Transfer::Create),
@@ -748,7 +751,17 @@ pub(crate) unsafe fn save_component_with_retry(
                 }
             };
             joined.unwrap_or_else(|| {
-                sync.save_new_component_status(earlier.as_deref(), &icalendar, itip, &mut || {
+                // EDS decides only about an event that the server has. A new event is only here.
+                let on_conflict = if gives_way {
+                    on_conflict(conflict_resolution)
+                } else {
+                    OnConflict::KeepLocal
+                };
+                let earlier = earlier.as_deref().map(|icalendar| Base {
+                    icalendar,
+                    on_conflict,
+                });
+                sync.save_new_component_status(earlier, &icalendar, itip, &mut || {
                     *sent = Some(icalendar.clone());
                 })
             })

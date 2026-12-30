@@ -57,6 +57,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   something different in the same occurrence, for example you the title and the
   other client the description. One of the two changes could be lost with no
   message, for example after a move to another calendar. Now both stay.
+- You changed an occurrence of a repeating event offline for the first time, and
+  another client changed the same field of that occurrence, for example the
+  answer of the same guest. Your upload replaced the other change with no
+  message. Now the value of the server stays, as after each other offline change.
 - You changed a guest of one occurrence of a repeating meeting, and another
   client changed a different guest of the same occurrence, for example with an
   answer. One of the two changes was lost with no message. Now both stay.

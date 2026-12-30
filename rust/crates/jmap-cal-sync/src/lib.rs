@@ -995,14 +995,15 @@ impl CalSync {
     /// [`CalSync::save_component_with`] for a new event whose earlier upload can have
     /// landed with no answer.
     ///
-    /// `sent` is the text of that upload. If the event is on the server, only the
+    /// `sent` has the text of that upload. If the event is on the server, only the
     /// difference to `sent` goes there, as an edit. Thus a guest's answer and a
-    /// change of a different client stay. A property that both changed gets the user's value.
+    /// change of a different client stay. `on_conflict` in `sent` decides about a property that
+    /// both changed.
     ///
     /// `on_create` runs before the request that creates the event.
     pub fn save_new_component(
         &self,
-        sent: Option<&str>,
+        sent: Option<Base<'_>>,
         icalendar: &str,
         itip: Itip,
         on_create: &mut dyn FnMut(),
@@ -1015,16 +1016,12 @@ impl CalSync {
     /// failed to download transiently and should be retried on a later refresh.
     pub fn save_new_component_status(
         &self,
-        sent: Option<&str>,
+        sent: Option<Base<'_>>,
         icalendar: &str,
         itip: Itip,
         on_create: &mut dyn FnMut(),
     ) -> Result<LoadedComponent, SyncError> {
-        let base = sent.map(|icalendar| Base {
-            icalendar,
-            on_conflict: OnConflict::KeepLocal,
-        });
-        self.save(base, icalendar, None, itip, Update::Edit, on_create)
+        self.save(sent, icalendar, None, itip, Update::Edit, on_create)
     }
 
     fn save(

@@ -2250,6 +2250,10 @@ fn a_second_upload_of_a_new_event_sends_only_the_edit_to_the_real_server() {
     );
     let save = |earlier: Option<&str>, text: &str| {
         let mut creates = 0;
+        let earlier = earlier.map(|icalendar| Base {
+            icalendar,
+            on_conflict: OnConflict::KeepLocal,
+        });
         let saved = sync
             .save_new_component(earlier, text, Itip::Suppress, &mut || creates += 1)
             .expect("the event is saved");
