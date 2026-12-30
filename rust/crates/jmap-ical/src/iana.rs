@@ -71,8 +71,10 @@ pub(crate) fn equivalent(
     if repeats && !ended && start < today {
         firsts.push(today);
     }
+    // Cuba often has the rules of New York, but a document seldom means Cuba.
     let main = WINDOWS_TIME_ZONES.iter().map(|(_, name)| *name);
-    let first = preferred.into_iter().chain(main);
+    let (cuba, main): (Vec<_>, Vec<_>) = main.partition(|name| *name == "America/Havana");
+    let first = preferred.into_iter().chain(main).chain(cuba);
     let mut names: Vec<String> = first.map(str::to_owned).collect();
     let mut others: Vec<String> = jiff::tz::db()
         .available()

@@ -196,6 +196,23 @@ fn a_series_that_ended_gets_the_zone_of_its_time() {
     }
 }
 
+/// Older zoneinfo files also have the rules of New York for Havana today.
+#[test]
+fn new_york_comes_before_havana() {
+    let york = zone(
+        "Office",
+        ["-0400", "-0500", "BYDAY=1SU;BYMONTH=11"],
+        Some(["-0500", "-0400", "BYDAY=2SU;BYMONTH=3"]),
+    );
+    let rule = "RRULE:FREQ=DAILY;UNTIL=20210301T000000Z\r\n";
+    let text = event(&york, "Office", rule).replace("20270115T", "20160115T");
+    let mut held = ical_to_event(&text).unwrap();
+    assert_eq!(named(&text), (Some("America/New_York".to_owned()), false));
+    held.time_zone = Some("America/Havana".to_owned());
+    let event = ical_to_event_preferring_zones(&text, Some(&held)).unwrap();
+    assert_eq!(event.time_zone.as_deref(), Some("America/Havana"));
+}
+
 /// Several time zones have the offsets of Berlin.
 #[test]
 fn an_equal_preferred_time_zone_comes_first() {
