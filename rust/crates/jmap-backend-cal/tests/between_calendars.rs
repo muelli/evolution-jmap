@@ -667,6 +667,50 @@ fn a_moved_event_keeps_its_file() {
     }
 }
 
+/// The event is in both calendars, so Evolution changes the event in the target.
+#[test]
+fn an_event_that_moves_to_its_other_calendar_keeps_its_file() {
+    // The target can know the file, or have a row from before it.
+    for (online, knows) in [(true, true), (true, false), (false, true)] {
+        let calendars = Calendars::with_event(json!({}));
+        let server = &calendars.from.server;
+        let blob = server.with_account_mut(server.account_id(), |account| {
+            account.add_blob("text/plain", b"one two".to_vec())
+        });
+        let link = json!({"@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+            "title": "numbers.txt", "contentType": "text/plain", "size": 7});
+        let both = json!({"calendarIds": {"CAL1": true, "CAL2": true}});
+        let id = jmap_proto::Id::from(ID);
+        let client = &calendars.from.client;
+        let change = |patch| {
+            client
+                .event_update(&server.account_id(), &id, patch)
+                .unwrap()
+        };
+        change(both);
+        calendars.to.upload_and_refresh();
+        change(json!({"links": {"a1": link}}));
+        calendars.from.upload_and_refresh();
+        if knows {
+            calendars.to.upload_and_refresh();
+        }
+        calendars.set_online(online);
+        let case = format!("online: {online}, knows: {knows}");
+        let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+
+        put(&calendars.from, &calendars.to, ID, false, edit).unwrap();
+        calendars.from.remove(ID);
+        assert_eq!(local_file(&calendars.to), "one two", "{case}");
+        calendars.go_online(true);
+
+        assert_eq!(calendars.on_server(), found(&[(TEAM, "Board", "CAL2")]));
+        assert_eq!(calendars.rows(), [0, 1], "{case}");
+        assert_eq!(local_file(&calendars.to), "one two", "{case}");
+        let links = calendars.events()[0]["links"].clone();
+        assert_eq!(links.as_object().unwrap().len(), 1, "{links}");
+    }
+}
+
 /// A meeting with one guest. The server sends no messages for a meeting in the past.
 fn meeting(organizer: &str) -> Value {
     json!({
