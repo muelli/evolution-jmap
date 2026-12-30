@@ -24,6 +24,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You deleted an occurrence offline that you or the server had changed before.
   The upload put it back, with no message. The same could happen when you deleted
   an occurrence and all future ones. Now they stay deleted.
+- You deleted an occurrence and all future ones. One of them came back if it had
+  a value that Evolution does not show in full, for example the answer of one
+  guest. Now it stays deleted.
 - An invitation can have a time zone of its own, for example "Customized Time
   Zone" from Exchange. When you accepted or saved such an event, its time could
   be wrong in other time zones, or the server refused the event. Now the event

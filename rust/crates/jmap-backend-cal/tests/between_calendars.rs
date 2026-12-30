@@ -5326,6 +5326,9 @@ fn a_changed_occurrence_that_the_user_deletes_stays_deleted() {
     check("both", &both, "Team", &[SAUNA, RUN]);
     let future = |from: &Fixture| from.remove_scope(ID, Some(RUN), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
     check("future", &future, "Team", &[RUN]);
+    // This one has a property that iCalendar cannot have.
+    let all = |from: &Fixture| from.remove_scope(ID, Some(SAUNA), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+    check("future, shown in part", &all, "Team", &[SAUNA, RUN]);
 }
 
 /// The deletion of the event waits for the upload, so its rows stay.

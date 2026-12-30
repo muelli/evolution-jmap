@@ -450,6 +450,146 @@ fn an_occurrence_with_an_answer_of_its_own_can_be_deleted() {
     assert_eq!(after, json!({"excluded": true}));
 }
 
+/// The document with `line` in the series, as EDS leaves it after the deletion of the occurrence.
+fn without_the_occurrence(shown: &str, line: &str) -> String {
+    if shown.contains("RECURRENCE-ID") {
+        return series_only(shown, line);
+    }
+    let date = "RDATE:20260120T090000Z\r\n";
+    assert!(shown.contains(date), "{shown}");
+    shown.replace(date, line)
+}
+
+/// The override on the server after a save with a new rule and without the occurrence. `rules`
+/// has the end of the series before and after the save.
+fn after_a_shorter_rule(instance: &Value, rules: [&str; 2], itip: Itip) -> Option<Value> {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, instance.clone());
+    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+    fixture.patch(&id, organizer);
+    if let Some(count) = rules[0].strip_prefix("COUNT=") {
+        let count: u32 = count.parse().unwrap();
+        fixture.patch(&id, json!({"recurrenceRule/count": count}));
+    }
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    let rule = shown.lines().find(|line| line.starts_with("RRULE:"));
+    let shorter = format!("RRULE:FREQ=DAILY;{}", rules[1]);
+    let series = without_the_occurrence(&shown, "");
+    let edited = series.replace(rule.unwrap(), &shorter);
+    sync.save_component_with(&edited, Some(id.as_str()), itip)
+        .unwrap();
+    let overrides = fixture.event(&id).recurrence_overrides;
+    overrides.and_then(|overrides| overrides.get(MOVED).cloned())
+}
+
+/// An override outside of the rule is an additional occurrence (RFC 8984 section 4.3.5).
+#[test]
+fn the_deletion_of_all_future_occurrences_deletes_one_that_is_shown_in_part() {
+    let until = ["", "UNTIL=20260119T090000Z"];
+    let count_to_until = ["COUNT=20", "UNTIL=20260119T090000Z"];
+    let count = ["COUNT=20", "COUNT=5"];
+    let answer = json!({DECLINED: "declined"});
+    let with_title = json!({"title": "Review", "example.com:room": "7"});
+    // The component shows only the date of this one.
+    let hidden = json!({"example.com:room": "7"});
+    for itip in [Itip::Send, Itip::Received { reply: false }] {
+        for (instance, rules) in [
+            (&answer, until),
+            (&answer, count_to_until),
+            (&answer, count),
+            (&with_title, until),
+            (&with_title, count),
+            (&hidden, until),
+            (&hidden, count_to_until),
+            (&hidden, count),
+        ] {
+            let after = after_a_shorter_rule(instance, rules, itip);
+            assert_eq!(after, None, "{instance}, {rules:?}, {itip:?}");
+        }
+    }
+}
+
+/// The patch must not have an entry below the one that removes all overrides.
+#[test]
+fn the_deletion_of_the_only_changed_occurrence_goes_with_a_change_of_the_guests() {
+    let ann = json!({"ann": {
+        "@type": "Participant",
+        "name": "Ann",
+        "calendarAddress": "mailto:ann@example.com",
+        "roles": {"attendee": true},
+    }});
+    let new_guest =
+        |shown: &str| without_the_occurrence(shown, &guest_line("carol").replace("END:VEVENT", ""));
+    let guest_goes = |shown: &str| {
+        let series = without_the_occurrence(shown, "").replace("\r\n ", "");
+        let lines = series
+            .lines()
+            .filter(|line| !line.ends_with("mailto:ann@example.com"));
+        lines.map(|line| format!("{line}\r\n")).collect::<String>()
+    };
+    let edits: [&dyn Fn(&str) -> String; 2] = [&new_guest, &guest_goes];
+    for itip in [Itip::Send, Itip::Received { reply: false }] {
+        for edit in edits {
+            for own in [
+                json!({"participants": ann}),
+                json!({"participants/ann/participationStatus": "declined"}),
+            ] {
+                let fixture = Fixture::start();
+                let id = seed(&fixture, own.clone());
+                if itip != Itip::Send {
+                    let organizer = json!({"organizerCalendarAddress": "mailto:dave@example.com"});
+                    fixture.patch(&id, organizer);
+                }
+                let sync = fixture.sync();
+                let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+                let edited = edit(&shown);
+                let edited = edited.replace("FREQ=DAILY", "FREQ=DAILY;UNTIL=20260119T090000Z");
+                sync.save_component_with(&edited, Some(id.as_str()), itip)
+                    .unwrap();
+                let event = fixture.event(&id);
+                assert_eq!(event.recurrence_overrides, None, "{own}, {itip:?}");
+                assert_ne!(event.participants.map_or(0, |guests| guests.len()), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_occurrence_before_the_new_end_of_the_series_keeps_what_is_not_shown() {
+    for instance in [
+        json!({DECLINED: "declined"}),
+        json!({"example.com:room": "7"}),
+    ] {
+        for rules in [
+            ["", "UNTIL=20260120T090000Z"],
+            ["COUNT=20", "UNTIL=20260125T090000Z"],
+            ["COUNT=20", "COUNT=30"],
+            ["COUNT=20", "INTERVAL=5"],
+        ] {
+            let after = after_a_shorter_rule(&instance, rules, Itip::Send);
+            assert_eq!(after.as_ref(), Some(&instance), "{rules:?}");
+        }
+    }
+}
+
+/// The occurrence was outside of the rule before, so the new end does not remove it.
+#[test]
+fn an_additional_occurrence_stays_when_the_series_gets_a_new_end() {
+    for instance in [json!({}), json!({"example.com:room": "7"})] {
+        let fixture = Fixture::start();
+        let id = seed(&fixture, instance.clone());
+        let until = json!({"recurrenceRule/until": "2026-01-19T09:00:00"});
+        fixture.patch(&id, until);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = shown.replace("UNTIL=20260119", "UNTIL=20260118");
+        assert_ne!(edited, shown);
+        sync.save_component(&edited, Some(id.as_str())).unwrap();
+        assert_eq!(occurrence(&fixture, &id), instance, "{shown}");
+    }
+}
+
 #[test]
 fn a_new_answer_and_a_new_guest_reach_an_occurrence_with_an_answer_of_its_own() {
     let after = after_an_edit(&json!({DECLINED: "declined"}), |shown| {

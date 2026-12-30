@@ -1592,7 +1592,7 @@ fn diff_recurrence(
     patch.insert(
         // jscalendarbis §3.3.3: singular `recurrenceRule`, not RFC 8984's
         // plural `recurrenceRules` array.
-        "recurrenceRule".to_owned(),
+        RECURRENCE_RULE.to_owned(),
         match &edited.recurrence_rule {
             // Serialising a rule from an `RRULE` cannot fail: it holds strings
             // and numbers.
@@ -1678,7 +1678,9 @@ fn diff_overrides(
             .and_then(|map| map.get(key));
         let value = match after {
             None => {
-                if shown_in_part(current, key).is_some() {
+                if shown_in_part(current, key).is_some()
+                    && !is_cut_off(patch, baseline, edited, key)
+                {
                     continue;
                 }
                 Value::Null
@@ -1707,6 +1709,28 @@ fn diff_overrides(
     }
 }
 
+/// Whether `patch` ends the series before the occurrence `id`, which `edited` no longer has.
+///
+/// An override outside of the rule is an additional occurrence (RFC 8984 section 4.3.5), so it
+/// must go with the rule. A `count` gives no date, but EDS removes an occurrence from a shorter
+/// series only if the user deletes it.
+fn is_cut_off(
+    patch: &Map<String, Value>,
+    baseline: &CalendarEvent,
+    edited: &CalendarEvent,
+    id: &str,
+) -> bool {
+    if !patch.contains_key(RECURRENCE_RULE) {
+        return false;
+    }
+    let count = |event: &CalendarEvent| event.recurrence_rule.as_ref()?.count;
+    let rule = edited.recurrence_rule.as_ref();
+    match rule.and_then(|rule| rule.until.as_deref()) {
+        Some(until) => id > until,
+        None => count(edited).is_some_and(|now| count(baseline).is_none_or(|was| now < was)),
+    }
+}
+
 /// The server's override `id`, if the component shows it only in part. An
 /// example is an override with the answer of one guest.
 fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
@@ -1729,9 +1753,10 @@ pub(crate) fn apply_received_occurrences(
     shown: Option<&CalendarEvent>,
     stated: &CalendarEvent,
 ) {
-    for (id, held) in current.recurrence_overrides.iter().flatten() {
+    for (id, held) in overrides_left(patch, current) {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
-        if shown_in_part(current, id).is_none() || patch.get(&entry).is_some_and(excluded) {
+        let goes = |value: &Value| value.is_null() || excluded(value);
+        if shown_in_part(current, id).is_none() || patch.get(&entry).is_some_and(goes) {
             continue;
         }
         // No component means that the occurrence follows the series again.
@@ -2096,7 +2121,7 @@ pub(crate) fn propagate_new_series_guests(
     if added.is_empty() {
         return;
     }
-    for (id, held) in current.recurrence_overrides.iter().flatten() {
+    for (id, held) in overrides_left(patch, current) {
         if edited_guest_overrides.contains(id) {
             continue;
         }
@@ -2243,6 +2268,20 @@ fn unescaped(segment: &str) -> String {
 
 const OVERRIDES: &str = "recurrenceOverrides";
 
+const RECURRENCE_RULE: &str = "recurrenceRule";
+
+/// The server's overrides, or none if `patch` removes them all with one entry.
+///
+/// No patch path can be below another one (RFC 8620 section 5.3).
+fn overrides_left<'a>(
+    patch: &Map<String, Value>,
+    current: &'a CalendarEvent,
+) -> impl Iterator<Item = (&'a String, &'a Value)> + use<'a> {
+    let held = current.recurrence_overrides.as_ref();
+    let left = held.filter(|_| !patch.contains_key(OVERRIDES));
+    left.into_iter().flatten()
+}
+
 /// Makes the patch of [`diff_mapped`] ready to send: one entry for a keyed map
 /// that the event does not have, and the zone definitions.
 pub(crate) fn complete(
@@ -2274,7 +2313,7 @@ fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &Cale
     if held.keys().all(|key| guests.contains_key(key)) {
         return;
     }
-    for (id, held) in current.recurrence_overrides.iter().flatten() {
+    for (id, held) in overrides_left(patch, current) {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
         let Some(fields) = patch.get(&entry).unwrap_or(held).as_object() else {
             continue;
