@@ -821,6 +821,19 @@ quiet, at most 8 seconds after the first push.
 
 The log must show no error of evolution-jmap.
 
+### `event-change-future-occurrences`
+
+The account has a daily series that starts yesterday. The occurrence of tomorrow
+has a title of its own. The scenario does these steps and checks:
+
+1. Open the occurrence of today and change its title.
+2. Save it for **This and Future Instances**.
+3. The server must have two series. The old one ends yesterday, and it has no
+   entry for tomorrow.
+4. The calendar must show tomorrow one time, with the new title.
+
+The log must show no error of evolution-jmap.
+
 ### `event-delete-future-occurrences`
 
 The account has a daily series with one guest. The series starts yesterday, and
