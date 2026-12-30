@@ -4930,6 +4930,38 @@ fn a_first_edit_of_an_occurrence_keeps_the_value_of_the_server() {
     }
 }
 
+/// Another client changes the answer of the same guest, but only for the series.
+#[test]
+fn a_first_answer_for_an_occurrence_stays_beside_one_for_the_series() {
+    const KEY: &str = "2027-01-01T10:00:00";
+    const ANSWER: &str = "participants/ann/participationStatus";
+    let mut event = series();
+    event["participants"] = json!({"ann": {
+        "@type": "Participant", "calendarAddress": "mailto:ann@example.com",
+        "roles": {"attendee": true}, "participationStatus": "needs-action",
+    }});
+    let calendars = Calendars::with_event(event);
+    let from = &calendars.from;
+    let texts = texts_of(from);
+    let of_series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+    let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Team\r\n\
+               DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+    let edited = occurrence_of_series(of_series, own);
+    let edited = edited.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=TENTATIVE");
+    calendars.set_online(false);
+    from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    calendars.change_on_the_server(json!({ANSWER: "accepted"}));
+    calendars.go_online(true);
+
+    let event = calendars.events().remove(0);
+    let own = &event["recurrenceOverrides"][KEY];
+    assert_eq!(own[ANSWER], "tentative", "{own}");
+    assert_eq!(
+        event["participants"]["ann"]["participationStatus"],
+        "accepted"
+    );
+}
+
 /// The create of an event got no answer, and both sides change its title since then.
 #[test]
 fn a_new_event_keeps_the_value_of_the_user() {
