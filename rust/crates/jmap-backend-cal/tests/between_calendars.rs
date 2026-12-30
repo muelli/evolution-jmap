@@ -5155,6 +5155,50 @@ fn a_guest_whom_both_sides_add_keeps_the_answer_of_the_server() {
     }
 }
 
+/// The editor of an occurrence is open while another client changes the guests of the series.
+#[test]
+fn an_old_editor_of_an_occurrence_keeps_the_new_guests_of_the_series() {
+    const KEY: &str = "2027-01-01T10:00:00";
+    let guest = |name: &str| {
+        json!({"@type": "Participant", "calendarAddress": format!("mailto:{name}@example.com"),
+            "roles": {"attendee": true}, "participationStatus": "needs-action"})
+    };
+    for online in [true, false] {
+        let mut event = series();
+        event["participants"] =
+            json!({"ann": guest("ann"), "bob": guest("bob"), "cat": guest("cat")});
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let of_series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+        let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Team\r\n\
+                   DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+        let open = occurrence_of_series(of_series, own);
+        let lines = open.split_inclusive('\n').map(|line| match line {
+            line if line.contains("ann@") => line.replace("NEEDS-ACTION", "TENTATIVE"),
+            line => line.to_owned(),
+        });
+        let edited: String = lines.collect();
+        assert_ne!(edited, open);
+        calendars.change_on_the_server(json!({
+            "participants/bob": null,
+            "participants/dan": guest("dan"),
+            "participants/cat/participationStatus": "accepted",
+        }));
+        from.upload_and_refresh();
+        calendars.set_online(online);
+        from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        calendars.go_online(true);
+
+        let event = calendars.events().remove(0);
+        assert_eq!(
+            event["recurrenceOverrides"][KEY],
+            json!({"participants/ann/participationStatus": "tentative"}),
+            "online: {online}"
+        );
+    }
+}
+
 /// The create of an event got no answer, and both sides change its title since then.
 #[test]
 fn a_new_event_keeps_the_value_of_the_user() {

@@ -43,6 +43,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   had an answer of that guest. Evolution then showed wrong answers of the other
   guests in that occurrence, and an answer that you gave there offline was lost.
   Now the answers are correct, and yours reaches the server.
+- You had one occurrence of a repeating event open in the editor while another
+  client added or removed a guest of the whole event. When you then changed the
+  answer of a guest in that occurrence, it lost the new guest and got the removed
+  one back. Now the occurrence has the guests of the event.
 - Another client can leave a change of a place, a reminder or a file in one
   occurrence after it removed that place, reminder or file from the repeating
   event. When you then edited that occurrence, your change was lost with no

@@ -255,7 +255,7 @@ pub(crate) fn keep_unedited_occurrences(
         // Each guest is a field of its own. With no override, the guests are those of the series.
         let guests = differs(PARTICIPANTS).then(|| {
             let (own, series_of_own) = match &series_newer {
-                Some(series) if before.is_empty() && !has_newer => (&empty, series),
+                Some(series) if is_gone || before.is_empty() && !has_newer => (&empty, series),
                 _ => (own, series_of_own),
             };
             let own = value(own, series_of_own, PARTICIPANTS);
