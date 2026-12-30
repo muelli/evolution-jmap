@@ -4716,7 +4716,9 @@ unsafe extern "C" fn modify_objects_sync(
                             error,
                         );
                         if let Some(split) = split.filter(|_| saved) {
-                            guard("drop_rows", (), || split.drop_rows(backend.cast()));
+                            guard("finish", (), || {
+                                split.finish(backend.cast(), *new_components)
+                            });
                         }
                         guard("keep_shown_texts", (), || {
                             if let Some(before) = before {

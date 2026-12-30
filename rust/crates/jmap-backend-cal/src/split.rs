@@ -33,14 +33,15 @@ use eds_sys::{
     e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
     e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
     e_cal_component_new_from_string, e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates,
-    i_cal_component_as_ical_string, i_cal_component_get_dtstart,
-    i_cal_component_get_first_property, i_cal_component_get_next_property, i_cal_component_get_uid,
-    i_cal_component_take_property, i_cal_property_get_exdate, i_cal_property_get_rrule,
-    i_cal_property_new_exdate, i_cal_property_set_exdate, i_cal_property_set_rrule,
-    i_cal_property_take_parameter, i_cal_recur_iterator_new, i_cal_recur_iterator_next,
-    i_cal_recurrence_get_count, i_cal_recurrence_get_until, i_cal_recurrence_set_count,
-    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_as_ical_string, i_cal_time_clone,
-    i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
+    e_cal_util_is_first_instance, i_cal_component_as_ical_string, i_cal_component_get_dtstart,
+    i_cal_component_get_first_property, i_cal_component_get_next_property,
+    i_cal_component_get_recurrenceid, i_cal_component_get_uid, i_cal_component_take_property,
+    i_cal_property_get_exdate, i_cal_property_get_rrule, i_cal_property_new_exdate,
+    i_cal_property_set_exdate, i_cal_property_set_rrule, i_cal_property_take_parameter,
+    i_cal_recur_iterator_new, i_cal_recur_iterator_next, i_cal_recurrence_get_count,
+    i_cal_recurrence_get_until, i_cal_recurrence_set_count, i_cal_recurrence_set_until,
+    i_cal_time_adjust, i_cal_time_as_ical_string, i_cal_time_clone, i_cal_time_compare,
+    i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
     i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
@@ -193,7 +194,7 @@ pub(crate) struct Split {
 impl Split {
     /// Tells if EDS splits a series for the edit `text`, and starts the split.
     ///
-    /// The caller knows that the occurrence is not the first one of its series.
+    /// The result is `None` if EDS changes the whole series or nothing.
     ///
     /// # Safety
     ///
@@ -219,14 +220,28 @@ impl Split {
             let from = occurrence::time_of(cache.as_ptr(), event)?;
             let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
             let gone = rows_after(cache.as_ptr(), &rows, &from);
+            let mut until = None;
             if let Some(series) = series_in(&rows) {
                 occurrence::write_time_before(cache.as_ptr(), series, event, &from);
+                // A date stays as it is, and EDS does not see an earlier additional one.
+                if replaces_series(cache.as_ptr(), &rows, event) {
+                    return None;
+                }
+                // The editor can show an occurrence that is gone. An additional one can also be
+                // before the start. Then no regular occurrence stays, and EDS writes a wrong end.
+                let start = occurrence::start_of(cache.as_ptr(), series);
+                let is_empty = start
+                    .is_some_and(|start| i_cal_time_compare(from.as_ptr(), start.as_ptr()) <= 0);
+                if is_empty {
+                    let zone = occurrence::zone_of_start(cache.as_ptr(), series);
+                    until = Until::before(from, zone, series);
+                }
             }
             let text = take_string(i_cal_component_as_ical_string(event));
             END.set(Some(End {
                 uid,
                 gone,
-                until: None,
+                until,
                 kept: Vec::new(),
                 files: Vec::new(),
                 day: None,
@@ -240,6 +255,26 @@ impl Split {
     /// The edit for EDS, or the id of a deletion, with a time that no occurrence has.
     pub(crate) fn text(&self) -> Option<&CStr> {
         self.text.as_deref()
+    }
+
+    /// Corrects the rows and the events `saved` after EDS split the series.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance, and `saved` a list of components or NULL.
+    pub(crate) unsafe fn finish(&self, backend: *mut ECalMetaBackend, saved: *const GSList) {
+        let Some(uid) = END.with_borrow(|end| Some(cstring_lossy(&end.as_ref()?.uid))) else {
+            return;
+        };
+        // SAFETY: the contract of this function. `cache` lives until the end of the block.
+        unsafe {
+            self.drop_rows(backend);
+            let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+                return;
+            };
+            correct_all(cache.as_ptr(), saved);
+            correct_rows(cache.as_ptr(), &uid);
+        }
     }
 
     /// Starts the deletion of the one occurrence in `ids`, or of this one and all later ones.
@@ -345,9 +380,7 @@ impl Split {
             {
                 return;
             }
-            for link in std::iter::successors(saved.as_ref(), |link| link.next.as_ref()) {
-                correct(cache, link.data.cast());
-            }
+            correct_all(cache, saved);
             self.drop_rows(backend);
             let extra = component_extra(cache, &uid.to_string_lossy());
             let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
@@ -379,11 +412,7 @@ impl Split {
             if !lost.is_empty() {
                 missing_files::restore_rows(backend, &[uid.to_string_lossy().into_owned()].into());
             }
-            for row in Rows::of(cache, &uid).components() {
-                if correct(cache, row) && !missing_files::put_waiting_row(cache, &uid, row, extra) {
-                    tracing::warn!("could not correct a deletion in the calendar");
-                }
-            }
+            correct_rows(cache, &uid);
         }
     }
 
@@ -394,7 +423,7 @@ impl Split {
     /// # Safety
     ///
     /// `backend` must be a live instance.
-    pub(crate) unsafe fn drop_rows(&self, backend: *mut ECalMetaBackend) {
+    unsafe fn drop_rows(&self, backend: *mut ECalMetaBackend) {
         let Some(uid) = END.with_borrow(|end| Some(cstring_lossy(&end.as_ref()?.uid))) else {
             return;
         };
@@ -667,7 +696,39 @@ pub(crate) unsafe fn write_end(backend: *mut ECalMetaBackend, series: *mut ECalC
     }
 }
 
-/// Corrects what EDS wrote for the deletion of this thread in `component`. The result tells if it
+/// [`correct`] for each component in the list `saved`.
+///
+/// # Safety
+///
+/// `cache` must be live, and `saved` a list of components or NULL.
+unsafe fn correct_all(cache: *mut ECalCache, saved: *const GSList) {
+    // SAFETY: the contract of this function.
+    unsafe {
+        for link in std::iter::successors(saved.as_ref(), |link| link.next.as_ref()) {
+            correct(cache, link.data.cast());
+        }
+    }
+}
+
+/// [`correct`] for each row of the series `uid` in `cache`.
+///
+/// # Safety
+///
+/// `cache` must be live.
+unsafe fn correct_rows(cache: *mut ECalCache, uid: &CString) {
+    // SAFETY: the contract of this function. `Rows` keeps its components alive.
+    unsafe {
+        let extra = component_extra(cache, &uid.to_string_lossy());
+        let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
+        for row in Rows::of(cache, uid).components() {
+            if correct(cache, row) && !missing_files::put_waiting_row(cache, uid, row, extra) {
+                tracing::warn!("could not correct the end of a series in the calendar");
+            }
+        }
+    }
+}
+
+/// Corrects what EDS wrote for the change of this thread in `component`. The result tells if it
 /// was wrong.
 ///
 /// # Safety
@@ -762,9 +823,16 @@ unsafe fn write_until(cache: *mut ECalCache, component: *mut ECalComponent) -> b
                     i_cal_property_set_rrule(line.as_ptr(), rule.as_ptr());
                 }
                 // The start is an occurrence also if the rule ends before it.
-                let has_start = occurrence::has_occurrence(cache, event, &until.from);
+                let start = occurrence::start_of(cache, event);
+                let later = start.filter(|start| {
+                    i_cal_time_compare(start.as_ptr(), until.from.as_ptr()) > 0
+                        && until.count.unwrap_or(0) == 0
+                });
+                let time = later.as_ref().unwrap_or(&until.from);
+                let has_start = occurrence::has_occurrence(cache, event, time);
                 if has_start {
-                    let date = i_cal_property_new_exdate(until.local.as_ptr());
+                    let local = later.as_ref().unwrap_or(&until.local);
+                    let date = i_cal_property_new_exdate(local.as_ptr());
                     if let Some(name) = occurrence::zone_name_of_start(event) {
                         i_cal_property_take_parameter(date, name);
                     }
@@ -775,6 +843,29 @@ unsafe fn write_until(cache: *mut ECalCache, component: *mut ECalComponent) -> b
         };
         write().is_some()
     })
+}
+
+/// Whether EDS replaces the series in `rows` with the edit `event`, and does not split it.
+///
+/// # Safety
+///
+/// `cache` and `event` must be live.
+unsafe fn replaces_series(cache: *mut ECalCache, rows: &Rows, event: *mut ICalComponent) -> bool {
+    // SAFETY: the contract of this function. `rows` has live components, `Owned` frees the time,
+    // and the callback gets the cache that it needs.
+    unsafe {
+        let is_series = |row: &*mut ECalComponent| {
+            files::occurrence_of(e_cal_component_get_icalcomponent(*row)).is_none()
+        };
+        let Some(series) = rows.components().find(is_series) else {
+            return false;
+        };
+        let time = Owned::from_raw(i_cal_component_get_recurrenceid(event));
+        time.is_some_and(|time| {
+            let resolve = Some(e_cal_cache_resolve_timezone_cb as _);
+            e_cal_util_is_first_instance(series, time.as_ptr(), resolve, cache.cast()) != GFALSE
+        })
+    }
 }
 
 /// The series in `rows`, which own it.

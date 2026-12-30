@@ -92,6 +92,25 @@ pub(crate) unsafe fn time_of(
     }
 }
 
+/// The start of `event`, with its time zone.
+///
+/// # Safety
+///
+/// As for [`time_of`].
+pub(crate) unsafe fn start_of(
+    cache: *mut ECalCache,
+    event: *mut ICalComponent,
+) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees the time, and the cache owns the zone.
+    unsafe {
+        let start = Owned::from_raw(i_cal_component_get_dtstart(event))?;
+        if let Some(zone) = zone_of_start(cache, event) {
+            i_cal_time_set_timezone(start.as_ptr(), zone.as_ptr());
+        }
+        Some(start)
+    }
+}
+
 /// The time zone of the property `kind` of `event`. The cache or libical owns it.
 ///
 /// # Safety

@@ -13,6 +13,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the
   screen. Now each dismissal reaches the server.
+- You changed the first day of a repeating event and all future ones, and that day was
+  gone from the event, or the event had an additional date before it. For example, you
+  or another client had deleted or moved the day while the editor was open. The old
+  event then stayed beside the new one, often with no end. Now it ends.
+- An all-day repeating event had an additional date before its start. A change of its
+  first regular day and all future ones removed the occurrences that you had changed
+  before, with no message. Now they stay.
 - The editor of an event was open, and you changed the same event in the calendar
   while offline. For example, you deleted one of its occurrences or moved it to a
   different time. When you then saved the editor, that change was lost, with no
