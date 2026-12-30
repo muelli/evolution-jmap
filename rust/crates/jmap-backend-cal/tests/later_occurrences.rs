@@ -182,6 +182,8 @@ fn assert_same_as_in_a_new_editor(day: &'static str, online: bool, scope: ECalOb
         "@type": "Alert", "action": "display",
         "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"},
     });
+    let link = json!({"@type": "VirtualLocation", "uri": "https://example.com/call"});
+    let relation = json!({"@type": "Relation", "relation": {"parent": true}});
     let patches = [
         json!({"description": "New"}),
         json!({"description": null}),
@@ -195,6 +197,8 @@ fn assert_same_as_in_a_new_editor(day: &'static str, online: bool, scope: ECalOb
         json!({"recurrenceOverrides/2027-01-02T10:00:00": {"excluded": true}}),
         json!({"links/two": "a new file"}),
         json!({"links/one": null}),
+        json!({"virtualLocations": {"call": link}}),
+        json!({"relatedTo": {"other@example.com": relation}}),
     ];
     let how = Save { day, online, scope };
     let mut wrong = Vec::new();

@@ -7,14 +7,20 @@
 //! version of that event, so a save has no base for it. The changes that another client made to
 //! the series after the editor opened must therefore be in the text.
 
+use std::collections::BTreeMap;
+
 use jmap_ical::event::{event_to_ical, ical_to_event_with_iana_zones};
 use jmap_object_sync::with_edits_since;
 use jmap_proto::calendars::CalendarEvent;
+use serde_json::Value;
 
-use crate::{Events, ICALENDAR_MEMBER, patch};
+use crate::{Events, ICALENDAR_MEMBER};
 
 /// The properties with the rules of a series.
 const RULES: [&str; 4] = ["RRULE", "RDATE", "EXDATE", "EXRULE"];
+
+/// The member with the relations to other events.
+const RELATIONS: &str = "relatedTo";
 
 /// An occurrence as an editor shows it: the text of its event, and the one of its series.
 #[derive(Clone, Copy, Debug)]
@@ -51,11 +57,21 @@ pub fn joined_part(
     let files = joined_files(&edited_lines, &was_lines, &now_lines, &series_lines);
     let (was, now) = (event_of(&was_lines)?, event_of(&now_lines)?);
     let user = event_of(&edited_lines)?;
-    if patch::diff(&was, &now).is_empty() && files == files_in(&edited_lines) {
+    if was == now && files == files_in(&edited_lines) {
         return None;
     }
     let mut joined = with_edits_since::<Events>(&was, &now, &user)?;
-    // The differences of two events do not name the lines that this mapping does not know.
+    // The differences of two events do not name a new link, a relation, or the lines that this
+    // mapping does not know.
+    let links = joined_entries([&was, &user, &now].map(links_of));
+    joined.virtual_locations = (!links.is_empty()).then_some(links);
+    let relations = joined_entries([&was, &user, &now].map(relations_of));
+    joined.extra.remove(RELATIONS);
+    if !relations.is_empty() {
+        let relations = relations.into_iter().collect();
+        let member = (RELATIONS.to_owned(), Value::Object(relations));
+        joined.extra.extend([member]);
+    }
     let lines_of = |event: &CalendarEvent| event.extra.get(ICALENDAR_MEMBER).cloned();
     if lines_of(&was) != lines_of(&user) {
         joined.extra.remove(ICALENDAR_MEMBER);
@@ -71,6 +87,31 @@ pub fn joined_part(
     lines.extend(edited_lines.iter().filter(is_name).cloned());
     lines.extend(files.into_iter().cloned());
     Some(format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
+}
+
+type Entries = BTreeMap<String, Value>;
+
+fn links_of(event: &CalendarEvent) -> Entries {
+    event.virtual_locations.clone().unwrap_or_default()
+}
+
+fn relations_of(event: &CalendarEvent) -> Entries {
+    let relations = event.extra.get(RELATIONS).and_then(Value::as_object);
+    relations
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The entries `now` with the changes of the user from `was` to `user`.
+fn joined_entries([was, user, mut now]: [Entries; 3]) -> Entries {
+    now.retain(|key, _| user.contains_key(key) || !was.contains_key(key));
+    let own = user
+        .into_iter()
+        .filter(|(key, value)| was.get(key) != Some(value));
+    now.extend(own);
+    now
 }
 
 /// The lines of the files in `edited`, with the files that another client added and without
@@ -243,6 +284,74 @@ mod tests {
             let joined = joined_part(&edited, was, now).unwrap();
             assert!(joined.contains(new), "{joined}");
             assert!(joined.contains(comment), "{joined}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_the_user_did_not_change_has_the_new_value() {
+        let entries = |entries: &[(&str, i64)]| -> Entries {
+            let entries = entries.iter();
+            entries
+                .map(|(key, value)| ((*key).to_owned(), Value::from(*value)))
+                .collect()
+        };
+        let was = entries(&[("a", 1), ("b", 1), ("c", 1)]);
+        let user = entries(&[("a", 1), ("b", 2), ("c", 1)]);
+        let now = entries(&[("a", 3), ("b", 3)]);
+        let joined = joined_entries([was, user, now]);
+        assert_eq!(joined, entries(&[("a", 3), ("b", 2)]));
+    }
+
+    #[test]
+    fn a_link_or_a_relation_of_each_side_stays() {
+        let text = |lines: &[&str]| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20270101T100000Z\r\nDURATION:PT1H\r\n\
+                 {}END:VEVENT\r\n",
+                lines.concat()
+            )
+        };
+        let link = |name: &str| {
+            format!("CONFERENCE;VALUE=URI;X-JMAP-KEY={name}:https://example.com/{name}\r\n")
+        };
+        let relation = |name: &str| format!("RELATED-TO;RELTYPE=PARENT:{name}\r\n");
+        let names = |text: &str| {
+            let lines = own_lines(text);
+            let is_kept = |line: &&String| {
+                ["CONFERENCE", "RELATED-TO"]
+                    .iter()
+                    .any(|name| is_line_of(line, name))
+            };
+            let mut names: Vec<_> = lines
+                .iter()
+                .filter(is_kept)
+                .map(|line| {
+                    let end = line.trim_end();
+                    end.rsplit([':', '/']).next().unwrap().to_owned()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        for line in [&link as &dyn Fn(&str) -> String, &relation] {
+            let [old, gone, own, new] = ["old", "gone", "own", "new"].map(line);
+            let title = "SUMMARY:Other\r\n";
+            for (edited, was, now, expected) in [
+                (
+                    text(&[&old, &own]),
+                    text(&[&old, &gone]),
+                    text(&[&old, &gone, &new]),
+                    &["new", "old", "own"][..],
+                ),
+                (text(&[]), text(&[&gone]), text(&[&gone, title]), &[]),
+            ] {
+                let [was, now] = [&was, &now].map(|event| ShownOccurrence {
+                    event,
+                    series: event,
+                });
+                let joined = joined_part(&edited, was, now).unwrap();
+                assert_eq!(names(&joined), expected, "{joined}");
+            }
         }
     }
 
