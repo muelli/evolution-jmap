@@ -7670,3 +7670,31 @@ fn a_new_offline_event_keeps_a_zone_that_eds_does_not_know() {
     let zones: Vec<_> = titles.map(|event| &event["timeZone"]).collect();
     assert_eq!(zones, ["Etc/GMT-5"]);
 }
+
+/// Offline, the user changes a series and selects a different calendar in the same editor.
+/// Evolution then gives the text that the editor showed two times.
+#[test]
+fn a_series_that_changes_its_calendar_in_the_editor_keeps_its_occurrences() {
+    let edit: Edit = |text| text.replace("SUMMARY:Team", "SUMMARY:Board");
+    for (online, target_first) in WAYS {
+        let calendars = Calendars::with_event(series());
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.set_online(online);
+        let rows = from.backend.cached_components();
+        let master = rows.values().find(|text| text.contains("RRULE")).unwrap();
+        let text = edit(master);
+        to.save(&text, None).unwrap();
+        from.remove(ID);
+
+        to.modify_all(&text).unwrap();
+        calendars.go_online(target_first);
+
+        let context = format!("online: {online}, target first: {target_first}");
+        let expected = found(&[(TEAM, "Board", "CAL2")]);
+        assert_eq!(calendars.on_server(), expected, "{context}");
+        let overrides = &calendars.events()[0]["recurrenceOverrides"];
+        assert_eq!(overrides, &series()["recurrenceOverrides"], "{context}");
+        assert_eq!(to.notices(), [""; 0], "{context}");
+        assert_eq!(calendars.rows(), [0, 3], "{context}");
+    }
+}

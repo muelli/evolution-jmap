@@ -3164,6 +3164,50 @@ unsafe fn text_in_zone_with_number(
     }
 }
 
+/// The text `calobj` of a client with the [`X_JMAP_GIVEN_UID`] of its row, if it has none.
+///
+/// The user can select a different calendar in the editor. Evolution then gives the text that the
+/// editor showed again, after the event moved. Without the property, the upload does not find the
+/// event of the row, and the changed occurrences go. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_of_moved_row(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees the event.
+    unsafe {
+        let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
+        let text = CStr::from_ptr(calobj);
+        if given_uid(text).is_some() {
+            return None;
+        }
+        let rows = rows_text(backend, &row)?;
+        let given = edit_base::without_property(&rows, ops::GIVEN_UID).1?;
+        // The save knows an event that came back to its old row.
+        if jmap_cal_sync::unescaped_text(&given) == row {
+            return None;
+        }
+        let text = text.to_string_lossy();
+        let text = edit_base::with_property(&text, "VEVENT", ops::GIVEN_UID, &given);
+        CString::new(text).ok()
+    }
+}
+
+/// The texts of the event `row` and of its occurrences in the cache of `calendar`.
+///
+/// # Safety
+///
+/// `calendar` must point to a valid `ECalMetaBackend`.
+unsafe fn rows_text(calendar: *mut ECalMetaBackend, row: &str) -> Option<String> {
+    // SAFETY: the contract of this function. NULL means "no cancellable" and "no error".
+    let rows = unsafe { cached_texts(calendar, row, ptr::null_mut(), ptr::null_mut()) }.ok()?;
+    let rows = rows.iter().map(|row| row.to_string_lossy());
+    Some(rows.collect()).filter(|rows: &String| !rows.is_empty())
+}
+
 /// The text of the edit `event` with the correct time of its occurrence, if EDS shows the zone of
 /// the series as UTC. `row` is the uid of the series in the cache.
 ///
@@ -4451,6 +4495,11 @@ unsafe extern "C" fn modify_objects_sync(
                             scope.and_then(|_| text_in_zone_with_number(backend.cast(), text))
                         });
                         let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
+                        let of_row = guard("text_of_moved_row", None, || {
+                            let scope = scope.filter(|scope| *scope == E_CAL_OBJ_MOD_ALL);
+                            scope.and_then(|_| text_of_moved_row(backend.cast(), text))
+                        });
+                        let text = of_row.as_ref().map_or(text, |text| text.as_ptr());
                         let for_split =
                             scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
                         let text = for_split.as_ref().map_or(text, |text| text.as_ptr());
