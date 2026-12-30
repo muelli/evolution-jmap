@@ -481,6 +481,18 @@ The account has one event, and its connection goes through
 4. Set the old summary back in the same editor, and save. The server must
    get the old summary.
 
+### `event-delete-changed-occurrence-offline`
+
+The account has a daily series, and the occurrence of today has a title of its
+own. The connection goes through `ci/gui-scenario/fault_proxy.py`. The scenario
+does these steps and checks:
+
+1. Stop the proxy. Then delete the occurrence of today with **Delete This
+   Occurrence**. The calendar does not show it any more, and the server still
+   has it.
+2. Start the proxy again. The server must exclude the occurrence and keep the
+   series. The calendar must not show the occurrence again.
+
 ### `event-file-of-one-occurrence`
 
 The account has a daily series of three days, and the series has one file.

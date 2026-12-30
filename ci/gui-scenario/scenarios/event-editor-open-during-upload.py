@@ -8,17 +8,8 @@ open. The proxy starts again and the change uploads. Then the user sets
 the old summary back in the same editor. The server must get it.
 """
 
-import os
-import signal
-import socket
-import subprocess
-import sys
-
-import scenario
 from edit_conflict import EVENT
 from scenario import (
-    ARTIFACTS,
-    MOCK_PORT,
     Jmap,
     ScenarioFailure,
     click_button,
@@ -33,45 +24,15 @@ from scenario import (
     wait_find,
     wait_for,
     window,
-    write_collection_account,
 )
+from server_proxy import start_proxy, stop_proxy, write_account_through_proxy
 
 OLD = "Team sync"
 NEW = "Team sync moved"
-PROXY_PORT = int(MOCK_PORT) + 1
-PID_FILE = os.path.join(ARTIFACTS, "fault-proxy.pid")
-
-
-def _listens():
-    try:
-        with socket.create_connection(("127.0.0.1", PROXY_PORT), timeout=1):
-            return True
-    except OSError:
-        return False
-
-
-def start_proxy():
-    with open(os.path.join(ARTIFACTS, "fault-proxy.log"), "a", encoding="utf-8") as log:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "fault_proxy", str(PROXY_PORT), str(MOCK_PORT)],
-            stdout=log,
-            stderr=log,
-        )
-    with open(PID_FILE, "w", encoding="utf-8") as pid_file:
-        pid_file.write(str(proc.pid))
-    wait_for(_listens, "the proxy to listen")
-
-
-def stop_proxy():
-    with open(PID_FILE, encoding="utf-8") as pid_file:
-        os.kill(int(pid_file.read()), signal.SIGKILL)
-    wait_for(lambda: not _listens(), "the proxy to stop")
 
 
 def setup():
-    start_proxy()
-    scenario.MOCK_PORT = str(PROXY_PORT)
-    write_collection_account()
+    write_account_through_proxy()
     event_id = Jmap().create("CalendarEvent", EVENT.item)
     say(f"setup: account through the proxy, event {event_id} created")
 
