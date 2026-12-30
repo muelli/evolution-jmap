@@ -7,7 +7,10 @@
 
 use std::ffi::{CStr, CString};
 
-use eds_sys::{ECalCache, I_CAL_VEVENT_COMPONENT, ICalComponent, i_cal_component_new_from_string};
+use eds_sys::{
+    ECalCache, I_CAL_VEVENT_COMPONENT, ICalComponent, i_cal_component_new_from_string,
+    i_cal_time_compare,
+};
 use jmap_backend_core::owned::Owned;
 use jmap_cal_sync::{ShownOccurrence, edit_base, joined_part};
 
@@ -45,14 +48,16 @@ impl Rows {
     unsafe fn shown(&self, cache: *mut ECalCache, event: &Owned<ICalComponent>) -> Option<Shown> {
         // SAFETY: the contract of this function, and each row is live.
         unsafe {
-            let wanted = files::occurrence_of(event.as_ptr())?;
-            let of = |id: Option<&String>| {
-                let mut rows = self.0.iter();
-                rows.find(|row| files::occurrence_of(row.as_ptr()).as_ref() == id)
+            // The edit can have its time in UTC, and a row the local time of the series.
+            let wanted = occurrence::time_of(cache, event.as_ptr())?;
+            let is_wanted = |row: &&Owned<ICalComponent>| {
+                occurrence::time_of(cache, row.as_ptr())
+                    .is_some_and(|time| i_cal_time_compare(time.as_ptr(), wanted.as_ptr()) == 0)
             };
-            let series = of(None)?;
+            let mut rows = self.0.iter();
+            let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none())?;
             let text = |event: &Owned<ICalComponent>| marshal::ical_from_component(event.as_ptr());
-            let own = match of(Some(&wanted)) {
+            let own = match self.0.iter().find(is_wanted) {
                 Some(own) => text(own)?,
                 None => text(&occurrence::shown(
                     cache,

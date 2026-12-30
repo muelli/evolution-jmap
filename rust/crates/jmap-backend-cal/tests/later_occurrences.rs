@@ -255,6 +255,37 @@ fn the_later_occurrences_keep_the_value_of_the_user() {
     assert_eq!(texts(later), ["Chess", "New"]);
 }
 
+/// Evolution gives the time of an occurrence in UTC, and the row of a changed one has the local
+/// time of the series.
+#[test]
+fn the_later_occurrences_keep_a_change_of_the_edited_one_in_a_time_zone() {
+    for online in [true, false] {
+        let (fixture, id) = with_series();
+        let account = fixture.server.account_id();
+        let update = |patch| {
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+        };
+        update(json!({"timeZone": "Europe/Berlin"}));
+        let open = fixture.editor(PLAIN);
+        let open = open.replace(":20270101T100000Z", ":20270101T090000Z");
+        update(json!({"recurrenceOverrides/2027-01-01T10:00:00": {"title": "Own"}}));
+
+        fixture.set_online(online);
+        let edited = open.replace("DESCRIPTION:Old\r", "DESCRIPTION:Mine\r");
+        fixture.save(&edited, Some(FUTURE)).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let events = fixture.events();
+        let shown = events
+            .iter()
+            .map(|event| [&event["title"], &event["description"]].map(|text| text.as_str()));
+        let expected = [["Team", "Old"], ["Own", "Mine"]].map(|event| event.map(Some));
+        assert_eq!(shown.collect::<Vec<_>>(), expected, "online: {online}");
+    }
+}
+
 /// An offline change after the editor opened is no change of another client, but it also stays.
 #[test]
 fn the_later_occurrences_keep_an_offline_change_of_the_user() {
