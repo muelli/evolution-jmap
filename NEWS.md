@@ -40,6 +40,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   something different in the same occurrence, for example you the title and the
   other client the description. One of the two changes could be lost with no
   message, for example after a move to another calendar. Now both stay.
+- You changed a guest of one occurrence of a repeating meeting, and another
+  client changed a different guest of the same occurrence, for example with an
+  answer. One of the two changes was lost with no message. Now both stay.
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.

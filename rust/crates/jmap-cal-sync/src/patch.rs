@@ -100,9 +100,13 @@ use jmap_ical::{
     maps_time_zone, maps_virtual_locations, occurrence_ends_after_on_the_wall_clock,
     sends_recurrence_override, time_zone_definition,
 };
-use jmap_object_sync::{OnConflict, whole_set_for_star, without_unedited_text};
+use jmap_object_sync::{
+    ObjectKind, OnConflict, overlaps, whole_set_for_star, without_unedited_text,
+};
 use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 use serde_json::{Map, Value, json};
+
+use crate::Events;
 
 /// Returns the patch that changes the server's event into the event that
 /// Evolution saved. The patch is empty when the edit changes nothing this mapping
@@ -164,8 +168,19 @@ pub(crate) fn keep_unedited_occurrences(
     let mut result = KeptOccurrences::default();
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
-    let (series_was, series_stated, series_now) = (whole(earlier), whole(edited), whole(restated));
+    let (series_was, series_stated) = (whole(earlier), whole(edited));
     let series_newer = newer.map(whole);
+    // An occurrence must not refer to a guest that another client removed from the series.
+    if let Some(series) = &series_newer
+        && series.get(PARTICIPANTS) != series_was.get(PARTICIPANTS)
+        && restated.recurrence_overrides.is_some()
+    {
+        let lists = [&series_was, series, &series_stated]
+            .map(|event| event.get(PARTICIPANTS).cloned().unwrap_or_default());
+        let (guests, _) = joined_guests(earlier, lists, on_conflict);
+        restated.participants = serde_json::from_value(guests).unwrap_or_default();
+    }
+    let series_now = whole(restated);
     let empty = Map::new();
     let Some(overrides) = restated.recurrence_overrides.as_mut() else {
         return result;
@@ -211,7 +226,25 @@ pub(crate) fn keep_unedited_occurrences(
                     value(own, series_of_own, name) != value(stated, &series_stated, name)
                 })
         };
-        let of_server = |name: &str| on_conflict == OnConflict::KeepServer && in_conflict(name);
+        // Each guest is a field of its own. With no override, the guests are those of the series.
+        let guests = differs(PARTICIPANTS).then(|| {
+            let own = match (&series_newer, before.is_empty() && !has_newer) {
+                (Some(series), true) => value(&empty, series, PARTICIPANTS),
+                _ => value(own, series_of_own, PARTICIPANTS),
+            };
+            let was = value(before, &series_was, PARTICIPANTS);
+            let now = value(stated, &series_stated, PARTICIPANTS);
+            joined_guests(earlier, [was, own, now], on_conflict)
+        });
+        result.refused |= on_conflict == OnConflict::Fail
+            && guests.as_ref().is_some_and(|(_, conflict)| *conflict);
+        let in_conflict = |name: &str| match &guests {
+            Some((_, conflict)) if name == PARTICIPANTS => *conflict,
+            _ => in_conflict(name),
+        };
+        let of_server = |name: &str| {
+            name != PARTICIPANTS && on_conflict == OnConflict::KeepServer && in_conflict(name)
+        };
         // The start is a time in the zone, so both come from the same side.
         let moved = differs(START) || differs(TIME_ZONE);
         let mut kept = Map::new();
@@ -227,7 +260,10 @@ pub(crate) fn keep_unedited_occurrences(
         }
         for name in names {
             let was = value(before, &series_was, name);
-            let now = value(stated, &series_stated, name);
+            let now = match &guests {
+                Some((joined, _)) if name == PARTICIPANTS => joined.clone(),
+                _ => value(stated, &series_stated, name),
+            };
             let of_the_time = [START, TIME_ZONE].contains(&name);
             let unedited = was == now && !(of_the_time && moved)
                 || (name == DURATION && ends_as_before(&was))
@@ -257,6 +293,69 @@ pub(crate) fn keep_unedited_occurrences(
     result
 }
 
+/// The guests of an occurrence with the changes of both sides, and whether they are in conflict.
+///
+/// The three lists are the one before the edit, the one of the server and the one of the user.
+/// Each is a map of participants or null. `series` gives the other properties of the event.
+fn joined_guests(
+    series: &CalendarEvent,
+    lists: [Value; 3],
+    on_conflict: OnConflict,
+) -> (Value, bool) {
+    let [was, own, edited] = lists.map(|guests| with_guests(series, guests));
+    let conflicts = Events::conflicts(&was, &own, &edited);
+    let kept = match on_conflict {
+        OnConflict::KeepServer => &conflicts,
+        OnConflict::KeepLocal | OnConflict::Fail => &BTreeSet::new(),
+    };
+    let patch = Events::diff_since_except(&was, &own, &edited, kept);
+    (shown_guests(own, &patch), !conflicts.is_empty())
+}
+
+/// The guests of an occurrence after an update that got no answer, without the changes of
+/// other clients. `None` if the server shows nothing of the update.
+///
+/// The three lists are the one before the update, the one of the server and the sent one.
+fn landed_guests(series: &CalendarEvent, lists: [Value; 3]) -> Option<Value> {
+    let [was, now, sent] = lists.map(|guests| with_guests(series, guests));
+    let missing: Vec<String> = diff_mapped(&now, &sent)
+        .iter()
+        .map(|(path, value)| conflict_unit(path, value, &now))
+        .collect();
+    let mut landed = diff_mapped(&was, &sent);
+    landed.retain(|path, value| {
+        // Another client can have changed a guest that the update added.
+        let added = calendar_address(value).is_some_and(|address| {
+            holds(
+                now.participants.as_ref().unwrap_or(&BTreeMap::new()),
+                address,
+            )
+        });
+        let unit = conflict_unit(path, value, &was);
+        added || !missing.iter().any(|other| overlaps(other, &unit))
+    });
+    (!landed.is_empty()).then(|| shown_guests(was, &landed))
+}
+
+/// The event `series` with only the map `guests`.
+fn with_guests(series: &CalendarEvent, guests: Value) -> CalendarEvent {
+    let mut event = series.clone();
+    event.recurrence_overrides = None;
+    event.participants = serde_json::from_value(guests).unwrap_or_default();
+    event
+}
+
+/// The guests of `event` after `patch`, as the lines of a component give them.
+///
+/// The lines give the keys that an override must have to go out.
+fn shown_guests(mut event: CalendarEvent, patch: &Map<String, Value>) -> Value {
+    let guests = series_guests_after(&event, patch);
+    event.participants = Some(guests).filter(|guests| !guests.is_empty());
+    let shown = ical_to_event_with_iana_zones(&event_to_ical(&event));
+    let guests = shown.ok().and_then(|event| event.participants);
+    guests.map_or(Value::Null, |guests| json!(guests))
+}
+
 /// `landed` with the fields of each occurrence that an update from `old` to `sent` changed.
 ///
 /// `landed` is the event after that update, by whole overrides, or `None` if it shows nothing
@@ -272,6 +371,9 @@ pub(crate) fn with_landed_occurrences(
         let own = own_value(event, id).and_then(Value::as_object);
         own.filter(|fields| !fields.contains_key(EXCLUDED))
     };
+    // Serialising an event cannot fail: it holds strings, numbers and JSON values.
+    let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
+    let (series_was, series_now, series_sent) = (whole(old), whole(shown), whole(sent));
     let mut joined = BTreeMap::new();
     for id in sent.recurrence_overrides.iter().flatten().map(|(id, _)| id) {
         let (Some(now), Some(stated)) = (fields(shown, id), fields(sent, id)) else {
@@ -286,8 +388,22 @@ pub(crate) fn with_landed_occurrences(
             },
         };
         let mut after = before.clone();
+        let lists = [
+            (before, &series_was),
+            (now, &series_now),
+            (stated, &series_sent),
+        ]
+        .map(|(own, series)| occurrence_value(id, own, series, PARTICIPANTS));
+        if lists[0] != lists[2]
+            && let Some(guests) = landed_guests(old, lists)
+        {
+            after.insert(PARTICIPANTS.to_owned(), guests);
+        }
         for name in before.keys().chain(stated.keys()) {
             let name = name.as_str();
+            if name == PARTICIPANTS {
+                continue;
+            }
             let unit = fields_of_unit(&name);
             if unit.iter().all(|name| now.get(*name) == stated.get(*name)) {
                 match stated.get(name) {
@@ -320,6 +436,8 @@ pub(crate) struct KeptOccurrences {
     pub edited_guests: BTreeSet<String>,
     /// The units of the overrides that have the changes of both sides. They are no conflict.
     pub joined: BTreeSet<String>,
+    /// Both sides changed the same guest of an occurrence, and the save must fail then.
+    pub refused: bool,
 }
 
 /// The fields of an override that have a meaning only together with `name`.

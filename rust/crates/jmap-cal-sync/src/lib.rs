@@ -1292,6 +1292,9 @@ impl CalSync {
             } else {
                 patch::KeptOccurrences::default()
             };
+        if kept_occurrences.refused {
+            return Err(SyncError::OutOfSync(uid.to_owned()));
+        }
         let event = &restated;
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {

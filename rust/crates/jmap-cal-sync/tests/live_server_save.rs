@@ -2424,3 +2424,78 @@ fn the_files_of_one_occurrence_reach_the_real_server() {
 
     sync.remove_component(&id).unwrap();
 }
+
+/// Two clients change different guests of one occurrence from the same version of the series.
+/// The occurrence on the server must have both changes.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn two_clients_change_different_guests_of_one_occurrence_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar = client.calendars(&account_id).unwrap().into_iter().next();
+    let calendar_id = calendar
+        .and_then(|calendar| calendar.id)
+        .expect("the write-test account needs a default calendar");
+    let sync = CalSync::new(client, account_id, calendar_id);
+    let suffix = unique_suffix();
+    let guest = |name: &str, status: &str| {
+        format!("ATTENDEE;PARTSTAT={status}:mailto:{name}-{suffix}@agent-guests.test\r\n")
+    };
+    let component = |day: &str, rest: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:agent-guests-{suffix}\r\nSUMMARY:agent-guests-{suffix}\r\n\
+             DTSTART:{day}T100000Z\r\nDURATION:PT1H\r\n\
+             ORGANIZER:mailto:olga-{suffix}@agent-guests.test\r\n{rest}END:VEVENT\r\n"
+        )
+    };
+    let text = |guests: Option<String>| {
+        let series = format!(
+            "RRULE:FREQ=DAILY;COUNT=5\r\n{}{}",
+            guest("vera", "NEEDS-ACTION"),
+            guest("wim", "NEEDS-ACTION")
+        );
+        let own = guests.map(|guests| {
+            component(
+                "20261211",
+                &format!("RECURRENCE-ID:20261211T100000Z\r\n{guests}"),
+            )
+        });
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n{}{}END:VCALENDAR\r\n",
+            component("20261210", &series),
+            own.unwrap_or_default()
+        )
+    };
+    let id = sync.save_component(&text(None), None).unwrap().uid;
+    let shown = sync.load_component(&id).unwrap().icalendar;
+    let save = |guests: String| {
+        let base = Base {
+            icalendar: &shown,
+            on_conflict: OnConflict::KeepServer,
+        };
+        sync.save_component_since(Some(base), &text(Some(guests)), Some(&id), Itip::Send)
+            .unwrap();
+    };
+
+    save(guest("vera", "NEEDS-ACTION") + &guest("wim", "DECLINED") + &guest("xenia", "TENTATIVE"));
+    save(guest("vera", "ACCEPTED") + &guest("wim", "NEEDS-ACTION"));
+    let after = sync.load_component(&id).unwrap().icalendar;
+    let after = after.replace("\r\n ", "");
+    sync.remove_component(&id).unwrap();
+    let own = &after[after.rfind("BEGIN:VEVENT").unwrap()..];
+    assert!(own.contains("RECURRENCE-ID"), "{after}");
+    for (name, status) in [
+        ("vera", "ACCEPTED"),
+        ("wim", "DECLINED"),
+        ("xenia", "TENTATIVE"),
+    ] {
+        let address = format!("mailto:{name}-{suffix}@agent-guests.test");
+        let line = attendee_line(own, &address).expect("the guest");
+        assert!(line.contains(&format!("PARTSTAT={status}")), "{own}");
+    }
+}
