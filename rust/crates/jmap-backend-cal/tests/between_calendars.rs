@@ -8103,3 +8103,29 @@ fn an_event_that_moves_back_offline_keeps_the_change_of_another_client() {
         }
     }
 }
+
+/// The upload of the event that came back overwrites it, and the editor is still open.
+#[test]
+fn an_event_that_moved_back_can_change_again_in_the_same_editor() {
+    for more in [json!({}), series()] {
+        let calendars = Calendars::with_event(more.clone());
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.set_online(false);
+        let edited = retitled(from, "Team", "Board");
+        move_event(from, to, ID).unwrap();
+        let rows = to.backend.cached_components();
+        let row = rows.keys().next().unwrap().split(' ').next().unwrap();
+        move_event(to, from, row).unwrap();
+        calendars.change_on_the_server(json!({"description": "New"}));
+        calendars.go_online(false);
+
+        from.modify_all(&edited).unwrap();
+
+        let event = &calendars.events()[0];
+        let on_server = found(&[(TEAM, "Board", "CAL1")]);
+        assert_eq!(calendars.on_server(), on_server, "{more}");
+        assert_eq!(event["description"], "New", "{more}");
+        assert_eq!(event["recurrenceOverrides"], more["recurrenceOverrides"]);
+        assert_eq!(from.notices(), [""; 0], "{more}");
+    }
+}

@@ -96,7 +96,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   showed two times or kept its old values. Now it goes to the day that you edited.
   The same is true if you changed that day and all future ones.
 - You were offline and moved an event to a different calendar and back. If another
-  client had changed the event, that change was lost with no message. Now it stays.
+  client had changed the event, that change was lost with no message. Now it stays,
+  also if you save the event again in an editor that is still open.
 - You made an event a repeating one, clicked "Save", and then selected a different
   calendar in the same editor. The event moved, but Evolution said that it had
   changed on the server, and you could not save and close the editor. Now you can.

@@ -806,8 +806,8 @@ pub(crate) unsafe fn save_component_with_retry(
     );
 
     let mut new_extra = edit_base::extra(&info.icalendar, extra.as_deref());
-    if let Some(shown) = shown_before_move
-        .filter(|shown| !is_overwrite && moved_base::is_version_of(shown, &info.uid))
+    if let Some(shown) =
+        shown_before_move.filter(|shown| moved_base::is_version_of(shown, &info.uid))
     {
         new_extra = edit_base::with_base(&new_extra, &shown);
     }
