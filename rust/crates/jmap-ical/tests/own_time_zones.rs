@@ -3,7 +3,7 @@
 
 //! The IANA name for a time zone that the text defines itself (JSCalendar 2.0 permits no other).
 
-use jmap_ical::{ical_to_event, ical_to_event_with_iana_zones};
+use jmap_ical::{ical_to_event, ical_to_event_preferring_zone, ical_to_event_with_iana_zones};
 
 /// A `VTIMEZONE` with the rules `standard` and `daylight`: offset before, offset after, rule.
 fn zone(tzid: &str, standard: [&str; 3], daylight: Option<[&str; 3]>) -> String {
@@ -162,4 +162,61 @@ fn a_known_name_stays_beside_a_different_definition() {
     let zones = zone("Europe/Berlin", ["+0900", "+0900", ""], None);
     let text = event(&zones, "Europe/Berlin", "");
     assert_eq!(named(&text), (Some("Europe/Berlin".to_owned()), false));
+}
+
+/// Havana had the offsets of New York from 2013 to 2025, and Cairo had no summer time then.
+#[test]
+fn a_series_that_began_long_ago_gets_a_zone_that_is_still_equal() {
+    let york = zone(
+        "Office",
+        ["-0400", "-0500", "BYDAY=1SU;BYMONTH=11"],
+        Some(["-0500", "-0400", "BYDAY=2SU;BYMONTH=3"]),
+    );
+    let two_hours = zone("Office", ["+0200", "+0200", ""], None);
+    for (zones, expected) in [
+        (york, "America/New_York"),
+        (two_hours, "Europe/Kaliningrad"),
+    ] {
+        let text = event(&zones, "Office", DAILY).replace("20270115T", "20160115T");
+        assert_eq!(named(&text), (Some(expected.to_owned()), false));
+    }
+}
+
+/// The rules of today do not count for a series that is over.
+#[test]
+fn a_series_that_ended_gets_the_zone_of_its_time() {
+    let standard = ["+0400", "+0300", "BYDAY=-1SU;BYMONTH=10"];
+    let daylight = Some(["+0300", "+0400", "BYDAY=-1SU;BYMONTH=3"]);
+    let zones = zone("Office", standard, daylight);
+    for (until, is_named) in [(";UNTIL=20091201T000000Z", true), ("", false)] {
+        let rule = format!("RRULE:FREQ=DAILY{until}\r\n");
+        let text = event(&zones, "Office", &rule).replace("20270115T", "20080115T");
+        let (name, _) = named(&text);
+        assert_eq!(name.as_deref() != Some("Office"), is_named, "{name:?}");
+    }
+}
+
+/// Several time zones have the offsets of Berlin.
+#[test]
+fn an_equal_preferred_time_zone_comes_first() {
+    let (standard, daylight) = EUROPE;
+    let text = event(&zone("Office", standard, daylight), "Office", DAILY);
+    for (preferred, expected) in [
+        ("Europe/Berlin", "Europe/Berlin"),
+        ("Europe/London", "Europe/Budapest"),
+        ("/example.com/None", "Europe/Budapest"),
+    ] {
+        let event = ical_to_event_preferring_zone(&text, Some(preferred)).unwrap();
+        assert_eq!(event.time_zone.as_deref(), Some(expected));
+    }
+}
+
+/// A series can consist of single dates, and a zone that fits only the start is not sufficient.
+#[test]
+fn a_series_of_dates_with_no_equal_time_zone_stays() {
+    let (standard, _) = EUROPE;
+    let daylight = Some(["+0100", "+0200", "BYDAY=2SU;BYMONTH=6"]);
+    let zones = zone("Office", standard, daylight);
+    let text = event(&zones, "Office", "RDATE;TZID=Office:20270501T090000\r\n");
+    assert_eq!(named(&text), (Some("Office".to_owned()), false));
 }

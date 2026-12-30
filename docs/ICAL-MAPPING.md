@@ -800,10 +800,14 @@ identifier. Thus the calendar backend saves with `ical_to_event_with_iana_zones`
 That function replaces a zone that the document defines with an IANA zone that
 has the same UTC offsets at the time of day of the event:
 
-- For a series, the offsets must be equal for five years, or else for one year.
+- For a series (`RRULE` or `RDATE`), the offsets must be equal for five years, or
+  else for one year. If the series did not end before today, they must also be
+  equal for the same number of years from today.
 - For one event or one occurrence, they must be equal for one year, or else at
   the start.
 - If no IANA zone is equal, the zone stays as described above.
+- An update keeps the zone that the event has on the server, if that zone is equal
+  (`ical_to_event_preferring_zone`).
 
 A definition is all or nothing. The mapping drops the whole definition in
 these cases:

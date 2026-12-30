@@ -8,9 +8,9 @@
 //! The drawing side has only the name of the zone. The reading side uses this
 //! data when the document has no `VTIMEZONE`.
 
-use jiff::ToSpan;
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Timestamp, ToSpan};
 
 use crate::event::WINDOWS_TIME_ZONES;
 
@@ -48,18 +48,28 @@ pub(crate) fn is_known(name: &str) -> bool {
 ///
 /// `offset` gives the UTC offset of a local time. The offsets must be equal on each day for five
 /// years if the event `repeats`, or else for one year. If no time zone does, one year or the
-/// start alone is sufficient.
+/// start alone is sufficient. For a series that did not end before today, the same number of
+/// years from today must also be equal, because the rules of a country can change. The time zone
+/// `preferred` comes before all others.
 pub(crate) fn equivalent(
     offset: impl Fn(&str) -> Option<i64>,
     start: &str,
     repeats: bool,
+    until: Option<&str>,
+    preferred: Option<&str>,
 ) -> Option<String> {
     const YEAR: i32 = 366;
     let start = civil(start)?;
-    let main = WINDOWS_TIME_ZONES
-        .iter()
-        .map(|(_, name)| (*name).to_owned());
-    let mut names: Vec<String> = main.collect();
+    let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
+    let today = today.to_datetime(start.time());
+    let ended = until.and_then(civil).is_some_and(|until| until < today);
+    let mut firsts = vec![start];
+    if repeats && !ended && start < today {
+        firsts.push(today);
+    }
+    let main = WINDOWS_TIME_ZONES.iter().map(|(_, name)| *name);
+    let first = preferred.into_iter().chain(main);
+    let mut names: Vec<String> = first.map(str::to_owned).collect();
     let mut others: Vec<String> = jiff::tz::db()
         .available()
         .map(|name| name.to_string())
@@ -69,21 +79,24 @@ pub(crate) fn equivalent(
     names.extend(others);
 
     let periods = if repeats { [5 * YEAR, YEAR] } else { [YEAR, 1] };
-    let sample = |day: i32| {
-        let local = start.checked_add(day.days()).ok()?;
+    let sample = |first: DateTime, day: i32| {
+        let local = first.checked_add(day.days()).ok()?;
         Some((local, offset(&local.to_string())?))
     };
     periods.into_iter().find_map(|days| {
-        let mut offsets = vec![sample(0)?];
-        for day in (7..=days).step_by(7) {
-            let next = sample(day)?;
-            // The calculation of an offset is slow, so look at each day only near a change.
-            if offsets.last().is_none_or(|(_, last)| *last != next.1) {
-                for between in day - 6..day {
-                    offsets.push(sample(between)?);
+        let mut offsets = Vec::new();
+        for first in &firsts {
+            offsets.push(sample(*first, 0)?);
+            for day in (7..=days).step_by(7) {
+                let next = sample(*first, day)?;
+                // The calculation of an offset is slow, so look at each day only near a change.
+                if offsets.last().is_none_or(|(_, last)| *last != next.1) {
+                    for between in day - 6..day {
+                        offsets.push(sample(*first, between)?);
+                    }
                 }
+                offsets.push(next);
             }
-            offsets.push(next);
         }
         let mut names = names.iter();
         names.find(|name| has_offsets(name, &offsets)).cloned()

@@ -35,8 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical, event_to_ical_with_all_attachments,
-    ical_to_event_with_iana_zones, maps_recurrence_rule, maps_time_zone, prune_time_zones,
-    read_occurrences, unstateable_until,
+    ical_to_event_preferring_zone, ical_to_event_with_iana_zones, maps_recurrence_rule,
+    maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
@@ -1202,16 +1202,7 @@ impl CalSync {
             };
         };
 
-        self.write_update(
-            uid,
-            base,
-            &event,
-            icalendar,
-            itip,
-            schedule,
-            how,
-            WRITE_TRIES,
-        )
+        self.write_update(uid, base, icalendar, itip, schedule, how, WRITE_TRIES)
     }
 
     /// Adds the event `id` of another calendar to this one, with the text that the user moved.
@@ -1225,12 +1216,10 @@ impl CalSync {
         icalendar: &str,
         itip: Itip,
     ) -> Result<LoadedComponent, SyncError> {
-        let event = ical_to_event_with_iana_zones(icalendar)?;
         let schedule = self.schedules(itip);
         self.write_update(
             id,
             base,
-            &event,
             icalendar,
             itip,
             schedule,
@@ -1256,7 +1245,6 @@ impl CalSync {
         &self,
         uid: &str,
         base: Option<Base<'_>>,
-        event: &CalendarEvent,
         icalendar: &str,
         itip: Itip,
         default_schedule: bool,
@@ -1268,9 +1256,11 @@ impl CalSync {
             tracing::debug!(uid, "the event is not in this calendar any more");
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
-        let given = event;
+        // A zone that the text defines itself gets the name on the server, if that zone is equal.
+        let read = |text| ical_to_event_preferring_zone(text, current.time_zone.as_deref());
+        let event = &read(icalendar)?;
         // With no base, the lines on the server are unknown.
-        let kept_from = base.and_then(|base| ical_to_event_with_iana_zones(base.icalendar).ok());
+        let kept_from = base.and_then(|base| read(base.icalendar).ok());
         let whole = match (how, &kept_from) {
             (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
             (Update::Join, Some(moved_from)) => transfer::with_occurrences_of(moved_from, event),
@@ -1301,8 +1291,7 @@ impl CalSync {
             } else {
                 patch::KeptOccurrences::default()
             };
-        // The retry below starts from the text again.
-        let (stated, event) = (given, &restated);
+        let event = &restated;
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {
             (Some((lines, _)), _) => Kept::Held(lines),
@@ -1311,7 +1300,7 @@ impl CalSync {
         };
         let mut patch = match base {
             Some(base) => jmap_object_sync::patch_since::<Events>(
-                ical_to_event_with_iana_zones(base.icalendar),
+                read(base.icalendar),
                 base.on_conflict,
                 &current,
                 event,
@@ -1453,16 +1442,9 @@ impl CalSync {
                 }
                 self.load_saved(uid, read, kept, &files.base, contents)
             }
-            Err(error) if tries > 1 && error.is_state_mismatch() => self.write_update(
-                uid,
-                base,
-                stated,
-                icalendar,
-                itip,
-                default_schedule,
-                how,
-                tries - 1,
-            ),
+            Err(error) if tries > 1 && error.is_state_mismatch() => {
+                self.write_update(uid, base, icalendar, itip, default_schedule, how, tries - 1)
+            }
             Err(error) => {
                 tracing::warn!(
                     account_id,

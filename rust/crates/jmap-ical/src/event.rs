@@ -3929,26 +3929,44 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
 ///
 /// Returns the same errors as [`ical_to_event`].
 pub fn ical_to_event_with_iana_zones(text: &str) -> Result<CalendarEvent, ICalError> {
+    ical_to_event_preferring_zone(text, None)
+}
+
+/// As [`ical_to_event_with_iana_zones`], but takes the IANA time zone `preferred` if it is equal.
+///
+/// Several IANA time zones can have the same UTC offsets. With the name that the server has, a
+/// received message does not change the time zone of the event.
+///
+/// # Errors
+///
+/// Returns the same errors as [`ical_to_event`].
+pub fn ical_to_event_preferring_zone(
+    text: &str,
+    preferred: Option<&str>,
+) -> Result<CalendarEvent, ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
     let zones = stated_zones(components);
     let mut event = read_event(components, &zones)?;
-    if name_own_zones(&mut event, &zones) {
+    if name_own_zones(&mut event, &zones, preferred) {
         event.time_zones = read_time_zones(components, &event);
     }
     Ok(event)
 }
 
 /// Gives an IANA name to each time zone of `event` that has none. Returns true after a change.
-fn name_own_zones(event: &mut CalendarEvent, zones: &Zones) -> bool {
+fn name_own_zones(event: &mut CalendarEvent, zones: &Zones, preferred: Option<&str>) -> bool {
+    let rule = event.recurrence_rule.as_ref();
+    let until = rule.and_then(|rule| rule.until.clone());
     let iana_name = |tzid: Option<&str>, start: Option<&str>, repeats: bool| {
         let tzid = tzid.filter(|tzid| !is_utc(tzid) && !crate::iana::is_known(tzid))?;
         let observances = &find_zone(tzid, zones)?.observances;
         let offset = |local: &str| local_offset_in_zone(observances, local);
-        crate::iana::equivalent(offset, start?, repeats)
+        crate::iana::equivalent(offset, start?, repeats, until.as_deref(), preferred)
     };
     let mut changed = false;
-    let repeats = event.recurrence_rule.is_some();
+    // A series can also consist of single dates (`RDATE`).
+    let repeats = rule.is_some() || event.recurrence_overrides.is_some();
     let start = event.start.as_deref();
     if let Some(name) = iana_name(event.time_zone.as_deref(), start, repeats) {
         event.time_zone = Some(name);

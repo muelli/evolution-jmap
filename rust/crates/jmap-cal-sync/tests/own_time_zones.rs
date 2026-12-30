@@ -107,6 +107,30 @@ fn a_stored_own_time_zone_stays_after_a_different_edit() {
     }
 }
 
+/// The server already has the invitation, in the time zone that the organizer or the server chose.
+#[test]
+fn a_received_message_keeps_an_equal_time_zone_of_the_server() {
+    for tzid in NAMES {
+        for more in ["", "RRULE:FREQ=WEEKLY\r\n"] {
+            let fixture = Fixture::start();
+            let id = fixture.seed(&fixture.ours, "Review", "2027-07-15T09:00:00");
+            let mut held = json!({"uid": "review", "timeZone": "Europe/Berlin"});
+            if !more.is_empty() {
+                held["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+            }
+            fixture.patch(&id, held);
+            let text = event(tzid, "review", more).replace("SUMMARY:Review", "SUMMARY:Agenda");
+            let received = Itip::Received { reply: true };
+            let sync = fixture.sync();
+            sync.save_component_since(None, &text, None, received)
+                .unwrap();
+            let stored = fixture.event(&id);
+            assert_eq!(stored.title.as_deref(), Some("Agenda"));
+            assert_eq!(stored.time_zone.as_deref(), Some("Europe/Berlin"), "{tzid}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
 fn live_server_an_event_with_an_own_time_zone_can_be_saved() {
