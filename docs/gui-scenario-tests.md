@@ -848,6 +848,22 @@ steps and checks:
 
 The log must show no error of evolution-jmap.
 
+### `event-occurrence-edit-offline`
+
+The account connects through `fault_proxy.py` and has two daily series that
+start yesterday. In the first one, the occurrence of today has a title of its
+own. The scenario does these steps and checks:
+
+1. Open the occurrence of today of the first series. The test then changes the
+   description of that series on the server, and the calendar refreshes.
+2. Stop the proxy, so that the server is not reachable. Change the description
+   in the open editor and save.
+3. Change the title of the occurrence of today of the second series and save
+   with **This Instance Only**. The test changes the same title on the server.
+4. Start the proxy again. On the server, the first occurrence must have the
+   description of the user. The second one must keep the title that the test set.
+   The two series must not change.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
