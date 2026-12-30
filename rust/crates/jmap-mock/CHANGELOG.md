@@ -31,6 +31,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `forbiddenMailFrom` with the given SMTP reply.
 
 ### Changed
+- `ServerState::calendar_event_patch_needs_parents` also makes `CalendarEvent/set`
+  refuse an update that leaves a path in an override below a member that the
+  series does not have, as Stalwart does.
 - An `Email/set` update that changes nothing gives no new state and no entry in
   `Email/changes`, as Stalwart does.
 - `EmailSubmission/set` with `onSuccessUpdateEmail` also gives the answer of the

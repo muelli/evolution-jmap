@@ -142,6 +142,8 @@ pub struct ServerState {
     pub without_scheduling: bool,
     /// Whether `CalendarEvent/set` refuses a patch whose parent path does not exist.
     /// Cyrus does this; RFC 8620 section 5.3 requires it.
+    /// It then also refuses an update that leaves an override path with no parent.
+    /// Stalwart does this; RFC 8984 section 1.4.9 requires it.
     pub calendar_event_patch_needs_parents: bool,
     /// Optional `maxParticipantsPerEvent` (draft-ietf-jmap-calendars section 5.9).
     /// `None` means no limit, and the capability stays unadvertised.

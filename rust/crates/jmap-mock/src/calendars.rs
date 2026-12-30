@@ -248,6 +248,26 @@ fn version_is_2_0(event: &CalendarEvent) -> Result<(), SetError> {
     Ok(())
 }
 
+/// Refuse an override with a path below a member that the series does not have.
+/// RFC 8984 section 1.4.9 makes it invalid, and Stalwart 1.3.2 gives this error.
+fn overrides_have_parents(event: &CalendarEvent) -> Result<(), SetError> {
+    let series = serde_json::to_value(event).unwrap_or_default();
+    for (id, fields) in event.recurrence_overrides.iter().flatten() {
+        let missing = fields
+            .as_object()
+            .and_then(|fields| missing_parent(&series, fields));
+        if let Some(path) = missing {
+            let path = path.replace('~', "~0").replace('/', "~1");
+            return Err(SetError::new(error::set::INVALID_PROPERTIES)
+                .with_description(
+                    "The patch object could not be applied to the recurrence override.",
+                )
+                .with_properties([format!("recurrenceOverrides/{id}/{path}")]));
+        }
+    }
+    Ok(())
+}
+
 /// Validate JSCalendar (RFC 8984) event properties for create and update.
 fn validate_calendar_event_properties(event: &CalendarEvent) -> Result<(), SetError> {
     // RFC 8984 §4.1.5 showWithoutTime invariants.
@@ -628,6 +648,9 @@ pub fn calendar_event_set(
             in_known_calendars(patched, calendars)?;
             version_is_2_0(patched)?;
             validate_participant_limit(patched, max_participants)?;
+            if patch_needs_parents {
+                overrides_have_parents(patched)?;
+            }
             schedulable(patched, &own_addresses, send_scheduling_messages)
         },
         |_id, existing| schedulable(existing, &own_addresses, send_scheduling_messages),

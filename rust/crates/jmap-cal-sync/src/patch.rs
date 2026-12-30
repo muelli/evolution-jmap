@@ -2412,7 +2412,72 @@ pub(crate) fn complete(
         }
     }
     whole_set_for_star(patch, KEYWORDS, current.keywords.as_ref());
+    state_values_without_parents(patch, current);
     diff_time_zones(patch, current, edited);
+}
+
+/// Makes a value of an occurrence whole if `patch` removes the parent of its path, for example the
+/// place of the series. The occurrence then shows the same as before.
+///
+/// RFC 8984 section 1.4.9 makes a path with no parent invalid, and Stalwart refuses the update.
+/// For guests, see [`drop_answers_of_removed_guests`].
+fn state_values_without_parents(patch: &mut Map<String, Value>, current: &CalendarEvent) {
+    let property = |path: &str| path.split('/').next().unwrap_or(path).to_owned();
+    let of_series = |(path, _): &(&String, &Value)| property(path) != OVERRIDES;
+    let series_patch: Map<String, Value> = patch
+        .iter()
+        .filter(of_series)
+        .map(|(path, value)| (path.clone(), value.clone()))
+        .collect();
+    let Some(changed) = usable_override(current, &series_patch) else {
+        return;
+    };
+    let mut whole = Vec::new();
+    for (id, held) in overrides_left(patch, current) {
+        let entry = format!("{OVERRIDES}/{}", escaped(id));
+        let Some(fields) = patch.get(&entry).unwrap_or(held).as_object() else {
+            continue;
+        };
+        let mut stated = fields.clone();
+        for (name, after) in changed
+            .fields
+            .iter()
+            .filter(|(name, _)| *name != PARTICIPANTS)
+        {
+            let below = format!("{name}/");
+            let mut own = fields.clone();
+            own.retain(|path, _| path.starts_with(&below));
+            if own.is_empty() || has_parents(after, &own) {
+                continue;
+            }
+            stated.retain(|path, _| !path.starts_with(&below));
+            let own = usable_override(current, &own);
+            match own.and_then(|mut own| own.fields.remove(name)) {
+                Some(Value::Object(members)) if !members.is_empty() => {
+                    stated.insert(name.clone(), Value::Object(members));
+                }
+                _ => {}
+            }
+        }
+        if stated != *fields {
+            whole.push((entry, Value::Object(stated)));
+        }
+    }
+    patch.extend(whole);
+}
+
+/// Whether the parent of each path of `own` exists in `value`, the property that they are below.
+fn has_parents(value: &Value, own: &Map<String, Value>) -> bool {
+    own.keys().all(|path| {
+        let mut segments = path.split('/').skip(1).map(unescaped).peekable();
+        let mut parent = Some(value);
+        while let Some(segment) = segments.next() {
+            if segments.peek().is_some() {
+                parent = parent.and_then(|parent| parent.get(&segment));
+            }
+        }
+        parent.is_some_and(Value::is_object)
+    })
 }
 
 /// Keeps each override valid when `patch` removes a guest from the series (see

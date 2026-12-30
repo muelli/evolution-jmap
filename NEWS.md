@@ -26,6 +26,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the same name. The new file then replaced the older one on the server, with no
   message. This also applied to a file of one occurrence and a file of its
   series. Now both files stay.
+- You gave one occurrence of a repeating event its own place, alarm or tag, and
+  then removed the place, the alarm or the tags of the series. Some servers, for
+  example Stalwart, refused each try to save this. Now it is saved, and the
+  occurrence keeps what it showed.
 - You deleted an occurrence offline that you or the server had changed before.
   The upload put it back, with no message. The same could happen when you deleted
   an occurrence and all future ones. Now they stay deleted.
