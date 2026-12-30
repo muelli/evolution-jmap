@@ -5420,3 +5420,39 @@ fn an_older_occurrence_keeps_its_version_after_a_lost_answer() {
         expected
     );
 }
+
+/// The calendar has two versions of the event. EDS calls this first edit a create.
+#[test]
+fn a_first_edit_of_an_occurrence_keeps_a_later_change_of_another_client() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let open = retitled(from, "Sauna", "Bath");
+    calendars.change_on_the_server(json!({"description": "New"}));
+    from.upload_and_refresh();
+    calendars.set_online(false);
+    let texts = texts_of(from);
+    let series = texts.iter().find(|text| text.contains("SUMMARY:Team"));
+    let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Chess\r\n\
+               DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+    let edited = occurrence_of_series(series.unwrap(), own);
+    from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    let run = "recurrenceOverrides/2026-12-31T10:00:00/title";
+    calendars.change_on_the_server(json!({"description": "Newest", run: "Jog"}));
+    let mut expected = calendars.events().remove(0);
+    calendars.go_online(true);
+
+    expected["recurrenceOverrides"]["2027-01-01T10:00:00"] = json!({"title": "Chess"});
+    let after = calendars.events().remove(0);
+    for name in ["description", "recurrenceOverrides"] {
+        assert_eq!(after[name], expected[name]);
+    }
+
+    // The row still has the version of an editor that was open all the time.
+    from.save(&open, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    expected["recurrenceOverrides"]["2026-12-29T10:00:00"]["title"] = json!("Bath");
+    let after = calendars.events().remove(0);
+    assert_eq!(
+        after["recurrenceOverrides"],
+        expected["recurrenceOverrides"]
+    );
+}

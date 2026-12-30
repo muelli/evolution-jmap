@@ -689,8 +689,13 @@ pub(crate) unsafe fn save_component_with_retry(
         Some(uid) => sync.save_component_since_status(base, &icalendar, Some(uid), itip),
         None => {
             // The row of a new event has no server version, only the text of an upload with no answer.
+            // The row of an edited occurrence has versions, and an open editor can need them.
+            let has_versions = edited_row.is_some()
+                && stamp.is_some()
+                && edit_base::base_for(extra.as_deref(), stamp.as_deref()).is_ok();
             let earlier = match itip {
                 Itip::Received { .. } => None,
+                Itip::Send | Itip::Suppress if has_versions => extra.clone(),
                 Itip::Send | Itip::Suppress => extra.take(),
             };
             let earlier = earlier.and_then(|extra| {
