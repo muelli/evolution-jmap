@@ -14,19 +14,19 @@ use std::sync::{Mutex, MutexGuard, RwLock};
 use std::{iter, ptr};
 
 use eds_sys::{
-    E_CACHE_ERROR_NOT_FOUND, E_CACHE_EXCLUDE_DELETED, E_CACHE_INCLUDE_DELETED, E_CACHE_LOCK_WRITE,
-    E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_INVALID_OBJECT, E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND,
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
-    E_CAL_OBJ_MOD_THIS_AND_PRIOR, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
-    E_CLIENT_ERROR_OUT_OF_SYNC, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
-    E_CONFLICT_RESOLUTION_KEEP_LOCAL, E_OFFLINE_STATE_LOCALLY_DELETED,
-    E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED, E_SOURCE_EXTENSION_AUTHENTICATION,
-    EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache, ECalCacheOfflineChange,
-    ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
-    ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, EOfflineState,
-    ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT,
-    I_CAL_ANY_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH,
-    I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
+    E_CACHE_ERROR_NOT_FOUND, E_CACHE_EXCLUDE_DELETED, E_CACHE_INCLUDE_DELETED, E_CACHE_IS_ONLINE,
+    E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_CLIENT_ERROR_INVALID_OBJECT,
+    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
+    E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OBJ_MOD_THIS_AND_PRIOR,
+    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CLIENT_ERROR_OUT_OF_SYNC,
+    E_CLIENT_ERROR_REPOSITORY_OFFLINE, E_CONFLICT_RESOLUTION_KEEP_LOCAL,
+    E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED, E_OFFLINE_STATE_SYNCED,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECache, ECalBackend, ECalBackendSync, ECalCache,
+    ECalCacheOfflineChange, ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass,
+    ECalObjModType, ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters,
+    EOfflineState, ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags,
+    I_CAL_ANY_COMPONENT, I_CAL_ANY_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE,
+    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
     I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
     e_backend_get_source, e_cache_contains, e_cache_error_quark, e_cache_get_filename,
     e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
@@ -34,7 +34,7 @@ use eds_sys::{
     e_cal_cache_contains, e_cal_cache_get_component, e_cal_cache_get_component_as_string,
     e_cal_cache_get_component_extra, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_components_by_uid_as_string, e_cal_cache_get_offline_changes,
-    e_cal_cache_get_offline_state, e_cal_cache_offline_change_free,
+    e_cal_cache_get_offline_state, e_cal_cache_offline_change_free, e_cal_cache_remove_component,
     e_cal_cache_resolve_timezone_cb, e_cal_cache_search_with_callback,
     e_cal_cache_set_component_extra, e_cal_client_error_create, e_cal_client_error_quark,
     e_cal_component_clone, e_cal_component_get_as_string, e_cal_component_get_icalcomponent,
@@ -3236,6 +3236,66 @@ unsafe fn note_waiting_deletions(backend: *mut ECalMetaBackend, ids: *const GSLi
     }
 }
 
+/// Drops the rows of the deleted occurrences of the events `ids` that wait for an upload.
+///
+/// The saved series has an `EXDATE` for each of them. EDS keeps the row of an offline deletion,
+/// and gives it to each later save as a live occurrence, which undoes the deletion.
+///
+/// # Safety
+///
+/// As [`note_waiting_deletions`].
+unsafe fn drop_deleted_occurrences(backend: *mut ECalMetaBackend, ids: *const GSList) {
+    let none = ptr::null_mut();
+    // SAFETY: the contract of this function. The list and each id are freed once.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+            return;
+        };
+        let is_deleted = |uid, rid| {
+            let state =
+                e_cal_cache_get_offline_state(cache.as_ptr(), uid, rid, none, ptr::null_mut());
+            state == E_OFFLINE_STATE_LOCALLY_DELETED
+        };
+        for id in objects_in(ids).map(|id| id.cast_mut().cast::<ECalComponentId>()) {
+            if id.is_null() {
+                continue;
+            }
+            let uid = e_cal_component_id_get_uid(id);
+            // Without a series, or with a deleted one, the upload needs the rows.
+            if e_cal_cache_contains(cache.as_ptr(), uid, ptr::null(), E_CACHE_EXCLUDE_DELETED)
+                == GFALSE
+            {
+                continue;
+            }
+            let Some(uid) = read_string(uid).map(|uid| cstring_lossy(&uid)) else {
+                continue;
+            };
+            for row in missing_files::Rows::of(cache.as_ptr(), &uid).components() {
+                let row = e_cal_component_get_id(row);
+                let rid = e_cal_component_id_get_rid(row);
+                if is_deleted(uid.as_ptr(), rid) {
+                    let (uid, online) = (uid.as_ptr(), E_CACHE_IS_ONLINE);
+                    let mut failure = ptr::null_mut();
+                    e_cal_cache_remove_component(
+                        cache.as_ptr(),
+                        uid,
+                        rid,
+                        0,
+                        online,
+                        none,
+                        &mut failure,
+                    );
+                    if !failure.is_null() {
+                        tracing::warn!("could not drop the row of a deleted occurrence");
+                        g_error_free(failure);
+                    }
+                }
+                e_cal_component_id_free(row.cast());
+            }
+        }
+    }
+}
+
 /// Calls `act` with the cache, the server and the calendar id of the rows, if they are known.
 ///
 /// # Safety
@@ -4280,6 +4340,9 @@ unsafe extern "C" fn remove_objects_sync(
             new_events.retain(|event| !replaced.contains(&event.index));
             guard("note_waiting_deletions", (), || {
                 note_waiting_deletions(backend.cast(), rows);
+            });
+            guard("drop_deleted_occurrences", (), || {
+                drop_deleted_occurrences(backend.cast(), rows);
             });
             g_slist_free_full(rows, Some(e_cal_component_id_free));
             remove_uploaded_events(

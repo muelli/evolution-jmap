@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
-    E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache,
-    ECalBackendSync, EDataCal, e_cache_get_filename, e_cache_lock, e_cache_unlock,
-    e_cal_backend_get_cache_dir, e_cal_backend_set_cache_dir, e_cal_cache_get_component_extra,
-    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
+    E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache, ECalBackendSync, EDataCal, e_cache_get_filename,
+    e_cache_lock, e_cache_unlock, e_cal_backend_get_cache_dir, e_cal_backend_set_cache_dir,
+    e_cal_cache_get_component_extra, e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
     e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_save_component_sync,
     e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_new_from_string,
 };
@@ -5139,4 +5139,78 @@ fn a_file_of_the_editor_stays_after_a_failed_save() {
     from.modify_all(&text).unwrap();
     assert_eq!(contents_in(from, "Board"), ["first"]);
     assert!(!has_file_of_the_editor(from));
+}
+
+/// Offline, EDS keeps the row of a deleted occurrence and gives it to the next save.
+#[test]
+fn a_changed_occurrence_that_the_user_deletes_stays_deleted() {
+    const SAUNA: &str = "20261229T100000Z";
+    const RUN: &str = "20261231T100000Z";
+    let check = |case: &str, steps: &dyn Fn(&Fixture), title: &str, deleted: &[&str]| {
+        for online in [true, false] {
+            let case = format!("{case}, online {online}");
+            let calendars = Calendars::with_event(series());
+            let from = &calendars.from;
+            calendars.set_online(online);
+            steps(from);
+            let check_rows = || {
+                let rows = from.backend.cached_components();
+                assert!(rows.contains_key(&format!("{ID} ")), "{case}");
+                for rid in deleted {
+                    assert!(!rows.contains_key(&format!("{ID} {rid}")), "{case}: {rid}");
+                }
+                assert_eq!(rows.len(), 3 - deleted.len(), "{case}");
+            };
+            check_rows();
+            calendars.go_online(true);
+            check_rows();
+
+            let event = &calendars.events()[0];
+            assert_eq!(event["title"], title, "{case}");
+            for (rid, key) in [(SAUNA, "2026-12-29"), (RUN, "2026-12-31")] {
+                let occurrence = &event["recurrenceOverrides"][format!("{key}T10:00:00")];
+                let is_there = occurrence["title"].is_string();
+                assert_eq!(is_there, !deleted.contains(&rid), "{case}: {event}");
+            }
+            assert_eq!(from.notices(), [""; 0], "{case}");
+        }
+    };
+    let remove = |from: &Fixture, rid: &str| from.remove_one(ID, Some(rid));
+    let change_title = |from: &Fixture| {
+        from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+    };
+    check("one", &|from| remove(from, SAUNA), "Team", &[SAUNA]);
+    let change_first = |from: &Fixture| {
+        let text = retitled(from, "Sauna", "Bath");
+        from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        remove(from, SAUNA);
+    };
+    check("changed before", &change_first, "Team", &[SAUNA]);
+    let then_series = |from: &Fixture| {
+        remove(from, SAUNA);
+        change_title(from);
+    };
+    check("then the series", &then_series, "Board", &[SAUNA]);
+    let both = |from: &Fixture| {
+        remove(from, SAUNA);
+        remove(from, RUN);
+    };
+    check("both", &both, "Team", &[SAUNA, RUN]);
+    let future = |from: &Fixture| from.remove_scope(ID, Some(RUN), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+    check("future", &future, "Team", &[RUN]);
+}
+
+/// The deletion of the event waits for the upload, so its rows stay.
+#[test]
+fn a_deleted_series_with_a_deleted_occurrence_goes() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    calendars.set_online(false);
+    from.remove_one(ID, Some("20261229T100000Z"));
+    from.remove_one(ID, None);
+    calendars.go_online(true);
+
+    assert_eq!(calendars.events(), [json!(null); 0]);
+    assert_eq!(calendars.rows(), [0, 0]);
+    assert_eq!(from.notices(), [""; 0]);
 }

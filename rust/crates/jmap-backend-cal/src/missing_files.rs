@@ -432,13 +432,13 @@ unsafe fn waiting_rows(cache: *mut ECalCache) -> BTreeSet<String> {
 }
 
 /// The components of one event in the cache.
-struct Rows(*mut GSList);
+pub(crate) struct Rows(*mut GSList);
 
 impl Rows {
     /// # Safety
     ///
     /// `cache` must be live.
-    unsafe fn of(cache: *mut ECalCache, uid: &CString) -> Self {
+    pub(crate) unsafe fn of(cache: *mut ECalCache, uid: &CString) -> Self {
         let mut rows = ptr::null_mut();
         let none = ptr::null_mut();
         // SAFETY: the contract of this function, and a valid string and out pointer.
@@ -454,7 +454,7 @@ impl Rows {
         Self(rows)
     }
 
-    fn components(&self) -> impl Iterator<Item = *mut ECalComponent> {
+    pub(crate) fn components(&self) -> impl Iterator<Item = *mut ECalComponent> {
         // SAFETY: this value owns the list and its live components.
         let first = unsafe { self.0.as_ref() };
         // SAFETY: as above.

@@ -21,6 +21,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the same name. The new file then replaced the older one on the server, with no
   message. This also applied to a file of one occurrence and a file of its
   series. Now both files stay.
+- You deleted an occurrence offline that you or the server had changed before.
+  The upload put it back, with no message. The same could happen when you deleted
+  an occurrence and all future ones. Now they stay deleted.
 - An invitation can have a time zone of its own, for example "Customized Time
   Zone" from Exchange. When you accepted or saved such an event, its time could
   be wrong in other time zones, or the server refused the event. Now the event

@@ -364,12 +364,17 @@ impl<R: Refuse> Fixture<R> {
 
     /// Deletes the occurrence `rid`, or the whole event with `None`.
     pub fn remove_one(&self, id: &str, rid: Option<&str>) {
-        let uid = CString::new(id).unwrap();
-        let rid = rid.map(|rid| CString::new(rid).unwrap());
         let scope = match rid {
             Some(_) => E_CAL_OBJ_MOD_THIS,
             None => E_CAL_OBJ_MOD_ALL,
         };
+        self.remove_scope(id, rid, scope);
+    }
+
+    /// Deletes the occurrences in `scope`, which starts at `rid`.
+    pub fn remove_scope(&self, id: &str, rid: Option<&str>, scope: ECalObjModType) {
+        let uid = CString::new(id).unwrap();
+        let rid = rid.map(|rid| CString::new(rid).unwrap());
         // SAFETY: as in `save`, with a list of one live id.
         unsafe {
             let rid = rid.as_ref().map_or(ptr::null(), |rid| rid.as_ptr());
