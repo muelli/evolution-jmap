@@ -243,6 +243,27 @@ pub(crate) fn keep_unedited_occurrences(
         let changed_on_the_server = |name: &str| {
             own.get(name) != before.get(name) && !(was_of_series(name) && !own.contains_key(name))
         };
+        // With no override, each entry of a list is one of the series.
+        let of_no_override = is_gone || before.is_empty() && !has_newer;
+        // Each category and each reminder is a field of its own.
+        let lists: BTreeMap<&str, (Value, bool)> = ENTRY_LISTS
+            .into_iter()
+            .filter(|name| differs(name))
+            .map(|name| {
+                let (own, series_of_own) = match &series_newer {
+                    Some(series) if of_no_override => (&empty, series),
+                    _ => (own, series_of_own),
+                };
+                let sides = [
+                    value(before, &series_was, name),
+                    value(own, series_of_own, name),
+                    value(stated, &series_stated, name),
+                ];
+                let is_conflict = changed_on_the_server(name) && in_entry_conflict(&sides);
+                let keeps_server = is_conflict && on_conflict == OnConflict::KeepServer;
+                (name, (joined_entries(&sides, keeps_server), is_conflict))
+            })
+            .collect();
         // The two sides gave a field, or a field that belongs to it, different values.
         let in_conflict = |name: &str| {
             let unit = fields_of_unit(&name);
@@ -255,7 +276,7 @@ pub(crate) fn keep_unedited_occurrences(
         // Each guest is a field of its own. With no override, the guests are those of the series.
         let guests = differs(PARTICIPANTS).then(|| {
             let (own, series_of_own) = match &series_newer {
-                Some(series) if is_gone || before.is_empty() && !has_newer => (&empty, series),
+                Some(series) if of_no_override => (&empty, series),
                 _ => (own, series_of_own),
             };
             let own = value(own, series_of_own, PARTICIPANTS);
@@ -284,10 +305,14 @@ pub(crate) fn keep_unedited_occurrences(
             && guests.as_ref().is_some_and(|(_, conflict)| *conflict);
         let in_conflict = |name: &str| match &guests {
             Some((_, conflict)) if name == PARTICIPANTS => *conflict,
-            _ => in_conflict(name),
+            _ => match lists.get(name) {
+                Some((_, is_conflict)) => *is_conflict,
+                None => in_conflict(name),
+            },
         };
+        let is_joined = |name: &str| name == PARTICIPANTS || lists.contains_key(name);
         let of_server = |name: &str| {
-            name != PARTICIPANTS && on_conflict == OnConflict::KeepServer && in_conflict(name)
+            !is_joined(name) && on_conflict == OnConflict::KeepServer && in_conflict(name)
         };
         // The start is a time in the zone, so both come from the same side.
         let moved = differs(START) || differs(TIME_ZONE);
@@ -309,7 +334,10 @@ pub(crate) fn keep_unedited_occurrences(
             let was = value(before, &series_was, name);
             let now = match &guests {
                 Some((joined, _)) if name == PARTICIPANTS => joined.clone(),
-                _ => value(stated, &series_stated, name),
+                _ => match lists.get(name) {
+                    Some((joined, _)) => joined.clone(),
+                    None => value(stated, &series_stated, name),
+                },
             };
             let of_the_time = [START, TIME_ZONE].contains(&name);
             let unedited = was == now && !(of_the_time && moved)
@@ -499,6 +527,18 @@ pub(crate) fn with_landed_occurrences(
             if name == PARTICIPANTS {
                 continue;
             }
+            if ENTRY_LISTS.contains(&name) {
+                let sides = [
+                    (before, &series_was),
+                    (now, &series_now),
+                    (stated, &series_sent),
+                ]
+                .map(|(own, series)| occurrence_value(id, own, series, name));
+                if let Some(entries) = landed_entries(&sides) {
+                    after.insert(name.to_owned(), entries);
+                }
+                continue;
+            }
             let unit = fields_of_unit(&name);
             if unit.iter().all(|name| now.get(*name) == stated.get(*name)) {
                 match stated.get(name) {
@@ -522,6 +562,55 @@ pub(crate) fn with_landed_occurrences(
     let overrides = event.recurrence_overrides.get_or_insert_default();
     overrides.extend(joined);
     Some(event)
+}
+
+/// The keys that `was` and `edited` give different entries.
+fn changed_entries<'a>(was: &'a Value, edited: &'a Value) -> BTreeSet<&'a str> {
+    let sides = [was, edited].into_iter().filter_map(Value::as_object);
+    let keys = sides.flat_map(Map::keys).map(String::as_str);
+    keys.filter(|key| was.get(key) != edited.get(key)).collect()
+}
+
+/// `entries` with the values of `from` for `keys`. An empty list is `null` (RFC 8984).
+fn with_entries(entries: &Value, from: &Value, keys: BTreeSet<&str>) -> Value {
+    let mut entries = entries.as_object().cloned().unwrap_or_default();
+    for key in keys {
+        match from.get(key) {
+            Some(entry) => entries.insert(key.to_owned(), entry.clone()),
+            None => entries.remove(key),
+        };
+    }
+    match entries.is_empty() {
+        true => Value::Null,
+        false => Value::Object(entries),
+    }
+}
+
+/// Whether the user and the server gave one entry of a list different values.
+///
+/// The three lists are the one before the edit, the one of the server and the edited one.
+fn in_entry_conflict([was, own, edited]: &[Value; 3]) -> bool {
+    let mut changed = changed_entries(was, edited).into_iter();
+    changed.any(|key| own.get(key) != was.get(key) && own.get(key) != edited.get(key))
+}
+
+/// The list of the server with the entries that the user changed, see [`in_entry_conflict`].
+///
+/// With `keeps_server`, an entry that both sides changed has the value of the server.
+fn joined_entries([was, own, edited]: &[Value; 3], keeps_server: bool) -> Value {
+    let mut changed = changed_entries(was, edited);
+    changed.retain(|key| !keeps_server || own.get(key) == was.get(key));
+    with_entries(own, edited, changed)
+}
+
+/// The list before an update, with the entries of the update that the server has now.
+///
+/// The lists are the one before the update, the one now and the one that the update sent.
+/// `None` if the server has no such entry.
+fn landed_entries([was, now, sent]: &[Value; 3]) -> Option<Value> {
+    let mut landed = changed_entries(was, sent);
+    landed.retain(|key| now.get(key) == sent.get(key));
+    (!landed.is_empty()).then(|| with_entries(was, sent, landed))
 }
 
 /// What [`keep_unedited_occurrences`] found out about the overrides.
@@ -2486,7 +2575,7 @@ fn guest_segment(path: &str) -> Option<&str> {
 }
 
 /// The key that [`escaped`] gave the segment for.
-fn unescaped(segment: &str) -> String {
+pub(crate) fn unescaped(segment: &str) -> String {
     segment.replace("~1", "/").replace("~0", "~")
 }
 
@@ -2615,8 +2704,13 @@ fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &Cale
     }
 }
 
-const ALERTS: &str = "alerts";
+pub(crate) const ALERTS: &str = "alerts";
 const KEYWORDS: &str = "keywords";
+
+/// The fields of an occurrence whose entries each side can change on its own.
+///
+/// The guests are such a field too, but an override can name them by paths.
+const ENTRY_LISTS: [&str; 2] = [KEYWORDS, ALERTS];
 pub(crate) const PARTICIPANTS: &str = "participants";
 const LOCATIONS: &str = "locations";
 

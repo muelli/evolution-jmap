@@ -26,6 +26,7 @@ pub mod error;
 mod file_merge;
 pub mod freebusy;
 mod later_part;
+mod new_alerts;
 mod occurrence_files;
 mod open_editor;
 pub mod patch;
@@ -1277,9 +1278,15 @@ impl CalSync {
         }
         // A zone that the text defines itself gets the name on the server, if that zone is equal.
         let read = |text| ical_to_event_preferring_zones(text, Some(&current));
-        let event = &read(icalendar)?;
+        let mut event = read(icalendar)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| read(base.icalendar).ok());
+        if let Some(earlier) = &kept_from
+            && !matches!(itip, Itip::Received { .. })
+        {
+            new_alerts::name_new_alerts(&mut event, earlier, &current);
+        }
+        let event = &event;
         let whole = match (how, &kept_from) {
             (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
             (Update::Join, Some(moved_from)) => transfer::with_occurrences_of(moved_from, event),

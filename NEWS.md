@@ -26,6 +26,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   while offline. For example, you deleted one of its occurrences or moved it to a
   different time. When you then saved the editor, that change was lost, with no
   message. Now it stays, unless you changed the same field in the editor.
+- You added a reminder to an event, and another client did the same before the calendar
+  showed it. One of the two reminders was lost, with no message. For one occurrence of
+  a repeating event, the same occurred with categories and with changed reminders. Now
+  the changes of both sides stay.
 - You deleted one occurrence of a repeating event that you had changed before, or
   another client did this or undid the change. The whole event then disappeared
   from the calendar view until you opened the calendar again, and you could get no
