@@ -5590,3 +5590,40 @@ fn a_field_of_an_occurrence_that_another_client_changed_is_a_conflict() {
         );
     }
 }
+
+/// A deleted or an additional occurrence comes first in the overrides of the old version.
+#[test]
+fn an_earlier_occurrence_does_not_hide_the_fields_of_an_old_one() {
+    let sauna = "recurrenceOverrides/2026-12-29T10:00:00";
+    for (id, value) in [
+        ("2026-12-28T10:00:00", json!({"excluded": true})),
+        ("2026-12-27T15:00:00", json!({})),
+    ] {
+        for (removed, expected) in [
+            (format!("{sauna}/title"), json!({"priority": 5})),
+            (
+                sauna.to_owned(),
+                json!({"title": "My Sauna", "priority": 5}),
+            ),
+        ] {
+            let mut event = series();
+            event["recurrenceOverrides"] = json!({
+                id: value,
+                "2026-12-29T10:00:00": {"title": "Sauna", "priority": 5},
+            });
+            let calendars = Calendars::with_event(event);
+            let from = &calendars.from;
+            let texts = texts_of(from);
+            let shown = texts.iter().find(|text| text.contains("PRIORITY:5"));
+            let mine = shown.unwrap().replace("SUMMARY:", "SUMMARY:My ");
+            calendars.change_on_the_server(json!({"title": "Crew", removed.as_str(): null}));
+            from.upload_and_refresh();
+            calendars.set_online(false);
+            from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            calendars.go_online(true);
+
+            let own = &calendars.events()[0]["recurrenceOverrides"]["2026-12-29T10:00:00"];
+            assert_eq!(*own, expected, "{id}, {removed}");
+        }
+    }
+}

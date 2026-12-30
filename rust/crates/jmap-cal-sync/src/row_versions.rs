@@ -76,10 +76,12 @@ impl Rows {
     fn with_own_fields(&self, occurrence: &str) -> String {
         let [before, after] = &self.around;
         let text = format!("{before}{}{occurrence}{after}", self.series);
-        let event = ical_to_event_with_iana_zones(&text).ok();
-        let fields = event
-            .and_then(|event| event.recurrence_overrides?.into_values().next())
-            .and_then(|fields| Some(fields.as_object()?.keys().cloned().collect::<Vec<_>>()));
+        // The series can also have deleted and additional occurrences.
+        let fields = self.id_of(occurrence).and_then(|id| {
+            let event = ical_to_event_with_iana_zones(&text).ok()?;
+            let fields = event.recurrence_overrides?.remove(&id)?;
+            Some(fields.as_object()?.keys().cloned().collect::<Vec<_>>())
+        });
         match fields {
             Some(fields) => {
                 let mark = format!("{SHOWN_OCCURRENCE}:{}\r\n{END}", fields.join(","));
