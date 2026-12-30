@@ -5627,3 +5627,84 @@ fn an_earlier_occurrence_does_not_hide_the_fields_of_an_old_one() {
         }
     }
 }
+
+/// The answer of a guest for one occurrence, and a new answer of that guest for the series.
+#[test]
+fn an_answer_for_one_occurrence_stays_beside_a_new_answer_for_the_series() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let answer = "participants/ann/participationStatus";
+    let of_sauna = format!("recurrenceOverrides/{SAUNA}/participants~1ann~1participationStatus");
+    for refreshed in [false, true] {
+        for (own, patch, expected) in [
+            // The occurrence had the answer for the series.
+            (
+                json!({}),
+                json!({answer: "accepted"}),
+                json!({answer: "tentative"}),
+            ),
+            (
+                json!({"title": "Sauna"}),
+                json!({answer: "accepted"}),
+                json!({answer: "tentative"}),
+            ),
+            // Both sides give the occurrence an answer, and the upload asks for "keep server".
+            (
+                json!({"title": "Sauna"}),
+                json!({&of_sauna: "accepted"}),
+                json!({answer: "accepted"}),
+            ),
+            // The other client takes the answer for the occurrence back, or removes the guest.
+            (
+                json!({"title": "Sauna", answer: "declined"}),
+                json!({&of_sauna: null}),
+                json!({}),
+            ),
+            (
+                json!({"title": "Sauna"}),
+                json!({"participants/ann": null}),
+                json!({}),
+            ),
+        ] {
+            let context = format!("{own}, {patch}, refreshed: {refreshed}");
+            let mut event = series();
+            event["participants"] = json!({"ann": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:ann@example.com",
+                "roles": {"attendee": true},
+                "participationStatus": "needs-action",
+            }});
+            event["recurrenceOverrides"] = json!({SAUNA: own});
+            let calendars = Calendars::with_event(event);
+            let from = &calendars.from;
+            let texts = texts_of(from);
+            let of_series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+            let shown = texts.iter().find(|text| text.contains("SUMMARY:Sauna"));
+            let shown = shown.cloned().unwrap_or_else(|| {
+                let own = "RECURRENCE-ID:20261229T100000Z\r\nSUMMARY:Team\r\n\
+                           DTSTART:20261229T100000Z\r\nDTEND:20261229T110000Z";
+                occurrence_of_series(of_series, own)
+            });
+            let shown = shown.replace("\r\n ", "");
+            let mine = ["NEEDS-ACTION", "DECLINED"]
+                .iter()
+                .fold(shown.clone(), |text, was| {
+                    text.replace(&format!("PARTSTAT={was}"), "PARTSTAT=TENTATIVE")
+                });
+            assert_ne!(shown, mine, "{context}");
+            if refreshed {
+                calendars.change_on_the_server(patch.clone());
+                from.upload_and_refresh();
+            }
+            calendars.set_online(false);
+            from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            if !refreshed {
+                calendars.change_on_the_server(patch);
+            }
+            calendars.go_online(true);
+
+            let own = &mut calendars.events()[0]["recurrenceOverrides"][SAUNA];
+            own.as_object_mut().unwrap().remove("title");
+            assert_eq!(*own, expected, "{context}");
+        }
+    }
+}

@@ -182,7 +182,7 @@ pub(crate) fn keep_unedited_occurrences(
     {
         let lists = [&series_was, series, &series_stated]
             .map(|event| event.get(PARTICIPANTS).cloned().unwrap_or_default());
-        let (guests, _) = joined_guests(earlier, lists, on_conflict);
+        let (guests, _) = joined_guests(earlier, lists, None, on_conflict);
         restated.participants = serde_json::from_value(guests).unwrap_or_default();
     }
     let series_now = whole(restated);
@@ -238,9 +238,9 @@ pub(crate) fn keep_unedited_occurrences(
             result.deleted.push((id.clone(), title));
         }
         // A value that the editor showed from the old series is no value that the server removed.
+        let was_of_series = |name: &str| had.is_some_and(|had| !had.contains(name));
         let changed_on_the_server = |name: &str| {
-            let was_of_series = had.is_some_and(|had| !had.contains(name));
-            own.get(name) != before.get(name) && !(was_of_series && !own.contains_key(name))
+            own.get(name) != before.get(name) && !(was_of_series(name) && !own.contains_key(name))
         };
         // The two sides gave a field, or a field that belongs to it, different values.
         let in_conflict = |name: &str| {
@@ -259,7 +259,13 @@ pub(crate) fn keep_unedited_occurrences(
             };
             let was = value(before, &series_was, PARTICIPANTS);
             let now = value(stated, &series_stated, PARTICIPANTS);
-            joined_guests(earlier, [was, own, now], on_conflict)
+            let guests_of = |series: &Value| series.get(PARTICIPANTS).cloned();
+            let series_guests = guests_of(&series_was).filter(|_| !was_of_series(PARTICIPANTS));
+            let of_series = [
+                series_guests.unwrap_or_else(|| was.clone()),
+                guests_of(series_of_own).unwrap_or_default(),
+            ];
+            joined_guests(earlier, [was, own, now], Some(of_series), on_conflict)
         });
         result.refused |= on_conflict == OnConflict::Fail
             && guests.as_ref().is_some_and(|(_, conflict)| *conflict);
@@ -328,13 +334,25 @@ pub(crate) fn keep_unedited_occurrences(
 ///
 /// The three lists are the one before the edit, the one of the server and the one of the user.
 /// Each is a map of participants or null. `series` gives the other properties of the event.
+/// `of_series` has the guests of the series before the edit and on the server.
 fn joined_guests(
     series: &CalendarEvent,
     lists: [Value; 3],
+    of_series: Option<[Value; 2]>,
     on_conflict: OnConflict,
 ) -> (Value, bool) {
     let [was, own, edited] = lists.map(|guests| with_guests(series, guests));
-    let conflicts = Events::conflicts(&was, &own, &edited);
+    let mut conflicts = Events::conflicts(&was, &own, &edited);
+    if let Some(of_series) = of_series.filter(|_| !conflicts.is_empty()) {
+        let [series_was, series_now] = of_series.map(|guests| with_guests(series, guests));
+        let mut of_occurrence = guest_units(&series_was, &was);
+        of_occurrence.extend(guest_units(&series_now, &own));
+        // An answer that another client changed only for the series is no conflict. A guest
+        // that is gone from the series still is one.
+        conflicts.retain(|unit| {
+            unit.split('/').count() < 3 || of_occurrence.iter().any(|other| overlaps(other, unit))
+        });
+    }
     let kept = match on_conflict {
         OnConflict::KeepServer => &conflicts,
         OnConflict::KeepLocal | OnConflict::Fail => &BTreeSet::new(),
@@ -343,16 +361,22 @@ fn joined_guests(
     (shown_guests(own, &patch), !conflicts.is_empty())
 }
 
+/// What differs between the guests of `from` and `to`, by [`conflict_unit`].
+fn guest_units(from: &CalendarEvent, to: &CalendarEvent) -> Vec<String> {
+    let patch = diff_mapped(from, to);
+    let units = patch.iter();
+    units
+        .map(|(path, value)| conflict_unit(path, value, from))
+        .collect()
+}
+
 /// The guests of an occurrence after an update that got no answer, without the changes of
 /// other clients. `None` if the server shows nothing of the update.
 ///
 /// The three lists are the one before the update, the one of the server and the sent one.
 fn landed_guests(series: &CalendarEvent, lists: [Value; 3]) -> Option<Value> {
     let [was, now, sent] = lists.map(|guests| with_guests(series, guests));
-    let missing: Vec<String> = diff_mapped(&now, &sent)
-        .iter()
-        .map(|(path, value)| conflict_unit(path, value, &now))
-        .collect();
+    let missing = guest_units(&now, &sent);
     let mut landed = diff_mapped(&was, &sent);
     landed.retain(|path, value| {
         // Another client can have changed a guest that the update added.
