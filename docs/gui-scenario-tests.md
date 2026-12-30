@@ -821,6 +821,19 @@ quiet, at most 8 seconds after the first push.
 
 The log must show no error of evolution-jmap.
 
+### `event-delete-future-occurrences`
+
+The account has a daily series with one guest. The series starts yesterday, and
+the guest declined the occurrence of tomorrow. The scenario does these steps
+and checks:
+
+1. Delete the occurrence of today with **Delete This and Future Occurrences**.
+   On the server, the series must end before today.
+2. Go to tomorrow. The calendar must show no occurrence, and the server must
+   have no entry for it.
+
+The log must show no error of evolution-jmap.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
