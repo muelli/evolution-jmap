@@ -14,10 +14,10 @@ use std::thread;
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_RESOURCE,
     E_SOURCE_EXTENSION_SECURITY, EBackend, ECalBackend, ECalCache, ECalMetaBackend,
-    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cal_backend_set_writable,
-    e_cal_cache_get_component_as_string, e_cal_cache_new, e_cal_cache_search_ids,
-    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
-    e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
+    I_CAL_VEVENT_COMPONENT, e_backend_set_online, e_cal_backend_set_cache_dir,
+    e_cal_backend_set_writable, e_cal_cache_get_component_as_string, e_cal_cache_new,
+    e_cal_cache_search_ids, e_cal_component_id_free, e_cal_component_id_get_rid,
+    e_cal_component_id_get_uid, e_cal_meta_backend_refresh_sync, e_cal_meta_backend_set_cache,
     e_cal_meta_backend_set_connected_writable, e_cal_meta_backend_set_ever_connected,
     e_source_authentication_set_host, e_source_authentication_set_port, e_source_get_extension,
     e_source_resource_set_identity, e_source_security_set_secure,
@@ -135,8 +135,11 @@ impl LiveCalBackend {
         let cache = unsafe { e_cal_cache_new(db_path.as_ptr(), ptr::null_mut(), &mut error) };
         assert_no_gerror(error, "e_cal_cache_new");
         assert!(!cache.is_null(), "e_cal_cache_new returned NULL");
+        let dir_path = CString::new(dir.0.to_str().expect("utf8 path")).expect("cstring path");
 
         unsafe {
+            // The files of an event are here. Each test server gives the same ids.
+            e_cal_backend_set_cache_dir(raw.cast::<ECalBackend>(), dir_path.as_ptr());
             e_cal_meta_backend_set_cache(raw, cache);
             if let Some(sync) = sync {
                 (*raw.cast::<JmapCalBackend>()).store_connection(sync);
