@@ -6764,3 +6764,73 @@ fn an_hourly_series_has_the_right_times_after_a_split() {
     let kept = json!({"2026-12-28T12:00:00": {"title": "Sauna"}});
     assert_eq!(old.unwrap()["recurrenceOverrides"], kept);
 }
+
+/// EDS reads the time of the deleted occurrence in a wrong zone.
+#[test]
+fn a_deletion_of_later_occurrences_ends_the_series_in_its_time_zone() {
+    let ends = [
+        json!({}),
+        json!({"count": 6}),
+        json!({"until": "2027-01-02T10:00:00"}),
+    ];
+    let zones = [
+        ("Europe/Berlin", "T090000Z"),
+        ("America/New_York", "T150000Z"),
+        ("Asia/Tokyo", "T010000Z"),
+    ];
+    let title = json!({"title": "Run"});
+    for (zone, time) in zones {
+        // The second one is a changed occurrence.
+        for (day, end) in [
+            (30, &ends[0]),
+            (31, &ends[1]),
+            (30, &ends[2]),
+            (31, &ends[2]),
+        ] {
+            for (online, time) in [(true, time), (false, time), (false, "T100000")] {
+                let mut rule = json!({"@type": "RecurrenceRule", "frequency": "daily"});
+                let members = rule.as_object_mut().unwrap();
+                members.extend(end.as_object().unwrap().clone());
+                let calendars = Calendars::with_event(json!({
+                    "timeZone": zone, "recurrenceRule": rule,
+                    "recurrenceOverrides": {
+                        "2026-12-29T10:00:00": title, "2026-12-31T10:00:00": title,
+                        "2027-01-01T10:00:00": title,
+                    },
+                }));
+                let from = &calendars.from;
+                calendars.set_online(online);
+
+                let id = format!("202612{day}{time}");
+                from.remove_scope(ID, Some(&id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+                let context = format!("{zone}, {id}, {end}, online: {online}");
+                assert_eq!(texts_of(from).len(), 2, "{context}");
+                if online && end["count"].is_null() {
+                    let rule = &calendars.events()[0]["recurrenceRule"];
+                    assert!(
+                        rule["until"].as_str().unwrap().ends_with("T09:59:59"),
+                        "{context}"
+                    );
+                }
+                calendars.go_online(true);
+
+                let event = &calendars.events()[0];
+                let left = event["recurrenceOverrides"].as_object().unwrap();
+                assert_eq!(
+                    left.keys().collect::<Vec<_>>(),
+                    ["2026-12-29T10:00:00"],
+                    "{context}"
+                );
+                let rule = &event["recurrenceRule"];
+                if end["count"].is_null() {
+                    let last = format!("2026-12-{day}T09:59:59");
+                    assert_eq!(rule["until"], json!(last), "{context}");
+                } else {
+                    assert_eq!(rule["count"], 3, "{context}");
+                }
+                assert_eq!(texts_of(from).len(), 2, "{context}");
+                assert_eq!(from.notices(), [""; 0], "{context}");
+            }
+        }
+    }
+}

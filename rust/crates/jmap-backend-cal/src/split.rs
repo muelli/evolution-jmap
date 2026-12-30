@@ -7,20 +7,28 @@
 //! and creates a new one from it on. But `ECalMetaBackend` keeps the rows of the changed
 //! occurrences after the end, so the calendar shows these days two times. The local calendar
 //! of EDS removes them, and this module does the same.
+//!
+//! For a deletion of an occurrence and all later ones, EDS reads some times in a wrong time zone.
+//! This module then corrects the rows and the end of the rule.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::CString;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use eds_sys::{
-    E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalCache, ECalComponent, ECalMetaBackend,
-    ECalObjModType, ICalComponent, ICalTime, e_cal_backend_notify_component_removed,
-    e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb,
+    E_CACHE_EXCLUDE_DELETED, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalCache,
+    ECalComponent, ECalComponentId, ECalMetaBackend, ECalObjModType, I_CAL_RRULE_PROPERTY,
+    ICalComponent, ICalTime, ICalTimezone, e_cal_backend_notify_component_removed,
+    e_cal_cache_contains, e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb,
     e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
-    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_new_from_string,
-    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_get_uid,
-    i_cal_time_compare,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates,
+    i_cal_component_get_first_property, i_cal_component_get_uid, i_cal_property_get_rrule,
+    i_cal_property_set_rrule, i_cal_recurrence_get_until, i_cal_recurrence_set_until,
+    i_cal_time_adjust, i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_is_date,
+    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use glib_sys::{
     GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
@@ -29,7 +37,8 @@ use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 
-use crate::missing_files::Rows;
+use crate::backend::component_extra;
+use crate::missing_files::{self, Rows};
 use crate::{files, occurrence};
 
 /// The end of a series.
@@ -37,6 +46,36 @@ struct End {
     uid: String,
     /// The `RECURRENCE-ID` of each row that goes.
     gone: BTreeSet<String>,
+    until: Option<Until>,
+}
+
+/// The `UNTIL` for a deletion. EDS before 3.57.3 reads the UTC time in the zone of the series.
+struct Until {
+    misread: Owned<ICalTime>,
+    correct: Owned<ICalTime>,
+}
+
+impl Until {
+    /// # Safety
+    ///
+    /// `from` must be live, and `zone` valid.
+    unsafe fn before(from: &Owned<ICalTime>, zone: NonNull<ICalTimezone>) -> Option<Self> {
+        // SAFETY: the contract of this function. `Owned` frees each new time.
+        unsafe {
+            let utc = i_cal_timezone_get_utc_timezone();
+            let one_second_before = |time: &Owned<ICalTime>| {
+                let end = Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), utc))?;
+                i_cal_time_adjust(end.as_ptr(), 0, 0, 0, -1);
+                Some(end)
+            };
+            let misread = Owned::from_raw(i_cal_time_convert_to_zone(from.as_ptr(), utc))?;
+            i_cal_time_set_timezone(misread.as_ptr(), zone.as_ptr());
+            Some(Self {
+                misread: one_second_before(&misread)?,
+                correct: one_second_before(from)?,
+            })
+        }
+    }
 }
 
 thread_local! {
@@ -77,9 +116,100 @@ impl Split {
             let from = occurrence::time_of(cache.as_ptr(), event)?;
             let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
             let gone = rows_after(cache.as_ptr(), &rows, &from);
-            END.set(Some(End { uid, gone }));
+            END.set(Some(End {
+                uid,
+                gone,
+                until: None,
+            }));
         }
         Some(Self(()))
+    }
+
+    /// Starts the deletion of the occurrence in `ids` and all later ones.
+    ///
+    /// The result is `None` if EDS makes no error, as for a series with no time zone.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance, and `ids` a valid list of ids.
+    pub(crate) unsafe fn start_deletion(
+        backend: *mut ECalMetaBackend,
+        ids: *const GSList,
+        scope: ECalObjModType,
+    ) -> Option<Self> {
+        // SAFETY: the contract of this function. `Owned` frees each object, and `Rows` its rows.
+        unsafe {
+            let link = ids.as_ref().filter(|link| link.next.is_null())?;
+            let id: *mut ECalComponentId = link.data.cast();
+            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE || id.is_null() {
+                return None;
+            }
+            let rid = e_cal_component_id_get_rid(id);
+            if rid.is_null() {
+                return None;
+            }
+            let uid = read_string(e_cal_component_id_get_uid(id))?;
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+            let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
+            let zone = occurrence::zone_of_start(cache.as_ptr(), series_in(&rows)?)?;
+            let from = Owned::from_raw(i_cal_time_new_from_string(rid))?;
+            if i_cal_time_is_null_time(from.as_ptr()) != GFALSE
+                || i_cal_time_is_date(from.as_ptr()) != GFALSE
+            {
+                return None;
+            }
+            if i_cal_time_is_utc(from.as_ptr()) == GFALSE {
+                i_cal_time_set_timezone(from.as_ptr(), zone.as_ptr());
+            }
+            let goes = |row: &*mut ICalComponent| {
+                occurrence::time_of(cache.as_ptr(), *row)
+                    .is_some_and(|time| i_cal_time_compare(time.as_ptr(), from.as_ptr()) >= 0)
+            };
+            let gone = rows.events().filter(goes);
+            let gone = gone.filter_map(|row| files::occurrence_of(row)).collect();
+            let until = Until::before(&from, zone);
+            END.set(Some(End { uid, gone, until }));
+        }
+        Some(Self(()))
+    }
+
+    /// Corrects the rows and the events `saved` after EDS deleted the occurrences.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance, and `saved` a list of components or NULL.
+    pub(crate) unsafe fn finish_deletion(
+        &self,
+        backend: *mut ECalMetaBackend,
+        saved: *const GSList,
+    ) {
+        let Some(uid) = END.with_borrow(|end| Some(cstring_lossy(&end.as_ref()?.uid))) else {
+            return;
+        };
+        // SAFETY: the contract of this function. `rows` keeps its components alive.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+                return;
+            };
+            let cache = cache.as_ptr();
+            // A deletion of the whole series needs its rows for the upload.
+            if e_cal_cache_contains(cache, uid.as_ptr(), ptr::null(), E_CACHE_EXCLUDE_DELETED)
+                == GFALSE
+            {
+                return;
+            }
+            for link in std::iter::successors(saved.as_ref(), |link| link.next.as_ref()) {
+                write_until(link.data.cast());
+            }
+            self.drop_rows(backend);
+            let extra = component_extra(cache, &uid.to_string_lossy());
+            let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
+            for row in Rows::of(cache, &uid).components() {
+                if write_until(row) && !missing_files::put_waiting_row(cache, &uid, row, extra) {
+                    tracing::warn!("could not correct the end of a series");
+                }
+            }
+        }
     }
 
     /// Removes the rows after the end from the cache, and tells the clients.
@@ -174,6 +304,50 @@ pub(crate) unsafe fn write_end_date(backend: *mut ECalMetaBackend, series: *mut 
     }
 }
 
+/// Corrects the `UNTIL` of `component` if EDS wrote a wrong one in this thread. The result tells it.
+///
+/// # Safety
+///
+/// `component` must be NULL or live.
+pub(crate) unsafe fn write_until(component: *mut ECalComponent) -> bool {
+    END.with_borrow(|end| {
+        let Some(end) = end.as_ref().filter(|_| !component.is_null()) else {
+            return false;
+        };
+        let Some(until) = &end.until else {
+            return false;
+        };
+        let write = || {
+            // SAFETY: the contract of this function. `Owned` frees each object.
+            unsafe {
+                let event = e_cal_component_get_icalcomponent(component);
+                if read_string(i_cal_component_get_uid(event)).as_ref() != Some(&end.uid) {
+                    return None;
+                }
+                let line = i_cal_component_get_first_property(event, I_CAL_RRULE_PROPERTY);
+                let line = Owned::from_raw(line)?;
+                let rule = Owned::from_raw(i_cal_property_get_rrule(line.as_ptr()))?;
+                let now = Owned::from_raw(i_cal_recurrence_get_until(rule.as_ptr()))?;
+                let is = |time: &Owned<ICalTime>| i_cal_time_compare(now.as_ptr(), time.as_ptr());
+                if is(&until.misread) != 0 || is(&until.correct) == 0 {
+                    return None;
+                }
+                i_cal_recurrence_set_until(rule.as_ptr(), until.correct.as_ptr());
+                i_cal_property_set_rrule(line.as_ptr(), rule.as_ptr());
+            }
+            Some(())
+        };
+        write().is_some()
+    })
+}
+
+/// The series in `rows`, which own it.
+fn series_in(rows: &Rows) -> Option<*mut ICalComponent> {
+    // SAFETY: `rows` has live events.
+    rows.events()
+        .find(|row| unsafe { files::occurrence_of(*row) }.is_none())
+}
+
 /// Whether `component` is an occurrence that its series loses in the split of this thread.
 ///
 /// # Safety
@@ -208,10 +382,7 @@ unsafe fn rows_after(
 ) -> BTreeSet<String> {
     // SAFETY: the contract of this function, and `rows` has live events.
     unsafe {
-        let Some(series) = rows
-            .events()
-            .find(|row| files::occurrence_of(*row).is_none())
-        else {
+        let Some(series) = series_in(rows) else {
             return BTreeSet::new();
         };
         let goes = |row: &*mut ICalComponent| {

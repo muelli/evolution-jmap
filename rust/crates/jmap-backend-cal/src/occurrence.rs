@@ -112,6 +112,19 @@ unsafe fn zone_of(
     }
 }
 
+/// The time zone of the start of `series`, or `None` for UTC, a date and a time with no zone.
+///
+/// # Safety
+///
+/// As for [`time_of`].
+pub(crate) unsafe fn zone_of_start(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+) -> Option<NonNull<ICalTimezone>> {
+    // SAFETY: the contract of this function.
+    unsafe { zone_of(cache, series, I_CAL_DTSTART_PROPERTY) }
+}
+
 /// Whether a rule or a date of `series` gives an occurrence at `time`.
 ///
 /// # Safety
@@ -146,7 +159,7 @@ pub(crate) unsafe fn write_in_zone(
     // SAFETY: the contract of this function. `Owned` frees each new object.
     unsafe {
         let new_id = || {
-            let zone = zone_of(cache, series, I_CAL_DTSTART_PROPERTY)?;
+            let zone = zone_of_start(cache, series)?;
             let time = time_of(cache, event.as_ptr())?;
             let local = i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr());
             let local = Owned::from_raw(local)?;

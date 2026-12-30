@@ -217,28 +217,8 @@ unsafe fn repair_rows(
             for Lost { property, .. } in &lost {
                 i_cal_component_remove_property(event, property.as_ptr());
             }
-            let occurrence = occurrence_of(event).map(|occurrence| cstring_lossy(&occurrence));
-            let occurrence = occurrence.as_ref().map_or(ptr::null(), |one| one.as_ptr());
-            let mut flags = 0;
-            e_cal_cache_get_component_custom_flags(
-                cache,
-                uid.as_ptr(),
-                occurrence,
-                &mut flags,
-                none,
-                ptr::null_mut(),
-            );
             let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
-            if e_cal_cache_put_component(
-                cache,
-                component,
-                extra,
-                flags,
-                E_CACHE_IS_OFFLINE,
-                none,
-                ptr::null_mut(),
-            ) == GFALSE
-            {
+            if !put_waiting_row(cache, uid, component, extra) {
                 return false;
             }
             let texts = lost
@@ -248,6 +228,44 @@ unsafe fn repair_rows(
         }
     }
     true
+}
+
+/// Stores the changed `component` of the event `uid`, which waits for its upload.
+///
+/// # Safety
+///
+/// `cache` and `component` must be live, and `extra` a valid string or NULL.
+pub(crate) unsafe fn put_waiting_row(
+    cache: *mut ECalCache,
+    uid: &CString,
+    component: *mut ECalComponent,
+    extra: *const gchar,
+) -> bool {
+    let none = ptr::null_mut();
+    // SAFETY: the contract of this function.
+    unsafe {
+        let occurrence = occurrence_of(e_cal_component_get_icalcomponent(component));
+        let occurrence = occurrence.map(|occurrence| cstring_lossy(&occurrence));
+        let occurrence = occurrence.as_ref().map_or(ptr::null(), |one| one.as_ptr());
+        let mut flags = 0;
+        e_cal_cache_get_component_custom_flags(
+            cache,
+            uid.as_ptr(),
+            occurrence,
+            &mut flags,
+            none,
+            ptr::null_mut(),
+        );
+        e_cal_cache_put_component(
+            cache,
+            component,
+            extra,
+            flags,
+            E_CACHE_IS_OFFLINE,
+            none,
+            ptr::null_mut(),
+        ) != GFALSE
+    }
 }
 
 /// Writes each missing local file of `event` again, and gives those that no version has.

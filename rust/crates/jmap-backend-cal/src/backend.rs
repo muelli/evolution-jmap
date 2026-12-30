@@ -1247,6 +1247,7 @@ unsafe extern "C" fn save_component_sync(
         let instances = left.as_ref().map_or(instances, |left| left.as_ptr());
         guard("write_end_date", (), || {
             if let Some(series) = master_of(instances) {
+                split::write_until(series);
                 split::write_end_date(meta_backend, series);
             }
         });
@@ -4453,6 +4454,9 @@ unsafe extern "C" fn remove_objects_sync(
                     of_occurrence.filter_map(|id| read_string(e_cal_component_id_get_uid(id)));
                 missing_files::restore_rows(backend.cast(), &uids.collect());
             });
+            let deletion = guard("start_deletion", None, || {
+                Split::start_deletion(backend.cast(), ids, mod_type)
+            });
             let mut replaced = Vec::new();
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut link = rows;
@@ -4491,6 +4495,11 @@ unsafe extern "C" fn remove_objects_sync(
                     replaced.push(place);
                 }
             });
+            if let Some(deletion) = deletion {
+                guard("finish_deletion", (), || {
+                    deletion.finish_deletion(backend.cast(), *new_components);
+                });
+            }
             // The deletion of a new row reached the server, or waits for the upload.
             new_events.retain(|event| !replaced.contains(&event.index));
             guard("note_waiting_deletions", (), || {
