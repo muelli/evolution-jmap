@@ -937,3 +937,44 @@ fn a_lost_update_of_the_series_and_of_an_occurrence_shows_both() {
     assert!(shown.contains("SUMMARY:Planning"), "{shown}");
     assert!(!shown.contains("Bring notes"), "{shown}");
 }
+
+/// The first update of an occurrence got no answer. Then another client gave the occurrence a
+/// file, which has no line in the base, and the user changed the same field again.
+#[test]
+fn a_second_edit_after_a_lost_answer_stays_beside_a_file_of_another_client() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let (id, first) = series_with_one_override(&fixture);
+        let at = first.rfind("BEGIN:VEVENT").unwrap();
+        let loaded = format!("{}END:VCALENDAR\r\n", &first[..at]);
+        let link = |name: &str| {
+            let href = format!("https://example.com/{name}");
+            json!({"@type": "Link", "href": href, "rel": "enclosure"})
+        };
+        fixture.patch(
+            &id,
+            json!({
+                "links": {"series": link("series")},
+                "recurrenceOverrides/2026-01-20T09:00:00":
+                    {"title": "Review", "links/own": link("own")},
+            }),
+        );
+        let base = fixture
+            .sync()
+            .version_after(id.as_str(), &loaded, std::slice::from_ref(&first))
+            .unwrap_or(loaded);
+
+        let edited = first.replace("SUMMARY:Review", "SUMMARY:Retro");
+        save(&fixture, &id, &edited, &base, on_conflict).unwrap();
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        assert_eq!(
+            overrides["2026-01-20T09:00:00"],
+            json!({"title": "Retro", "links/own": link("own")}),
+            "{on_conflict:?}"
+        );
+    }
+}

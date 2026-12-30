@@ -296,7 +296,11 @@ pub(crate) fn with_landed_occurrences(
                 };
             }
         }
-        if now != stated && after != *before {
+        // An override with a value that no line shows is not in `landed`.
+        let is_shown = landed
+            .as_ref()
+            .is_some_and(|event| fields(event, id).is_some());
+        if (now != stated || !is_shown) && after != *before {
             joined.insert(id.clone(), Value::Object(after));
         }
     }
