@@ -930,6 +930,17 @@ these steps and checks:
 3. Start the server. Today must have the title of the user and the description of the
    other client. The calendar must show the changed day one time.
 
+### `event-move-back-offline`
+
+The account has two calendars, and one event in the first one. The scenario does these
+steps and checks:
+
+1. Stop the server. Move the event to the second calendar and back, and change its title.
+   The server must not change.
+2. Another client gives the event a description.
+3. Start the server. The event must be in the first calendar with the same id. It must
+   have the title of the user and the description of the other client.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
