@@ -3245,8 +3245,10 @@ pub(crate) unsafe fn rows_text(calendar: *mut ECalMetaBackend, row: &str) -> Opt
     Some(rows.collect()).filter(|rows: &String| !rows.is_empty())
 }
 
-/// The text of the edit `event` with the correct time of its occurrence, if EDS shows the zone of
-/// the series as UTC. `row` is the uid of the series in the cache.
+/// The text of the edit `event` with the time of its occurrence in the zone of the series.
+///
+/// `None` means "no change": EDS shows the zone correctly, and the occurrence has no row. `row`
+/// is the uid of the series in the cache.
 ///
 /// # Safety
 ///
@@ -3268,9 +3270,29 @@ unsafe fn text_with_correct_time(
         let series = rows
             .events()
             .find(|row| files::occurrence_of(*row).is_none())?;
-        let local = occurrence::correct_time(cache.as_ptr(), series, &time)?;
+        let local = occurrence::time_of_row(cache.as_ptr(), &rows, &time)
+            .or_else(|| occurrence::correct_time(cache.as_ptr(), series, &time))?;
         occurrence::write_local_time(series, event.as_ptr(), &local);
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+    }
+}
+
+/// The id of the row for the occurrence `rid` of `uid`, if a client names it by its time in UTC.
+///
+/// # Safety
+///
+/// `backend` must be a live instance. `uid` and `rid` must be valid strings or NULL.
+unsafe fn row_of(
+    backend: *mut ECalMetaBackend,
+    uid: *const gchar,
+    rid: *const gchar,
+) -> Option<CString> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let uid = cstring_lossy(&read_string(uid)?);
+        let id = cstring_lossy(&read_string(rid)?);
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        occurrence::row_at(cache.as_ptr(), &uid, &id)
     }
 }
 
@@ -4478,12 +4500,7 @@ unsafe extern "C" fn get_object_sync(
             else {
                 return;
             };
-            let row = guard("row_at", None, || {
-                let uid = cstring_lossy(&read_string(uid)?);
-                let id = cstring_lossy(&read_string(rid)?);
-                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend.cast()))?;
-                occurrence::row_at(cache.as_ptr(), &uid, &id)
-            });
+            let row = guard("row_of", None, || row_of(backend.cast(), uid, rid));
             let rid = row.as_ref().map_or(rid, |row| row.as_ptr());
             parent(backend, cal, cancellable, uid, rid, calobj, error);
         });
@@ -4659,12 +4676,29 @@ unsafe extern "C" fn remove_objects_sync(
             let deletion = guard("start_deletion", None, || {
                 Split::start_deletion(backend.cast(), ids, mod_type)
             });
-            // EDS from 3.57.3 on would delete the event, also if an earlier occurrence stays.
-            if let Some(id) = deletion.as_ref().and_then(Split::text) {
-                let old = (*rows).data.cast::<ECalComponentId>();
-                (*rows).data =
+            let rename = |link: *mut GSList, id: &CStr| {
+                let old = (*link).data.cast::<ECalComponentId>();
+                (*link).data =
                     e_cal_component_id_new(e_cal_component_id_get_uid(old), id.as_ptr()).cast();
                 e_cal_component_id_free(old.cast());
+            };
+            // EDS from 3.57.3 on would delete the event, also if an earlier occurrence stays.
+            if let Some(id) = deletion.as_ref().and_then(Split::text) {
+                rename(rows, id);
+            }
+            // EDS finds a row by the text of its time. A time in UTC would delete no row.
+            let mut link = rows;
+            while mod_type == E_CAL_OBJ_MOD_THIS && !link.is_null() {
+                let old = (*link).data.cast::<ECalComponentId>();
+                let id = guard("row_of", None, || {
+                    let old = ptr::NonNull::new(old)?.as_ptr();
+                    let uid = e_cal_component_id_get_uid(old);
+                    row_of(backend.cast(), uid, e_cal_component_id_get_rid(old))
+                });
+                if let Some(id) = id {
+                    rename(link, &id);
+                }
+                link = (*link).next;
             }
             let mut replaced = Vec::new();
             let mut is_done = false;

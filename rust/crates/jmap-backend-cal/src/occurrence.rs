@@ -209,12 +209,47 @@ pub(crate) unsafe fn row_at(cache: *mut ECalCache, uid: &CString, id: &CStr) -> 
     unsafe {
         let wanted = Owned::from_raw(i_cal_time_new_from_string(id.as_ptr()))?;
         let rows = Rows::of(cache, uid);
-        let found = rows.events().find(|row| {
-            time_of(cache, *row)
-                .is_some_and(|time| i_cal_time_compare(time.as_ptr(), wanted.as_ptr()) == 0)
-        })?;
-        let found = cstring_lossy(&occurrence_of(found)?);
+        let found = cstring_lossy(&occurrence_of(row_with_time(cache, &rows, &wanted)?)?);
         (*found != *id).then_some(found)
+    }
+}
+
+/// The row of `rows` for the occurrence at `time`.
+///
+/// # Safety
+///
+/// `cache` and `time` must be live.
+unsafe fn row_with_time(
+    cache: *mut ECalCache,
+    rows: &Rows,
+    time: &Owned<ICalTime>,
+) -> Option<*mut ICalComponent> {
+    rows.events().find(|row| {
+        // SAFETY: the contract of this function, and `rows` keeps its events alive.
+        unsafe {
+            time_of(cache, *row)
+                .is_some_and(|own| i_cal_time_compare(own.as_ptr(), time.as_ptr()) == 0)
+        }
+    })
+}
+
+/// The local time of the row in `rows` for the occurrence that a client names as `time`, in UTC.
+///
+/// EDS finds a row by the text of its time, so the time in UTC makes a second row.
+///
+/// # Safety
+///
+/// `cache` and `time` must be live.
+pub(crate) unsafe fn time_of_row(
+    cache: *mut ECalCache,
+    rows: &Rows,
+    time: &Owned<ICalTime>,
+) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees the time.
+    unsafe {
+        let row = row_with_time(cache, rows, time)?;
+        let local = Owned::from_raw(i_cal_component_get_recurrenceid(row))?;
+        (i_cal_time_is_utc(local.as_ptr()) == GFALSE).then_some(local)
     }
 }
 

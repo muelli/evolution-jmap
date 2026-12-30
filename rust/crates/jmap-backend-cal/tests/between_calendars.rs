@@ -7803,3 +7803,90 @@ fn an_imported_event_does_not_get_the_zone_of_a_different_event() {
         assert_eq!(import.unwrap()["timeZone"], "Etc/GMT", "{online}");
     }
 }
+
+/// `text` of one occurrence with the id `id`, as the editor of a day that had no row gives it.
+fn with_id(text: &str, id: &str) -> String {
+    let text = text.replace("\r\n ", "");
+    let lines = text.split_inclusive('\n').map(|line| {
+        if line.starts_with("RECURRENCE-ID") {
+            format!("RECURRENCE-ID:{id}\r\n")
+        } else {
+            line.to_owned()
+        }
+    });
+    lines.collect()
+}
+
+const DAY: &str = "2026-12-30T10:00:00";
+/// Time zones, and [`DAY`] in UTC, as EDS sees it.
+const DAY_IN_ZONES: [(&str, &str); 4] = [
+    ("Europe/Berlin", "20261230T090000Z"),
+    ("America/New_York", "20261230T150000Z"),
+    ("Etc/GMT-5", "20261230T100000Z"),
+    ("Etc/UTC", "20261230T100000Z"),
+];
+
+fn daily_in(zone: &str) -> Value {
+    let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "count": 6});
+    json!({"timeZone": zone, "recurrenceRule": rule})
+}
+
+/// The editor has the id of the day in UTC, and the row has it in the zone of the series.
+#[test]
+fn an_offline_change_of_a_day_that_has_a_row_reaches_the_server() {
+    for (zone, id) in DAY_IN_ZONES {
+        for is_old in [true, false] {
+            let context = format!("{zone}, old editor: {is_old}");
+            let calendars = Calendars::with_event(daily_in(zone));
+            let from = &calendars.from;
+            let start = if zone == "Etc/UTC" {
+                id
+            } else {
+                "20261230T100000"
+            };
+            let editor = from_time(from, id, start);
+            let own = format!("recurrenceOverrides/{DAY}");
+            calendars.change_on_the_server(json!({own: {"description": "New"}}));
+            from.upload_and_refresh();
+            let editor = if is_old {
+                editor
+            } else {
+                let texts = texts_of(from);
+                let row = texts.iter().find(|text| text.contains("\nRECURRENCE-ID"));
+                with_id(&row.unwrap().replace("SUMMARY:Team", "SUMMARY:Chess"), id)
+            };
+
+            calendars.set_online(false);
+            from.save(&editor, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            assert_eq!(texts_of(from).len(), 2, "{context}");
+            calendars.go_online(true);
+
+            let overrides = &calendars.events()[0]["recurrenceOverrides"];
+            let expected = json!({DAY: {"description": "New", "title": "Chess"}});
+            assert_eq!(overrides, &expected, "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_client_deletes_a_changed_day_by_its_time_in_utc() {
+    for (zone, id) in DAY_IN_ZONES {
+        for online in [true, false] {
+            let context = format!("{zone}, online: {online}");
+            let mut series = daily_in(zone);
+            series["recurrenceOverrides"] = json!({DAY: {"title": "Own"}});
+            let calendars = Calendars::with_event(series);
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            from.try_remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS)
+                .unwrap();
+            assert_eq!(texts_of(from).len(), 1, "{context}");
+            calendars.go_online(true);
+
+            let overrides = &calendars.events()[0]["recurrenceOverrides"];
+            assert_eq!(overrides, &json!({DAY: {"excluded": true}}), "{context}");
+        }
+    }
+}
