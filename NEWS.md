@@ -52,6 +52,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You deleted an occurrence and all future ones of an event in a time zone west
   of UTC, for example New York. The occurrence that you selected then stayed.
   Now it goes too.
+- You deleted the first occurrence of a repeating event and all future ones. If
+  the event had a number of repetitions, it then repeated without an end. Now
+  the event is deleted.
 - You changed or deleted an occurrence and all future ones, and another client
   had just changed a later occurrence. That day then stayed in the old series, so
   it showed two times, or it came back. Now it goes. If you were offline, the

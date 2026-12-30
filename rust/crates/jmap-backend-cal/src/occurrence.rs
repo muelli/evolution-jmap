@@ -13,12 +13,12 @@ use eds_sys::{
     ICalComponent, ICalPropertyKind, ICalTime, ICalTimezone, e_cal_cache_resolve_timezone_cb,
     e_cal_component_datetime_free, e_cal_component_datetime_new, e_cal_component_get_icalcomponent,
     e_cal_component_new_from_icalcomponent, e_cal_component_set_dtend, e_cal_component_set_dtstart,
-    e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_first_property,
-    i_cal_component_get_recurrenceid, i_cal_component_remove_property,
-    i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid, i_cal_property_get_first_parameter,
-    i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare, i_cal_time_convert_to_zone,
-    i_cal_time_get_tzid, i_cal_time_is_null_time, i_cal_time_set_timezone,
-    i_cal_timezone_get_utc_timezone,
+    e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_dtstart,
+    i_cal_component_get_first_property, i_cal_component_get_recurrenceid,
+    i_cal_component_remove_property, i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid,
+    i_cal_property_get_first_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
+    i_cal_time_convert_to_zone, i_cal_time_get_tzid, i_cal_time_is_null_time,
+    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
@@ -176,6 +176,65 @@ pub(crate) unsafe fn write_in_zone(
         if let Some(local) = new_id() {
             i_cal_component_set_recurrenceid(event.as_ptr(), local.as_ptr());
         }
+    }
+}
+
+/// Keeps the start of the first occurrence.
+///
+/// # Safety
+///
+/// `start` must be live, and `data` must point to an `Option<Owned<ICalTime>>`.
+unsafe extern "C" fn first(
+    _series: *mut ICalComponent,
+    start: *mut ICalTime,
+    _end: *mut ICalTime,
+    data: gpointer,
+    _cancellable: *mut GCancellable,
+    _error: *mut *mut GError,
+) -> gboolean {
+    guard("first", GFALSE, || {
+        // SAFETY: the contract of this function. EDS calls it only while the option lives.
+        unsafe {
+            *data.cast::<Option<Owned<ICalTime>>>() = Owned::from_raw(i_cal_time_clone(start));
+        }
+        GFALSE
+    })
+}
+
+/// Whether `time` is the first occurrence that a rule or a date of `series` gives.
+///
+/// # Safety
+///
+/// `cache`, `series` and `time` must be live.
+pub(crate) unsafe fn is_first(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+) -> bool {
+    let mut found: Option<Owned<ICalTime>> = None;
+    // SAFETY: the contract of this function. `found` lives until the call returns.
+    unsafe {
+        let from = Owned::from_raw(i_cal_component_get_dtstart(series));
+        let to = Owned::from_raw(i_cal_time_clone(time.as_ptr()));
+        let (Some(from), Some(to)) = (from, to) else {
+            return false;
+        };
+        // The start has no zone here, and no zone is more than one day from UTC.
+        i_cal_time_adjust(from.as_ptr(), -1, 0, 0, 0);
+        i_cal_time_adjust(to.as_ptr(), 1, 0, 0, 0);
+        e_cal_recur_generate_instances_sync(
+            series,
+            from.as_ptr(),
+            to.as_ptr(),
+            Some(first),
+            (&raw mut found).cast(),
+            Some(e_cal_cache_resolve_timezone_cb),
+            cache.cast(),
+            i_cal_timezone_get_utc_timezone(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        found.is_some_and(|start| i_cal_time_compare(start.as_ptr(), time.as_ptr()) == 0)
     }
 }
 

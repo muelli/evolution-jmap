@@ -4454,6 +4454,14 @@ unsafe extern "C" fn remove_objects_sync(
                     of_occurrence.filter_map(|id| read_string(e_cal_component_id_get_uid(id)));
                 missing_files::restore_rows(backend.cast(), &uids.collect());
             });
+            let leaves_none = guard("deletes_all", false, || {
+                split::deletes_all(backend.cast(), ids, mod_type)
+            });
+            let mod_type = if leaves_none {
+                E_CAL_OBJ_MOD_ALL
+            } else {
+                mod_type
+            };
             let deletion = guard("start_deletion", None, || {
                 Split::start_deletion(backend.cast(), ids, mod_type)
             });

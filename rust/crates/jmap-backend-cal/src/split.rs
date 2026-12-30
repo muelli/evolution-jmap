@@ -139,27 +139,15 @@ impl Split {
     ) -> Option<Self> {
         // SAFETY: the contract of this function. `Owned` frees each object, and `Rows` its rows.
         unsafe {
-            let link = ids.as_ref().filter(|link| link.next.is_null())?;
-            let id: *mut ECalComponentId = link.data.cast();
-            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE || id.is_null() {
-                return None;
-            }
-            let rid = e_cal_component_id_get_rid(id);
-            if rid.is_null() {
-                return None;
-            }
-            let uid = read_string(e_cal_component_id_get_uid(id))?;
-            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-            let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
+            let Deletion {
+                uid,
+                cache,
+                rows,
+                from,
+            } = Deletion::of(backend, ids, scope)?;
             let zone = occurrence::zone_of_start(cache.as_ptr(), series_in(&rows)?)?;
-            let from = Owned::from_raw(i_cal_time_new_from_string(rid))?;
-            if i_cal_time_is_null_time(from.as_ptr()) != GFALSE
-                || i_cal_time_is_date(from.as_ptr()) != GFALSE
-            {
+            if i_cal_time_is_date(from.as_ptr()) != GFALSE {
                 return None;
-            }
-            if i_cal_time_is_utc(from.as_ptr()) == GFALSE {
-                i_cal_time_set_timezone(from.as_ptr(), zone.as_ptr());
             }
             let goes = |row: &*mut ICalComponent| {
                 occurrence::time_of(cache.as_ptr(), *row)
@@ -240,6 +228,85 @@ impl Split {
 impl Drop for Split {
     fn drop(&mut self) {
         END.set(None);
+    }
+}
+
+/// The deletion of an occurrence and all later ones.
+struct Deletion {
+    uid: String,
+    cache: Owned<ECalCache>,
+    rows: Rows,
+    /// The time of the occurrence, with its zone.
+    from: Owned<ICalTime>,
+}
+
+impl Deletion {
+    /// The deletion of the one id in `ids`, or `None` for a different deletion.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Split::start_deletion`].
+    unsafe fn of(
+        backend: *mut ECalMetaBackend,
+        ids: *const GSList,
+        scope: ECalObjModType,
+    ) -> Option<Self> {
+        // SAFETY: the contract of this function. `Owned` frees each object, and `Rows` its rows.
+        unsafe {
+            let link = ids.as_ref().filter(|link| link.next.is_null())?;
+            let id: *mut ECalComponentId = link.data.cast();
+            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE || id.is_null() {
+                return None;
+            }
+            let rid = e_cal_component_id_get_rid(id);
+            if rid.is_null() {
+                return None;
+            }
+            let uid = read_string(e_cal_component_id_get_uid(id))?;
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+            let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
+            let from = Owned::from_raw(i_cal_time_new_from_string(rid))?;
+            if i_cal_time_is_null_time(from.as_ptr()) != GFALSE {
+                return None;
+            }
+            let zone = occurrence::zone_of_start(cache.as_ptr(), series_in(&rows)?);
+            if let Some(zone) = zone.filter(|_| i_cal_time_is_utc(from.as_ptr()) == GFALSE) {
+                i_cal_time_set_timezone(from.as_ptr(), zone.as_ptr());
+            }
+            Some(Self {
+                uid,
+                cache,
+                rows,
+                from,
+            })
+        }
+    }
+}
+
+/// Whether the deletion of the occurrence in `ids` and all later ones leaves none.
+///
+/// EDS before 3.57.3 then writes a rule with no end, so the series would have more occurrences.
+///
+/// # Safety
+///
+/// As for [`Split::start_deletion`].
+pub(crate) unsafe fn deletes_all(
+    backend: *mut ECalMetaBackend,
+    ids: *const GSList,
+    scope: ECalObjModType,
+) -> bool {
+    // SAFETY: the contract of this function. `deletion` keeps its events alive.
+    unsafe {
+        let Some(deletion) = Deletion::of(backend, ids, scope) else {
+            return false;
+        };
+        let (cache, from) = (deletion.cache.as_ptr(), &deletion.from);
+        let is_before = |row: *mut ICalComponent| {
+            occurrence::time_of(cache, row)
+                .is_some_and(|time| i_cal_time_compare(time.as_ptr(), from.as_ptr()) < 0)
+        };
+        series_in(&deletion.rows).is_some_and(|series| occurrence::is_first(cache, series, from))
+            && !deletion.rows.events().any(is_before)
     }
 }
 

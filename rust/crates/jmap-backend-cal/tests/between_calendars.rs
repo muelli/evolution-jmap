@@ -6834,3 +6834,55 @@ fn a_deletion_of_later_occurrences_ends_the_series_in_its_time_zone() {
         }
     }
 }
+
+/// The rows of the deleted series wait for the upload.
+#[test]
+fn a_deletion_from_the_first_occurrence_on_deletes_the_series() {
+    let until = json!({"@type": "RecurrenceRule", "frequency": "daily",
+        "until": "2027-01-02T10:00:00"});
+    for (zone, id, first_is_gone) in [
+        ("Etc/UTC", "20261228T100000Z", false),
+        ("Asia/Tokyo", "20261228T010000Z", false),
+        // The user deleted the first occurrence before.
+        ("America/New_York", "20261229T150000Z", true),
+    ] {
+        for (online, has_count) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut more = series();
+            more["timeZone"] = json!(zone);
+            if !has_count {
+                more["recurrenceRule"] = until.clone();
+            }
+            if first_is_gone {
+                more["recurrenceOverrides"]["2026-12-28T10:00:00"] = json!({"excluded": true});
+            }
+            let calendars = Calendars::with_event(more);
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            from.remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            calendars.go_online(true);
+
+            let context = format!("{zone}, online: {online}, count: {has_count}");
+            assert_eq!(calendars.events(), [json!(null); 0], "{context}");
+            assert_eq!(calendars.rows(), [0, 0], "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// No rule gives the day before the series, so only its override tells of it.
+#[test]
+fn a_deletion_from_the_first_occurrence_on_keeps_an_earlier_additional_one() {
+    let mut more = series();
+    more["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "daily",
+        "until": "2027-01-02T10:00:00"});
+    more["recurrenceOverrides"]["2026-12-20T10:00:00"] = json!({"title": "Extra"});
+    let calendars = Calendars::with_event(more);
+    let from = &calendars.from;
+
+    from.remove_scope(ID, Some("20261228T100000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+
+    let event = &calendars.events()[0];
+    let left = event["recurrenceOverrides"].as_object().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), ["2026-12-20T10:00:00"]);
+}
