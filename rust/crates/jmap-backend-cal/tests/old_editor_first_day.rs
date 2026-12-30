@@ -228,7 +228,11 @@ fn a_series_ends_if_only_its_start_stays() {
                 "{name}: {old}"
             );
             let new = on_server(&fixture, "Renamed");
-            assert_eq!(new["recurrenceRule"]["count"], json!(5), "{name}: {new}");
+            // The count of the server includes the start, so 4 Tuesdays are left.
+            let rule = &new["recurrenceRule"];
+            let last = rule["until"].as_str();
+            let ends = last.is_some_and(|last| last.starts_with("2027-01-19"));
+            assert!(ends || rule["count"] == json!(4), "{name}: {new}");
         }
     }
 }

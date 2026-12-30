@@ -549,6 +549,13 @@ readable `RRULE`. It drops further lines. Evolution writes one line.
   cache of EDS therefore compares equal. The mapping omits `WKST=MO` and
   `INTERVAL=1`, because libical drops them.
   `jmap-backend-cal/tests/marshal.rs` measures this.
+- `count` includes a start that the rule does not give (RFC 8984 section 4.3.3), for
+  example a Monday with a rule for each Tuesday. EDS does not include it in `COUNT`.
+  For such a series, the row in EDS thus has the last occurrence as `UNTIL`. A
+  `COUNT` that a client of EDS saves becomes a `count` that is one more. A received
+  message keeps its number. For a zone such as `Etc/GMT-5`, which EDS shows as UTC,
+  the row has a `COUNT` that is one less. Tests:
+  `jmap-backend-cal/tests/start_off_rule.rs`.
 - `maps_recurrence_rule` is false in these cases: `rscale` is set to anything
   other than canonical `"gregorian"`, `skip` is set to anything other than
   canonical `"omit"`, `interval` or `count` is `0`, the rule has unmodeled

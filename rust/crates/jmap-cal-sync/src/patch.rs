@@ -96,10 +96,9 @@ use jmap_ical::event::{
     usable_override, uses_default_alerts,
 };
 use jmap_ical::{
-    description_content_type, ends_after_on_the_wall_clock, event_to_ical,
-    ical_to_event_with_iana_zones, maps_keyword, maps_locations, maps_recurrence_rule,
-    maps_time_zone, maps_virtual_locations, occurrence_ends_after_on_the_wall_clock,
-    sends_recurrence_override, time_zone_definition,
+    description_content_type, ends_after_on_the_wall_clock, maps_keyword, maps_locations,
+    maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
+    occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{
     ObjectKind, OnConflict, overlaps, whole_set_for_star, without_unedited_text,
@@ -108,6 +107,7 @@ use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
 use serde_json::{Map, Value, json};
 
 use crate::Events;
+use crate::counted_start::{event_to_ical, for_eds, ical_to_event_with_iana_zones};
 
 /// Returns the patch that changes the server's event into the event that
 /// Evolution saved. The patch is empty when the edit changes nothing this mapping
@@ -1769,9 +1769,9 @@ fn diff_recurrence(
     }) {
         return;
     }
-    if baseline.recurrence_rule.as_ref().map(sorted_parts)
-        == edited.recurrence_rule.as_ref().map(sorted_parts)
-    {
+    let parts = |event: &CalendarEvent| event.recurrence_rule.as_ref().map(sorted_parts);
+    // A `count` and the date of the last occurrence can be the same rule.
+    if parts(baseline) == parts(edited) || parts(&for_eds(baseline)) == parts(&for_eds(edited)) {
         return;
     }
     patch.insert(

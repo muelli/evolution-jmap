@@ -3,7 +3,7 @@
 
 //! An override at a time that the rule does not give is an additional occurrence.
 
-use jmap_ical::event::rule_has_occurrence;
+use jmap_ical::event::{last_start_off_rule, rule_has_occurrence, starts_off_rule};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
 
@@ -80,4 +80,54 @@ fn an_unreadable_or_very_long_rule_gives_nothing() {
     let daily = series(&json!({"frequency": "daily"}));
     assert!(!rule_has_occurrence(&daily, "soon"));
     assert!(!rule_has_occurrence(&daily, "2026-03-01T09:00:00"));
+}
+
+/// The start is on a Monday.
+#[test]
+fn a_count_includes_a_start_that_the_rule_does_not_give() {
+    let tuesday = json!([{"@type": "NDay", "day": "tu"}]);
+    let monday = json!([{"@type": "NDay", "day": "mo"}]);
+    for (rule, last) in [
+        (
+            json!({"frequency": "weekly", "byDay": tuesday, "count": 1}),
+            Some("2026-03-02T09:00:00"),
+        ),
+        (
+            json!({"frequency": "weekly", "byDay": tuesday, "count": 4}),
+            Some("2026-03-17T09:00:00"),
+        ),
+        (
+            json!({"frequency": "monthly", "byMonthDay": [31], "count": 3}),
+            Some("2026-05-31T09:00:00"),
+        ),
+        (
+            json!({"frequency": "daily", "byHour": [8, 10], "count": 3}),
+            Some("2026-03-03T08:00:00"),
+        ),
+        (
+            json!({"frequency": "weekly", "byDay": monday, "count": 4}),
+            None,
+        ),
+        (json!({"frequency": "weekly", "count": 4}), None),
+        (json!({"frequency": "weekly", "byDay": tuesday}), None),
+        // The rule gives no day at all, or too many.
+        (
+            json!({"frequency": "yearly", "byMonth": ["2"], "byMonthDay": [30], "count": 3}),
+            None,
+        ),
+        (
+            json!({"frequency": "weekly", "byDay": tuesday, "count": 200_000}),
+            None,
+        ),
+    ] {
+        let event = series(&rule);
+        assert_eq!(last_start_off_rule(&event).as_deref(), last, "{rule}");
+        if let Some(last) = last {
+            let has_last = rule_has_occurrence(&event, last);
+            assert_eq!(has_last, rule["count"] != json!(1), "{rule}");
+        }
+    }
+    let rule = json!({"frequency": "weekly", "byDay": tuesday, "count": 4});
+    assert!(!rule_has_occurrence(&series(&rule), "2026-03-24T09:00:00"));
+    assert!(starts_off_rule(&series(&rule)));
 }

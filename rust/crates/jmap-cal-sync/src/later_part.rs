@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use jmap_ical::event::{event_to_ical, ical_to_event_with_iana_zones};
+use crate::counted_start::{event_to_ical, ical_to_event_with_iana_zones};
 use jmap_object_sync::with_edits_since;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::Value;

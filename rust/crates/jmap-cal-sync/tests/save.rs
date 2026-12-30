@@ -2175,7 +2175,8 @@ fn minutes_the_server_holds_are_not_cleared_by_a_save_that_narrowed_the_rule() {
     let rules = fixture.event(&id).recurrence_rule.unwrap();
     assert_eq!(rules.by_minute.as_deref(), Some(&[0, 30][..]));
     assert_eq!(rules.by_second.as_deref(), Some(&[15][..]));
-    assert_eq!(rules.count, Some(4), "the edit itself still has to land");
+    // The rule does not give the start at 09:00:00. EDS shows it and 4 more occurrences.
+    assert_eq!(rules.count, Some(5), "the edit itself still has to land");
 }
 
 #[test]

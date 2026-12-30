@@ -16,6 +16,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.
+- A repeating event with a fixed number of occurrences started on a day that its rule
+  does not give, for example on a Monday with a rule for each Tuesday. Evolution showed
+  one day more than your other devices. If you changed or deleted a later day and all
+  future ones, the last day before it also disappeared from the other devices. Now each
+  device shows the same days.
 - You changed the first day of a repeating event and all future ones, and that day was
   gone from the event, or the event had an additional date before it. For example, you
   or another client had deleted or moved the day while the editor was open. The old

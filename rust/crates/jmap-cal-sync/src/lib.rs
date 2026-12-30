@@ -22,6 +22,7 @@
 
 pub mod attachments;
 pub mod color;
+mod counted_start;
 pub mod error;
 mod file_merge;
 pub mod freebusy;
@@ -39,8 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
-    creation_metadata, event_to_ical, event_to_ical_with_all_attachments,
-    ical_to_event_preferring_zones, ical_to_event_with_iana_zones, last_counted_start,
+    creation_metadata, event_to_ical_with_all_attachments, last_counted_start,
     maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
@@ -53,6 +53,8 @@ use jmap_proto::session::{CAPABILITY_CALENDARS, CAPABILITY_CORE};
 use jmap_proto::{Id, State};
 use serde_json::{Map, Value};
 
+pub use counted_start::event_to_ical;
+use counted_start::{for_eds, ical_to_event_preferring_zones, ical_to_event_with_iana_zones};
 pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
@@ -1054,7 +1056,11 @@ impl CalSync {
             }
         }
         let schedule = self.schedules(itip);
-        let mut event = ical_to_event_with_iana_zones(icalendar)?;
+        let mut event = match itip {
+            // `COUNT` includes the start there (RFC 5545 section 3.3.10).
+            Itip::Received { .. } => jmap_ical::ical_to_event_with_iana_zones(icalendar)?,
+            Itip::Send | Itip::Suppress => ical_to_event_with_iana_zones(icalendar)?,
+        };
         tracing::trace!(event = ?event, "iCalendar text parsed as a CalendarEvent");
         // A create of a meeting that this calendar already holds: the
         // invitation that a guest accepts from their mail. Evolution sends it
@@ -1281,7 +1287,12 @@ impl CalSync {
         }
         // A zone that the text defines itself gets the name on the server, if that zone is equal.
         let read = |text| ical_to_event_preferring_zones(text, Some(&current));
-        let mut event = read(icalendar)?;
+        let mut event = match itip {
+            Itip::Received { .. } => {
+                jmap_ical::ical_to_event_preferring_zones(icalendar, Some(&current))?
+            }
+            Itip::Send | Itip::Suppress => read(icalendar)?,
+        };
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| read(base.icalendar).ok());
         if let Some(earlier) = &kept_from
@@ -2153,9 +2164,12 @@ impl ComponentInfo {
         let uid = jmap_object_sync::id_of::<Events>(event)?.to_string();
         let render = |event: &CalendarEvent| {
             // EDS keeps C strings, so a NUL becomes U+FFFD there. The revision must hash that same text.
-            let icalendar =
-                event_to_ical_with_all_attachments(event, &files.series, &files.occurrences)
-                    .replace('\0', "\u{fffd}");
+            let icalendar = event_to_ical_with_all_attachments(
+                &for_eds(event),
+                &files.series,
+                &files.occurrences,
+            )
+            .replace('\0', "\u{fffd}");
             tracing::trace!(uid = uid.as_str(), icalendar = %icalendar, "iCalendar text for EDS");
             Self {
                 revision: revision_of(&icalendar),

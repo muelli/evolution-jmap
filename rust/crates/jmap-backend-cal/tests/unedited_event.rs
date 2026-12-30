@@ -5,7 +5,8 @@
 //! value that a server can send.
 
 use jmap_backend_cal::marshal;
-use jmap_ical::{event_to_ical, ical_to_event};
+use jmap_cal_sync::event_to_ical;
+use jmap_ical::ical_to_event;
 use jmap_proto::calendars::CalendarEvent;
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};

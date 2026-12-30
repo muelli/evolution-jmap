@@ -13,6 +13,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `event::starts_off_rule` tells whether an event starts at a time that its rule does not
+  give, and `event::last_start_off_rule` gives the last occurrence of such a series with
+  a `count`. The `count` includes the start, but libical does not include it.
 - `read_detached_inline_attachments` reads the files of each occurrence with its own
   `VEVENT`, also of an occurrence with no file.
 - `InlineAttachment` and `ResolvedAttachment` have a `title` field for a file whose

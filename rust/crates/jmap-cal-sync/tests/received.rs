@@ -414,3 +414,24 @@ fn an_answer_to_a_held_invitation_reads_the_identities_one_time() {
     assert_eq!(identity_reads(&methods), 1, "{methods:?}");
     assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
 }
+
+/// The start is a Tuesday. The organizer counts it (RFC 5545 section 3.3.10).
+#[test]
+fn a_received_series_keeps_its_count_if_its_rule_does_not_give_the_start() {
+    let fixture = Fixture::start();
+    let invitation = meeting(Some(VERA), &[(OLGA, "ACCEPTED")]).replacen(
+        "SUMMARY",
+        "RRULE:FREQ=WEEKLY;COUNT=4;BYDAY=WE\r\nSUMMARY",
+        1,
+    );
+    let received = Itip::Received { reply: false };
+    let sync = fixture.sync();
+    let saved = sync.save_component_with(&invitation, None, received);
+    let count = || fixture.stored().recurrence_rule.unwrap().count;
+    saved.unwrap();
+    assert_eq!(count(), Some(4));
+    let update = invitation.replacen("SUMMARY:", "SUMMARY:New ", 1);
+    sync.save_component_with(&update, None, received).unwrap();
+    assert!(fixture.stored().title.unwrap().starts_with("New "));
+    assert_eq!(count(), Some(4));
+}

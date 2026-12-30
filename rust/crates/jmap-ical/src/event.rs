@@ -5983,7 +5983,7 @@ pub fn last_counted_start(text: &str) -> Option<String> {
     (local.len() == "2026-12-30T10:00:00".len()).then_some(local)
 }
 
-/// The number of occurrences that [`rule_has_occurrence`] reads at most.
+/// The number of occurrences that a function reads at most.
 const MAX_OCCURRENCES: usize = 100_000;
 
 /// Tells whether the rule of `event` gives an occurrence at `id`, a key of `recurrenceOverrides`.
@@ -5992,31 +5992,78 @@ const MAX_OCCURRENCES: usize = 100_000;
 /// occurrences before `id`.
 pub fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
     let has_occurrence = || {
-        let start = to_ical_date_time(event.start.as_deref()?)?;
         let mut rule = event.recurrence_rule.clone()?;
         if rule.until.as_deref().is_some_and(|until| until < id) {
             return None;
         }
-        if rule.count.is_none() {
-            rule.until = Some(id.to_owned());
+        match rule.count {
+            Some(1) if starts_off_rule(event) => return None,
+            Some(count) if starts_off_rule(event) => rule.count = Some(count - 1),
+            Some(_) => {}
+            None => rule.until = Some(id.to_owned()),
         }
-        // The keys are local times, so the time zone makes no difference.
-        let local = Ends::In(Zoned {
-            name: None,
-            observances: None,
-        });
-        let rule = rule_to_rrule(&rule, local, false)?;
-        let text = format!(
-            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:{start}\r\nRRULE:{rule}\r\n\
-             END:VEVENT\r\nEND:VCALENDAR\r\n"
-        );
-        // `parse_ical` keeps a rule as text.
-        let series = ICalendar::parse(&text).ok()?;
-        let all = series.expand_dates(Tz::Floating, MAX_OCCURRENCES).events;
-        let mut starts = all.iter().rev().map(|one| one.start.naive_local());
-        Some(starts.any(|start| start.format("%Y-%m-%dT%H:%M:%S").to_string() == id))
+        let starts = starts_of(event.start.as_deref()?, &rule)?;
+        Some(starts.iter().rev().any(|start| start == id))
     };
     has_occurrence().unwrap_or(false)
+}
+
+/// Tells whether `event` starts at a time that its rule does not give.
+///
+/// Such a start is still the first occurrence, and `count` includes it (RFC 8984 section 4.3.3).
+/// Some iCalendar programs, for example libical, do not include it in `COUNT`.
+pub fn starts_off_rule(event: &CalendarEvent) -> bool {
+    let first = || {
+        let mut rule = event.recurrence_rule.clone()?;
+        // A rule with no such part repeats the start.
+        if named_by_parts(&rule).is_empty() {
+            return None;
+        }
+        (rule.count, rule.until) = (Some(1), None);
+        let start = event.start.as_deref()?;
+        let first = starts_of(start, &rule)?.into_iter().next()?;
+        Some(first != to_local_date_time(&to_ical_date_time(start)?)?)
+    };
+    first().unwrap_or(false)
+}
+
+/// The local start of the last occurrence, if [`starts_off_rule`] and the rule has a `count`.
+///
+/// The result is `None` for a rule with too many occurrences.
+pub fn last_start_off_rule(event: &CalendarEvent) -> Option<String> {
+    let mut rule = event.recurrence_rule.clone()?;
+    let after_start = rule.count?.checked_sub(1)?;
+    if !starts_off_rule(event) {
+        return None;
+    }
+    let start = event.start.as_deref()?;
+    if after_start == 0 {
+        return to_local_date_time(&to_ical_date_time(start)?);
+    }
+    rule.count = Some(after_start);
+    let mut starts = starts_of(start, &rule)?;
+    (starts.len() == usize::try_from(after_start).ok()?).then(|| starts.pop())?
+}
+
+/// The local times that `rule` gives from `start` on, at most [`MAX_OCCURRENCES`].
+fn starts_of(start: &str, rule: &RecurrenceRule) -> Option<Vec<String>> {
+    let start = to_ical_date_time(start)?;
+    // The result has local times, so the time zone makes no difference.
+    let local = Ends::In(Zoned {
+        name: None,
+        observances: None,
+    });
+    let rule = rule_to_rrule(rule, local, false)?;
+    let text = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:{start}\r\nRRULE:{rule}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    // `parse_ical` keeps a rule as text.
+    let series = ICalendar::parse(&text).ok()?;
+    let all = series.expand_dates(Tz::Floating, MAX_OCCURRENCES).events;
+    let starts = all.iter().map(|one| one.start.naive_local());
+    let text = starts.map(|start| start.format("%Y-%m-%dT%H:%M:%S").to_string());
+    Some(text.collect())
 }
 
 /// Tells whether `vevent` has a `DTEND`, `duration` after its start on the wall clock.
