@@ -6066,3 +6066,67 @@ fn an_answer_for_one_occurrence_stays_if_a_different_guest_leaves_the_series() {
         );
     }
 }
+
+/// Another client leaves a path in the override of one occurrence that names no place, alarm,
+/// file or guest of the series.
+#[test]
+fn an_edit_of_one_occurrence_is_saved_beside_a_path_with_no_parent() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let place = json!({"@type": "Location", "name": "Pub"});
+    let wrong = [
+        ("locations/9/name", json!("Pub")),
+        ("alerts/9/action", json!("display")),
+        ("links/9/title", json!("x.txt")),
+        ("example.com:map/9/x", json!("1")),
+        ("title/x", json!("1")),
+        // The series has no place, so this one becomes the first of the occurrence.
+        ("locations/9", place.clone()),
+    ];
+    for (path, value) in wrong {
+        for online in [true, false] {
+            let calendars = Calendars::with_event(series());
+            let from = &calendars.from;
+            let server = &from.server;
+            let blob = server.with_account_mut(server.account_id(), |account| {
+                account.add_blob("text/plain", b"three".to_vec())
+            });
+            let file = json!({
+                "@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+                "title": "series.txt", "contentType": "text/plain", "size": 5,
+            });
+            calendars.change_on_the_server(json!({
+                "links": {"f": file},
+                "recurrenceOverrides": {SAUNA: {"title": "Sauna", path: value.clone()}},
+            }));
+            from.upload_and_refresh();
+            let mut texts = texts_of(from).into_iter();
+            let shown = texts.find(|text| text.contains("SUMMARY:Sauna")).unwrap();
+            let new = "DESCRIPTION:Towel\r\n\
+                       ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=new.txt:b25l\r\nEND:VEVENT";
+            calendars.set_online(online);
+            from.save(
+                &shown.replacen("END:VEVENT", new, 1),
+                Some(E_CAL_OBJ_MOD_THIS),
+            )
+            .unwrap();
+            calendars.go_online(true);
+
+            let event = &calendars.events()[0];
+            let mut own = event["recurrenceOverrides"][SAUNA].clone();
+            let fields = own.as_object_mut().unwrap();
+            let links: Vec<String> = fields
+                .keys()
+                .filter(|name| name.starts_with("links"))
+                .cloned()
+                .collect();
+            assert_eq!(links.len(), 1, "{path}, online: {online}: {fields:?}");
+            assert_eq!(fields.remove(&links[0]).unwrap()["title"], "new.txt");
+            let mut expected = json!({"title": "Sauna", "description": "Towel"});
+            if path == "locations/9" {
+                expected["locations"] = json!({"9": place});
+            }
+            assert_eq!(own, expected, "{path}, online: {online}");
+            assert_eq!(event["links"], json!({"f": file}));
+        }
+    }
+}

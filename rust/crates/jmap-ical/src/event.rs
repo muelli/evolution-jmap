@@ -2200,49 +2200,91 @@ pub fn override_maps_by(
 /// The override with each pointer key (RFC 8984 §1.4.9) applied to the series
 /// value, so every key is a whole property. `None` for a patch §1.4.9 rejects.
 pub fn override_fields(series: &CalendarEvent, patch: &Value) -> Option<Map<String, Value>> {
-    applied_fields(series, patch, false)
+    let patch = patch.as_object()?;
+    let usable = usable_override(series, patch)?;
+    let is_same =
+        usable.patch.len() == patch.len() && patch.keys().all(|key| usable.patch.contains_key(key));
+    is_same.then_some(usable.fields)
 }
 
-/// As [`override_fields`]. `skip_missing` leaves out a pointer that has no parent, for
-/// example the answer of a guest that is not in the series any more.
-fn applied_fields(
+/// An override without the pointers that RFC 8984 §1.4.9 rejects.
+pub struct UsableOverride {
+    /// The override in a form that §1.4.9 accepts.
+    pub patch: Map<String, Value>,
+    /// The same with each pointer applied, so every key is a whole property.
+    pub fields: Map<String, Value>,
+}
+
+/// The properties that are maps with one entry for each key.
+const KEYED_PROPERTIES: [&str; 6] = [
+    "alerts",
+    "keywords",
+    "links",
+    "locations",
+    "participants",
+    "virtualLocations",
+];
+
+/// Leaves out each pointer of `patch` that has no parent in `series` or is below another key.
+///
+/// An example is the answer of a guest that is not in the series any more. An entry of a map
+/// that the series does not have is no such pointer: the entries become the whole map.
+/// `None` only if `series` does not serialise.
+pub fn usable_override(
     series: &CalendarEvent,
-    patch: &Value,
-    skip_missing: bool,
-) -> Option<Map<String, Value>> {
-    let patch = patch.as_object()?;
-    let keys: Vec<&String> = patch.keys().collect();
+    patch: &Map<String, Value>,
+) -> Option<UsableOverride> {
     // §1.4.9 rule 3: no pointer may be the prefix of another.
-    for key in &keys {
-        let prefix = format!("{key}/");
-        if keys.iter().any(|other| other.starts_with(&prefix)) {
-            return None;
-        }
-    }
+    let is_below = |key: &str| {
+        key.match_indices('/')
+            .any(|(at, _)| patch.contains_key(&key[..at]))
+    };
+    let mut usable = Map::new();
     let mut fields = Map::new();
+    let mut new_maps: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut whole = None;
     for (key, value) in patch {
         let Some((name, path)) = key.split_once('/') else {
+            usable.insert(key.clone(), value.clone());
             fields.insert(key.clone(), value.clone());
             continue;
         };
-        let name = unescaped_pointer(name);
-        let is_new = !fields.contains_key(&name);
-        if is_new {
-            let series = whole.get_or_insert_with(|| serde_json::to_value(series).ok());
-            let held = series.as_ref()?.get(&name).cloned().unwrap_or(Value::Null);
-            fields.insert(name.clone(), held);
+        if is_below(key) {
+            continue;
         }
-        if patch_at(fields.get_mut(&name)?, path, value).is_none() {
-            if !skip_missing {
-                return None;
+        let name = unescaped_pointer(name);
+        let before = fields.remove(&name);
+        let is_new = before.is_none();
+        let mut held = match before {
+            Some(held) => held,
+            None => {
+                let series = whole.get_or_insert_with(|| serde_json::to_value(series).ok());
+                series.as_ref()?.get(&name).cloned().unwrap_or(Value::Null)
             }
-            if is_new {
-                fields.remove(&name);
+        };
+        if held.is_null() && !path.contains('/') && KEYED_PROPERTIES.contains(&name.as_str()) {
+            if !value.is_null() {
+                let entries = new_maps.entry(name).or_default();
+                entries.insert(unescaped_pointer(path), value.clone());
             }
+            continue;
+        }
+        let is_applied = patch_at(&mut held, path, value).is_some();
+        if is_applied {
+            usable.insert(key.clone(), value.clone());
+        }
+        if is_applied || !is_new {
+            fields.insert(name, held);
         }
     }
-    Some(fields)
+    for (name, entries) in new_maps {
+        usable.insert(name.clone(), Value::Object(entries.clone()));
+        fields.insert(name, Value::Object(entries));
+    }
+    Some(UsableOverride {
+        patch: usable,
+        fields,
+    })
 }
 
 /// One RFC 6901 reference token with `~1` and `~0` undone.
@@ -3028,9 +3070,8 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     if excluded(patch) {
         return None;
     }
-    // A pointer that does not resolve hides no other key. If one pointer is the prefix of
-    // another, the patch still draws its whole keys.
-    let fields = applied_fields(event, patch, true).or_else(|| patch.as_object().cloned())?;
+    // A pointer that does not resolve hides no other key.
+    let fields = usable_override(event, patch.as_object()?)?.fields;
     let mut instance = inherited_instance(event, id);
 
     let mut modified = false;

@@ -90,9 +90,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
-    AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, alarm_lines, calendar_address,
-    drawn_alert, drawn_passthrough, draws_override_field, excluded, geo_uri_position,
-    known_privacy, normalize_keyword, override_fields, safe_param_name, uses_default_alerts,
+    AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, UsableOverride, alarm_lines,
+    calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
+    geo_uri_position, known_privacy, normalize_keyword, safe_param_name, usable_override,
+    uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical,
@@ -1992,10 +1993,12 @@ impl OccurrenceEdit<'_> {
             return Some(after.clone());
         }
         let (before, after) = (self.before?.as_object()?, after.as_object()?);
-        let mut merged = held.as_object()?.clone();
-        drop_paths_to_missing_guests(&mut merged, self.current.participants.as_ref());
-        // Each property that the override names, as a whole value.
-        let shown = override_fields(self.current, &Value::Object(merged.clone()))?;
+        // One path with no parent makes the whole override invalid, so it must not stay.
+        // `shown` has each property that the override names, as a whole value.
+        let UsableOverride {
+            patch: mut merged,
+            fields: shown,
+        } = usable_override(self.current, held.as_object()?)?;
         let names: BTreeSet<&str> = before
             .keys()
             .chain(after.keys())

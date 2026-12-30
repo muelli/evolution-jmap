@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use jmap_ical::event::{override_fields, usable_override};
 use jmap_ical::{
     ICalError, MAX_DEPTH, OVERRIDE_PROPERTIES, busy_periods_to_vfreebusy, creation_metadata,
     defines_time_zone, event_to_ical, free_busy_type, ical_to_event, maps_alerts, maps_keyword,
@@ -49773,5 +49774,53 @@ fn a_path_to_a_missing_guest_hides_no_other_value_of_an_occurrence() {
     for path in [missing, "locations/2/name"] {
         let text = text(json!({path: "accepted"}));
         assert!(!text.contains("RECURRENCE-ID"), "{text}");
+    }
+}
+
+/// RFC 8984 section 1.4.9 rejects a whole override if one path has no parent or is below another.
+#[test]
+fn a_usable_override_has_no_path_that_makes_it_invalid() {
+    let series: CalendarEvent = serde_json::from_value(json!({
+        "@type": "Event", "uid": "u", "title": "Team", "start": "2026-12-28T10:00:00",
+        "locations": {"1": {"@type": "Location", "name": "Hall"}},
+        "example.com:map": {"a/b": {"x": 1}},
+    }))
+    .unwrap();
+    let alert = json!({"@type": "Alert", "action": "display"});
+    let pub_ = json!({"@type": "Location", "name": "Pub"});
+    let hall = json!({"@type": "Location", "name": "Hall"});
+    let cases = [
+        // Valid as it is.
+        (
+            json!({"locations/1/name": "Pub", "example.com:map/a~1b/x": 2}),
+            json!({"locations/1/name": "Pub", "example.com:map/a~1b/x": 2}),
+            json!({"locations": {"1": pub_}, "example.com:map": {"a/b": {"x": 2}}}),
+        ),
+        // No parent, beside a path that has one.
+        (
+            json!({"locations/1/name": "Pub", "locations/2/name": "Bar", "title/x": 1,
+                   "example.com:other/1": 1, "links/f/title": "a"}),
+            json!({"locations/1/name": "Pub"}),
+            json!({"locations": {"1": pub_}}),
+        ),
+        // Entries of a map that the series does not have.
+        (
+            json!({"alerts/a~1b": alert, "alerts/c": null, "links/f": null}),
+            json!({"alerts": {"a/b": alert}}),
+            json!({"alerts": {"a/b": alert}}),
+        ),
+        // One path below another.
+        (
+            json!({"locations/2": pub_, "locations/2/name": "Bar", "title": "T", "title/x": 1}),
+            json!({"locations/2": pub_, "title": "T"}),
+            json!({"locations": {"1": hall, "2": pub_}, "title": "T"}),
+        ),
+    ];
+    for (patch, usable, fields) in cases {
+        let got = usable_override(&series, patch.as_object().unwrap()).unwrap();
+        assert_eq!(Value::Object(got.patch), usable, "{patch}");
+        assert_eq!(Value::Object(got.fields.clone()), fields, "{patch}");
+        let strict = override_fields(&series, &patch);
+        assert_eq!(strict, (patch == usable).then_some(got.fields), "{patch}");
     }
 }

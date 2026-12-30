@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::Client;
-use jmap_ical::event::override_fields;
+use jmap_ical::event::{override_fields, usable_override};
 use jmap_ical::{
     InlineAttachment, ResolvedAttachment, read_detached_inline_attachments, read_inline_attachments,
 };
@@ -59,9 +59,10 @@ fn names_links(name: &str) -> bool {
     name == LINKS || name.starts_with("links/")
 }
 
-/// The links of an occurrence with the override `fields`. `None` if a path has no parent:
-/// then the override is not valid (RFC 8984 section 1.4.9).
-fn links_with(series: Option<&Links>, fields: &Map<String, Value>) -> Option<Links> {
+/// The links that the override `fields` gives an occurrence. `None` if it changes none.
+///
+/// A path with no parent changes none (RFC 8984 section 1.4.9).
+fn own_links(series: Option<&Links>, fields: &Map<String, Value>) -> Option<Links> {
     let mut event = CalendarEvent::default();
     event.links = series.cloned();
     let own: Map<String, Value> = fields
@@ -69,13 +70,15 @@ fn links_with(series: Option<&Links>, fields: &Map<String, Value>) -> Option<Lin
         .filter(|(name, _)| names_links(name))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    if own.is_empty() {
-        return Some(event.links.unwrap_or_default());
-    }
-    match override_fields(&event, &Value::Object(own))?.remove(LINKS) {
-        Some(Value::Object(links)) => Some(links.into_iter().collect()),
+    match usable_override(&event, &own)?.fields.remove(LINKS)? {
+        Value::Object(links) => Some(links.into_iter().collect()),
         _ => Some(Links::new()),
     }
+}
+
+/// The links of an occurrence with the override `fields`.
+fn links_with(series: Option<&Links>, fields: &Map<String, Value>) -> Links {
+    own_links(series, fields).unwrap_or_else(|| series.cloned().unwrap_or_default())
 }
 
 /// The override `value`, if it changes an occurrence and does not remove it.
@@ -120,7 +123,7 @@ pub(crate) fn load(
         let Some(fields) = changed(value).filter(|_| names(value)) else {
             continue;
         };
-        let Some(links) = links_with(event.links.as_ref(), fields) else {
+        let Some(links) = own_links(event.links.as_ref(), fields) else {
             continue;
         };
         let mut files = Vec::new();
@@ -303,7 +306,7 @@ fn with_links(
         return kept;
     }
     let mut own: BTreeMap<String, Value> = BTreeMap::new();
-    let links = links_with(before, fields).unwrap_or_default();
+    let links = links_with(before, fields);
     let series = before.cloned().unwrap_or_default();
     for (key, link) in &links {
         if series.get(key) != Some(link) {
@@ -382,7 +385,7 @@ pub(crate) fn patch_files(
             }
             let mut event = CalendarEvent::default();
             event.id = Some(Id::from(uid));
-            event.links = Some(links_with(before, fields).unwrap_or_default());
+            event.links = Some(links_with(before, fields));
             let on_conflict = base.map(|base| base.on_conflict).unwrap_or_default();
             let Some(change) = merge_files(
                 client,
@@ -477,7 +480,7 @@ pub(crate) fn with_files_after(
         };
         let mut event = CalendarEvent::default();
         event.id = current.id.clone();
-        event.links = links_with(current.links.as_ref(), fields);
+        event.links = Some(links_with(current.links.as_ref(), fields));
         let (files, differs) = files_since(
             client,
             account_id,
