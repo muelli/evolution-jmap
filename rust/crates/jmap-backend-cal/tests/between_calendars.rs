@@ -7555,3 +7555,118 @@ fn an_open_editor_shows_the_occurrence_that_it_saved() {
         }
     }
 }
+
+/// The text that Evolution saves for `text`, which its editor showed in `Etc/GMT`.
+fn as_evolution_writes(text: &str) -> String {
+    let text = text.replace("\r\n ", "");
+    let lines = text.split_inclusive('\n').map(|line| {
+        if line.starts_with("DTSTART") {
+            let name = ";TZID=/freeassociation.sourceforge.net/Etc/GMT:";
+            line.replace(";TZID=Etc/GMT-5:", name)
+        } else {
+            line.to_owned()
+        }
+    });
+    lines.collect()
+}
+
+/// EDS shows `Etc/GMT-5` as `Etc/GMT`, and the editor of Evolution saves that name.
+#[test]
+fn a_new_title_does_not_move_an_event_in_a_zone_that_eds_does_not_know() {
+    let (changed, deleted) = ("2026-12-29T10:00:00", "2026-12-30T10:00:00");
+    let series = json!({
+        "timeZone": "Etc/GMT-5",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+        "recurrenceOverrides": {changed: {"title": "Sauna"}, deleted: {"excluded": true}},
+    });
+    let single = json!({"timeZone": "Etc/GMT-5"});
+    for (more, old, scope) in [
+        (&single, "Team", E_CAL_OBJ_MOD_ALL),
+        (&series, "Team", E_CAL_OBJ_MOD_ALL),
+        (&series, "Sauna", E_CAL_OBJ_MOD_THIS),
+        (&series, "Sauna", E_CAL_OBJ_MOD_THIS_AND_FUTURE),
+    ] {
+        for online in [true, false] {
+            let context = format!("{old}, scope {scope}, online: {online}");
+            let calendars = Calendars::with_event(more.clone());
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            let is_split = scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE;
+            let text = if is_split {
+                from_time(from, "20261229T100000Z", "20261229T100000")
+            } else {
+                retitled(from, old, "Chess")
+            };
+            let text = as_evolution_writes(&text);
+            assert!(text.contains("sourceforge.net/Etc/GMT:"), "{context}");
+            from.save(&text, Some(scope)).unwrap();
+            let rows = texts_of(from).concat().replace("\r\n ", "");
+            assert!(!rows.contains("Etc/GMT:"), "{context}: {rows}");
+            calendars.go_online(true);
+
+            let events = calendars.events();
+            assert_eq!(events.len(), if is_split { 2 } else { 1 }, "{context}");
+            for event in &events {
+                assert_eq!(event["timeZone"], "Etc/GMT-5", "{context}");
+                let start = event["start"].as_str().unwrap();
+                assert!(start.ends_with("T10:00:00"), "{context}: {start}");
+            }
+            let titles = events.iter().map(|event| {
+                let own = &event["recurrenceOverrides"][changed]["title"];
+                [&event["title"], own].contains(&&json!("Chess"))
+            });
+            assert_eq!(titles.filter(|is_new| *is_new).count(), 1, "{context}");
+            if !is_split {
+                let mut expected = more["recurrenceOverrides"].clone();
+                if scope == E_CAL_OBJ_MOD_THIS {
+                    expected[changed]["title"] = json!("Chess");
+                }
+                assert_eq!(events[0]["recurrenceOverrides"], expected, "{context}");
+            }
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// The version that the editor showed counts, and not the one that the calendar has now.
+#[test]
+fn an_old_editor_keeps_the_new_time_zone_of_an_event_that_it_showed_in_utc() {
+    for zone in ["Europe/Berlin", "Etc/GMT-3"] {
+        for online in [true, false] {
+            let context = format!("{zone}, online: {online}");
+            let calendars = Calendars::with_event(json!({"timeZone": "Etc/GMT-5"}));
+            let from = &calendars.from;
+            let open = as_evolution_writes(&retitled(from, "Team", "Chess"));
+            calendars.change_on_the_server(json!({"timeZone": zone}));
+            from.upload_and_refresh();
+            calendars.set_online(online);
+
+            from.modify_all(&open).unwrap();
+            calendars.go_online(true);
+
+            let event = &calendars.events()[0];
+            let found = [&event["title"], &event["timeZone"], &event["start"]];
+            assert_eq!(found, ["Chess", zone, "2026-12-28T10:00:00"], "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_new_offline_event_keeps_a_zone_that_eds_does_not_know() {
+    let calendars = Calendars::with_event(json!({"timeZone": "Etc/GMT-5"}));
+    let from = &calendars.from;
+    calendars.set_online(false);
+    let copy = texts_of(from)[0].replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+    from.save(&copy.replace("Team", "Copy"), None).unwrap();
+
+    let edited = as_evolution_writes(&retitled(from, "Copy", "Chess"));
+    from.modify_all(&edited).unwrap();
+    calendars.go_online(true);
+
+    let events = calendars.events();
+    let titles = events.iter().filter(|event| event["title"] == "Chess");
+    let zones: Vec<_> = titles.map(|event| &event["timeZone"]).collect();
+    assert_eq!(zones, ["Etc/GMT-5"]);
+}

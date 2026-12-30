@@ -305,6 +305,39 @@ pub fn occurrence_in_zone_of_series(occurrence: &str, series: &str, extra: &str)
     occurrence.filter(|_| mixed.has_new_zone)
 }
 
+/// `edited`, one event of a client, in the time zone of `base`, if EDS read that zone wrong.
+///
+/// EDS ignores the number at the end of a zone such as `Etc/GMT-5`, so its editor writes
+/// `Etc/GMT` for it. The times keep their digits. `base` has the text that the editor showed.
+/// `None` means "no change".
+pub fn in_zone_with_number(edited: &str, base: &str) -> Option<String> {
+    let edited = edited.replace("\r\n ", "").replace("\r\n\t", "");
+    if !edited.contains("Etc/GMT") {
+        return None;
+    }
+    let base = Rows::of(base)?;
+    let time = |event: &str| Some(zone_of(line_of(event, "RECURRENCE-ID")?)?.1.to_owned());
+    let id = time(&edited);
+    let mut own = base.occurrences.iter();
+    let own = own.find(|own| id.is_some() && time(own) == id);
+    let zone = |event: &str| {
+        let zone = short(&zone_of(line_of(event, "DTSTART")?)?.0);
+        zone.0.starts_with(";TZID=Etc/GMT-").then_some(zone)
+    };
+    let mut text = edited.clone();
+    // An occurrence can have a zone of its own, but its id is in the zone of the series.
+    for (names, event) in [
+        (&["DTSTART", "DTEND"][..], own.unwrap_or(&base.series)),
+        (&["RECURRENCE-ID", "EXDATE", "RDATE"], &base.series),
+    ] {
+        if let Some(zone) = zone(event) {
+            let without_number = (";TZID=Etc/GMT".to_owned(), "");
+            text = with_zone(&text, names, &without_number, &zone);
+        }
+    }
+    (text != edited).then_some(text)
+}
+
 /// The base of `edited` if an occurrence has the stamp of a different version than its series.
 ///
 /// It is the version of the series, but such an occurrence is as its own version shows it.
@@ -569,5 +602,64 @@ mod tests {
         expected[11] = own(27, "Run").replace(END, &mark);
         assert_eq!(base, Some(text(&b, &expected)));
         assert!(all < one_name, "{all:?} for all, {one_name:?} for one name");
+    }
+
+    #[test]
+    fn a_zone_with_a_number_comes_back() {
+        const EDITOR: &str = ";TZID=/freeassociation.sourceforge.net/Etc/GMT:20260117T090000";
+        let row = |zone: &str, title: &str| {
+            event(&format!(
+                "RECURRENCE-ID;TZID=Etc/GMT-5:20260117T090000\r\n\
+                 DTSTART;TZID={zone}:20260117T090000\r\nSUMMARY:{title}\r\n"
+            ))
+        };
+        let of = |zone: &str| series(&format!(";TZID={zone}:20260115T090000"), "A");
+        let id = |line: &str| {
+            event(&format!(
+                "RECURRENCE-ID{line}\r\nDTSTART{EDITOR}\r\nDTEND{EDITOR}\r\n"
+            ))
+        };
+        let dates = event(&format!("DTSTART{EDITOR}\r\nEXDATE{EDITOR}\r\n"));
+        let times = |series: &str, own: &str, edited: &str| {
+            let base = text(series, &[own.to_owned()]);
+            let text = in_zone_with_number(edited, &base)?;
+            let lines = text.lines().filter(|line| line.contains("2026"));
+            let zone = |line: &str| Some(line.split_once("TZID=")?.1.split_once(':')?.0.to_owned());
+            Some(
+                lines
+                    .map(|line| zone(line).unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (five, three) = ("Etc/GMT-5", "Etc/GMT-3");
+        let series = of(five);
+        let expected = |zones: &[&str]| Some(zones.iter().map(|zone| zone.to_string()).collect());
+        assert_eq!(
+            times(&series, &row(three, "Own"), &dates),
+            expected(&[five, five])
+        );
+        // The client gives the id in UTC, or as in the row.
+        for (line, zone) in [
+            (":20260117T090000Z", ""),
+            (";TZID=Etc/GMT-5:20260117T090000", five),
+            (EDITOR, five),
+        ] {
+            assert_eq!(
+                times(&series, &row(three, "Own"), &id(line)),
+                expected(&[zone, three, three]),
+                "{line}"
+            );
+        }
+        // An occurrence that the user did not change before has the zone of the series.
+        assert_eq!(
+            times(&series, &row(three, "Own"), &id(":20260118T090000Z")),
+            expected(&["", five, five])
+        );
+        // The user selected UTC, or the event had this zone or a different one before.
+        let utc = event("DTSTART:20260115T090000Z\r\nLOCATION:Etc/GMT\r\n");
+        assert_eq!(times(&series, "", &utc), None);
+        for zone in ["Etc/GMT", "Etc/GMT+5", "Europe/Berlin"] {
+            assert_eq!(times(&of(zone), "", &dates), None, "{zone}");
+        }
     }
 }

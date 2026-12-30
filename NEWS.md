@@ -78,6 +78,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   `Etc/GMT-5`. The server then got this for a time some hours later, so the
   occurrence stayed, or the calendar showed it two times. Now the server gets the
   correct time.
+- You changed only the title of an event in a time zone such as `Etc/GMT-5`. The
+  event then moved to the time zone `Etc/GMT`, so it was some hours wrong for
+  each other person. The deleted days of a repeating event came back too. Now
+  the event keeps its time zone.
 - You changed or deleted an occurrence and all future ones, and another client
   had just changed a later occurrence. That day then stayed in the old series, so
   it showed two times, or it came back. Now it goes. If you were offline, the

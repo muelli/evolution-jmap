@@ -3133,6 +3133,37 @@ unsafe fn text_in_new_zone(
     }
 }
 
+/// The text `calobj` of a client in the time zone that its editor showed as `Etc/GMT`.
+///
+/// `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_in_zone_with_number(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees each object.
+    unsafe {
+        let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
+        let text = CStr::from_ptr(calobj).to_string_lossy();
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let extra = component_extra(cache.as_ptr(), &row);
+        let extra = extra.as_ref().map(|extra| extra.to_string_lossy());
+        let stamp = edit_base::unstamp(&text).1;
+        let base = edit_base::base_for(extra.as_deref(), stamp.as_deref());
+        // An event that the server does not know has only its rows.
+        let base = base.ok().flatten().or_else(|| {
+            let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
+            Some(rows.iter().map(|row| row.to_string_lossy()).collect())
+        });
+        let text = jmap_cal_sync::in_zone_with_number(&text, &base?)?;
+        tracing::debug!(row, "EDS did not know the time zone of the event");
+        CString::new(text).ok()
+    }
+}
+
 /// The text of the edit `event` with the correct time of its occurrence, if EDS shows the zone of
 /// the series as UTC. `row` is the uid of the series in the cache.
 ///
@@ -4416,6 +4447,10 @@ unsafe extern "C" fn modify_objects_sync(
                         if scope.is_none() {
                             tracing::debug!("the change of a client is a new event");
                         }
+                        let in_zone = guard("text_in_zone_with_number", None, || {
+                            scope.and_then(|_| text_in_zone_with_number(backend.cast(), text))
+                        });
+                        let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
                         let for_split =
                             scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
                         let text = for_split.as_ref().map_or(text, |text| text.as_ptr());
