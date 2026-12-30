@@ -8,6 +8,9 @@
 //! The drawing side has only the name of the zone. The reading side uses this
 //! data when the document has no `VTIMEZONE`.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Timestamp, ToSpan};
@@ -19,9 +22,32 @@ fn civil(local: &str) -> Option<DateTime> {
     local.get(..19)?.parse().ok()
 }
 
+/// The current name for each old name of a time zone, such as `Asia/Calcutta`.
+static NEW_NAMES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    let source = std::fs::read_to_string("/usr/share/zoneinfo/tzdata.zi").unwrap_or_default();
+    let link = |line: &str| {
+        let (new, old) = line.strip_prefix("L ")?.split_once(' ')?;
+        Some((old.to_owned(), new.to_owned()))
+    };
+    source.lines().filter_map(link).collect()
+});
+
+/// Returns the current name of the time zone with the old name `name`.
+///
+/// The result is `None` for a current or an unknown name, or if the system has no `tzdata.zi`.
+pub fn new_zone_name(name: &str) -> Option<&'static str> {
+    NEW_NAMES.get(name).map(String::as_str)
+}
+
+/// Returns the zone `name`. The system can have the file of an old name in an additional package.
+fn zone_of(name: &str) -> Option<TimeZone> {
+    let new_name = || TimeZone::get(new_zone_name(name)?).ok();
+    TimeZone::get(name).ok().or_else(new_name)
+}
+
 /// Returns the offset of zone `name` at the UTC instant `utc` (written without `Z`).
 pub(crate) fn offset_at(name: &str, utc: &str) -> Option<i64> {
-    let zone = TimeZone::get(name).ok()?;
+    let zone = zone_of(name)?;
     let instant = TimeZone::UTC.to_timestamp(civil(utc)?).ok()?;
     Some(i64::from(zone.to_offset(instant).seconds()))
 }
@@ -31,7 +57,7 @@ pub(crate) fn offset_at(name: &str, utc: &str) -> Option<i64> {
 /// A repeated local time takes the smaller offset, which gives the later instant.
 /// A skipped local time takes the offset before the gap (RFC 5545 §3.3.5).
 pub(crate) fn offset_of_local(name: &str, local: &str) -> Option<i64> {
-    let zone = TimeZone::get(name).ok()?;
+    let zone = zone_of(name)?;
     let offset = match zone.to_ambiguous_timestamp(civil(local)?).offset() {
         AmbiguousOffset::Unambiguous { offset } => offset,
         AmbiguousOffset::Gap { before, .. } => before,
@@ -41,7 +67,7 @@ pub(crate) fn offset_of_local(name: &str, local: &str) -> Option<i64> {
 }
 
 pub(crate) fn is_known(name: &str) -> bool {
-    TimeZone::get(name).is_ok()
+    zone_of(name).is_some()
 }
 
 /// The IANA time zone that has the same UTC offsets as `offset` at the time of day of `start`.
@@ -128,7 +154,7 @@ pub(crate) fn equivalent(
 
 /// Returns true if zone `name` has each of the UTC offsets `offsets` at its local time.
 fn has_offsets(name: &str, offsets: &[(DateTime, i64)]) -> bool {
-    let Ok(zone) = TimeZone::get(name) else {
+    let Some(zone) = zone_of(name) else {
         return false;
     };
     offsets.iter().all(|(local, expected)| {

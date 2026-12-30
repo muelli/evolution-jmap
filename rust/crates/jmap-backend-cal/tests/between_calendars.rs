@@ -6860,6 +6860,36 @@ fn a_later_occurrence_of_an_hourly_series_is_not_the_first_one() {
     );
 }
 
+/// Ubuntu has the file of this zone name only in an additional package.
+#[test]
+fn a_new_end_is_saved_for_an_old_zone_name() {
+    let until = |event: &Value| event["recurrenceRule"]["until"].clone();
+    for id in ["20261230T043000Z", ";TZID=Asia/Calcutta:20261230T100000"] {
+        let calendars = Calendars::with_event(json!({
+            "timeZone": "Asia/Calcutta",
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+        }));
+        let from = &calendars.from;
+
+        let edited = texts_of(from).remove(0);
+        let edited = edited.replace("FREQ=DAILY", "FREQ=DAILY;UNTIL=20270110T043000Z");
+        from.modify_all(&edited).unwrap();
+        let events = calendars.events();
+        assert_eq!(until(&events[0]), "2027-01-10T10:00:00");
+
+        let edited = from_time(from, id, "20261230T100000");
+        let edited = edited.replace("RECURRENCE-ID:;", "RECURRENCE-ID;");
+        from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+            .unwrap();
+        let events = calendars.events();
+        let find = |title| events.iter().find(|event| event["title"] == title).unwrap();
+        // The old series gets the time zone of EDS, so EDS must know this zone.
+        assert_eq!(until(find("Team")), "2026-12-30T09:59:58", "{id}");
+        assert_eq!(until(find("Chess")), "2027-01-10T10:00:00", "{id}");
+        assert_eq!(find("Chess")["timeZone"], "Asia/Calcutta", "{id}");
+    }
+}
+
 #[test]
 fn a_whole_day_series_ends_on_the_day_before_the_split() {
     let calendars = Calendars::with_event(json!({

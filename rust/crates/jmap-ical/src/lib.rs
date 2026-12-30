@@ -85,6 +85,7 @@ pub use event::{
     unique_tzid_to_iana, unstateable_until, windows_time_zone_to_iana,
 };
 pub use freebusy::{busy_periods_to_vfreebusy, free_busy_type};
+pub use iana::new_zone_name;
 
 /// Compiles and runs the examples of the README.
 #[cfg(doctest)]

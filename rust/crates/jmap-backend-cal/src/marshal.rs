@@ -469,6 +469,12 @@ unsafe fn time_zone_definition(
         if zone.is_null() {
             zone = i_cal_timezone_get_builtin_timezone(tzid.as_ptr());
         }
+        // The system can have an old name, such as `US/Eastern`, only in an additional package.
+        let new_name = tzid.to_str().ok().and_then(jmap_ical::new_zone_name);
+        let new_name = new_name.filter(|_| zone.is_null());
+        if let Some(name) = new_name {
+            zone = i_cal_timezone_get_builtin_timezone(c_string(name).as_ptr());
+        }
         if zone.is_null() && !zones.is_null() {
             // A refresh can hold the lock of the cache for a long time, and each calendar
             // needs the table.
@@ -483,6 +489,10 @@ unsafe fn time_zone_definition(
         let copy = Owned::from_raw(i_cal_component_clone(definition.as_ptr()))?;
         drop(definition);
         drop(table);
+        if new_name.is_some() {
+            // From this property, libical would give a copy of the zone its new name again.
+            crate::backend::remove_x_properties(copy.as_ptr(), c"X-LIC-LOCATION");
+        }
         rename_time_zone(copy.as_ptr(), tzid.as_ptr()).then_some(copy)
     }
 }

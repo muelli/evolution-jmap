@@ -28,6 +28,7 @@ base64 = { workspace = true }
 eds-sys = { workspace = true }
 jmap-backend-core = { workspace = true }
 jmap-config = { workspace = true }
+jmap-ical = { workspace = true }
 evolution-jmap-cal-sync = { workspace = true }
 jmap-client = { workspace = true }
 jmap-proto = { workspace = true }
@@ -44,8 +45,6 @@ jmap-backend-cal = { path = ".", features = ["testing"] }
 evolution-jmap-test-support = { workspace = true }
 jmap-mock = { workspace = true }
 evolution-jmap-tracing-capture = { workspace = true }
-# Error variant inspection and timezone resolution test assertions.
-jmap-ical = { workspace = true }
 proptest = { workspace = true }
 # JSON test values for timeZones definitions.
 serde_json = { workspace = true }

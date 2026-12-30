@@ -53,6 +53,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed an occurrence and all future ones of an event in a time zone. The
   new series was then in UTC, so after the change to or from summer time it was
   one hour wrong. Now it keeps the time zone.
+- An event in a time zone with an old name, for example `Asia/Calcutta` or
+  `US/Eastern`, showed at the wrong time if the system did not have the package
+  with these names. A new end date of such a repeating event was also not saved.
+  Now both are correct.
 - You deleted an occurrence and all future ones of an event in a time zone west
   of UTC, for example New York. The occurrence that you selected then stayed.
   Now it goes too.

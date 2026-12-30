@@ -3782,7 +3782,7 @@ unsafe fn set_x_property(event: *mut ICalComponent, name: &CStr, value: &str) {
 /// # Safety
 ///
 /// `event` must point to a valid `ICalComponent`.
-unsafe fn remove_x_properties(event: *mut ICalComponent, name: &CStr) {
+pub(crate) unsafe fn remove_x_properties(event: *mut ICalComponent, name: &CStr) {
     // SAFETY: `event` is valid by contract; each property is freed once, after the walk.
     unsafe {
         let mut found = Vec::new();

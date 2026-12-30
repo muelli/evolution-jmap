@@ -435,6 +435,33 @@ fn a_recurrence_ending_at_a_utc_instant_converts_through_the_definition_libical_
     }
 }
 
+/// Without a definition, EDS shows the event at the wrong time. Ubuntu has the files of these
+/// zone names only in an additional package.
+#[test]
+fn an_old_zone_name_has_the_definition_of_its_new_name() {
+    let definition = |tzid: &str| {
+        let text = zoned(tzid);
+        let calendar = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{text}END:VCALENDAR\r\n");
+        let all = marshal::icalendar_with_time_zones(&calendar);
+        assert_eq!(definitions(&all), 1, "{tzid}: {all}");
+        assert!(all.contains(&format!("TZID:{tzid}\r\n")), "{all}");
+        let start = all.find("BEGIN:VTIMEZONE").unwrap();
+        let end = all.find("END:VTIMEZONE").unwrap();
+        all[start..end].replace(tzid, "")
+    };
+    for (old, new) in [
+        ("Asia/Calcutta", "Asia/Kolkata"),
+        ("US/Eastern", "America/New_York"),
+    ] {
+        let offsets = |name| {
+            let text = definition(name);
+            let lines = text.lines().filter(|line| line.starts_with("TZOFFSET"));
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(offsets(old), offsets(new), "{old}");
+    }
+}
+
 /// Verify that IANA timezone names retain their identifiers and add definitions.
 #[test]
 fn a_zone_named_plainly_is_defined_under_the_name_the_event_uses() {

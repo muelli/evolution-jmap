@@ -41,6 +41,21 @@ fn a_zoned_until_is_written_in_utc_in_summer_and_in_winter() {
     );
 }
 
+/// Some systems have the old names only in an additional package, such as `tzdata-legacy`.
+#[test]
+fn an_until_converts_for_an_old_zone_name() {
+    for (old, new, local) in [
+        ("Asia/Calcutta", "Asia/Kolkata", "2026-01-01T03:00:00"),
+        ("US/Eastern", "America/New_York", "2026-08-06T23:59:59"),
+    ] {
+        let text = zoned(new, local);
+        assert_eq!(zoned(old, local), text, "{old}");
+        let ends = Ends::In(Zoned::named(Some(old)));
+        let rule = rrule_to_rule(&text, ends).expect("rule is readable");
+        assert_eq!(rule.until.as_deref(), Some(local), "{old}");
+    }
+}
+
 #[test]
 fn a_zoned_until_in_a_repeated_hour_takes_the_later_instant() {
     // 02:30 happens twice on 2026-10-25 in Berlin. The later instant keeps
