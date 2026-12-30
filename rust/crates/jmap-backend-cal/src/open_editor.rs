@@ -19,8 +19,10 @@ use std::ptr;
 
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, ECalCache, ECalComponent, ECalMetaBackend,
-    ICalComponent, e_cache_lock, e_cache_unlock, e_cal_cache_get_offline_state,
-    e_cal_component_get_icalcomponent, e_cal_meta_backend_ref_cache, i_cal_component_get_uid,
+    I_CAL_RECURRENCEID_PROPERTY, ICalComponent, e_cache_lock, e_cache_unlock,
+    e_cal_cache_get_offline_state, e_cal_component_get_icalcomponent, e_cal_meta_backend_ref_cache,
+    i_cal_component_get_first_property, i_cal_component_get_uid, i_cal_component_remove_property,
+    i_cal_component_take_property, i_cal_property_clone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GSList, gchar};
@@ -37,7 +39,7 @@ use crate::backend::{
 };
 use crate::files::{events_of, occurrence_of};
 use crate::missing_files::{Rows, put_waiting_row, waits};
-use crate::{marshal, occurrence, ops};
+use crate::{later_part, marshal, occurrence, ops};
 
 /// The name of `text`: its edition, or the stamp of its server version.
 fn name_of(text: &str) -> Option<String> {
@@ -194,8 +196,9 @@ unsafe fn name_changed_rows(
 
 /// The edit `text` with the offline changes that its editor does not show.
 ///
-/// `given` is the text of the editor, before this backend changed it into `text`. `None` means
-/// "no change": the editor shows the row, or its text is not known any more.
+/// `given` is the text of the editor, before this backend changed it into `text`. EDS replaces
+/// the series with `text` if `is_series` is true, also if `text` is its first occurrence. `None`
+/// means "no change": the editor shows the row, or its text is not known any more.
 ///
 /// # Safety
 ///
@@ -205,14 +208,24 @@ pub(crate) unsafe fn with_offline_changes(
     backend: *mut ECalMetaBackend,
     given: *const gchar,
     text: *const gchar,
+    is_series: bool,
     cancellable: *mut GCancellable,
 ) -> Option<CString> {
     // SAFETY: the contract of this function. `Owned` frees each object.
     unsafe {
         let event = parsed_event(text)?;
         let row = uid_of(event.as_ptr())?;
+        // EDS needs this name to find the first occurrence.
+        let first = Owned::from_raw(i_cal_component_get_first_property(
+            event.as_ptr(),
+            I_CAL_RECURRENCEID_PROPERTY,
+        ));
+        let first = first.filter(|_| is_series);
+        if let Some(first) = &first {
+            i_cal_component_remove_property(event.as_ptr(), first.as_ptr());
+        }
         let id = occurrence_of(event.as_ptr());
-        let edited = CStr::from_ptr(text).to_string_lossy();
+        let edited = marshal::ical_from_component(event.as_ptr())?;
         let rows = texts_of(backend, &row, cancellable);
         if !rows.iter().any(|row| has_edition(row)) {
             return None;
@@ -227,14 +240,7 @@ pub(crate) unsafe fn with_offline_changes(
         if !has_edition(now) || name_of(now).as_ref() == Some(&name) {
             return None;
         }
-        let mut shown: Vec<String> = {
-            let editions = lock(instance(backend)?.editions()?);
-            editions.shown(&name, &row).map(str::to_owned).collect()
-        };
-        let same = rows
-            .iter()
-            .filter(|text| name_of(text).as_ref() == Some(&name));
-        shown.extend(same.cloned());
+        let mut shown = named_texts(backend, &row, &name, &rows);
         // Another client can have changed the event before the first offline change.
         shown.extend(version_rows(backend, &row, &name));
         let of_name = |wanted: &Option<String>| {
@@ -246,7 +252,57 @@ pub(crate) unsafe fn with_offline_changes(
         let [was, now] = [was, now].map(|text| as_shown(cache.as_ptr(), text, &event));
         let joined = with_later_changes(&edited, &was?, &now?)?;
         tracing::debug!(row, "an editor was open during an offline change");
-        CString::new(joined).ok()
+        let Some(first) = first else {
+            return CString::new(joined).ok();
+        };
+        let joined = parsed_event(cstring_lossy(&joined).as_ptr())?;
+        i_cal_component_take_property(joined.as_ptr(), i_cal_property_clone(first.as_ptr()));
+        CString::new(marshal::ical_from_component(joined.as_ptr())?).ok()
+    }
+}
+
+/// The texts with the name `name` that the event `row` had, also those in `rows`, its rows.
+///
+/// # Safety
+///
+/// `backend` must be a live instance.
+unsafe fn named_texts(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    name: &str,
+    rows: &[String],
+) -> Vec<String> {
+    // SAFETY: the contract of this function.
+    let editions = unsafe { instance(backend) }.and_then(|one| one.editions());
+    let kept = editions.map(|editions| {
+        let editions = lock(editions);
+        editions.shown(name, row).map(str::to_owned).collect()
+    });
+    let mut texts: Vec<_> = kept.unwrap_or_default();
+    let is_named = |text: &&String| name_of(text).as_deref() == Some(name);
+    texts.extend(rows.iter().filter(is_named).cloned());
+    texts
+}
+
+/// The rows that the editor of the offline edit `event` showed.
+///
+/// `None` means that `event` has no edition.
+///
+/// # Safety
+///
+/// `backend` and `event` must be live.
+pub(crate) unsafe fn shown_rows(
+    backend: *mut ECalMetaBackend,
+    event: *mut ICalComponent,
+) -> Option<later_part::Rows> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        let name = edit_base::without_property(&marshal::ical_from_component(event)?, ops::EDITION);
+        let (name, row) = (name.1?, uid_of(event)?);
+        let rows = texts_of(backend, &row, ptr::null_mut());
+        let texts = named_texts(backend, &row, &name, &rows).into_iter();
+        let texts: Vec<_> = texts.map(|text| cstring_lossy(&text)).collect();
+        Some(later_part::Rows::of(&texts))
     }
 }
 

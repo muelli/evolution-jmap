@@ -438,38 +438,65 @@ fn an_offline_change_after_one_of_another_client_stays() {
     assert!(event.to_string().contains("Room"), "{event}");
 }
 
+/// Opens the editor of Thursday, as a view shows it: with the rules of the series.
+fn thursday_with_rules(fixture: &Fixture) -> String {
+    let rules = series(fixture);
+    let is_rule = |line: &&str| line.starts_with("RRULE") || line.starts_with("EXDATE");
+    let rules = rules.lines().filter(is_rule);
+    let rules: String = rules.map(|line| format!("{line}\r\n")).collect();
+    thursday(fixture).replacen("SUMMARY", &format!("{rules}SUMMARY"), 1)
+}
+
+fn events_on_server(fixture: &Fixture) -> Vec<Value> {
+    let state = fixture.server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&fixture.server.account_id()).unwrap();
+    let events = account.calendar_events.iter();
+    events
+        .map(|(_, event)| serde_json::to_value(event).unwrap())
+        .collect()
+}
+
 /// The user deletes Friday, and then changes Thursday and all later days in the older editor.
 #[test]
 fn a_deleted_day_stays_deleted_in_the_later_part_of_a_split_series() {
+    for is_opened_after_a_save in [false, true] {
+        let (fixture, id) = with_series();
+        let mut opened = thursday_with_rules(&fixture);
+        fixture.set_online(false);
+        if is_opened_after_a_save {
+            fixture.modify_all(&in_a_room(&series(&fixture))).unwrap();
+            opened = thursday_with_rules(&fixture);
+        }
+        fixture.remove_one(id.as_str(), Some("20270101T100000"));
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&renamed(&opened), scope).unwrap();
+        fixture.set_online(true);
+        let events = events_on_server(&fixture);
+        assert_eq!(events.len(), 2);
+        let later = events.iter().find(|event| event["title"] == "Renamed");
+        let later = later.unwrap();
+        let friday = &later["recurrenceOverrides"][FRIDAY];
+        assert_eq!(friday["excluded"], json!(true), "{later}");
+        assert_eq!(later.to_string().contains("Room"), is_opened_after_a_save);
+    }
+}
+
+/// From the first occurrence on, EDS replaces the series and does not split it.
+#[test]
+fn a_deleted_day_stays_deleted_after_a_change_from_the_first_day_on() {
     let (fixture, id) = with_series();
-    let opened = thursday(&fixture);
-    let rules = series(&fixture);
-    let rules = rules
-        .lines()
-        .filter(|line| line.starts_with("RRULE") || line.starts_with("EXDATE"));
-    let rules: String = rules.map(|line| format!("{line}\r\n")).collect();
-    let opened = opened.replacen("SUMMARY", &format!("{rules}SUMMARY"), 1);
+    let id_line = "RECURRENCE-ID;TZID=Europe/Berlin:20261228T100000\r\nSUMMARY";
+    let opened = series(&fixture).replacen("SUMMARY", id_line, 1);
     fixture.set_online(false);
+    fixture.modify_all(&in_a_room(&series(&fixture))).unwrap();
     fixture.remove_one(id.as_str(), Some("20270101T100000"));
     let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
     fixture.save(&renamed(&opened), scope).unwrap();
     fixture.set_online(true);
-    let state = fixture.server.state();
-    let state = state.lock().unwrap();
-    let account = state.account(&fixture.server.account_id()).unwrap();
-    let events: Vec<_> = account
-        .calendar_events
-        .iter()
-        .map(|(_, event)| event)
-        .collect();
-    assert_eq!(events.len(), 2);
-    let later = events
-        .iter()
-        .find(|event| event.title.as_deref() == Some("Renamed"));
-    let later = serde_json::to_value(later.unwrap()).unwrap();
-    assert_eq!(
-        later["recurrenceOverrides"][FRIDAY]["excluded"],
-        json!(true),
-        "{later}"
-    );
+    assert_eq!(excluded(&fixture), [TUESDAY, FRIDAY]);
+    let events = events_on_server(&fixture);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["title"], "Renamed");
+    assert!(events[0].to_string().contains("Room"), "{events:?}");
 }

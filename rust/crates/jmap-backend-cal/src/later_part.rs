@@ -88,6 +88,7 @@ impl Shown {
 ///
 /// `before` is what the editor showed, if this computer had it only. If it is `None`, the stamp
 /// of `event` names the version in `extra`, the extra of the series. `now` has the rows of today.
+/// `shown` has the rows that the editor showed, if they were an offline edit.
 /// `opened` is the edit with the id from its editor, if the series has a new time zone now.
 /// `None` as the result means "no change".
 ///
@@ -100,6 +101,7 @@ pub(crate) unsafe fn joined(
     before: Option<&Owned<ICalComponent>>,
     opened: Option<&Owned<ICalComponent>>,
     now: &Rows,
+    shown: Option<&Rows>,
     extra: &CStr,
 ) -> Option<CString> {
     // SAFETY: the contract of this function. `Owned` has live objects.
@@ -118,12 +120,11 @@ pub(crate) unsafe fn joined(
             };
             let event = Some(event);
             Shown { event, series }
-        } else {
+        } else if let Some(shown) = shown {
             // The text of an offline edit has more than its version, so the version is no base.
+            shown.shown(cache, opened.unwrap_or(event))?
+        } else {
             let is_offline_edit = |text| edit_base::without_property(text, EDITION).1.is_some();
-            if is_offline_edit(&edited) {
-                return None;
-            }
             let stamp = edit_base::unstamp(&edited).1?;
             let row = now.event.as_ref().unwrap_or(&now.series);
             let is_same = edit_base::unstamp(row).1.as_ref() == Some(&stamp);

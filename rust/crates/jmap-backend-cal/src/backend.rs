@@ -3062,12 +3062,14 @@ unsafe fn joined_part(
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
         let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
         let extra = component_extra(cache.as_ptr(), &row).unwrap_or_default();
+        let shown = open_editor::shown_rows(backend, event.as_ptr());
         later_part::joined(
             cache.as_ptr(),
             event,
             before,
             opened,
             &later_part::Rows::of(&rows),
+            shown.as_ref(),
             &extra,
         )
     }
@@ -4670,15 +4672,24 @@ unsafe extern "C" fn modify_objects_sync(
                                 .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
                         });
                         let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
-                        // With "this and future", EDS splits the series and stores another text.
+                        // If EDS splits the series, `text_for_split` has these changes.
                         let joined = guard("with_offline_changes", None, || {
-                            scope.filter(|one| {
-                                [E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS].contains(one)
-                            })?;
+                            let is_series = match scope? {
+                                E_CAL_OBJ_MOD_THIS => false,
+                                E_CAL_OBJ_MOD_ALL => true,
+                                E_CAL_OBJ_MOD_THIS_AND_FUTURE => {
+                                    let cache = e_cal_meta_backend_ref_cache(backend.cast());
+                                    let cache = Owned::from_raw(cache)?;
+                                    is_first_occurrence(cache.as_ptr(), &parsed_event(text)?)?
+                                        .then_some(true)?
+                                }
+                                _ => return None,
+                            };
                             open_editor::with_offline_changes(
                                 backend.cast(),
                                 given,
                                 text,
+                                is_series,
                                 cancellable,
                             )
                         });
