@@ -9,6 +9,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
 
+- A repeating event had an additional date before its start, and you deleted its first
+  regular occurrence and all future ones. With Evolution 3.58 or later, the whole
+  event was deleted from the server. Now the additional date stays.
 - You changed one occurrence of a repeating event, and its editor stayed open after
   "Save". In each time zone but UTC, the editor then showed the title and the date of
   the whole series. A second save wrote them over your change, with no message. Now

@@ -4534,6 +4534,13 @@ unsafe extern "C" fn remove_objects_sync(
             let deletion = guard("start_deletion", None, || {
                 Split::start_deletion(backend.cast(), ids, mod_type)
             });
+            // EDS from 3.57.3 on would delete the event, also if an earlier occurrence stays.
+            if let Some(id) = deletion.as_ref().and_then(Split::text) {
+                let old = (*rows).data.cast::<ECalComponentId>();
+                (*rows).data =
+                    e_cal_component_id_new(e_cal_component_id_get_uid(old), id.as_ptr()).cast();
+                e_cal_component_id_free(old.cast());
+            }
             let mut replaced = Vec::new();
             let mut is_done = false;
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {

@@ -7336,6 +7336,44 @@ fn a_deletion_from_the_first_day_on_keeps_an_earlier_additional_day() {
     assert_eq!(event["recurrenceRule"]["until"], "2026-12-27T00:00:00");
 }
 
+/// The user deletes the start, and then all later occurrences.
+#[test]
+fn a_deletion_after_that_of_the_start_keeps_an_earlier_additional_occurrence() {
+    let (extra, start) = ("2026-12-20T10:00:00", "2026-12-28T10:00:00");
+    let day = |time: &str| format!("{}T00:00:00", &time[..10]);
+    for (zone, id) in [
+        (Some("Etc/UTC"), "20261229T100000Z"),
+        (Some("America/New_York"), "20261229T150000Z"),
+        (None, "20261229"),
+    ] {
+        let whole_day = zone.is_none();
+        let (extra, start) = match whole_day {
+            true => (day(extra), day(start)),
+            false => (extra.to_owned(), start.to_owned()),
+        };
+        for online in [true, false] {
+            let calendars = Calendars::with_event(json!({
+                "timeZone": zone, "start": start, "showWithoutTime": whole_day,
+                "duration": if whole_day { "P1D" } else { "PT1H" },
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+                "recurrenceOverrides": {&extra: {}, &start: {"excluded": true}},
+            }));
+            calendars.set_online(online);
+
+            let scope = E_CAL_OBJ_MOD_THIS_AND_FUTURE;
+            calendars.from.remove_scope(ID, Some(id), scope);
+            calendars.go_online(true);
+
+            let context = format!("{zone:?}, online: {online}");
+            let events = calendars.events();
+            assert_eq!(events.len(), 1, "{context}");
+            let left = json!({&extra: {}, &start: {"excluded": true}});
+            assert_eq!(events[0]["recurrenceOverrides"], left, "{context}");
+            assert_eq!(events[0]["recurrenceRule"]["count"], 1, "{context}");
+        }
+    }
+}
+
 /// The server refuses the shorter series, so the calendar still shows its occurrences.
 #[test]
 fn a_refused_deletion_of_later_occurrences_changes_no_row() {

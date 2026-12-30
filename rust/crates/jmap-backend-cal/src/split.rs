@@ -39,8 +39,8 @@ use eds_sys::{
     i_cal_property_new_exdate, i_cal_property_set_exdate, i_cal_property_set_rrule,
     i_cal_property_take_parameter, i_cal_recur_iterator_new, i_cal_recur_iterator_next,
     i_cal_recurrence_get_count, i_cal_recurrence_get_until, i_cal_recurrence_set_count,
-    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
+    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_as_ical_string, i_cal_time_clone,
+    i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
     i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
@@ -237,7 +237,7 @@ impl Split {
         }
     }
 
-    /// The edit for EDS, with a time that no occurrence has.
+    /// The edit for EDS, or the id of a deletion, with a time that no occurrence has.
     pub(crate) fn text(&self) -> Option<&CStr> {
         self.text.as_deref()
     }
@@ -297,7 +297,14 @@ impl Split {
             let kept = kept.filter_map(|row| Owned::from_raw(e_cal_component_clone(row)));
             let kept: Vec<_> = kept.collect();
             let files = files_before(cache.as_ptr(), &kept, &from);
-            let until = Until::before(from, zone, series_in(&rows)?);
+            let id = occurrence::before_first(cache.as_ptr(), series_in(&rows)?, &from);
+            let mut until = Until::before(from, zone, series_in(&rows)?);
+            if let Some(until) = until.as_mut().filter(|_| id.is_some()) {
+                let ends = until.misread.iter().chain([&until.correct]);
+                let ends = ends.filter_map(|end| Owned::from_raw(i_cal_time_clone(end.as_ptr())));
+                let ends: Vec<_> = ends.inspect(occurrence::go_back).collect();
+                until.misread.extend(ends);
+            }
             END.set(Some(End {
                 uid,
                 gone,
@@ -306,8 +313,11 @@ impl Split {
                 files,
                 day: None,
             }));
+            let text = id.and_then(|id| take_string(i_cal_time_as_ical_string(id.as_ptr())));
+            Some(Self {
+                text: text.map(|text| cstring_lossy(&text)),
+            })
         }
-        Some(Self { text: None })
     }
 
     /// Corrects the rows and the events `saved` after EDS deleted the occurrences.

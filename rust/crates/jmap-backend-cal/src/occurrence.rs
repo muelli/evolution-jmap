@@ -21,7 +21,7 @@ use eds_sys::{
     i_cal_parameter_get_tzid, i_cal_property_get_first_parameter, i_cal_property_new_recurrenceid,
     i_cal_property_take_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
     i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_get_tzid, i_cal_time_is_date,
-    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string, i_cal_time_set_is_date,
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
@@ -313,11 +313,69 @@ pub(crate) unsafe fn is_first(
     series: *mut ICalComponent,
     time: &Owned<ICalTime>,
 ) -> bool {
-    let mut found: Option<Owned<ICalTime>> = None;
-    // SAFETY: the contract of this function. `found` lives until the call returns.
+    // SAFETY: the contract of this function.
     unsafe {
         // An additional occurrence can be before the start of the series.
         let from = Owned::from_raw(i_cal_time_new_from_string(c"00010101T000000Z".as_ptr()));
+        is_first_since(cache, series, time, from)
+    }
+}
+
+/// A time just before `time`, if EDS from 3.57.3 on sees `time` as the first occurrence of `series`.
+///
+/// EDS does not see an additional occurrence that is more than a day before the start.
+///
+/// # Safety
+///
+/// `cache`, `series` and `time` must be live.
+pub(crate) unsafe fn before_first(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees each new time.
+    unsafe {
+        let since = Owned::from_raw(i_cal_component_get_dtstart(series))?;
+        i_cal_time_adjust(since.as_ptr(), -1, 0, 0, 0);
+        if !is_first_since(cache, series, time, Some(since)) {
+            return None;
+        }
+        let before = match zone_of_start(cache, series) {
+            Some(_) => i_cal_time_convert_to_zone(time.as_ptr(), i_cal_timezone_get_utc_timezone()),
+            None => i_cal_time_clone(time.as_ptr()),
+        };
+        let before = Owned::from_raw(before)?;
+        // The day before a date can be a deleted occurrence, so this is a time of that day.
+        i_cal_time_set_is_date(before.as_ptr(), GFALSE);
+        go_back(&before);
+        Some(before)
+    }
+}
+
+/// Moves a date to the day before, and a time by one second.
+pub(crate) fn go_back(time: &Owned<ICalTime>) {
+    // SAFETY: `time` owns a live object.
+    unsafe {
+        let is_date = i_cal_time_is_date(time.as_ptr()) != GFALSE;
+        let (days, seconds) = if is_date { (-1, 0) } else { (0, -1) };
+        i_cal_time_adjust(time.as_ptr(), days, 0, 0, seconds);
+    }
+}
+
+/// As [`is_first`], for the occurrences after `from`.
+///
+/// # Safety
+///
+/// As for [`is_first`].
+unsafe fn is_first_since(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+    from: Option<Owned<ICalTime>>,
+) -> bool {
+    let mut found: Option<Owned<ICalTime>> = None;
+    // SAFETY: the contract of this function. `found` lives until the call returns.
+    unsafe {
         let to = Owned::from_raw(i_cal_time_clone(time.as_ptr()));
         let (Some(from), Some(to)) = (from, to) else {
             return false;
