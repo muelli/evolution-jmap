@@ -568,6 +568,11 @@ pub(crate) unsafe fn save_component_with_retry(
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
     let kept = extra.as_deref().unwrap_or_default();
     let stamp = edit_base::oldest_stamp(&saved.icalendar, kept);
+    // The editor of an event that moves here can stay open, and its next save needs this version.
+    let shown_before_move = stamp.as_deref().and_then(|stamp| {
+        let version = edit_base::base_for(given_base.as_deref(), Some(stamp));
+        version.ok().flatten()
+    });
     let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(given, uid)| {
         let given = edit_base::with_sent_of(&given, extra.as_deref().unwrap_or_default());
         let base = base_after_create(sync, &given, &uid)?;
@@ -800,13 +805,16 @@ pub(crate) unsafe fn save_component_with_retry(
         "saved component"
     );
 
+    let mut new_extra = edit_base::extra(&info.icalendar, extra.as_deref());
+    if let Some(shown) = shown_before_move
+        .filter(|shown| !is_overwrite && moved_base::is_version_of(shown, &info.uid))
+    {
+        new_extra = edit_base::with_base(&new_extra, &shown);
+    }
     // SAFETY: the out-parameters receive ownership of the allocated strings.
     unsafe {
         set_out_string(out_new_uid, &info.uid);
-        set_out_string(
-            out_new_extra,
-            &edit_base::extra(&info.icalendar, extra.as_deref()),
-        );
+        set_out_string(out_new_extra, &new_extra);
     }
     GTRUE
 }

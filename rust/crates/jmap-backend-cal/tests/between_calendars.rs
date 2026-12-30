@@ -7918,3 +7918,43 @@ fn a_new_title_does_not_move_an_occurrence_in_a_zone_that_eds_does_not_know() {
         }
     }
 }
+
+/// The editor of an event makes it a series, saves it, and stays open. Then the user selects
+/// a different calendar in it.
+#[test]
+fn an_event_that_becomes_a_series_can_change_its_calendar_in_the_same_editor() {
+    let daily = "RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT";
+    for is_changed in [false, true] {
+        for (online, target_first) in WAYS {
+            let context =
+                format!("changed: {is_changed}, online: {online}, target first: {target_first}");
+            let calendars = Calendars::with_event(json!({}));
+            let (from, to) = (&calendars.from, &calendars.to);
+            let text = texts_of(from)[0].replace("END:VEVENT", daily);
+            from.modify_all(&text).unwrap();
+            calendars.set_online(online);
+            let text = retitled(from, "Team", "Board");
+
+            to.save(&text, None).unwrap();
+            from.remove(ID);
+            if is_changed && online {
+                calendars.change_on_the_server(json!({"description": "New"}));
+                from.backend.refresh();
+                to.backend.refresh();
+            }
+            to.modify_all(&text)
+                .unwrap_or_else(|error| panic!("{context}: {error:?}"));
+            calendars.go_online(target_first);
+
+            let expected = found(&[(TEAM, "Board", "CAL2")]);
+            assert_eq!(calendars.on_server(), expected, "{context}");
+            let event = &calendars.events()[0];
+            assert!(event["recurrenceRule"].is_object(), "{context}");
+            if is_changed && online {
+                assert_eq!(event["description"], "New", "{context}");
+            }
+            assert_eq!(calendars.rows(), [0, 1], "{context}");
+            assert_eq!(to.notices(), [""; 0], "{context}");
+        }
+    }
+}

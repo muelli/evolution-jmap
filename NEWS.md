@@ -87,11 +87,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   same editor. An occurrence that you had changed before then lost its changes, or
   Evolution said that the server did not accept the event. Now the event moves
   with all its occurrences.
-  the event keeps its time zone.
 - You were offline and changed one day of a repeating event that already had a
   change of its own, for example from another client or from your last save. In
   each time zone but UTC, your change could be lost with no message. Now it goes
   to the server.
+- You made an event a repeating one, clicked "Save", and then selected a different
+  calendar in the same editor. The event moved, but Evolution said that it had
+  changed on the server, and you could not save and close the editor. Now you can.
 - You changed or deleted an occurrence and all future ones, and another client
   had just changed a later occurrence. That day then stayed in the old series, so
   it showed two times, or it came back. Now it goes. If you were offline, the
