@@ -380,10 +380,10 @@ pub(crate) fn with_landed_occurrences(
     shown: &CalendarEvent,
     sent: &CalendarEvent,
 ) -> Option<CalendarEvent> {
-    let fields = |event, id| {
+    fn fields<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Map<String, Value>> {
         let own = own_value(event, id).and_then(Value::as_object);
         own.filter(|fields| !fields.contains_key(EXCLUDED))
-    };
+    }
     // Serialising an event cannot fail: it holds strings, numbers and JSON values.
     let whole = |event: &CalendarEvent| serde_json::to_value(event).unwrap_or(Value::Null);
     let (series_was, series_now, series_sent) = (whole(old), whole(shown), whole(sent));
@@ -433,12 +433,33 @@ pub(crate) fn with_landed_occurrences(
             joined.insert(id.clone(), Value::Object(after));
         }
     }
-    if joined.is_empty() {
-        return landed;
+    if joined.is_empty() && landed.is_none() {
+        return None;
     }
     let mut event = landed.unwrap_or_else(|| old.clone());
-    let overrides = event.recurrence_overrides.get_or_insert_default();
-    overrides.extend(joined);
+    if !joined.is_empty() {
+        let overrides = event.recurrence_overrides.get_or_insert_default();
+        overrides.extend(joined);
+    }
+    let series = whole(&event);
+    for (id, own) in event.recurrence_overrides.iter_mut().flatten() {
+        let (Some(own), Some(_), Some(stated)) =
+            (own.as_object_mut(), fields(shown, id), fields(sent, id))
+        else {
+            continue;
+        };
+        let empty = Map::new();
+        let before = fields(old, id).unwrap_or(&empty);
+        // The user still saw the old value, if only the series got the one of another client.
+        for (name, value) in stated {
+            if !own.contains_key(name)
+                && *value == occurrence_value(id, before, &series_was, name)
+                && *value != occurrence_value(id, &empty, &series, name)
+            {
+                own.insert(name.clone(), value.clone());
+            }
+        }
+    }
     Some(event)
 }
 

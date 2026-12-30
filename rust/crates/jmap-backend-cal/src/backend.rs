@@ -1027,8 +1027,7 @@ unsafe fn note_sent_update(
         let Some(saved) = marshal::icalendar_from_instances(instances, meta_backend.cast()) else {
             return;
         };
-        let (text, stamp) = edit_base::unstamp(&saved.icalendar);
-        let stamp = stamp.filter(|_| !is_create);
+        let (text, _) = edit_base::unstamp(&saved.icalendar);
         // The base of a move or of an open editor is in the text, and not in the row.
         let given = edit_base::without_property(&text, ops::GIVEN_BASE).1;
         let here = origin_of_rows(meta_backend);
@@ -1070,7 +1069,14 @@ unsafe fn note_sent_update(
                 let extra = edit_base::with_base(&extra, base);
                 edit_base::with_sent(&extra, Some(&edit_base::revision_of(base)), &text)
             }
-            _ => edit_base::with_sent(&extra, stamp.as_deref(), &text),
+            _ => {
+                let stamp = edit_base::oldest_stamp(&saved.icalendar, &extra);
+                // The text of a create has no stamp that the extra knows.
+                let known =
+                    |stamp: &String| !is_create || edit_base::only_version(&extra, stamp).is_some();
+                let stamp = stamp.filter(known);
+                edit_base::with_sent(&extra, stamp.as_deref(), &text)
+            }
         };
         if let Some(extra) = noted {
             set_component_extra(cache, row, &extra);

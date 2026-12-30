@@ -551,13 +551,15 @@ pub(crate) unsafe fn save_component_with_retry(
     };
 
     // The stamp never goes to the server.
-    let (icalendar, stamp) = edit_base::unstamp(&saved.icalendar);
+    let (icalendar, _) = edit_base::unstamp(&saved.icalendar);
     let (icalendar, _) = edit_base::without_property(&icalendar, EDITION);
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
     let here = origin::of_client(sync.client(), sync.account_id());
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
     // SAFETY: the caller guarantees a valid string or NULL.
     let mut extra = unsafe { read_string(extra) };
+    let kept = extra.as_deref().unwrap_or_default();
+    let stamp = edit_base::oldest_stamp(&saved.icalendar, kept);
     let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(given, uid)| {
         let given = edit_base::with_sent_of(&given, extra.as_deref().unwrap_or_default());
         let base = base_after_create(sync, &given, &uid)?;
@@ -590,6 +592,14 @@ pub(crate) unsafe fn save_component_with_retry(
             }
         }
     };
+
+    // The other rows of the series can be newer than an occurrence from an open editor.
+    let rows = extra.as_deref().zip(stamp.as_deref());
+    let has_own_base = given_base.is_none() && given_sent.is_none() && given_uid.is_none();
+    let rows = rows.filter(|_| has_own_base && !matches!(itip, Itip::Received { .. }));
+    if let Some((extra, stamp)) = rows {
+        icalendar = edits_since(extra, stamp, &icalendar).unwrap_or(icalendar);
+    }
 
     // A series that moved here can be a new event, and its occurrences then come as edits.
     let given_base = given_base.and_then(|given| {
@@ -680,6 +690,10 @@ pub(crate) unsafe fn save_component_with_retry(
                 Itip::Send | Itip::Suppress => extra.take(),
             };
             let earlier = earlier.and_then(|extra| {
+                // An edit of an occurrence can start from an older version than the first one.
+                let edited = stamp.as_deref().filter(|_| edited_row.is_some());
+                let edited = edited.and_then(|stamp| edit_base::only_version(&extra, stamp));
+                let extra = edited.unwrap_or(extra);
                 let (uid, _) = sent_name(&extra)?;
                 Some((base_after_create(sync, &extra, &uid)?, uid))
             });
@@ -837,6 +851,20 @@ fn base_after_create(sync: &CalSync, extra: &str, uid: &str) -> Option<String> {
         id.and_then(|id| sync.version_after(&id, &sent, &updates))
     };
     Some(shown.unwrap_or_else(|| without_private(&sent)))
+}
+
+/// `icalendar` without the changes of other clients since the version with the stamp `stamp`.
+///
+/// `None` means "no change".
+fn edits_since(extra: &str, stamp: &str, icalendar: &str) -> Option<String> {
+    let version = edit_base::only_version(extra, stamp)?;
+    let base = edit_base::versions_of(&version).into_iter().next()?;
+    let seen = edit_base::versions_of(extra).into_iter().next()?;
+    // After an update with no answer, the base is a different text.
+    if base == seen || !edit_base::sent_after(extra, &base).is_empty() {
+        return None;
+    }
+    jmap_cal_sync::without_seen_changes(icalendar, &base, &seen)
 }
 
 /// The property with the name of a text that waits for its upload, see [`jmap_backend_core::editions`].

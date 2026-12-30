@@ -103,6 +103,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Two files of an event had the same name, and its editor was open when an offline
   change went to the server. When you then removed one of the files, it stayed on
   the server. Now it goes.
+- The editor of one occurrence of a series was open while another client changed
+  the event. The save then put the old values back on the server, with no message.
+  Now it saves only what you change.
 - The same loss occurred in the contact editor, also for the members of a contact
   list. Now a field that you set back to its old value is saved.
 - When you added or removed a member of a contact list offline, and another

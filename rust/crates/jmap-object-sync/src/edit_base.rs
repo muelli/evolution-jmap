@@ -63,33 +63,51 @@ pub fn unstamp(text: &str) -> (String, Option<String>) {
     without_property(text, STAMP)
 }
 
+/// The stamp in `text` of the oldest version that `extra` keeps.
+///
+/// The text of a series has a stamp for each occurrence. After a refresh, an occurrence from an
+/// open editor has an older one than the others. An occurrence from another calendar has a stamp
+/// that `extra` does not know, which counts only if no other stamp is known.
+pub fn oldest_stamp(text: &str, extra: &str) -> Option<String> {
+    let mut stamps = without_properties(text, STAMP).1;
+    let oldest = versions_of(extra).iter().rev().find_map(|version| {
+        let revision = revision_of(version);
+        stamps
+            .iter()
+            .position(|stamp| revision_in(stamp) == revision)
+    });
+    (!stamps.is_empty()).then(|| stamps.swap_remove(oldest.unwrap_or(0)))
+}
+
 /// Removes each property `name` from `text`. Also returns the first value.
 pub fn without_property(text: &str, name: &str) -> (String, Option<String>) {
+    let (kept, values) = without_properties(text, name);
+    (kept, values.into_iter().next())
+}
+
+/// Removes each property `name` from `text`. Also returns the values.
+fn without_properties(text: &str, name: &str) -> (String, Vec<String>) {
     let mut kept = String::with_capacity(text.len());
-    let mut found: Option<String> = None;
+    let mut found: Vec<String> = Vec::new();
     let mut in_property = false;
-    let mut in_first = false;
     for line in text.split_inclusive('\n') {
         // A folded line continues the line before it (RFC 5545 section 3.1).
         if in_property && line.starts_with([' ', '\t']) {
-            if in_first && let Some(value) = &mut found {
+            if let Some(value) = found.last_mut() {
                 value.push_str(line[1..].trim_end_matches(['\r', '\n']));
             }
             continue;
         }
         in_property = is_property(line, name);
         if in_property {
-            in_first = found.is_none();
-            if in_first {
-                found = line
-                    .split_once(':')
-                    .map(|(_, value)| value.trim_end_matches(['\r', '\n']).to_owned());
-            }
+            let value = line.split_once(':').map_or("", |(_, value)| value);
+            found.push(value.trim_end_matches(['\r', '\n']).to_owned());
             continue;
         }
         kept.push_str(line);
     }
-    (kept, found.map(|value| value.trim().to_owned()))
+    let trimmed = found.iter().map(|value| value.trim().to_owned());
+    (kept, trimmed.collect())
 }
 
 /// `text` with the name `edition` in the stamp of its first `kind` component.
@@ -291,6 +309,34 @@ mod tests {
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:a\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     const V2: &str =
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:b\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn the_oldest_stamp_is_the_base_of_a_text_with_two() {
+        let extra = extra(V2, Some(V1));
+        let (new, old) = (revision_of(V2), revision_of(V1));
+        let text = |stamps: &[&str]| -> String {
+            let line = |stamp: &&str| format!("BEGIN:VEVENT\r\n{STAMP}:{stamp}\r\nEND:VEVENT\r\n");
+            stamps.iter().map(line).collect()
+        };
+        let edition = format!("{old}.e1");
+        for (stamps, expected) in [
+            (vec![], None),
+            (vec![new.as_str(), &new], Some(&new)),
+            (vec![&new, &old], Some(&old)),
+            (vec![&old, &new], Some(&old)),
+            (vec![&new, &edition], Some(&edition)),
+            (vec![&edition, &old], Some(&edition)),
+        ] {
+            assert_eq!(oldest_stamp(&text(&stamps), &extra).as_ref(), expected);
+        }
+        for (stamps, expected) in [
+            (vec!["0123", new.as_str()], new.as_str()),
+            (vec![&new, "0123", &old], &old),
+            (vec!["0123", "4567"], "0123"),
+        ] {
+            assert_eq!(oldest_stamp(&text(&stamps), &extra).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn stamp_adds_one_line_before_each_end_of_the_kind() {
