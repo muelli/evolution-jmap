@@ -7890,3 +7890,31 @@ fn a_client_deletes_a_changed_day_by_its_time_in_utc() {
         }
     }
 }
+
+/// EDS knows the zone of the series, but not the one of the occurrence.
+#[test]
+fn a_new_title_does_not_move_an_occurrence_in_a_zone_that_eds_does_not_know() {
+    for (zone, id) in [
+        ("Europe/Berlin", "20261230T090000Z"),
+        ("Etc/GMT+5", "20261230T150000Z"),
+    ] {
+        for online in [true, false] {
+            let context = format!("{zone}, online: {online}");
+            let mut series = daily_in(zone);
+            let own = json!({"title": "Own", "timeZone": "Etc/GMT-5"});
+            series["recurrenceOverrides"] = json!({DAY: own});
+            let calendars = Calendars::with_event(series);
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            let text = as_evolution_writes(&with_id(&retitled(from, "Own", "Chess"), id));
+            assert!(text.contains("sourceforge.net/Etc/GMT:"), "{context}");
+            from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            calendars.go_online(true);
+
+            let own = &calendars.events()[0]["recurrenceOverrides"][DAY];
+            let expected = json!({"title": "Chess", "timeZone": "Etc/GMT-5"});
+            assert_eq!(own, &expected, "{context}");
+        }
+    }
+}

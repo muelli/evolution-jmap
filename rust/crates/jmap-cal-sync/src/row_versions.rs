@@ -309,15 +309,16 @@ pub fn occurrence_in_zone_of_series(occurrence: &str, series: &str, extra: &str)
 ///
 /// EDS ignores the number at the end of a zone such as `Etc/GMT-5`, so its editor writes
 /// `Etc/GMT` for it. The times keep their digits. `base` has the text that the editor showed.
+/// `id` is the local time of the edited occurrence, if its id in `edited` is a different time.
 /// `None` means "no change".
-pub fn in_zone_with_number(edited: &str, base: &str) -> Option<String> {
+pub fn in_zone_with_number(edited: &str, base: &str, id: Option<&str>) -> Option<String> {
     let edited = edited.replace("\r\n ", "").replace("\r\n\t", "");
     if !edited.contains("Etc/GMT") {
         return None;
     }
     let base = Rows::of(base)?;
     let time = |event: &str| Some(zone_of(line_of(event, "RECURRENCE-ID")?)?.1.to_owned());
-    let id = time(&edited);
+    let id = id.map(str::to_owned).or_else(|| time(&edited));
     let mut own = base.occurrences.iter();
     let own = own.find(|own| id.is_some() && time(own) == id);
     let zone = |event: &str| {
@@ -622,7 +623,7 @@ mod tests {
         let dates = event(&format!("DTSTART{EDITOR}\r\nEXDATE{EDITOR}\r\n"));
         let times = |series: &str, own: &str, edited: &str| {
             let base = text(series, &[own.to_owned()]);
-            let text = in_zone_with_number(edited, &base)?;
+            let text = in_zone_with_number(edited, &base, None)?;
             let lines = text.lines().filter(|line| line.contains("2026"));
             let zone = |line: &str| Some(line.split_once("TZID=")?.1.split_once(':')?.0.to_owned());
             Some(
@@ -661,5 +662,22 @@ mod tests {
         for zone in ["Etc/GMT", "Etc/GMT+5", "Europe/Berlin"] {
             assert_eq!(times(&of(zone), "", &dates), None, "{zone}");
         }
+    }
+
+    #[test]
+    fn an_occurrence_in_a_zone_with_a_number_keeps_it_in_a_different_series() {
+        const EDITOR: &str = ";TZID=/freeassociation.sourceforge.net/Etc/GMT:20260117T090000";
+        let event_of =
+            |id: &str, start: &str| event(&format!("RECURRENCE-ID{id}\r\nDTSTART{start}\r\n"));
+        let own = event_of(
+            ";TZID=Europe/Berlin:20260117T090000",
+            ";TZID=Etc/GMT-5:20260117T090000",
+        );
+        let base = text(&series(";TZID=Europe/Berlin:20260115T090000", "A"), &[own]);
+        let edited = event_of(":20260117T080000Z", EDITOR);
+        let expected = edited.replace("/freeassociation.sourceforge.net/Etc/GMT", "Etc/GMT-5");
+        let local = Some("20260117T090000");
+        assert_eq!(in_zone_with_number(&edited, &base, local), Some(expected));
+        assert_eq!(in_zone_with_number(&edited, &base, None), None);
     }
 }

@@ -3146,13 +3146,23 @@ unsafe fn text_in_zone_with_number(
 ) -> Option<CString> {
     // SAFETY: all pointers are valid by contract, and `Owned` frees each object.
     unsafe {
-        let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
+        let event = parsed_event(calobj)?;
+        let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        let id = files::occurrence_of(event.as_ptr());
+        let id = id.and_then(|id| {
+            row_of(
+                backend,
+                cstring_lossy(&row).as_ptr(),
+                cstring_lossy(&id).as_ptr(),
+            )
+        });
+        let id = id.as_ref().map(|id| id.to_string_lossy());
         let text = CStr::from_ptr(calobj).to_string_lossy();
         let stamp = edit_base::unstamp(&text).1;
         let base = shown_version(backend, &row, stamp.as_deref());
         // An event that the server does not know has only its rows.
         let base = base.or_else(|| rows_text(backend, &row))?;
-        let text = jmap_cal_sync::in_zone_with_number(&text, &base)?;
+        let text = jmap_cal_sync::in_zone_with_number(&text, &base, id.as_deref())?;
         tracing::debug!(row, "EDS did not know the time zone of the event");
         CString::new(text).ok()
     }
@@ -3210,7 +3220,7 @@ unsafe fn new_text_in_zone_with_number(
     unsafe {
         let base = moved_base::shown_text(backend, CStr::from_ptr(calobj))?;
         let text = CStr::from_ptr(text).to_string_lossy();
-        CString::new(jmap_cal_sync::in_zone_with_number(&text, &base)?).ok()
+        CString::new(jmap_cal_sync::in_zone_with_number(&text, &base, None)?).ok()
     }
 }
 
