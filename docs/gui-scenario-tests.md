@@ -906,6 +906,18 @@ these steps and checks:
 
 The log must show no error of evolution-jmap.
 
+### `event-offline-edit-of-changed-day`
+
+The account has a daily series in Tokyo that starts yesterday. The scenario does
+these steps and checks:
+
+1. Open the occurrence of today. Another client gives today a description of its own,
+   and the calendar refreshes. The editor stays open.
+2. Stop the server, change the title and save **This Instance Only**. The calendar must
+   show the new title, and the server must not change.
+3. Start the server. Today must have the title of the user and the description of the
+   other client. The calendar must show the changed day one time.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
