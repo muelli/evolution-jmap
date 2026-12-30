@@ -15,14 +15,14 @@ use std::ptr;
 use eds_sys::{
     E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalCache, ECalComponent, ECalMetaBackend,
     ECalObjModType, ICalComponent, ICalTime, e_cal_backend_notify_component_removed,
-    e_cal_cache_remove_component, e_cal_component_get_icalcomponent, e_cal_component_get_id,
-    e_cal_component_has_recurrences, e_cal_component_id_free, e_cal_component_id_get_rid,
-    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
-    i_cal_component_get_recurrenceid, i_cal_component_get_uid, i_cal_time_compare,
-    i_cal_time_is_null_time,
+    e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb,
+    e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_new_from_string,
+    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_get_recurrenceid,
+    i_cal_component_get_uid, i_cal_time_compare, i_cal_time_is_null_time,
 };
 use glib_sys::{
-    GFALSE, GSList, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
+    GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
 };
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::read_string;
@@ -137,6 +137,31 @@ pub(crate) unsafe fn instances_left(instances: *const GSList) -> Option<Left> {
             g_slist_prepend(list, link.data)
         });
         Some(Left(g_slist_reverse(list)))
+    }
+}
+
+/// Writes the date of the last occurrence into the rule of `series`, if the rule has a `COUNT`.
+///
+/// EDS does this for a split, but not for a deletion of all later occurrences. The save needs
+/// the date to find an occurrence after the end that only another client changed.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `series` must be live.
+pub(crate) unsafe fn write_end_date(backend: *mut ECalMetaBackend, series: *mut ECalComponent) {
+    // SAFETY: the contract of this function. This function owns the reference to the cache.
+    unsafe {
+        let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+            return;
+        };
+        e_cal_recur_ensure_end_dates(
+            series,
+            GTRUE,
+            Some(e_cal_cache_resolve_timezone_cb),
+            cache.as_ptr().cast(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
     }
 }
 

@@ -1809,6 +1809,61 @@ fn is_cut_off(
     }
 }
 
+/// Removes each occurrence after the new end of the series that only a different client changed.
+///
+/// `base` is the event before the edit, and an occurrence of `edited` stays. `last` is the start of the
+/// last occurrence if the new rule has a `count`. As [`is_cut_off`] says, the occurrence would
+/// stay as an additional one. For "this and future", its day would then show two times.
+///
+/// `on_conflict` decides about a change that `shown`, the server's event in EDS, has. The result
+/// is false if the save must fail.
+#[must_use]
+pub(crate) fn drop_unseen_after_end(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    [base, edited, shown]: [&CalendarEvent; 3],
+    last: Option<&str>,
+    on_conflict: OnConflict,
+) -> bool {
+    let (Some(was), Some(now)) = (&base.recurrence_rule, &edited.recurrence_rule) else {
+        return true;
+    };
+    if !patch.contains_key(RECURRENCE_RULE) {
+        return true;
+    }
+    if was
+        .count
+        .zip(now.count)
+        .is_some_and(|(was, now)| now >= was)
+    {
+        return true;
+    }
+    let Some(end) = now.until.as_deref().or(last) else {
+        return true;
+    };
+    let is_cut_off = |id: &str| id > end && was.until.as_deref().is_none_or(|until| id <= until);
+    let own = |event: &CalendarEvent, id: &str| own_value(event, id).cloned();
+    let unseen: Vec<&String> = overrides_left(patch, current)
+        .filter(|(id, held)| is_cut_off(id) && !excluded(held))
+        .filter(|(id, _)| own(edited, id).is_none())
+        .map(|(id, _)| id)
+        .collect();
+    for id in unseen {
+        let is_visible = own(shown, id).is_some_and(|own| own != json!({}));
+        match on_conflict {
+            OnConflict::Fail if is_visible => return false,
+            OnConflict::KeepServer if is_visible => {}
+            _ => {
+                patch.insert(format!("{OVERRIDES}/{}", escaped(id)), Value::Null);
+            }
+        }
+    }
+    if let Some(held) = &current.recurrence_overrides {
+        no_entries_left(patch, OVERRIDES, held);
+    }
+    true
+}
+
 /// The server's override `id`, if the component shows it only in part. An
 /// example is an override with the answer of one guest.
 fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> {

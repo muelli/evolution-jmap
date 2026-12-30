@@ -6514,3 +6514,48 @@ fn a_series_can_get_later_occurrences_after_a_split() {
         ("Board", &["Swim".to_owned()][..])
     );
 }
+
+/// Another client changes a later occurrence, and this calendar does not know it yet.
+#[test]
+fn a_split_or_shorter_series_loses_an_unseen_later_occurrence() {
+    let later = "recurrenceOverrides/2027-01-01T10:00:00";
+    let until = json!({"@type": "RecurrenceRule", "frequency": "daily",
+        "until": "2027-01-02T10:00:00"});
+    for (is_split, rule) in [
+        (true, None),
+        (true, Some(&until)),
+        (false, None),
+        (false, Some(&until)),
+    ] {
+        let mut event = series();
+        if let Some(rule) = rule {
+            event["recurrenceRule"] = rule.clone();
+        }
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        calendars.change_on_the_server(json!({later: {"title": "Swim"}}));
+
+        let mut expected = vec![(
+            "2026-12-28T10:00:00".to_owned(),
+            "Team".to_owned(),
+            vec!["Sauna".to_owned()],
+        )];
+        if is_split {
+            let edited = from_occurrence(from, "Run");
+            from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            expected.push(("2026-12-31T10:00:00".to_owned(), "Chess".to_owned(), vec![]));
+        } else {
+            from.remove_scope(ID, Some("20261231T100000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        }
+        calendars.go_online(true);
+
+        assert_eq!(
+            shown_series(&calendars),
+            expected,
+            "split: {is_split}, {rule:?}"
+        );
+        assert_eq!(texts_of(from).len(), 1 + expected.len());
+        assert_eq!(from.notices(), [""; 0]);
+    }
+}

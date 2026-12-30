@@ -384,6 +384,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // Tell if EDS splits a series at an occurrence, as `ecmb_modify_object_sync` does.
     "e_cal_util_is_first_instance",
     "e_cal_cache_resolve_timezone_cb",
+    "e_cal_recur_ensure_end_dates",
     // Make the occurrence of a series that an editor shows, as `ECalClient` does.
     "e_cal_recur_generate_instances_sync",
     "i_cal_timezone_get_utc_timezone",

@@ -43,6 +43,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed an occurrence and all future ones, and a later occurrence had a
   change of its own. The calendar then showed that day two times: in the new
   series and in the old one. Now it shows the day one time, as in the new series.
+- You changed or deleted an occurrence and all future ones, and another client
+  had just changed a later occurrence. That day then stayed in the old series, so
+  it showed two times, or it came back. Now it goes. If you were offline, the
+  change of the other client stays, so that it is not lost.
 - You changed an occurrence of a repeating event offline, and another client
   deleted that occurrence. Your change was lost with no message. The occurrence
   stays deleted, but now Evolution tells you.

@@ -1023,3 +1023,142 @@ fn a_second_edit_after_a_lost_answer_stays_beside_a_file_of_another_client() {
         );
     }
 }
+
+/// The occurrences on the server after the user ends the series early. `rules` has the rule before
+/// and after the save. `unseen` is what a different client changes before it.
+fn after_an_earlier_end(
+    rules: [&str; 2],
+    unseen: Value,
+    on_conflict: OnConflict,
+) -> Option<Vec<String>> {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    let loaded = loaded.replace("RRULE:FREQ=DAILY", rules[0]);
+    let mut rule = json!({"@type": "RecurrenceRule", "frequency": "daily"});
+    if rules[0].contains("COUNT=20") {
+        rule["count"] = json!(20);
+    }
+    if rules[0].contains("UNTIL") {
+        rule["until"] = json!("2026-01-22T09:00:00");
+    }
+    fixture.patch(&id, json!({ "recurrenceRule": rule }));
+    fixture.patch(&id, unseen);
+
+    let edited = loaded.replace(rules[0], rules[1]);
+    assert_ne!(edited, loaded);
+    save(&fixture, &id, &edited, &loaded, on_conflict).ok()?;
+    let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+    Some(overrides.into_keys().map(|id| id[8..10].into()).collect())
+}
+
+const DAILY: &str = "RRULE:FREQ=DAILY";
+const COUNT_20: &str = "RRULE:FREQ=DAILY;COUNT=20";
+const UNTIL_22: &str = "RRULE:FREQ=DAILY;UNTIL=20260122T090000Z";
+const UNTIL_20: &str = "RRULE:FREQ=DAILY;UNTIL=20260120T090000Z";
+const COUNT_6: &str = "RRULE;X-EVOLUTION-ENDDATE=20260120T090000Z:FREQ=DAILY;COUNT=6";
+
+/// An override after the end is an additional occurrence (RFC 8984 section 4.3.5).
+#[test]
+fn an_unseen_change_of_an_occurrence_goes_with_an_earlier_end() {
+    let unseen = |id: &str, value: Value| json!({format!("recurrenceOverrides/2026-01-{id}T09:00:00"): value});
+    let retro = json!({"title": "Retro"});
+    let (local, server) = (OnConflict::KeepLocal, OnConflict::KeepServer);
+    for rules in [
+        [DAILY, UNTIL_20],
+        [UNTIL_22, UNTIL_20],
+        [COUNT_20, UNTIL_20],
+        [COUNT_20, COUNT_6],
+    ] {
+        let after =
+            |id, value: &Value, how| after_an_earlier_end(rules, unseen(id, value.clone()), how);
+        assert_eq!(after("21", &retro, local).unwrap(), ["20"], "{rules:?}");
+        // This one is still in the series.
+        assert_eq!(
+            after("19", &retro, local).unwrap(),
+            ["19", "20"],
+            "{rules:?}"
+        );
+        // The user must see the change of the different client.
+        assert_eq!(
+            after("21", &retro, server).unwrap(),
+            ["20", "21"],
+            "{rules:?}"
+        );
+        assert_eq!(after("21", &retro, OnConflict::Fail), None, "{rules:?}");
+        // An exclusion after the end changes nothing.
+        let gone = json!({"excluded": true});
+        let kept = after("21", &gone, OnConflict::Fail);
+        assert_eq!(kept.unwrap(), ["20", "21"], "{rules:?}");
+        // No line shows this value.
+        let hidden = json!({"example.com:room": "7"});
+        assert_eq!(after("21", &hidden, server).unwrap(), ["20"], "{rules:?}");
+        assert_eq!(
+            after("21", &hidden, OnConflict::Fail).unwrap(),
+            ["20"],
+            "{rules:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unseen_change_of_an_occurrence_stays_beside_a_different_edit() {
+    let unseen = |day: &str| {
+        let id = format!("recurrenceOverrides/2026-01-{day}T09:00:00");
+        json!({ id: {"title": "Retro"} })
+    };
+    let count_21 = "RRULE;X-EVOLUTION-ENDDATE=20260123T090000Z:FREQ=DAILY;COUNT=21";
+    let no_date = "RRULE:FREQ=DAILY;COUNT=6";
+    for (rules, day) in [
+        // An additional occurrence after the old end is no part of the rule.
+        ([UNTIL_22, UNTIL_20], "25"),
+        // The series gets longer.
+        ([UNTIL_20, UNTIL_22], "25"),
+        ([COUNT_20, count_21], "25"),
+        // The end is unknown.
+        ([COUNT_20, no_date], "21"),
+    ] {
+        let after = after_an_earlier_end(rules, unseen(day), OnConflict::KeepLocal);
+        assert_eq!(after.unwrap(), ["20", day], "{rules:?}");
+    }
+}
+
+/// The user sees the occurrence after the new end, and it stays in the text.
+#[test]
+fn an_occurrence_that_the_text_still_has_stays_after_an_earlier_end() {
+    let until_18 = "RRULE:FREQ=DAILY;UNTIL=20260118T090000Z";
+    let unseen = json!({"title": "Team"});
+    let after = after_an_earlier_end([DAILY, until_18], unseen, OnConflict::KeepLocal);
+    assert_eq!(after.unwrap(), ["20"]);
+}
+
+#[test]
+fn the_only_occurrence_with_an_unseen_change_goes_only_after_the_end() {
+    for (day, stays) in [("20", true), ("21", false)] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-01-15T09:00:00");
+        let rule = json!({"@type": "RecurrenceRule", "frequency": "daily"});
+        fixture.patch(&id, json!({ "recurrenceRule": rule }));
+        let sync = fixture.sync();
+        let loaded = sync.load_component(id.as_str()).unwrap().icalendar;
+        let changed = format!("2026-01-{day}T09:00:00");
+        let overrides = json!({ changed: {"title": "Retro"} });
+        fixture.patch(&id, json!({ "recurrenceOverrides": overrides }));
+
+        let edited = loaded.replace(DAILY, UNTIL_20);
+        save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+
+        let left = fixture.event(&id).recurrence_overrides;
+        assert_eq!(left.is_some(), stays, "{day}: {left:?}");
+    }
+}
+
+/// Both sides change the end, and the one of the server stays.
+#[test]
+fn an_occurrence_stays_if_the_server_keeps_its_own_end() {
+    let unseen = json!({
+        "recurrenceRule/until": "2026-01-24T09:00:00",
+        "recurrenceOverrides/2026-01-21T09:00:00": {"example.com:room": "7"},
+    });
+    let after = after_an_earlier_end([UNTIL_22, UNTIL_20], unseen, OnConflict::KeepServer);
+    assert_eq!(after.unwrap(), ["20", "21"]);
+}

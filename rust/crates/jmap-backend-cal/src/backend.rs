@@ -1245,6 +1245,11 @@ unsafe extern "C" fn save_component_sync(
     unsafe {
         let left = guard("instances_left", None, || split::instances_left(instances));
         let instances = left.as_ref().map_or(instances, |left| left.as_ptr());
+        guard("write_end_date", (), || {
+            if let Some(series) = master_of(instances) {
+                split::write_end_date(meta_backend, series);
+            }
+        });
         let row = guard("cached_row", None, || {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
             let row = cache_row(master_of(instances)?)?;

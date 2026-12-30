@@ -37,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical, event_to_ical_with_all_attachments,
-    ical_to_event_preferring_zones, ical_to_event_with_iana_zones, maps_recurrence_rule,
-    maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
+    ical_to_event_preferring_zones, ical_to_event_with_iana_zones, last_counted_start,
+    maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
@@ -1332,6 +1332,17 @@ impl CalSync {
         let shown = kept_from
             .clone()
             .or_else(|| ical_to_event_with_iana_zones(&event_to_ical(&current)).ok());
+        if let (Some(base), Some(was)) = (&base, &kept_from)
+            && !matches!(itip, Itip::Received { .. })
+        {
+            let on_server = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
+            let events = [was, event, on_server.as_ref().unwrap_or(&current)];
+            let last = last_counted_start(icalendar);
+            let (last, how) = (last.as_deref(), base.on_conflict);
+            if !patch::drop_unseen_after_end(&mut patch, &current, events, last, how) {
+                return Err(SyncError::OutOfSync(uid.to_owned()));
+            }
+        }
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
             patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);

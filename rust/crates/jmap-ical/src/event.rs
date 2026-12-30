@@ -4778,6 +4778,23 @@ fn find_zone<'a>(tzid: &str, zones: &'a Zones<'a>) -> Option<&'a Zone<'a>> {
     })
 }
 
+/// The zone in which the end of a rule of `vevent` is read. `time_zone` is that of its start.
+fn ends_of<'a>(
+    vevent: &ICalendarComponent,
+    zones: &'a Zones<'a>,
+    time_zone: Option<&'a str>,
+) -> Ends<'a> {
+    // Only resolve zones for non-DATE components (RFC 5545 §3.2.19).
+    let definition = time_zone
+        .and_then(|_| component_entry(vevent, "DTSTART"))
+        .and_then(|property| entry_param(property, "TZID"))
+        .and_then(|tzid| find_zone(&tzid, zones));
+    Ends::In(Zoned {
+        name: time_zone,
+        observances: definition.map(|zone| zone.observances.as_slice()),
+    })
+}
+
 /// Convert one `VEVENT` into a JSCalendar event without named instances.
 fn read_vevent(
     vevent: &ICalendarComponent,
@@ -4787,19 +4804,7 @@ fn read_vevent(
     let text = |name: &str| component_text(vevent, name).filter(|value| !value.is_empty());
     let (start, time_zone, show_without_time) = read_start(vevent, zones);
 
-    // Only resolve zones for non-DATE components (RFC 5545 §3.2.19).
-    let definition = time_zone
-        .is_some()
-        .then(|| {
-            component_entry(vevent, "DTSTART")
-                .and_then(|property| entry_param(property, "TZID"))
-                .and_then(|tzid| find_zone(&tzid, zones))
-        })
-        .flatten();
-    let ends = Ends::In(Zoned {
-        name: time_zone.as_deref(),
-        observances: definition.map(|zone| zone.observances.as_slice()),
-    });
+    let ends = ends_of(vevent, zones, time_zone.as_deref());
     let as_a_date = show_without_time == Some(true);
     // Keep only the first readable RRULE (jscalendarbis §3.3.3).
     let rule: Option<RecurrenceRule> = component_entries(vevent, "RRULE")
@@ -5954,6 +5959,25 @@ pub fn occurrence_ends_after_on_the_wall_clock(text: &str, id: &str, duration: &
             occurrence_key_in(vevent, series, None, &calendar.components).as_deref() == Some(id)
         })
         .is_some_and(|vevent| spans_on_the_wall_clock(vevent, duration))
+}
+
+/// The local start of the last occurrence of a series with a `COUNT`, if EDS wrote it.
+///
+/// EDS adds the parameter `X-EVOLUTION-ENDDATE`, in UTC, to such a rule when it ends the
+/// series earlier. The result compares with the keys of `recurrenceOverrides`.
+pub fn last_counted_start(text: &str) -> Option<String> {
+    let calendar = parse_ical(text).ok()?;
+    let series = calendar.components.iter().find(|child| {
+        child.component_type.as_str().eq_ignore_ascii_case("VEVENT")
+            && component_entry(child, RECURRENCE_ID).is_none()
+    })?;
+    let last = entry_param(component_entry(series, "RRULE")?, "X-EVOLUTION-ENDDATE")?;
+    let zones = stated_zones(&calendar.components);
+    let (_, time_zone, show_without_time) = read_start(series, &zones);
+    let ends = ends_of(series, &zones, time_zone.as_deref());
+    let local = read_until_in(&last, ends, show_without_time == Some(true));
+    // With an unknown zone, the time stays in UTC.
+    (local.len() == "2026-12-30T10:00:00".len()).then_some(local)
 }
 
 /// Tells whether `vevent` has a `DTEND`, `duration` after its start on the wall clock.
