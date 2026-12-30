@@ -7052,6 +7052,9 @@ fn a_deletion_of_later_occurrences_keeps_a_change_a_few_hours_earlier() {
             let mut rule = json!({"@type": "RecurrenceRule", "frequency": "hourly"});
             if count {
                 rule["count"] = json!(6);
+            } else {
+                // EDS from 3.57.3 on lists 100 years of a rule with no end for each deletion.
+                rule["until"] = json!("2027-01-28T10:00:00");
             }
             let calendars = Calendars::with_event(json!({
                 "timeZone": zone, "recurrenceRule": rule,
