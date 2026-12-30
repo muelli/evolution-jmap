@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::Duration;
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
     E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackend, ECalBackendSync, ECalMetaBackend,
     ECalObjModType, ECalOperationFlags, EOfflineState, e_backend_get_source, e_backend_set_online,
     e_cache_get_offline_state, e_cal_backend_schedule_custom_operation,
@@ -359,10 +359,21 @@ impl<R: Refuse> Fixture<R> {
     }
 
     pub fn remove(&self, id: &str) {
+        self.remove_one(id, None);
+    }
+
+    /// Deletes the occurrence `rid`, or the whole event with `None`.
+    pub fn remove_one(&self, id: &str, rid: Option<&str>) {
         let uid = CString::new(id).unwrap();
+        let rid = rid.map(|rid| CString::new(rid).unwrap());
+        let scope = match rid {
+            Some(_) => E_CAL_OBJ_MOD_THIS,
+            None => E_CAL_OBJ_MOD_ALL,
+        };
         // SAFETY: as in `save`, with a list of one live id.
         unsafe {
-            let id = e_cal_component_id_new(uid.as_ptr(), ptr::null());
+            let rid = rid.as_ref().map_or(ptr::null(), |rid| rid.as_ptr());
+            let id = e_cal_component_id_new(uid.as_ptr(), rid);
             let ids = g_slist_prepend(ptr::null_mut(), id.cast());
             let mut old: *mut GSList = ptr::null_mut();
             let mut new: *mut GSList = ptr::null_mut();
@@ -372,7 +383,7 @@ impl<R: Refuse> Fixture<R> {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ids,
-                E_CAL_OBJ_MOD_ALL,
+                scope,
                 E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE,
                 &mut old,
                 &mut new,

@@ -16,10 +16,10 @@ use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache,
     ECalBackendSync, EDataCal, e_cache_get_filename, e_cache_lock, e_cache_unlock,
-    e_cal_backend_set_cache_dir, e_cal_cache_get_component_extra, e_cal_component_new_from_string,
-    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
-    e_cal_meta_backend_save_component_sync, e_timezone_cache_add_timezone,
-    i_cal_component_get_timezone, i_cal_component_new_from_string,
+    e_cal_backend_get_cache_dir, e_cal_backend_set_cache_dir, e_cal_cache_get_component_extra,
+    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
+    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_save_component_sync,
+    e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_new_from_string,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_free, g_slist_free, g_slist_prepend, gchar};
@@ -3903,6 +3903,124 @@ fn an_editor_open_during_the_upload_can_name_deleted_local_files() {
     }
 }
 
+/// `text` with one more new file, `name`.
+fn with_file(text: &str, name: &str, content: &str) -> String {
+    let data = base64::engine::general_purpose::STANDARD.encode(content);
+    let file = format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=\"{name}\":{data}\r\n");
+    text.replace("END:VEVENT", &format!("{file}END:VEVENT"))
+}
+
+/// The content of each file in the row with the title `title`, in order.
+fn contents_in(calendar: &Fixture, title: &str) -> Vec<String> {
+    let files = files_in(&retitled(calendar, title, title));
+    let mut contents: Vec<_> = files.into_iter().map(|(_, content)| content).collect();
+    contents.sort();
+    contents
+}
+
+/// EDS makes the local path from the `UID` and the name only.
+#[test]
+fn a_new_file_keeps_an_older_file_with_the_same_name() {
+    let all = Some(E_CAL_OBJ_MOD_ALL);
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&[], &["first", "second"]),
+        (&["first"], &["second"]),
+        (&["first", "second"], &["third"]),
+        (&["first"], &["first"]),
+    ];
+    // The third name has a slash, and no path can have it.
+    for (name, (old, new)) in ["one.txt", "a:b.txt", "../../one.txt"]
+        .into_iter()
+        .flat_map(|name| cases.map(|case| (name, case)))
+    {
+        for online in [true, false] {
+            let case = format!("{name} {old:?} {new:?}, online: {online}");
+            let calendars = Calendars::with_event(json!({}));
+            let from = &calendars.from;
+            for content in old {
+                let text = with_file(&retitled(from, "Team", "Team"), name, content);
+                from.save(&text, all).unwrap();
+            }
+            calendars.set_online(online);
+            let mut text = retitled(from, "Team", "Team");
+            for content in new {
+                text = with_file(&text, name, content);
+            }
+            from.save(&text, all).unwrap();
+            let expected = [old, new].concat();
+            assert_eq!(contents_in(from, "Team"), expected, "{case}");
+
+            calendars.go_online(true);
+            assert_eq!(contents_in(from, "Team"), expected, "{case}");
+            let event = &calendars.events()[0];
+            let links = event["links"].as_object().unwrap();
+            assert_eq!(links.len(), expected.len(), "{case}: {event}");
+            for link in links.values() {
+                assert_eq!(link["title"], *name.rsplit('/').next().unwrap(), "{case}");
+            }
+        }
+    }
+}
+
+/// The series and its occurrences have one `UID`.
+#[test]
+fn a_new_file_of_an_occurrence_keeps_the_file_of_the_series() {
+    let orders = [["Team", "Sauna"], ["Sauna", "Team"], ["Sauna", "Run"]];
+    for (titles, online) in orders
+        .into_iter()
+        .flat_map(|titles| [true, false].map(|online| (titles, online)))
+    {
+        for contents in [["first", "second"], ["same", "same"]] {
+            let case = format!("{titles:?} {contents:?}, online: {online}");
+            let calendars = Calendars::with_event(series());
+            let from = &calendars.from;
+            for (title, content) in titles.into_iter().zip(contents) {
+                let scope = match title {
+                    "Team" => E_CAL_OBJ_MOD_ALL,
+                    _ => E_CAL_OBJ_MOD_THIS,
+                };
+                let text = with_file(&retitled(from, title, title), "one.txt", content);
+                from.save(&text, Some(scope)).unwrap();
+                calendars.set_online(online);
+            }
+            for _ in 0..2 {
+                for (title, content) in titles.into_iter().zip(contents) {
+                    let shown = contents_in(from, title);
+                    if title == "Team" {
+                        assert_eq!(shown, [content], "{case}");
+                    } else if contents[0] != contents[1] {
+                        // With equal files, the occurrence has no file of its own on the server.
+                        assert!(shown.iter().any(|own| own == content), "{case}: {shown:?}");
+                    }
+                }
+                calendars.go_online(true);
+            }
+        }
+    }
+}
+
+/// EDS deletes the files that the row of the occurrence names.
+#[test]
+fn the_series_keeps_its_file_when_an_occurrence_with_an_equal_one_goes() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let text = with_file(&retitled(from, "Team", "Team"), "one.txt", "same");
+    from.save(&text, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+    calendars.set_online(false);
+    let text = with_file(&retitled(from, "Sauna", "Sauna"), "one.txt", "same");
+    from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    from.remove_one(ID, Some("20261229T100000Z"));
+
+    assert_eq!(contents_in(from, "Team"), ["same"]);
+    from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+    calendars.go_online(true);
+
+    let event = &calendars.events()[0];
+    assert_eq!(event["title"], "Board");
+    assert_eq!(event["links"].as_object().unwrap().len(), 1, "{event}");
+    assert_eq!(contents_in(from, "Board"), ["same"]);
+}
+
 /// The new row of an occurrence has files of its own, too.
 #[test]
 fn an_editor_of_an_occurrence_open_during_the_upload_can_name_deleted_local_files() {
@@ -4438,4 +4556,92 @@ fn a_file_with_the_name_of_another_file_can_go_after_a_lost_answer() {
         let keys: Vec<_> = links.unwrap().into_iter().map(|(key, _)| key).collect();
         assert_eq!(keys, ["a2"], "lost: {lost}");
     }
+}
+
+/// The folder of the local files of `calendar`.
+fn local_folder(calendar: &Fixture) -> std::path::PathBuf {
+    // SAFETY: the backend of the fixture is live.
+    let folder = unsafe { read_string(e_cal_backend_get_cache_dir(calendar.backend.raw.cast())) };
+    folder.unwrap().into()
+}
+
+/// `text` with the new file `one.txt`, as the editor of Evolution saves it.
+///
+/// As `ece_save_component_attachments_sync`: it copies the file to the path from the `UID` and
+/// the name, over a file that is there.
+fn with_file_of_the_editor(calendar: &Fixture, text: &str, content: &str) -> String {
+    let path = local_folder(calendar).join(format!("{ID}-one.txt"));
+    std::fs::write(&path, content).unwrap();
+    let file = format!("ATTACH;FILENAME=one.txt:file://{}\r\n", path.display());
+    text.replace("END:VEVENT", &format!("{file}END:VEVENT"))
+}
+
+/// Whether the file that the editor wrote is still there.
+fn has_file_of_the_editor(calendar: &Fixture) -> bool {
+    local_folder(calendar)
+        .join(format!("{ID}-one.txt"))
+        .exists()
+}
+
+#[test]
+fn a_file_of_the_editor_keeps_an_older_file_with_the_same_name() {
+    let pairs = [
+        ["Team", "Team"],
+        ["Team", "Sauna"],
+        ["Sauna", "Team"],
+        ["Sauna", "Run"],
+    ];
+    // Whether the first and the second save are online.
+    let networks = [[true, true], [true, false], [false, false]];
+    for (titles, online) in pairs
+        .into_iter()
+        .flat_map(|titles| networks.map(|online| (titles, online)))
+    {
+        let case = format!("{titles:?}, online: {online:?}");
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        for ((title, content), online) in titles.into_iter().zip(["first", "second"]).zip(online) {
+            calendars.set_online(online);
+            let scope = match title {
+                "Team" => E_CAL_OBJ_MOD_ALL,
+                _ => E_CAL_OBJ_MOD_THIS,
+            };
+            let text = retitled(from, title, title);
+            let text = with_file_of_the_editor(from, &text, content);
+            from.save(&text, Some(scope)).unwrap();
+        }
+        let check = |is_offline: bool| {
+            let shown = titles.map(|title| contents_in(from, title));
+            let both = vec!["first".to_owned(), "second".to_owned()];
+            let (first, second) = (vec![both[0].clone()], vec![both[1].clone()]);
+            // An occurrence also shows the file of its series, after the server has both.
+            let expected = match titles {
+                ["Team", "Team"] => [both.clone(), both],
+                ["Team", "Sauna"] if !is_offline => [first, both],
+                ["Sauna", "Team"] if !is_offline || online[0] && online[1] => [both, second],
+                _ => [first, second],
+            };
+            assert_eq!(shown, expected, "{case}");
+            assert!(!has_file_of_the_editor(from), "{case}");
+        };
+        check(!online[1]);
+        calendars.go_online(true);
+        check(false);
+    }
+}
+
+/// The editor stays open after the failure, and its text names the file.
+#[test]
+fn a_file_of_the_editor_stays_after_a_failed_save() {
+    let calendars = Calendars::with_event(json!({}));
+    let from = &calendars.from;
+    let text = with_file_of_the_editor(from, &retitled(from, "Team", "Board"), "first");
+    let wrong = "ATTACH;FILENAME=two.txt:file:///no/two.txt\r\nEND:VEVENT";
+    let wrong = text.replace("END:VEVENT", wrong);
+    from.modify_all(&wrong).unwrap_err();
+    assert!(has_file_of_the_editor(from));
+
+    from.modify_all(&text).unwrap();
+    assert_eq!(contents_in(from, "Board"), ["first"]);
+    assert!(!has_file_of_the_editor(from));
 }

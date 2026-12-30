@@ -17,6 +17,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   again was lost, a file that you added and removed stayed on the server, and a
   new file did not always reach the server. Now the server has the files that
   you see.
+- You added a file to an event, and the event already had a different file with
+  the same name. The new file then replaced the older one on the server, with no
+  message. This also applied to a file of one occurrence and a file of its
+  series. Now both files stay.
 - An invitation can have a time zone of its own, for example "Customized Time
   Zone" from Exchange. When you accepted or saved such an event, its time could
   be wrong in other time zones, or the server refused the event. Now the event

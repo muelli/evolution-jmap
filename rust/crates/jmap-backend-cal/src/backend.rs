@@ -655,11 +655,7 @@ unsafe extern "C" fn list_existing_sync(
                     }
                     if !out_existing_objects.is_null() {
                         keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
-                        files::store_of_occurrences(
-                            meta_backend,
-                            *out_existing_objects,
-                            cancellable,
-                        );
+                        files::store_in_list(meta_backend, *out_existing_objects, cancellable);
                     }
                 }
                 listed
@@ -843,11 +839,7 @@ unsafe extern "C" fn get_changes_sync(
                                     marshal::keep_versions(list, cached);
                                     list
                                 });
-                            files::store_of_occurrences(
-                                meta_backend,
-                                *out_modified_objects,
-                                cancellable,
-                            );
+                            files::store_in_list(meta_backend, *out_modified_objects, cancellable);
                         }
                         GTRUE
                     }
@@ -4618,7 +4610,7 @@ unsafe fn reconcile_components(
             } else {
                 let list = marshal::info_list(&modified_infos);
                 keep_cached_versions(meta_backend, list, cancellable);
-                files::store_of_occurrences(meta_backend, list, cancellable);
+                files::store_in_list(meta_backend, list, cancellable);
                 list
             };
             let removed_list = if removed_uids.is_empty() {

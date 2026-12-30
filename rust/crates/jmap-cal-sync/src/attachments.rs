@@ -1018,22 +1018,33 @@ fn restore_links(
 ///
 /// Up to 0.8.2-rc3, a component could have two files with one cache file.
 /// EDS then kept only the content of the last one, for both.
+///
+/// Up to 0.8.3, Evolution also wrote a new file over an older one with the same name. The event
+/// then has more files with this name and content than the user saw with this name.
 fn restore_overwritten(edited: &mut [InlineAttachment], base: &[InlineAttachment]) {
     let cached = |file: &InlineAttachment| file.filename.as_deref().map(surely_cache_name);
+    let with_name = |name: &Option<String>| base.iter().filter(|f| f.filename == *name).count();
+    let is_written_over = |file: &InlineAttachment| {
+        let same =
+            |other: &&InlineAttachment| other.filename == file.filename && other.data == file.data;
+        edited.iter().filter(same).count() > with_name(&file.filename)
+    };
+    let written_over: Vec<bool> = edited.iter().map(is_written_over).collect();
     let mut unpaired: Vec<&InlineAttachment> = base.iter().collect();
     let mut changed = Vec::new();
-    for file in edited {
+    for (file, is_written_over) in edited.iter_mut().zip(written_over) {
         let same =
             |shown: &&InlineAttachment| shown.data == file.data && shown.filename == file.filename;
         match unpaired.iter().position(same) {
             Some(at) => drop(unpaired.remove(at)),
-            None => changed.push(file),
+            None => changed.push((file, is_written_over)),
         }
     }
-    for file in changed {
-        let overwritten = base
-            .iter()
-            .any(|last| last.data == file.data && cached(last) == cached(file));
+    for (file, is_written_over) in changed {
+        let overwritten = is_written_over
+            || base
+                .iter()
+                .any(|last| last.data == file.data && cached(last) == cached(file));
         let lost = unpaired
             .iter()
             .position(|shown| shown.filename == file.filename);
@@ -1704,6 +1715,32 @@ mod tests {
         assert!(names("a1"));
         assert!(!names("a2"));
         assert_eq!(loaded.failed.len(), 1, "the client asks the server for it");
+    }
+
+    #[test]
+    fn a_file_under_a_new_one_with_the_same_name_gets_its_content_back() {
+        let files = |files: &[(&str, &str)]| -> Vec<_> {
+            let file = |(name, data): &(&str, &str)| {
+                let mut file = InlineAttachment::new(data.as_bytes().to_vec());
+                file.filename = Some((*name).to_owned());
+                file
+            };
+            files.iter().map(file).collect()
+        };
+        let check = |base: &[(&str, &str)], edited: &[(&str, &str)], expected: &[(&str, &str)]| {
+            let mut edited = files(edited);
+            restore_overwritten(&mut edited, &files(base));
+            assert_eq!(edited, files(expected));
+        };
+        let (old, new, other) = (("one", "old"), ("one", "new"), ("two", "new"));
+        check(&[old], &[new, new], &[old, new]);
+        check(&[old, other], &[new, other, new], &[old, other, new]);
+        // The user put a new content in the place of the old one.
+        check(&[old], &[new], &[new]);
+        check(&[old, old], &[new, new], &[new, new]);
+        // Only new files.
+        check(&[other], &[other, new, new], &[other, new, new]);
+        check(&[old], &[old, new], &[old, new]);
     }
 
     #[test]

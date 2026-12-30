@@ -1494,7 +1494,10 @@ fn an_online_change_of_an_occurrence_leaves_no_extra_local_file() {
         .unwrap();
 
     assert_eq!(h.backend.cached_components().len(), 2);
-    assert_eq!(files_beside_the_cache(&h), [format!("{id}-agenda.pdf")]);
+    assert_eq!(
+        files_beside_the_cache(&h),
+        [format!("{id}-jmap-agenda.pdf")]
+    );
     assert_series_keeps_its_file(&h, &id);
 }
 
@@ -1514,7 +1517,7 @@ fn an_occurrence_changed_offline_two_times_has_one_own_copy_and_uploads() {
     let own = format!("{id}-{RID}-agenda.pdf");
     assert_eq!(
         files_beside_the_cache(&h),
-        [own, format!("{id}-agenda.pdf")]
+        [own, format!("{id}-jmap-agenda.pdf")]
     );
 
     h.go_online(|event| event.recurrence_overrides.is_some());

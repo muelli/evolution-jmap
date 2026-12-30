@@ -7,24 +7,32 @@
 //! goes, EDS deletes the copies that its row names. With one path for the series and the
 //! occurrence, the series then has no file, and no save of it works. The same applies to a copy
 //! and its original. So this gives each occurrence and each event paths of its own.
+//!
+//! Evolution copies a new file to `<UID>-<name>` before the save, over a file that is there. So
+//! no other file can stay at such a path: the server would get the new content for both.
 
-use std::ffi::CString;
+use std::collections::BTreeSet;
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use eds_sys::{
-    E_CAL_OBJ_MOD_ONLY_THIS, E_CAL_OBJ_MOD_THIS, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
-    ECalBackend, ECalMetaBackend, ECalMetaBackendInfo, ECalObjModType, I_CAL_ATTACH_PROPERTY,
-    I_CAL_FILENAME_PARAMETER, I_CAL_VEVENT_COMPONENT, ICalComponent, ICalProperty,
-    e_cal_backend_create_cache_filename, e_cal_cache_get_components_by_uid,
+    E_CACHE_INCLUDE_DELETED, E_CAL_OBJ_MOD_ONLY_THIS, E_CAL_OBJ_MOD_THIS, E_OFFLINE_STATE_SYNCED,
+    E_OFFLINE_STATE_UNKNOWN, ECalBackend, ECalCache, ECalMetaBackend, ECalMetaBackendInfo,
+    ECalObjModType, I_CAL_ATTACH_PROPERTY, I_CAL_ENCODING_PARAMETER, I_CAL_FILENAME_PARAMETER,
+    I_CAL_VALUE_PARAMETER, I_CAL_VEVENT_COMPONENT, ICalComponent, ICalProperty,
+    e_cal_backend_create_cache_filename, e_cal_cache_contains, e_cal_cache_get_components_by_uid,
     e_cal_cache_get_offline_state, e_cal_component_get_icalcomponent, e_cal_meta_backend_ref_cache,
     e_cal_meta_backend_store_inline_attachments_sync, e_util_free_nullable_object_slist,
-    i_cal_attach_get_is_url, i_cal_attach_get_url, i_cal_attach_new_from_url,
-    i_cal_component_as_ical_string, i_cal_component_get_first_property,
+    i_cal_attach_get_data, i_cal_attach_get_is_url, i_cal_attach_get_url,
+    i_cal_attach_new_from_url, i_cal_component_as_ical_string, i_cal_component_get_first_property,
     i_cal_component_get_next_property, i_cal_component_get_recurrenceid, i_cal_component_get_uid,
     i_cal_component_isa, i_cal_component_new_from_string, i_cal_component_remove_property,
     i_cal_component_set_uid, i_cal_parameter_get_filename, i_cal_parameter_new_filename,
-    i_cal_property_get_attach, i_cal_property_get_first_parameter, i_cal_property_set_attach,
+    i_cal_property_get_attach, i_cal_property_get_first_parameter,
+    i_cal_property_remove_parameter_by_kind, i_cal_property_set_attach,
     i_cal_property_take_parameter, i_cal_time_as_ical_string, i_cal_time_is_null_time,
 };
 use gio_sys::GCancellable;
@@ -38,6 +46,12 @@ use jmap_backend_core::owned::Owned;
 use jmap_cal_sync::occurrence_path_uid;
 
 use crate::marshal;
+
+/// The local name of a file with no name.
+const DEFAULT_FILENAME: &str = "attachment.dat";
+
+/// The part after the `UID` in the path of a file that is not of one occurrence.
+const OF_EVENT: &str = "jmap";
 
 /// Writes the files in the events of `component` to the cache folder of `backend`, and
 /// points each event to its copies. Gives `false` and sets `error` on a failure.
@@ -60,7 +74,7 @@ pub(crate) unsafe fn store(
     }
 }
 
-/// Does [`store`] for the occurrences in the texts of `list`, before EDS does it for all.
+/// Does [`store`] for the events in the texts of `list`, before EDS does it with its own paths.
 ///
 /// A text whose files cannot be stored stays as it is, and EDS reports the failure.
 ///
@@ -68,7 +82,7 @@ pub(crate) unsafe fn store(
 ///
 /// `backend` must be live, `list` NULL or a list of `marshal::info_list`, and `cancellable`
 /// valid or NULL.
-pub(crate) unsafe fn store_of_occurrences(
+pub(crate) unsafe fn store_in_list(
     backend: *mut ECalMetaBackend,
     list: *mut GSList,
     cancellable: *mut GCancellable,
@@ -82,7 +96,7 @@ pub(crate) unsafe fn store_of_occurrences(
                 continue;
             };
             let text = read_string(info.object).unwrap_or_default();
-            if !text.contains("\nRECURRENCE-ID") || !text.contains("\nATTACH") {
+            if !text.contains("\nATTACH") {
                 continue;
             }
             let Some(component) = Owned::from_raw(marshal::component_from_ical(&text)) else {
@@ -91,7 +105,6 @@ pub(crate) unsafe fn store_of_occurrences(
             let mut error = ptr::null_mut();
             let is_stored = events_of(component.as_ptr())
                 .iter()
-                .filter(|event| occurrence_of(event.as_ptr()).is_some())
                 .all(|event| store_of_event(backend, event.as_ptr(), cancellable, &mut error));
             g_clear_error(&mut error);
             let stored = take_string(i_cal_component_as_ical_string(component.as_ptr()));
@@ -154,21 +167,16 @@ unsafe fn store_of_event(
             return true;
         }
         let uid = read_string(i_cal_component_get_uid(event)).unwrap_or_default();
-        let occurrence = occurrence_of(event);
-        if let Some(occurrence) = &occurrence {
-            let path = cstring_lossy(&occurrence_path_uid(&uid, occurrence));
-            i_cal_component_set_uid(event, path.as_ptr());
-        }
+        let own = cstring_lossy(&own_uid(&uid, occurrence_of(event).as_deref(), None));
+        i_cal_component_set_uid(event, own.as_ptr());
         let is_stored =
             e_cal_meta_backend_store_inline_attachments_sync(backend, event, cancellable, error);
-        if occurrence.is_some() {
-            i_cal_component_set_uid(event, cstring_lossy(&uid).as_ptr());
-        }
+        i_cal_component_set_uid(event, cstring_lossy(&uid).as_ptr());
         is_stored != GFALSE
     }
 }
 
-/// Own copies of the local files that an event takes from another event.
+/// Own copies of the local files that an event takes from another event, and of its new files.
 ///
 /// A changed occurrence has the text of its series, and a copied or moved event the text of its
 /// original. When the other event goes, EDS deletes the files that its row names.
@@ -176,6 +184,8 @@ pub(crate) struct OwnCopies {
     /// The text of the event, which names the copies.
     pub text: CString,
     copies: Vec<PathBuf>,
+    /// The new files that Evolution wrote, with the `UID` in their paths.
+    given: Vec<(String, PathBuf)>,
 }
 
 impl OwnCopies {
@@ -194,17 +204,20 @@ impl OwnCopies {
     ) -> Option<Self> {
         // SAFETY: the contract of this function. `Owned` frees each object.
         unsafe {
-            let given = read_string(calobj).filter(|text| text.contains("\nATTACH"))?;
-            let given = cstring_lossy(&given);
-            let component = Owned::from_raw(i_cal_component_new_from_string(given.as_ptr()))?;
+            let text = read_string(calobj).filter(|text| text.contains("\nATTACH"))?;
+            let text = cstring_lossy(&text);
+            let component = Owned::from_raw(i_cal_component_new_from_string(text.as_ptr()))?;
             let mut copies = Vec::new();
+            let mut given = Vec::new();
             for event in events_of(component.as_ptr()) {
-                own_copies_of_event(backend, event.as_ptr(), scope, &mut copies);
+                own_copies_of_event(backend, event.as_ptr(), scope, &mut copies, &mut given);
+                own_paths_of_new_files(backend, event.as_ptr(), scope, &mut copies);
             }
             let text = take_string(i_cal_component_as_ical_string(component.as_ptr()))?;
             (!copies.is_empty()).then(|| Self {
                 text: cstring_lossy(&text),
                 copies,
+                given,
             })
         }
     }
@@ -212,52 +225,81 @@ impl OwnCopies {
     /// Deletes the copies that no row of `uids` names, unless a row waits for its upload.
     /// Online, the text of the server with its own files replaces the text of the user.
     ///
+    /// After a save, the files that Evolution wrote go too. After a failure, the open editor
+    /// still names them.
+    ///
     /// # Safety
     ///
     /// `backend` must be live. `uids` has the rows that the save changed, or none after a failure.
     pub unsafe fn drop_unused(self, backend: *mut ECalMetaBackend, uids: &[String]) {
+        let mut rows: BTreeSet<&String> = uids.iter().collect();
+        if !uids.is_empty() {
+            rows.extend(self.given.iter().map(|(uid, _)| uid));
+        }
         let mut named = Vec::new();
-        // SAFETY: the contract of this function. `Owned` frees the cache, and the list is freed
-        // with its components.
+        let mut waits = false;
+        // SAFETY: the contract of this function. `Owned` frees the cache.
         unsafe {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend));
-            for uid in uids {
+            for uid in rows {
                 let Some(cache) = &cache else { return };
-                let (cache, uid) = (cache.as_ptr(), cstring_lossy(uid));
-                let mut rows = ptr::null_mut();
-                let (none, no_error) = (ptr::null_mut(), ptr::null_mut());
-                let uid = uid.as_ptr();
+                let uid = cstring_lossy(uid);
                 // The second part of a split series is not in `uids`, but it waits too.
-                let state = e_cal_cache_get_offline_state(cache, uid, ptr::null(), none, no_error);
-                if state != E_OFFLINE_STATE_SYNCED && state != E_OFFLINE_STATE_UNKNOWN {
-                    return;
-                }
-                if e_cal_cache_get_components_by_uid(cache, uid, &mut rows, none, no_error)
-                    == GFALSE
-                {
+                let (none, no_error) = (ptr::null_mut(), ptr::null_mut());
+                let state = e_cal_cache_get_offline_state(
+                    cache.as_ptr(),
+                    uid.as_ptr(),
+                    ptr::null(),
+                    none,
+                    no_error,
+                );
+                waits |= state != E_OFFLINE_STATE_SYNCED && state != E_OFFLINE_STATE_UNKNOWN;
+                match files_of_rows(cache.as_ptr(), &uid) {
+                    Some(files) => named.extend(files),
                     // It is not known which files this row names.
-                    return;
+                    None => return,
                 }
-                let mut link = rows;
-                while let Some(node) = link.as_ref() {
-                    let event = e_cal_component_get_icalcomponent(node.data.cast());
-                    named.extend(local_files(event).into_iter().map(|(_, path)| path));
-                    link = node.next;
-                }
-                e_util_free_nullable_object_slist(rows);
             }
         }
-        for copy in self.copies.iter().filter(|copy| !named.contains(copy)) {
-            let _ = std::fs::remove_file(copy);
+        let copies = self.copies.iter().filter(|_| !waits);
+        let given = self.given.iter().map(|(_, path)| path);
+        let given = given.filter(|_| !uids.is_empty());
+        for file in copies.chain(given).filter(|file| !named.contains(file)) {
+            let _ = std::fs::remove_file(file);
         }
     }
 }
 
-/// Points `event` to own copies of the files in the folder of a calendar that are not its own.
-/// Adds the paths to `copies`.
+/// The local files that the rows of the event `uid` name. `None` if the rows cannot be read.
 ///
-/// For a `scope` of more than one occurrence, EDS makes a series from the text of an occurrence.
-/// Its files then have paths of their own, because the row of the occurrence can stay.
+/// # Safety
+///
+/// `cache` must be live.
+unsafe fn files_of_rows(cache: *mut ECalCache, uid: &CStr) -> Option<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let (none, no_error) = (ptr::null_mut(), ptr::null_mut());
+    let mut rows = ptr::null_mut();
+    let uid = uid.as_ptr();
+    // SAFETY: the contract of this function. The list is freed with its components.
+    unsafe {
+        if e_cal_cache_get_components_by_uid(cache, uid, &mut rows, none, no_error) == GFALSE {
+            let is_there =
+                e_cal_cache_contains(cache, uid, ptr::null(), E_CACHE_INCLUDE_DELETED) != GFALSE;
+            return (!is_there).then_some(files);
+        }
+        let mut link = rows;
+        while let Some(node) = link.as_ref() {
+            let event = e_cal_component_get_icalcomponent(node.data.cast());
+            files.extend(local_files(event).into_iter().map(|(_, path)| path));
+            link = node.next;
+        }
+        e_util_free_nullable_object_slist(rows);
+    }
+    Some(files)
+}
+
+/// Points `event` to own copies of the files in the folder of a calendar that are not its own.
+/// Adds the paths to `copies`, and to `given` each path from the `UID` of the event.
 ///
 /// # Safety
 ///
@@ -267,45 +309,42 @@ unsafe fn own_copies_of_event(
     event: *mut ICalComponent,
     scope: Option<ECalObjModType>,
     copies: &mut Vec<PathBuf>,
+    given: &mut Vec<(String, PathBuf)>,
 ) {
     // SAFETY: the contract of this function. `Owned` frees each object.
     unsafe {
         let files = local_files(event);
         let uid = read_string(i_cal_component_get_uid(event)).filter(|_| !files.is_empty());
         let Some(uid) = uid else { return };
-        let is_one = |scope| scope == E_CAL_OBJ_MOD_THIS || scope == E_CAL_OBJ_MOD_ONLY_THIS;
         let occurrence = occurrence_of(event);
-        let of_occurrence = occurrence
-            .as_ref()
-            .map(|one| occurrence_path_uid(&uid, one));
-        let own_uid = match &occurrence {
-            Some(one) if !scope.is_none_or(is_one) => occurrence_path_uid(&uid, &format!("f{one}")),
-            _ => of_occurrence.clone().unwrap_or_else(|| uid.clone()),
-        };
-        let Some(own) = path_start(backend, &own_uid) else {
+        let own = own_uid(&uid, occurrence.as_deref(), scope);
+        let (Some(own), Some(start)) = (path_start(backend, &own), path_start(backend, &uid))
+        else {
             return;
         };
         let folder = Path::new(&own).parent();
-        let starts: Vec<_> = of_occurrence.iter().chain([&uid]).collect();
-        let starts: Vec<_> = starts
-            .into_iter()
-            .filter_map(|uid| path_start(backend, uid))
-            .collect();
+        let of_occurrence = occurrence
+            .as_deref()
+            .map(|one| own_uid(&uid, Some(one), None));
+        let of_event = own_uid(&uid, None, None);
+        let starts = of_occurrence.iter().chain([&of_event, &uid]);
+        let starts: Vec<_> = starts.filter_map(|uid| path_start(backend, uid)).collect();
         for (property, path) in files {
             let of_file = path.parent();
             let is_cached = of_file.and_then(Path::parent) == folder.and_then(Path::parent);
-            // An event that only changes keeps its files.
-            let stays = scope.is_some() && occurrence.is_none() && of_file == folder;
             let name = path.file_name().and_then(|name| name.to_str());
             let (Some(name), Some(text)) = (name, path.to_str()) else {
                 continue;
             };
+            // An event that only changes keeps its files, but not at the path of Evolution.
+            let is_given = of_file == folder && text.starts_with(&start);
+            let stays = scope.is_some() && occurrence.is_none() && of_file == folder && !is_given;
             if !is_cached || stays || text.starts_with(&own) {
                 continue;
             }
             // The original can be in the folder of a different calendar.
-            let start = |start: &String| Some(Path::new(start).file_name()?.to_str()?.to_owned());
-            let old = starts.iter().filter_map(start);
+            let last = |start: &String| Some(Path::new(start).file_name()?.to_str()?.to_owned());
+            let old = starts.iter().filter_map(last);
             let name = old
                 .into_iter()
                 .find_map(|old| name.strip_prefix(&old))
@@ -313,17 +352,91 @@ unsafe fn own_copies_of_event(
             let Some((copy, uri)) = copy_of(&path, &own, name) else {
                 continue;
             };
-            // Without this parameter, EDS makes the name of the file from its path.
-            let property = property.as_ptr();
-            let named = i_cal_property_get_first_parameter(property, I_CAL_FILENAME_PARAMETER);
-            if Owned::from_raw(named).is_none() {
-                let named = i_cal_parameter_new_filename(cstring_lossy(name).as_ptr());
-                i_cal_property_take_parameter(property, named);
-            }
-            if let Some(attach) = Owned::from_raw(i_cal_attach_new_from_url(uri.as_ptr())) {
-                i_cal_property_set_attach(property, attach.as_ptr());
-            }
+            point_to(property.as_ptr(), name, &uri);
             copies.push(copy);
+            if is_given {
+                given.push((uid.clone(), path));
+            }
+        }
+    }
+}
+
+/// The name in place of the `UID` in the paths of the own files of an event.
+///
+/// For a `scope` of more than one occurrence, EDS makes a series from the text of an occurrence.
+/// Its files then have paths of their own, because the row of the occurrence can stay.
+fn own_uid(uid: &str, occurrence: Option<&str>, scope: Option<ECalObjModType>) -> String {
+    let is_one = |scope| scope == E_CAL_OBJ_MOD_THIS || scope == E_CAL_OBJ_MOD_ONLY_THIS;
+    match occurrence {
+        Some(one) if !scope.is_none_or(is_one) => occurrence_path_uid(uid, &format!("f{one}")),
+        Some(one) => occurrence_path_uid(uid, one),
+        None => occurrence_path_uid(uid, OF_EVENT),
+    }
+}
+
+/// Points the `ATTACH` property `property` to `uri`. A file with no name gets `name`.
+///
+/// # Safety
+///
+/// `property` must be live.
+unsafe fn point_to(property: *mut ICalProperty, name: &str, uri: &CStr) {
+    // SAFETY: the contract of this function. The property takes the new parameter.
+    unsafe {
+        // Without this parameter, EDS makes the name of the file from its path.
+        let named = i_cal_property_get_first_parameter(property, I_CAL_FILENAME_PARAMETER);
+        if Owned::from_raw(named).is_none() {
+            let named = i_cal_parameter_new_filename(cstring_lossy(name).as_ptr());
+            i_cal_property_take_parameter(property, named);
+        }
+        if let Some(attach) = Owned::from_raw(i_cal_attach_new_from_url(uri.as_ptr())) {
+            i_cal_property_set_attach(property, attach.as_ptr());
+        }
+    }
+}
+
+/// Writes the new files in the text of `event` to own paths, and points `event` to them. Adds
+/// these paths to `copies`.
+///
+/// EDS makes the path from the `UID` and the file name only, so two files of one name would get
+/// the content of the last one.
+///
+/// # Safety
+///
+/// `backend` and `event` must be live.
+unsafe fn own_paths_of_new_files(
+    backend: *mut ECalBackend,
+    event: *mut ICalComponent,
+    scope: Option<ECalObjModType>,
+    copies: &mut Vec<PathBuf>,
+) {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let files = new_files(event);
+        let uid = read_string(i_cal_component_get_uid(event)).filter(|_| !files.is_empty());
+        let Some(uid) = uid else { return };
+        let own = own_uid(&uid, occurrence_of(event).as_deref(), scope);
+        for (property, content) in files {
+            let name = file_name(&property);
+            let name = name.as_deref().unwrap_or(DEFAULT_FILENAME);
+            let start = path_start(backend, &own);
+            let Some((start, path)) = start.zip(path_of(backend, &own, name)) else {
+                continue;
+            };
+            // The name can come from another person and have a slash, so EDS makes it safe.
+            let Some(safe_name) = path.to_str().and_then(|path| path.strip_prefix(&start)) else {
+                continue;
+            };
+            let free = free_path(&start, safe_name);
+            let Some(uri) = uri_of(&free) else { continue };
+            if let Err(error) = std::fs::write(&free, content) {
+                tracing::warn!(%error, "a new file has no local path of its own");
+                continue;
+            }
+            for kind in [I_CAL_VALUE_PARAMETER, I_CAL_ENCODING_PARAMETER] {
+                i_cal_property_remove_parameter_by_kind(property.as_ptr(), kind);
+            }
+            point_to(property.as_ptr(), name, &uri);
+            copies.push(free);
         }
     }
 }
@@ -416,8 +529,38 @@ pub(crate) unsafe fn path_start(backend: *mut ECalBackend, uid: &str) -> Option<
     path.strip_suffix('x').map(str::to_owned)
 }
 
-/// Links the file `path` to a free path from `start` and `name`. Gives the path and its URI.
+/// The path that EDS gives the file `name` of an event with `uid`.
+///
+/// # Safety
+///
+/// `backend` must be live.
+unsafe fn path_of(backend: *mut ECalBackend, uid: &str, name: &str) -> Option<PathBuf> {
+    let (uid, name) = (cstring_lossy(uid), cstring_lossy(name));
+    if uid.is_empty() || name.is_empty() {
+        return None;
+    }
+    // SAFETY: the contract of this function, and valid strings. `take_string` frees the path.
+    unsafe {
+        let path = e_cal_backend_create_cache_filename(backend, uid.as_ptr(), name.as_ptr(), 0);
+        take_string(path).map(PathBuf::from)
+    }
+}
+
+/// Copies the file `path` to a free path from `start` and `name`. Gives the path and its URI.
+///
+/// A hard link is not sufficient: GLib writes a new content into a file with two links.
 fn copy_of(path: &Path, start: &str, name: &str) -> Option<(PathBuf, CString)> {
+    let copy = free_path(start, name);
+    if let Err(error) = std::fs::copy(path, &copy) {
+        tracing::warn!(%error, "an event shares a local file with another event");
+        return None;
+    }
+    let uri = uri_of(&copy)?;
+    Some((copy, uri))
+}
+
+/// A path from `start` and `name` that no file has.
+fn free_path(start: &str, name: &str) -> PathBuf {
     // The path of the other event can have a shorter `UID`. A file name has at most 255 bytes.
     let folder = start.rfind('/').map_or(0, |slash| slash + 1);
     let room = 240_usize.saturating_sub(start.len() - folder);
@@ -426,18 +569,18 @@ fn copy_of(path: &Path, start: &str, name: &str) -> Option<(PathBuf, CString)> {
         cut += 1;
     }
     let name = &name[cut..];
-    let mut copy = PathBuf::from(format!("{start}{name}"));
+    let mut free = PathBuf::from(format!("{start}{name}"));
     let mut count = 0;
-    while copy.symlink_metadata().is_ok() {
+    while free.symlink_metadata().is_ok() {
         count += 1;
-        copy = PathBuf::from(format!("{start}{count}-{name}"));
+        free = PathBuf::from(format!("{start}{count}-{name}"));
     }
-    let made = std::fs::hard_link(path, &copy).or_else(|_| std::fs::copy(path, &copy).map(drop));
-    if let Err(error) = made {
-        tracing::warn!(%error, "an event shares a local file with another event");
-        return None;
-    }
-    let text = cstring_lossy(copy.to_str()?);
+    free
+}
+
+/// The URI of the absolute path `path`.
+fn uri_of(path: &Path) -> Option<CString> {
+    let text = cstring_lossy(path.to_str()?);
     // SAFETY: a valid absolute path. `take_string` frees the URI.
     let uri = unsafe {
         take_string(g_filename_to_uri(
@@ -446,7 +589,30 @@ fn copy_of(path: &Path, start: &str, name: &str) -> Option<(PathBuf, CString)> {
             ptr::null_mut(),
         ))
     }?;
-    Some((copy, cstring_lossy(&uri)))
+    Some(cstring_lossy(&uri))
+}
+
+/// Each `ATTACH` property of `event` that has the content of a file, with this content.
+///
+/// # Safety
+///
+/// `event` must be live.
+unsafe fn new_files(event: *mut ICalComponent) -> Vec<(Owned<ICalProperty>, Vec<u8>)> {
+    let mut files = Vec::new();
+    // SAFETY: the contract of this function. `Owned` takes each new object.
+    unsafe {
+        let mut property = i_cal_component_get_first_property(event, I_CAL_ATTACH_PROPERTY);
+        while let Some(owned) = Owned::from_raw(property) {
+            let attach = Owned::from_raw(i_cal_property_get_attach(owned.as_ptr()));
+            let attach = attach.filter(|one| i_cal_attach_get_is_url(one.as_ptr()) == GFALSE);
+            let data = attach.and_then(|one| read_string(i_cal_attach_get_data(one.as_ptr())));
+            if let Some(content) = data.and_then(|data| STANDARD.decode(data).ok()) {
+                files.push((owned, content));
+            }
+            property = i_cal_component_get_next_property(event, I_CAL_ATTACH_PROPERTY);
+        }
+    }
+    files
 }
 
 /// Each `ATTACH` property of `event` that names a local file, with the path.
@@ -486,5 +652,26 @@ unsafe fn local_path(property: *mut ICalProperty) -> Option<PathBuf> {
         let uri = cstring_lossy(&uri);
         let path = g_filename_from_uri(uri.as_ptr(), ptr::null_mut(), ptr::null_mut());
         take_string(path).map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_keeps_its_content_when_the_original_gets_a_new_one() {
+        let folder = std::env::temp_dir().join(format!("jmap-files-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let original = folder.join("CE1-one.txt");
+        std::fs::write(&original, "old").unwrap();
+        let start = folder.join("CE1-jmap-");
+
+        let (copy, uri) = copy_of(&original, start.to_str().unwrap(), "one.txt").unwrap();
+        std::fs::write(&original, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "old");
+        assert!(uri.to_str().unwrap().ends_with("/CE1-jmap-one.txt"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
