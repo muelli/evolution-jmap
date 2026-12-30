@@ -834,6 +834,20 @@ and checks:
 
 The log must show no error of evolution-jmap.
 
+### `event-occurrence-edit-conflict`
+
+The account has a daily series that starts yesterday. The scenario does these
+steps and checks:
+
+1. Open the occurrence of today. The test then changes the description of the
+   series on the server, and the calendar refreshes. The open editor still shows
+   the old description.
+2. Change the title and save with **This Instance Only**. On the server, the
+   occurrence must have the new title and the new description.
+3. Do both steps again, but the test changes the description of the occurrence.
+
+The log must show no error of evolution-jmap.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
