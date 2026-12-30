@@ -285,16 +285,21 @@ unsafe fn with_version(
         return CString::new(text).ok();
     }
     let stamp = edit_base::unstamp(&text).1?;
-    // SAFETY: the contract of this function.
-    if unsafe { version(backend, &uid_of(&text)?, &stamp) }.is_some() {
-        return None;
-    }
+    let own = uid_of(&text)?;
     let row = uid_of(&given.to_string_lossy())?;
     // SAFETY: the contract of this function.
     let (version, origin) = unsafe {
         let here = origin_of_rows(backend);
-        in_account(here.as_deref(), |calendar| version(calendar, &row, &stamp))
-    }?;
+        match version(backend, &own, &stamp) {
+            // The event takes the row of its own waiting deletion, and EDS keeps no extra there.
+            Some(version) if !shows(backend, &own) => (version, here?),
+            Some(_) => return None,
+            None => match given_version(backend, &own, here.as_deref(), &stamp) {
+                Some(version) => (version, here?),
+                None => in_account(here.as_deref(), |calendar| version(calendar, &row, &stamp))?,
+            },
+        }
+    };
     let base = encoded(&origin, &version);
     let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &base);
     CString::new(text).ok()
@@ -336,19 +341,29 @@ pub(crate) unsafe fn shown_text(backend: *mut ECalMetaBackend, given: &CStr) -> 
 ///
 /// `backend` must be a live `ECalMetaBackend`.
 pub(crate) unsafe fn is_shown_elsewhere(backend: *mut ECalMetaBackend, id: &str) -> bool {
-    let row = cstring_lossy(id);
-    let shows = |calendar: *mut ECalMetaBackend| {
-        // SAFETY: a live calendar and a valid string. This function owns the reference `cache`.
-        unsafe {
-            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
-            let cache = cache.as_ptr().cast();
-            (e_cache_contains(cache, row.as_ptr(), E_CACHE_EXCLUDE_DELETED) != GFALSE).then_some(())
-        }
-    };
     // SAFETY: the contract of this function, and `shows` needs only a live calendar.
     unsafe {
         let here = origin_of_rows(backend);
-        in_account(here.as_deref(), shows).is_some()
+        in_account(here.as_deref(), |calendar| {
+            shows(calendar, id).then_some(())
+        })
+        .is_some()
+    }
+}
+
+/// Whether `calendar` has the row `id`, and the row does not wait for its deletion.
+///
+/// # Safety
+///
+/// `calendar` must be a live `ECalMetaBackend`.
+unsafe fn shows(calendar: *mut ECalMetaBackend, id: &str) -> bool {
+    let row = cstring_lossy(id);
+    // SAFETY: a live calendar and a valid string. This function owns the reference `cache`.
+    unsafe {
+        Owned::from_raw(e_cal_meta_backend_ref_cache(calendar)).is_some_and(|cache| {
+            let cache = cache.as_ptr().cast();
+            e_cache_contains(cache, row.as_ptr(), E_CACHE_EXCLUDE_DELETED) != GFALSE
+        })
     }
 }
 
@@ -365,6 +380,25 @@ unsafe fn version(calendar: *mut ECalMetaBackend, row: &str, stamp: &str) -> Opt
         component_extra(cache.as_ptr(), row)?
     };
     edit_base::only_version(&extra.to_string_lossy(), stamp)
+}
+
+/// The version with the stamp `stamp` in the [`GIVEN_BASE`] of the row `row`.
+///
+/// An editor that stays open gives its text again, without the property.
+///
+/// # Safety
+///
+/// As [`with_base`].
+unsafe fn given_version(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    here: Option<&str>,
+    stamp: &str,
+) -> Option<String> {
+    // SAFETY: the contract of this function.
+    let rows = unsafe { rows_text(backend, row) }?;
+    let given = edit_base::without_property(&rows, GIVEN_BASE).1?;
+    edit_base::only_version(&decoded(&given, here?)?, stamp)
 }
 
 /// The value of a [`GIVEN_BASE`]: the origin of the version, and then an extra with the version.

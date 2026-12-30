@@ -8044,3 +8044,62 @@ fn an_older_day_and_all_later_ones_stay_the_same_ones_in_a_new_time_zone() {
         }
     }
 }
+
+/// Offline, the event takes the row of its own waiting deletion, and EDS keeps no version there.
+#[test]
+fn an_event_that_moves_back_offline_keeps_the_change_of_another_client() {
+    let day = "recurrenceOverrides/2026-12-31T10:00:00";
+    for (more, change) in [
+        (json!({}), json!({"description": "New"})),
+        (series(), json!({"description": "New"})),
+        (series(), json!({day: {"title": "Swim"}})),
+        (series(), json!({day: {"excluded": true}})),
+    ] {
+        for (in_editor, target_first) in [(true, true), (true, false), (false, true)] {
+            let context = format!("{change}, editor: {in_editor}, target first: {target_first}");
+            let calendars = Calendars::with_event(more.clone());
+            let (from, to) = (&calendars.from, &calendars.to);
+            calendars.set_online(false);
+            let edited = retitled(from, "Team", "Board");
+            let days = texts_of(from);
+            let days = days.iter().filter(|text| text.contains("\nRECURRENCE"));
+
+            if in_editor {
+                to.save(&edited, None).unwrap();
+                for text in days {
+                    to.save(text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+                }
+                from.remove(ID);
+            } else {
+                move_event(from, to, ID).unwrap();
+            }
+            calendars.change_on_the_server(change.clone());
+            let rows = to.backend.cached_components();
+            let row = rows.keys().next().unwrap().split(' ').next().unwrap();
+            if in_editor {
+                from.save(&edited, None).unwrap();
+                to.remove(row);
+            } else {
+                move_event(to, from, row).unwrap();
+            }
+            from.modify_all(&edited).unwrap();
+            calendars.go_online(target_first);
+
+            let mut expected = series();
+            for (name, value) in change.as_object().unwrap() {
+                if let Some(day) = name.strip_prefix("recurrenceOverrides/") {
+                    expected["recurrenceOverrides"][day] = value.clone();
+                }
+            }
+            let expected = &expected["recurrenceOverrides"];
+            let event = &calendars.events()[0];
+            let on_server = found(&[(TEAM, "Board", "CAL1")]);
+            assert_eq!(calendars.on_server(), on_server, "{context}");
+            assert_eq!(event["description"], change["description"], "{context}");
+            if more["recurrenceRule"].is_object() {
+                assert_eq!(&event["recurrenceOverrides"], expected, "{context}");
+            }
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
