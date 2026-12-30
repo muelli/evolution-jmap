@@ -894,6 +894,18 @@ own. The scenario does these steps and checks:
    description of the user. The second one must keep the title that the test set.
    The two series must not change.
 
+### `event-save-occurrence-twice`
+
+The account has a daily series in Tokyo that starts yesterday. The scenario does
+these steps and checks:
+
+1. Open the occurrence of today, change the title and click **Save** with **This
+   Instance Only**. The editor stays open, and it must show the new title.
+2. Change the title again and click **Save and Close**. On the server, only the
+   occurrence of today must have a title of its own, and it must be the second one.
+
+The log must show no error of evolution-jmap.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the
