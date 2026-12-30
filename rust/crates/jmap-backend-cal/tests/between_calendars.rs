@@ -4595,6 +4595,109 @@ fn an_older_occurrence_stays_the_same_one_in_a_new_time_zone() {
     }
 }
 
+/// The user saves an editor from before a new time zone of the series, and edits that
+/// occurrence again before the upload.
+#[test]
+fn an_older_occurrence_has_one_row_in_a_new_time_zone() {
+    let zones = ["Etc/UTC", "Europe/Berlin", "America/New_York"];
+    for (was, now) in [(0, 1), (1, 0), (1, 2)] {
+        for (old, day) in [("Sauna", "20261229"), ("Team", "20270101")] {
+            for new_start in [None, Some("T120000")] {
+                let mut event = series();
+                event["timeZone"] = json!(zones[was]);
+                let calendars = Calendars::with_event(event);
+                let from = &calendars.from;
+                let mut open = retitled(from, old, "Chess").replace("\r\n ", "");
+                if old == "Team" {
+                    let start = open.lines().find(|line| line.starts_with("DTSTART"));
+                    let start = start.unwrap().replace("20261228", day);
+                    let id = start.replace("DTSTART", "RECURRENCE-ID");
+                    let own = format!("{id}\r\nSUMMARY:Chess\r\n{start}\r\nDURATION:PT1H");
+                    open = occurrence_of_series(&open, &own);
+                }
+                if let Some(new) = new_start {
+                    let lines = open.split_inclusive('\n').map(|line| {
+                        if line.starts_with("DTSTART") {
+                            line.replace("T100000", new)
+                        } else {
+                            line.to_owned()
+                        }
+                    });
+                    open = lines.collect();
+                    assert!(open.contains(new), "{open}");
+                }
+                calendars.change_on_the_server(json!({"timeZone": zones[now]}));
+                from.upload_and_refresh();
+                let mut expected = calendars.events().remove(0);
+                calendars.set_online(false);
+                let this = Some(E_CAL_OBJ_MOD_THIS);
+                from.save(&open, this).unwrap();
+
+                let case = format!("{} to {}, {old}, {new_start:?}", zones[was], zones[now]);
+                let id = format!("{day}T100000");
+                let rows = texts_of(from);
+                let is_of_day = |row: &&String| {
+                    let mut lines = row.lines();
+                    lines.any(|line| line.starts_with("RECURRENCE-ID") && line.contains(&id))
+                };
+                let rows: Vec<_> = rows.iter().filter(is_of_day).collect();
+                assert_eq!(rows.len(), 1, "{case}: {rows:?}");
+                let again = rows[0].replace("SUMMARY:Chess", "SUMMARY:Golf");
+                from.save(&again, this).unwrap();
+                calendars.go_online(true);
+
+                let id = format!("{}-{}-{}T10:00:00", &day[..4], &day[4..6], &day[6..]);
+                let own = &mut expected["recurrenceOverrides"][&id];
+                own["title"] = json!("Golf");
+                if new_start.is_some() {
+                    own["start"] = json!(id.replace("T10", "T12"));
+                    own["timeZone"] = json!(zones[was]);
+                }
+                let after = calendars.events().remove(0);
+                assert_eq!(after["timeZone"], zones[now], "{case}");
+                let overrides = &expected["recurrenceOverrides"];
+                assert_eq!(after["recurrenceOverrides"], *overrides, "{case}");
+            }
+        }
+    }
+}
+
+/// The editor stays open after an offline save, and that save uploads into a new time zone.
+#[test]
+fn an_open_occurrence_takes_a_second_save_after_an_upload_in_a_new_time_zone() {
+    let sauna = "2026-12-29T10:00:00";
+    for start in ["T100000Z", "T120000Z"] {
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        calendars.set_online(false);
+        let first = retitled(from, "Sauna", "Chess");
+        let first = first.replace(
+            "DTSTART:20261229T100000Z",
+            &format!("DTSTART:20261229{start}"),
+        );
+        assert!(first.contains(start), "{first}");
+        let this = Some(E_CAL_OBJ_MOD_THIS);
+        from.save(&first, this).unwrap();
+        let open = retitled(from, "Chess", "Golf");
+        calendars.change_on_the_server(json!({"timeZone": "Europe/Berlin"}));
+        calendars.go_online(true);
+        let mut expected = calendars.events().remove(0);
+        assert_eq!(expected["recurrenceOverrides"][sauna]["title"], "Chess");
+        calendars.set_online(false);
+        from.save(&open, this).unwrap();
+
+        let rows = texts_of(from);
+        let of_day = |row: &&String| row.contains("RECURRENCE-ID") && row.contains("20261229T");
+        assert_eq!(rows.iter().filter(of_day).count(), 1, "{start}: {rows:?}");
+        calendars.go_online(true);
+        expected["recurrenceOverrides"][sauna]["title"] = json!("Golf");
+        let after = calendars.events().remove(0);
+        for name in ["timeZone", "recurrenceOverrides"] {
+            assert_eq!(after[name], expected[name], "{start}");
+        }
+    }
+}
+
 /// The next edit compares with the text of the update, which has the new time zone too.
 #[test]
 fn an_older_occurrence_in_a_new_time_zone_takes_an_edit_after_a_lost_answer() {

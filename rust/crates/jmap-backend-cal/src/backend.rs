@@ -3029,6 +3029,41 @@ unsafe fn text_for_split(
     }
 }
 
+/// The occurrence `calobj` in the time zone that its series has now, if `calobj` is older.
+///
+/// EDS finds the row of an occurrence by its time. A time in the old zone makes a second row.
+/// `row` is the uid of the series in the cache. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_in_new_zone(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees each object.
+    unsafe {
+        let is_occurrence = |text: *const gchar| {
+            parsed_event(text).map(|event| files::occurrence_of(event.as_ptr()).is_some())
+        };
+        is_occurrence(calobj).filter(|is_occurrence| *is_occurrence)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let extra = component_extra(cache.as_ptr(), row)?;
+        let rows = cached_texts(backend, row, ptr::null_mut(), ptr::null_mut()).ok()?;
+        let series = rows
+            .iter()
+            .find(|text| is_occurrence(text.as_ptr()) == Some(false))?;
+        let text = jmap_cal_sync::occurrence_in_zone_of_series(
+            &CStr::from_ptr(calobj).to_string_lossy(),
+            &series.to_string_lossy(),
+            &extra.to_string_lossy(),
+        )?;
+        tracing::debug!(row, "an editor was open during a change of the time zone");
+        CString::new(text).ok()
+    }
+}
+
 /// Finds the event for the new text `calobj` of a client.
 ///
 /// EDS replaces a row that waits for its upload when the server gives its `UID` to another
@@ -3889,7 +3924,7 @@ unsafe fn text_after_upload(
     // SAFETY: the contract of this function. `Owned` frees each object, and the lists are
     // freed here. The list `shown` holds the components that `others` and `before` own.
     unsafe {
-        let event = parsed_event(calobj)?;
+        let mut event = parsed_event(calobj)?;
         let name = x_property(event.as_ptr(), X_JMAP_EDITION)?;
         let (saved, id) = lock(instance(backend)?.editions.get()?).on_server(&name)?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
@@ -3925,6 +3960,15 @@ unsafe fn text_after_upload(
             }
             None => false,
         };
+        if scope == E_CAL_OBJ_MOD_THIS {
+            for event in [&mut event, &mut before] {
+                let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+                let text = text_in_new_zone(backend, &id, cstring_lossy(&text).as_ptr());
+                if let Some(in_zone) = text.and_then(|text| parsed_event(text.as_ptr())) {
+                    *event = in_zone;
+                }
+            }
+        }
         for event in [&event, &before] {
             i_cal_component_set_uid(event.as_ptr(), cstring_lossy(&id).as_ptr());
             set_jmap_uid(event.as_ptr(), &uid);
@@ -3934,7 +3978,9 @@ unsafe fn text_after_upload(
         let occurrence = match scope {
             E_CAL_OBJ_MOD_ALL => None,
             E_CAL_OBJ_MOD_THIS => {
-                let edited = Owned::from_raw(e_cal_component_new_from_string(calobj))?;
+                let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+                let text = cstring_lossy(&text);
+                let edited = Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))?;
                 occurrence_of(edited.as_ptr())
             }
             _ => return None,
@@ -4225,6 +4271,13 @@ unsafe extern "C" fn modify_objects_sync(
                         let split =
                             scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
                         let text = split.as_ref().map_or(text, |text| text.as_ptr());
+                        let in_zone = guard("text_in_new_zone", None, || {
+                            let event = parsed_event(text)?;
+                            let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+                            text_in_new_zone(backend.cast(), &row, text)
+                                .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
+                        });
+                        let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
                         let based = text_with_base(backend.cast(), calobj, text);
                         let text = based.as_ref().map_or(text, |text| text.as_ptr());
                         let lists = SavedLists {

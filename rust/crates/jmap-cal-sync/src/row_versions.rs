@@ -280,6 +280,16 @@ pub fn in_zone_of_series(edited: &str, extra: &str) -> Option<String> {
     mixed.has_new_zone.then_some(text)
 }
 
+/// The edited event `occurrence` as [`in_zone_of_series`] changes it, for a row beside `series`.
+///
+/// `series` is the row of the series. Both must still have their stamps.
+pub fn occurrence_in_zone_of_series(occurrence: &str, series: &str, extra: &str) -> Option<String> {
+    let text = format!("BEGIN:VCALENDAR\r\n{series}{occurrence}END:VCALENDAR\r\n");
+    let mut mixed = Mixed::of(&text, extra)?;
+    let occurrence = mixed.edited.occurrences.pop();
+    occurrence.filter(|_| mixed.has_new_zone)
+}
+
 /// The base of `edited` if an occurrence has the stamp of a different version than its series.
 ///
 /// It is the version of the series, but such an occurrence is as its own version shows it.
