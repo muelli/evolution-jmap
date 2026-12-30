@@ -213,7 +213,7 @@ pub(crate) fn keep_unedited_occurrences(
         };
         let of_server = |name: &str| on_conflict == OnConflict::KeepServer && in_conflict(name);
         // The start is a time in the zone, so both come from the same side.
-        let moved = (differs(START) || differs(TIME_ZONE)) && !of_server(START);
+        let moved = differs(START) || differs(TIME_ZONE);
         let mut kept = Map::new();
         let names: BTreeSet<&str> = before
             .keys()
@@ -255,6 +255,58 @@ pub(crate) fn keep_unedited_occurrences(
         *after = Value::Object(kept);
     }
     result
+}
+
+/// `landed` with the fields of each occurrence that an update from `old` to `sent` changed.
+///
+/// `landed` is the event after that update, by whole overrides, or `None` if it shows nothing
+/// of the update. `shown` is the event on the server now. Another client can have changed
+/// a different field of the same occurrence there.
+pub(crate) fn with_landed_occurrences(
+    landed: Option<CalendarEvent>,
+    old: &CalendarEvent,
+    shown: &CalendarEvent,
+    sent: &CalendarEvent,
+) -> Option<CalendarEvent> {
+    let fields = |event, id| {
+        let own = own_value(event, id).and_then(Value::as_object);
+        own.filter(|fields| !fields.contains_key(EXCLUDED))
+    };
+    let mut joined = BTreeMap::new();
+    for id in sent.recurrence_overrides.iter().flatten().map(|(id, _)| id) {
+        let (Some(now), Some(stated)) = (fields(shown, id), fields(sent, id)) else {
+            continue;
+        };
+        let empty = Map::new();
+        let before = match own_value(old, id) {
+            None => &empty,
+            Some(_) => match fields(old, id) {
+                Some(before) => before,
+                None => continue,
+            },
+        };
+        let mut after = before.clone();
+        for name in before.keys().chain(stated.keys()) {
+            let name = name.as_str();
+            let unit = fields_of_unit(&name);
+            if unit.iter().all(|name| now.get(*name) == stated.get(*name)) {
+                match stated.get(name) {
+                    Some(value) => after.insert(name.to_owned(), value.clone()),
+                    None => after.remove(name),
+                };
+            }
+        }
+        if now != stated && after != *before {
+            joined.insert(id.clone(), Value::Object(after));
+        }
+    }
+    if joined.is_empty() {
+        return landed;
+    }
+    let mut event = landed.unwrap_or_else(|| old.clone());
+    let overrides = event.recurrence_overrides.get_or_insert_default();
+    overrides.extend(joined);
+    Some(event)
 }
 
 /// What [`keep_unedited_occurrences`] found out about the overrides.

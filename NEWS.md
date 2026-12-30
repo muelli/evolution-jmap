@@ -32,6 +32,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   minutes of one meeting. Before, the file did not reach the server, and it was
   gone after the save with no message. You also see the files that another client
   attached to one occurrence.
+- You changed one occurrence of a repeating event, and another client changed
+  something different in the same occurrence, for example you the title and the
+  other client the description. One of the two changes could be lost with no
+  message, for example after a move to another calendar. Now both stay.
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.

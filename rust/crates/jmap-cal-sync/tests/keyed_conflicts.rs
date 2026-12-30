@@ -670,11 +670,18 @@ fn occurrence_changed_on_both_sides(
     );
     let edited = loaded.replace(edit.0, edit.1);
     assert_ne!(edited, loaded);
-    save(&fixture, &id, &edited, &loaded, on_conflict)?;
-    let mut overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
-    Ok(overrides
-        .remove("2026-01-20T09:00:00")
-        .unwrap_or(Value::Null))
+    let stored = || {
+        let mut overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        overrides
+            .remove("2026-01-20T09:00:00")
+            .unwrap_or(Value::Null)
+    };
+    let before = stored();
+    let saved = save(&fixture, &id, &edited, &loaded, on_conflict);
+    if saved.is_err() {
+        assert_eq!(stored(), before, "a refused save writes nothing");
+    }
+    saved.map(|_| stored())
 }
 
 #[test]
@@ -777,4 +784,156 @@ fn an_occurrence_that_a_different_client_deleted_or_reset_is_a_conflict_with_an_
             json!("Planning")
         );
     }
+}
+
+/// An update of the title landed, but its answer got lost. Then another client changed the
+/// same occurrence, and the user changed the title again.
+#[test]
+fn a_second_edit_of_an_occurrence_after_a_lost_answer_is_no_conflict_with_the_first() {
+    for on_conflict in [
+        OnConflict::KeepLocal,
+        OnConflict::KeepServer,
+        OnConflict::Fail,
+    ] {
+        let fixture = Fixture::start();
+        let (id, loaded) = series_with_one_override(&fixture);
+        let first = loaded.replace("SUMMARY:Review", "SUMMARY:Planning");
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides/2026-01-20T09:00:00":
+                {"title": "Planning", "description": "Bring notes"}}),
+        );
+        let base = fixture
+            .sync()
+            .version_after(id.as_str(), &loaded, std::slice::from_ref(&first))
+            .unwrap_or(loaded);
+
+        let edited = first.replace("SUMMARY:Planning", "SUMMARY:Retro");
+        save(&fixture, &id, &edited, &base, on_conflict).unwrap();
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        assert_eq!(
+            overrides["2026-01-20T09:00:00"],
+            json!({"title": "Retro", "description": "Bring notes"}),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+/// The first update of an occurrence with no override yet, or with one that the user removed.
+#[test]
+fn a_lost_answer_shows_the_first_edit_of_an_occurrence() {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    let occurrence = &loaded[loaded.rfind("BEGIN:VEVENT").unwrap()..];
+    let after = |base: &str, sent: &str, now: Value| {
+        fixture.patch(&id, json!({"recurrenceOverrides": now}));
+        fixture
+            .sync()
+            .version_after(id.as_str(), base, &[sent.to_owned()])
+    };
+    let new = occurrence.replace("20260120", "20260122");
+    let sent = loaded.replace(
+        occurrence,
+        &format!("{}{new}", occurrence.replace("END:VCALENDAR\r\n", "")),
+    );
+    let both = json!({
+        "2026-01-20T09:00:00": {"title": "Review"},
+        "2026-01-22T09:00:00": {"title": "Review", "description": "Bring notes"},
+    });
+    let shown = after(&loaded, &sent, both).expect("the update landed");
+    assert_eq!(shown.matches("SUMMARY:Review").count(), 2, "{shown}");
+    assert!(!shown.contains("Bring notes"), "{shown}");
+
+    // The user made a deleted occurrence again. Its old state has no fields to compare.
+    let deleted = loaded.replace(occurrence, "END:VCALENDAR\r\n").replacen(
+        "END:VEVENT",
+        "EXDATE:20260120T090000Z\r\nEND:VEVENT",
+        1,
+    );
+    let theirs = json!({"2026-01-20T09:00:00": {"title": "Review", "description": "Notes"}});
+    assert_eq!(after(&deleted, &loaded, theirs), None);
+}
+
+/// An update that moved an occurrence did not land if the server has a different zone.
+#[test]
+fn a_start_in_a_different_zone_is_not_the_start_of_the_lost_update() {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    let sent = loaded.replace(
+        "DTSTART:20260120T090000Z",
+        "DTSTART;TZID=Europe/Berlin:20260120T110000",
+    );
+    assert_ne!(sent, loaded);
+    let theirs =
+        json!({"title": "Review", "start": "2026-01-20T11:00:00", "timeZone": "Asia/Tokyo"});
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides/2026-01-20T09:00:00": theirs}),
+    );
+    let shown = fixture.sync().version_after(id.as_str(), &loaded, &[sent]);
+    assert_eq!(shown, None);
+}
+
+/// Evolution writes the length of each occurrence as an end. That is no edit of the length.
+#[test]
+fn a_length_that_an_end_restates_is_no_conflict_with_a_new_length() {
+    for on_conflict in [OnConflict::KeepServer, OnConflict::Fail] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Standup", "2026-03-28T12:00:00");
+        fixture.patch(
+            &id,
+            json!({
+                "timeZone": "Europe/Berlin",
+                "duration": "PT24H",
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+                "recurrenceOverrides": {"2026-03-28T12:00:00": {"title": "Review"}},
+            }),
+        );
+        let loaded = fixture
+            .sync()
+            .load_component(id.as_str())
+            .unwrap()
+            .icalendar;
+        let change = json!({"title": "Review", "duration": "PT2H"});
+        fixture.patch(
+            &id,
+            json!({"recurrenceOverrides/2026-03-28T12:00:00": change}),
+        );
+        let at = loaded.rfind("DURATION:PT24H").expect("a length");
+        let edited = format!(
+            "{}DTEND;TZID=Europe/Berlin:20260329T120000{}",
+            &loaded[..at],
+            &loaded[at + "DURATION:PT24H".len()..]
+        )
+        .replace("SUMMARY:Review", "SUMMARY:Planning");
+        save(&fixture, &id, &edited, &loaded, on_conflict).unwrap();
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap_or_default();
+        assert_eq!(
+            overrides["2026-03-28T12:00:00"],
+            json!({"title": "Planning", "duration": "PT2H"}),
+            "{on_conflict:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lost_update_of_the_series_and_of_an_occurrence_shows_both() {
+    let fixture = Fixture::start();
+    let (id, loaded) = series_with_one_override(&fixture);
+    let sent = loaded
+        .replace("SUMMARY:Standup", "SUMMARY:Daily")
+        .replace("SUMMARY:Review", "SUMMARY:Planning");
+    fixture.patch(
+        &id,
+        json!({
+            "title": "Daily",
+            "recurrenceOverrides/2026-01-20T09:00:00":
+                {"title": "Planning", "description": "Bring notes"},
+        }),
+    );
+    let shown = fixture.sync().version_after(id.as_str(), &loaded, &[sent]);
+    let shown = shown.expect("the update landed");
+    assert!(shown.contains("SUMMARY:Daily"), "{shown}");
+    assert!(shown.contains("SUMMARY:Planning"), "{shown}");
+    assert!(!shown.contains("Bring notes"), "{shown}");
 }

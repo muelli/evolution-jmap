@@ -911,10 +911,15 @@ impl CalSync {
         // The save reads the event again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
         let old = ical_to_event_with_iana_zones(base).ok()?;
+        let now = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
         let none = EventFiles::default();
         let shown = sent.iter().find_map(|text| {
             let sent = ical_to_event_with_iana_zones(text).ok()?;
-            let event = jmap_object_sync::after_update::<Events>(&old, &current, &sent)?;
+            let landed = jmap_object_sync::after_update::<Events>(&old, &current, &sent);
+            let event = match &now {
+                Some(now) => patch::with_landed_occurrences(landed, &old, now, &sent)?,
+                None => landed?,
+            };
             let info = ComponentInfo::render_with_files(&event, &none, Kept::Held(&sent)).ok()?;
             Some(info.icalendar)
         });

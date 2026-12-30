@@ -526,33 +526,36 @@ fn an_edit_of_an_occurrence_keeps_a_value_that_has_no_line() {
 }
 
 /// Saves a new title of the occurrence from a copy that is older than `change`.
-fn after_a_change_since_the_base(instance: Value, change: Value) -> (Value, Value) {
-    let fixture = Fixture::start();
-    let id = seed_shown_in_part(&fixture, instance);
-    let sync = fixture.sync();
-    let base = sync.load_component(id.as_str()).unwrap().icalendar;
-    fixture.patch(&id, json!({"recurrenceOverrides": {MOVED: change}}));
-    let edited = in_the_occurrence(&base, "SUMMARY:Own", "SUMMARY:Review");
+///
+/// The two sides changed different fields, so no mode sees a conflict.
+fn after_a_change_since_the_base(instance: &Value, change: &Value) -> Value {
     let save = |on_conflict| {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, instance.clone());
+        let sync = fixture.sync();
+        let base = sync.load_component(id.as_str()).unwrap().icalendar;
+        fixture.patch(&id, json!({"recurrenceOverrides": {MOVED: change}}));
+        let edited = in_the_occurrence(&base, "SUMMARY:Own", "SUMMARY:Review");
         let base = Base {
             icalendar: &base,
             on_conflict,
         };
         sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
+            .unwrap();
+        occurrence(&fixture, &id)
     };
 
-    save(OnConflict::Fail).expect_err("both changed the occurrence");
-    let untouched = occurrence(&fixture, &id);
-    save(OnConflict::KeepLocal).unwrap();
-    (untouched, occurrence(&fixture, &id))
+    let after = save(OnConflict::KeepLocal);
+    assert_eq!(save(OnConflict::KeepServer), after);
+    assert_eq!(save(OnConflict::Fail), after);
+    after
 }
 
 #[test]
 fn an_edit_from_an_older_copy_keeps_an_answer_that_came_later() {
     let change = json!({"title": "Own", DECLINED: "declined"});
-    let (untouched, after) = after_a_change_since_the_base(json!({"title": "Own"}), change.clone());
+    let after = after_a_change_since_the_base(&json!({"title": "Own"}), &change);
 
-    assert_eq!(untouched, change);
     assert_eq!(after, json!({"title": "Review", DECLINED: "declined"}));
 }
 
@@ -563,9 +566,9 @@ fn an_edit_from_an_older_copy_keeps_a_newer_start_and_answer() {
         "start": "2026-01-20T16:00:00",
         DECLINED: "accepted",
     });
-    let (_, after) = after_a_change_since_the_base(
-        json!({"title": "Own", "start": "2026-01-20T11:00:00", DECLINED: "declined"}),
-        change,
+    let after = after_a_change_since_the_base(
+        &json!({"title": "Own", "start": "2026-01-20T11:00:00", DECLINED: "declined"}),
+        &change,
     );
 
     assert_eq!(
