@@ -847,6 +847,23 @@ and checks:
 
 The log must show no error of evolution-jmap.
 
+### `event-future-occurrences-time-zone`
+
+The account has four daily series in time zones. One has the old zone name
+`US/Eastern`, which the container does not have. The scenario does these steps
+and checks:
+
+1. Change the title of the series in Berlin for **This and Future Instances**.
+   On the server, the new series must start today and keep the time zone.
+2. Delete the series in New York with **Delete This and Future Occurrences**. On
+   the server, it must end before today. The same for the series in `US/Eastern`.
+3. Delete a series with a count from its first occurrence on. The server must
+   not keep the event.
+4. The calendar must show only the new series today.
+
+The scenario does all steps, also after a wrong result. The log must show no
+error of evolution-jmap.
+
 ### `event-occurrence-edit-conflict`
 
 The account has a daily series that starts yesterday. The scenario does these
