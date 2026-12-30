@@ -6776,8 +6776,117 @@ fn the_new_part_of_a_split_series_keeps_its_time_zone() {
     }
 }
 
+/// EDS must not find an occurrence at the time that the editor gives. It would then lose the
+/// time zone and the new start.
+#[test]
+fn a_split_series_keeps_the_start_in_the_editor() {
+    let own = "2026-12-30T10:00:00";
+    for (zone, id, start) in [
+        // libical cannot convert a time to this zone.
+        ("Etc/GMT-5", "20261230T050000Z", own),
+        ("Etc/GMT+5", "20261230T150000Z", own),
+        // The new start in UTC has the same digits as the old one in Berlin.
+        (
+            "Europe/Berlin",
+            ";TZID=Europe/Berlin:20261230T100000",
+            "2026-12-30T11:00:00",
+        ),
+        // EDS does not know this old name if the system has it only in an additional package.
+        ("Asia/Calcutta", ";TZID=Asia/Calcutta:20261230T100000", own),
+        ("America/New_York", "20261230T150000Z", own),
+        // The series does not have this time, as after a change of another client.
+        ("America/New_York", "20261230T130000Z", own),
+        // The new rule also gives an occurrence at the old time.
+        ("Etc/UTC", "20261230T100000Z", "2026-12-29T10:00:00"),
+    ] {
+        for online in [true, false] {
+            let calendars = Calendars::with_event(json!({
+                "timeZone": zone,
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+                "recurrenceOverrides": {own: {"title": "Sauna"}},
+            }));
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            let mark = if zone == "Etc/UTC" { "Z" } else { "" };
+            let start_text = start.replace(['-', ':'], "") + mark;
+            let edited = from_time(from, id, &start_text);
+            let edited = edited.replace("RECURRENCE-ID:;", "RECURRENCE-ID;");
+            from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            calendars.go_online(true);
+
+            let context = format!("{zone}, online: {online}");
+            let events = calendars.events();
+            let find = |title| events.iter().find(|event| event["title"] == title).unwrap();
+            let (old, new) = (find("Team"), find("Chess"));
+            assert_eq!(
+                (&new["start"], &new["timeZone"]),
+                (&json!(start), &json!(zone)),
+                "{context}"
+            );
+            assert_eq!(old["recurrenceOverrides"], Value::Null, "{context}");
+            let counts = [old, new].map(|event| event["recurrenceRule"]["count"].as_u64());
+            assert_eq!(counts, [Some(2), Some(4)], "{context}");
+        }
+    }
+}
+
+/// EDS alone reads this third occurrence as the first one, and changes the whole series.
+#[test]
+fn a_later_occurrence_of_an_hourly_series_is_not_the_first_one() {
+    let calendars = Calendars::with_event(json!({
+        "timeZone": "Europe/Berlin",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "hourly", "count": 8},
+    }));
+    let from = &calendars.from;
+
+    from.save(
+        &from_time(from, "20261228T110000Z", "20261228T120000"),
+        Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE),
+    )
+    .unwrap();
+
+    let mut events = calendars.events();
+    events.sort_by_key(|event| event["start"].to_string());
+    let shown = events.iter().map(|event| {
+        let count = event["recurrenceRule"]["count"].as_u64().unwrap();
+        (event["start"].as_str().unwrap(), count)
+    });
+    let shown: Vec<_> = shown.collect();
+    assert_eq!(
+        shown,
+        [("2026-12-28T10:00:00", 2), ("2026-12-28T12:00:00", 6)]
+    );
+}
+
+#[test]
+fn a_whole_day_series_ends_on_the_day_before_the_split() {
+    let calendars = Calendars::with_event(json!({
+        "start": "2026-12-28T00:00:00",
+        "duration": "P1D",
+        "timeZone": null,
+        "showWithoutTime": true,
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"},
+    }));
+    let from = &calendars.from;
+
+    let edited = from_time(from, ";VALUE=DATE:20261230", "20261230");
+    let edited = edited.replace("RECURRENCE-ID:;", "RECURRENCE-ID;");
+    let edited = edited.replace("PT1H", "P1D");
+    from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+        .unwrap();
+
+    let events = calendars.events();
+    let find = |title| events.iter().find(|event| event["title"] == title).unwrap();
+    let until = &find("Team")["recurrenceRule"]["until"];
+    assert_eq!(until, "2026-12-29T00:00:00");
+    let new = find("Chess");
+    assert_eq!(new["start"], "2026-12-30T00:00:00");
+    assert_eq!(new["showWithoutTime"], true);
+}
+
 /// In this rule, a different occurrence has the local time of the edited one as its UTC time.
-/// EDS would then make a new event with no time zone, so its start stays in UTC.
 #[test]
 fn an_hourly_series_has_the_right_times_after_a_split() {
     let calendars = Calendars::with_event(json!({
@@ -6800,7 +6909,7 @@ fn an_hourly_series_has_the_right_times_after_a_split() {
     let new = events.iter().find(|event| event["title"] == "Chess");
     let new = new.unwrap();
     let start = (new["start"].as_str().unwrap(), new["timeZone"].as_str());
-    assert_eq!(start, ("2026-12-28T12:00:00", Some("Etc/UTC")));
+    assert_eq!(start, ("2026-12-28T13:00:00", Some("Europe/Berlin")));
     let old = events.iter().find(|event| event["title"] == "Team");
     let kept = json!({"2026-12-28T12:00:00": {"title": "Sauna"}});
     assert_eq!(old.unwrap()["recurrenceOverrides"], kept);

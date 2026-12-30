@@ -15,10 +15,10 @@ use eds_sys::{
     e_cal_component_new_from_icalcomponent, e_cal_component_set_dtend, e_cal_component_set_dtstart,
     e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_dtstart,
     i_cal_component_get_first_property, i_cal_component_get_recurrenceid,
-    i_cal_component_remove_property, i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid,
-    i_cal_property_get_first_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_convert_to_zone, i_cal_time_get_tzid, i_cal_time_is_null_time,
-    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
+    i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid, i_cal_property_get_first_parameter,
+    i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare, i_cal_time_convert_to_zone,
+    i_cal_time_get_tzid, i_cal_time_is_null_time, i_cal_time_set_timezone,
+    i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
@@ -139,42 +139,41 @@ pub(crate) unsafe fn has_occurrence(
     unsafe { times_at(cache, series, time, ptr::null_mut()) }.is_some()
 }
 
-/// Writes the `RECURRENCE-ID` of the edit `event` in the time zone of `series`.
+/// Writes a time one second before `time` as the `RECURRENCE-ID` of the edit `event` of `series`.
 ///
-/// Evolution gives this time in UTC. When EDS splits a series, the new one starts at that time,
-/// so it is also in UTC, and its local time changes with daylight saving time. For the local time
-/// of the series, EDS finds no occurrence and keeps the start in `event`.
+/// If EDS finds an occurrence at this time when it splits a series, it starts the new one there.
+/// It then loses the time zone and a new start in `event`. No occurrence starts one second
+/// earlier, so EDS keeps the start in `event`. A date has no seconds and does not change.
 ///
-/// A rule can have an occurrence at the time that EDS reads, for example each hour. Then nothing
-/// changes, because EDS would make a new series with no time zone.
+/// EDS counts the occurrences before this time with no time zone, so it is a local time.
 ///
 /// # Safety
 ///
-/// `cache`, `series` and `event` must be live.
-pub(crate) unsafe fn write_in_zone(
+/// `cache`, `series`, `event` and `time` must be live.
+pub(crate) unsafe fn write_time_before(
     cache: *mut ECalCache,
     series: *mut ICalComponent,
-    event: &Owned<ICalComponent>,
+    event: *mut ICalComponent,
+    time: &Owned<ICalTime>,
 ) {
-    // SAFETY: the contract of this function. `Owned` frees each new object.
+    // SAFETY: the contract of this function. `Owned` frees each new time.
     unsafe {
-        let new_id = || {
+        let given = times_at(cache, series, time, ptr::null_mut()).map(|(start, _)| start);
+        // The series can be newer than the editor, and not have this time any more.
+        let converted = || {
             let zone = zone_of_start(cache, series)?;
-            let time = time_of(cache, event.as_ptr())?;
-            let local = i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr());
-            let local = Owned::from_raw(local)?;
-            // EDS gets a text with no definition of the zone, so it reads this time as UTC.
-            let as_read = Owned::from_raw(i_cal_time_clone(local.as_ptr()))?;
-            i_cal_time_set_timezone(as_read.as_ptr(), i_cal_timezone_get_utc_timezone());
-            let edited = Owned::from_raw(i_cal_component_clone(event.as_ptr()))?;
-            let id =
-                i_cal_component_get_first_property(edited.as_ptr(), I_CAL_RECURRENCEID_PROPERTY);
-            let id = Owned::from_raw(id)?;
-            i_cal_component_remove_property(edited.as_ptr(), id.as_ptr());
-            (!has_occurrence(cache, edited.as_ptr(), &as_read)).then_some(local)
+            Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()))
         };
-        if let Some(local) = new_id() {
-            i_cal_component_set_recurrenceid(event.as_ptr(), local.as_ptr());
+        // EDS reads a time in an unknown zone as UTC, but here it is a local time already.
+        let as_read = || Owned::from_raw(i_cal_time_clone(time.as_ptr()));
+        let local = if i_cal_time_get_tzid(time.as_ptr()).is_null() {
+            as_read()
+        } else {
+            given.or_else(converted)
+        };
+        if let Some(before) = local {
+            i_cal_time_adjust(before.as_ptr(), 0, 0, 0, -1);
+            i_cal_component_set_recurrenceid(event, before.as_ptr());
         }
     }
 }

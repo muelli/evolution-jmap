@@ -3022,14 +3022,6 @@ unsafe fn text_for_split(
                 event
             }
         };
-        let uid = cstring_lossy(&read_string(i_cal_component_get_uid(event.as_ptr()))?);
-        let rows = missing_files::Rows::of(cache.as_ptr(), &uid);
-        let series = rows
-            .events()
-            .find(|row| files::occurrence_of(*row).is_none());
-        if let Some(series) = series {
-            occurrence::write_in_zone(cache.as_ptr(), series, &event);
-        }
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }
@@ -3089,7 +3081,13 @@ unsafe fn is_first_occurrence(cache: *mut ECalCache, event: &Owned<ICalComponent
             Some(e_cal_cache_resolve_timezone_cb),
             cache.cast(),
         );
-        Some(is_first != GFALSE)
+        if is_first == GFALSE {
+            return Some(false);
+        }
+        // For a zone east of UTC, EDS also accepts a later time.
+        let time = occurrence::time_of(cache, event.as_ptr())?;
+        let series = e_cal_component_get_icalcomponent(master.as_ptr());
+        Some(occurrence::is_first(cache, series, &time))
     }
 }
 
@@ -4356,6 +4354,8 @@ unsafe extern "C" fn modify_objects_sync(
                         let split = for_split
                             .as_ref()
                             .and_then(|text| Split::start(backend.cast(), text.as_ptr(), mod_type));
+                        let for_eds = split.as_ref().and_then(Split::text);
+                        let text = for_eds.map_or(text, CStr::as_ptr);
                         let in_zone = guard("text_in_new_zone", None, || {
                             let event = parsed_event(text)?;
                             let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;

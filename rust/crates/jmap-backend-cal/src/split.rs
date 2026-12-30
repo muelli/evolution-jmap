@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
@@ -24,17 +24,17 @@ use eds_sys::{
     e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
     e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
     e_cal_component_new_from_string, e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates,
-    i_cal_component_get_first_property, i_cal_component_get_uid, i_cal_property_get_rrule,
-    i_cal_property_set_rrule, i_cal_recurrence_get_until, i_cal_recurrence_set_until,
-    i_cal_time_adjust, i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_is_date,
-    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_component_as_ical_string, i_cal_component_get_first_property, i_cal_component_get_uid,
+    i_cal_property_get_rrule, i_cal_property_set_rrule, i_cal_recurrence_get_until,
+    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_compare, i_cal_time_convert_to_zone,
+    i_cal_time_is_date, i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use glib_sys::{
     GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
 };
 use jmap_backend_core::error::cstring_lossy;
-use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::owned::Owned;
 
 use crate::backend::component_extra;
@@ -85,7 +85,9 @@ thread_local! {
 
 /// A split that EDS does in this thread, until the drop.
 #[must_use]
-pub(crate) struct Split(());
+pub(crate) struct Split {
+    text: Option<CString>,
+}
 
 impl Split {
     /// Tells if EDS splits a series for the edit `text`, and starts the split.
@@ -116,13 +118,24 @@ impl Split {
             let from = occurrence::time_of(cache.as_ptr(), event)?;
             let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
             let gone = rows_after(cache.as_ptr(), &rows, &from);
+            if let Some(series) = series_in(&rows) {
+                occurrence::write_time_before(cache.as_ptr(), series, event, &from);
+            }
+            let text = take_string(i_cal_component_as_ical_string(event));
             END.set(Some(End {
                 uid,
                 gone,
                 until: None,
             }));
+            Some(Self {
+                text: text.map(|text| cstring_lossy(&text)),
+            })
         }
-        Some(Self(()))
+    }
+
+    /// The edit for EDS, with a time that no occurrence has.
+    pub(crate) fn text(&self) -> Option<&CStr> {
+        self.text.as_deref()
     }
 
     /// Starts the deletion of the occurrence in `ids` and all later ones.
@@ -158,7 +171,7 @@ impl Split {
             let until = Until::before(&from, zone);
             END.set(Some(End { uid, gone, until }));
         }
-        Some(Self(()))
+        Some(Self { text: None })
     }
 
     /// Corrects the rows and the events `saved` after EDS deleted the occurrences.
