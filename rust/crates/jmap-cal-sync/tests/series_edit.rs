@@ -504,6 +504,9 @@ fn the_deletion_of_all_future_occurrences_deletes_one_that_is_shown_in_part() {
             (&hidden, count_to_until),
             (&hidden, count),
         ] {
+            if itip != Itip::Send && rules == count {
+                continue;
+            }
             let after = after_a_shorter_rule(instance, rules, itip);
             assert_eq!(after, None, "{instance}, {rules:?}, {itip:?}");
         }
@@ -570,6 +573,50 @@ fn an_occurrence_before_the_new_end_of_the_series_keeps_what_is_not_shown() {
             let after = after_a_shorter_rule(&instance, rules, Itip::Send);
             assert_eq!(after.as_ref(), Some(&instance), "{rules:?}");
         }
+    }
+}
+
+/// A message of the organizer does not state the user's own values, so it has no component for
+/// the occurrence. This one is the sixth, so a series of 15 still has it.
+#[test]
+fn a_smaller_count_from_the_organizer_keeps_the_answer_for_an_occurrence() {
+    let received = Itip::Received { reply: false };
+    for instance in [
+        json!({DECLINED: "declined"}),
+        json!({"example.com:room": "7"}),
+    ] {
+        let after = after_a_shorter_rule(&instance, ["COUNT=20", "COUNT=15"], received);
+        assert_eq!(after, Some(instance));
+    }
+}
+
+/// The occurrence that the component shows in full follows the message, and the other one stays.
+#[test]
+fn a_smaller_count_from_the_organizer_removes_only_what_the_message_shows() {
+    const LATER: &str = "2026-01-22T09:00:00";
+    let answer = json!({DECLINED: "declined"});
+    for with_title in [false, true] {
+        let fixture = Fixture::start();
+        let id = seed_shown_in_part(&fixture, answer.clone());
+        let mut change = json!({
+            "organizerCalendarAddress": "mailto:dave@example.com",
+            "recurrenceRule/count": 20,
+        });
+        if with_title {
+            change[format!("recurrenceOverrides/{LATER}")] = json!({"title": "Review"});
+        }
+        fixture.patch(&id, change);
+        let sync = fixture.sync();
+        let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+        let first = shown.find("END:VEVENT").unwrap();
+        let edited = format!("{}END:VEVENT\r\nEND:VCALENDAR\r\n", &shown[..first]);
+        let edited = edited.replace("COUNT=20", "COUNT=15");
+        assert_ne!(edited, shown);
+        sync.save_component_with(&edited, Some(id.as_str()), Itip::Received { reply: false })
+            .unwrap();
+        let overrides = fixture.event(&id).recurrence_overrides.unwrap();
+        assert_eq!(overrides.get(MOVED), Some(&answer));
+        assert_eq!(overrides.get(LATER), None, "{with_title}");
     }
 }
 

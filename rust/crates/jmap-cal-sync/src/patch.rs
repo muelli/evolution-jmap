@@ -1747,12 +1747,14 @@ fn shown_in_part<'a>(current: &'a CalendarEvent, id: &str) -> Option<&'a Value> 
 /// - A different occurrence gets the guest list that the message states for it. A guest that the
 ///   message adds to the series does not join, and a guest that leaves the series can stay.
 /// - A removed occurrence stays removed: the organizer cancelled it.
+/// - A smaller `COUNT` removes no override that the component shows only in part.
 pub(crate) fn apply_received_occurrences(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
     shown: Option<&CalendarEvent>,
     stated: &CalendarEvent,
 ) {
+    keep_counted_occurrences(patch, current, stated);
     for (id, held) in overrides_left(patch, current) {
         let entry = format!("{OVERRIDES}/{}", escaped(id));
         let goes = |value: &Value| value.is_null() || excluded(value);
@@ -1778,6 +1780,39 @@ pub(crate) fn apply_received_occurrences(
     }
     state_guests_of_occurrences(patch, current, stated);
     drop_answers_of_removed_guests(patch, current);
+}
+
+/// Takes back what [`is_cut_off`] removed because of a smaller `COUNT` in a received message.
+///
+/// The organizer does not know the user's own values of an occurrence, for example an answer, so
+/// the message has no component for it. The occurrence can still be in the series.
+fn keep_counted_occurrences(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    stated: &CalendarEvent,
+) {
+    let rule = stated.recurrence_rule.as_ref();
+    if rule.is_none_or(|rule| rule.count.is_none()) {
+        return;
+    }
+    let entry = |id: &str| format!("{OVERRIDES}/{}", escaped(id));
+    let ids = || {
+        current
+            .recurrence_overrides
+            .iter()
+            .flatten()
+            .map(|(id, _)| id)
+    };
+    let is_kept = |id: &&String| shown_in_part(current, id).is_some();
+    if patch.get(OVERRIDES) == Some(&Value::Null) && ids().any(|id| is_kept(&id)) {
+        patch.remove(OVERRIDES);
+        patch.extend(ids().map(|id| (entry(id), Value::Null)));
+    }
+    for id in ids().filter(is_kept) {
+        if patch.get(&entry(id)) == Some(&Value::Null) {
+            patch.remove(&entry(id));
+        }
+    }
 }
 
 /// The values of an occurrence that the organizer decides. A reminder or a tag is the user's own.
