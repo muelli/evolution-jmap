@@ -409,7 +409,7 @@ unsafe fn take_event_time_zones(calendar: *mut ICalComponent) -> bool {
 /// # Safety
 ///
 /// `component` must be a valid `ICalComponent`.
-unsafe fn child_components(
+pub(crate) unsafe fn child_components(
     component: *mut ICalComponent,
     kind: ICalComponentKind,
 ) -> Vec<Owned<ICalComponent>> {

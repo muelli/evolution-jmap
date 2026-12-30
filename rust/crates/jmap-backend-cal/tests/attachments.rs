@@ -11,10 +11,11 @@ use std::path::PathBuf;
 use std::ptr;
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_ALL, E_CAL_OPERATION_FLAG_NONE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend,
-    ECalBackend, ECalBackendSync, ECalComponent, ICalComponent, e_backend_get_source,
-    e_backend_set_online, e_cal_backend_set_cache_dir, e_cal_component_get_as_string,
-    e_cal_component_new_from_string, e_cal_meta_backend_disconnect_sync,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_NONE,
+    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
+    ICalComponent, e_backend_get_source, e_backend_set_online, e_cache_get_filename,
+    e_cal_backend_set_cache_dir, e_cal_component_get_as_string, e_cal_component_id_free,
+    e_cal_component_id_new, e_cal_component_new_from_string, e_cal_meta_backend_disconnect_sync,
     e_cal_meta_backend_schedule_refresh, e_source_authentication_set_port, e_source_get_extension,
     e_util_free_nullable_object_slist, i_cal_component_as_ical_string,
 };
@@ -42,7 +43,14 @@ struct Harness {
     server: MockServer,
     calendar: Id,
     backend: LiveCalBackend,
-    cache_dir: TempDir,
+    cache_dir: PathBuf,
+}
+
+impl Drop for Harness {
+    /// A backend that asks a stopped server makes the saves of the other tests wait.
+    fn drop(&mut self) {
+        self.go_offline();
+    }
 }
 
 impl Harness {
@@ -53,12 +61,15 @@ impl Harness {
             account.seed_calendar("Work", true)
         });
         let backend = LiveCalBackend::new(&server, &calendar);
-        let cache_dir = TempDir::new("cal-attach-cache");
-        let c_cache_dir = CString::new(cache_dir.path().to_str().unwrap()).unwrap();
-        // SAFETY: `backend.raw` is a live `ECalBackend`.
-        unsafe {
-            e_cal_backend_set_cache_dir(backend.raw.cast::<ECalBackend>(), c_cache_dir.as_ptr());
-        }
+        // As in Evolution, the local files are beside the cache. There EDS deletes them.
+        // SAFETY: `backend` has a live `ECalBackend` and its cache, which owns its file name.
+        let cache_dir = unsafe {
+            let cache = read_string(e_cache_get_filename(backend.cache.cast())).unwrap();
+            let dir = PathBuf::from(cache).parent().unwrap().to_owned();
+            let path = CString::new(dir.to_str().unwrap()).unwrap();
+            e_cal_backend_set_cache_dir(backend.raw.cast::<ECalBackend>(), path.as_ptr());
+            dir
+        };
         Self {
             server,
             calendar,
@@ -70,7 +81,7 @@ impl Harness {
     /// Writes a file to the local attachment store, as Evolution does before a save.
     /// EDS 3.64 does not read a `file:` attachment from another folder.
     fn write_local_file(&self, name: &str, contents: &[u8]) -> (PathBuf, String) {
-        let path = self.cache_dir.path().join("local").join(name);
+        let path = self.cache_dir.join("local").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).expect("create the attachment store");
         std::fs::write(&path, contents).expect("write local attachment file");
         let uri = format!("file://{}", path.to_str().unwrap());
@@ -190,6 +201,20 @@ impl Harness {
         }
     }
 
+    fn go_offline(&self) {
+        // SAFETY: a live backend, whose source has an authentication extension. No server
+        // listens on port 1, so EDS cannot connect again by itself.
+        unsafe {
+            let source = e_backend_get_source(self.backend.raw.cast::<EBackend>());
+            let auth = e_source_get_extension(source, E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_port(auth.cast(), 1);
+            e_backend_set_online(self.backend.raw.cast::<EBackend>(), GFALSE);
+            let mut error: *mut GError = ptr::null_mut();
+            e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
+            assert_no_gerror(error, "e_cal_meta_backend_disconnect_sync");
+        }
+    }
+
     fn receive_objects(&self, calobj: &str) -> Result<(), String> {
         let gtype = register_static::<JmapCalBackend>();
         // SAFETY: live instance keeps its class referenced.
@@ -279,7 +304,7 @@ fn add_keep_and_remove_file_attachment_through_eds() {
     );
     let cached_path = stored_uris[0].strip_prefix("file://").unwrap();
     assert!(
-        cached_path.starts_with(h.cache_dir.path().to_str().unwrap()),
+        cached_path.starts_with(h.cache_dir.as_path().to_str().unwrap()),
         "stored attachment should live in cache_dir: {cached_path}"
     );
     assert_eq!(std::fs::read(cached_path).unwrap(), payload);
@@ -713,7 +738,7 @@ fn changing_the_local_file_keeps_its_title(title: &str) {
     );
     h.backend.refresh();
     let cached = h.backend.cached_component_ical(id.as_str());
-    let shown = std::fs::read_dir(h.cache_dir.path())
+    let shown = std::fs::read_dir(h.cache_dir.as_path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| std::fs::read(path).is_ok_and(|data| data == b"first"))
@@ -1265,7 +1290,7 @@ fn a_changed_cache_file_with_the_content_of_a_removed_file_is_not_that_file() {
     let cached = h.backend.cached_component_ical(id.as_str());
     let edited = without_file(&cached, "second");
     assert_eq!(local_files(&edited), ["first"]);
-    let shown = std::fs::read_dir(h.cache_dir.path())
+    let shown = std::fs::read_dir(h.cache_dir.as_path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| std::fs::read(path).is_ok_and(|data| data == b"first"))
@@ -1279,4 +1304,98 @@ fn a_changed_cache_file_with_the_content_of_a_removed_file_is_not_that_file() {
     let file = |content: &str| ("scan.pdf".to_owned(), content.to_owned());
     assert_eq!(server_files(&h), [file("second")]);
     assert_eq!(local_files(&cached), ["second"]);
+}
+
+const DAY: &str = "2026-12-11T10:00:00";
+const RID: &str = "20261211T100000Z";
+
+/// A daily series with the file `agenda.pdf`, and its id.
+fn seed_series(h: &Harness) -> Id {
+    let agenda = seed_file(h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(h, json!({ "a1": agenda }));
+    let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "count": 6});
+    patch_links(h, &id, json!({ "recurrenceRule": rule }));
+    id
+}
+
+/// Removes the occurrence on [`DAY`], as the user does in Evolution.
+fn delete_occurrence(h: &Harness, id: &Id) {
+    let gtype = register_static::<JmapCalBackend>();
+    let (uid, rid) = (
+        CString::new(id.as_str()).unwrap(),
+        CString::new(RID).unwrap(),
+    );
+    let (mut old, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the backend is live and keeps its class. The out-parameters are writable, and
+    // the lists and the id are freed one time.
+    unsafe {
+        let class = &*g_type_class_peek(gtype).cast::<JmapCalBackendClass>();
+        let component_id = e_cal_component_id_new(uid.as_ptr(), rid.as_ptr());
+        let ids = g_slist_prepend(ptr::null_mut(), component_id.cast());
+        let sync_class = &class.parent_class.parent_class;
+        sync_class.remove_objects_sync.unwrap()(
+            h.backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ids,
+            E_CAL_OBJ_MOD_THIS,
+            E_CAL_OPERATION_FLAG_NONE,
+            &mut old,
+            &mut new,
+            &mut error,
+        );
+        e_util_free_nullable_object_slist(old);
+        e_util_free_nullable_object_slist(new);
+        g_slist_free(ids);
+        e_cal_component_id_free(component_id.cast());
+    }
+    assert_no_gerror(error, "remove_objects");
+}
+
+#[track_caller]
+fn assert_series_keeps_its_file(h: &Harness, id: &Id) {
+    let series = h.backend.cached_component_ical(id.as_str());
+    assert_eq!(local_files(&series), ["agenda"]);
+    h.modify_object(&retitled(&series)).unwrap();
+    assert_eq!(h.server_events()[0].title.as_deref(), Some("Moved"));
+    assert_eq!(
+        server_files(h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+#[test]
+fn the_series_keeps_its_file_when_another_client_resets_an_occurrence() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    let minutes = seed_file(&h, "minutes.pdf", b"minutes");
+    let change = json!({ "title": "Longer", "links/b1": minutes });
+    patch_links(&h, &id, json!({ "recurrenceOverrides": { DAY: change } }));
+    h.backend.refresh();
+    let shown = h.backend.cached_components();
+    assert_eq!(
+        local_files(&shown[&format!("{id} {RID}")]),
+        ["agenda", "minutes"]
+    );
+
+    patch_links(&h, &id, json!({ "recurrenceOverrides": null }));
+    h.backend.refresh();
+
+    assert_eq!(h.backend.cached_components().len(), 1);
+    assert_series_keeps_its_file(&h, &id);
+}
+
+#[test]
+fn the_series_keeps_its_file_when_the_user_deletes_a_changed_occurrence() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    let minutes = seed_file(&h, "minutes.pdf", b"minutes");
+    let change = json!({ "title": "Longer", "links/b1": minutes });
+    patch_links(&h, &id, json!({ "recurrenceOverrides": { DAY: change } }));
+    h.backend.refresh();
+
+    delete_occurrence(&h, &id);
+
+    assert_eq!(h.backend.cached_components().len(), 1);
+    assert_series_keeps_its_file(&h, &id);
 }

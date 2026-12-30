@@ -690,6 +690,28 @@ const MAX_FILE_NAME: usize = 255;
 /// The random suffix (`.XXXXXX`) of the temporary file that GLib writes first.
 const TEMPORARY_SUFFIX: usize = 7;
 
+/// The longest `RECURRENCE-ID` in a local path, with the hyphen before it.
+const OCCURRENCE: usize = "-20261211T100000Z".len();
+
+/// The longest `uid` that a local path of an occurrence has as it is.
+const MAX_UID_IN_PATH: usize = 64;
+
+/// The name in place of `uid` in the local paths of the files of the occurrence `id`.
+///
+/// It is not longer than a long `uid`, so the file names of the event have the same space.
+pub fn occurrence_path_uid(uid: &str, id: &str) -> String {
+    if uid.len() > MAX_UID_IN_PATH {
+        return format!("{}-{id}", jmap_object_sync::revision_of(uid));
+    }
+    format!("{uid}-{id}")
+}
+
+/// The bytes that a local file name can have after the `uid` of its event.
+fn room_for_name(uid: &str) -> usize {
+    let longest = uid.len().max(uid.len().min(MAX_UID_IN_PATH) + OCCURRENCE);
+    MAX_FILE_NAME.saturating_sub(longest + "-".len() + TEMPORARY_SUFFIX)
+}
+
 /// The file of `link` with a local name that no other file in `shown` has.
 pub(crate) fn local_name_beside(
     uid: &str,
@@ -707,7 +729,7 @@ pub(crate) fn local_name_beside(
     let filename = shown.iter().find(same).map(|file| file.filename.clone());
     let filename = filename.unwrap_or_else(|| {
         let taken: BTreeSet<String> = shown.iter().map(|f| cache_name(&f.filename)).collect();
-        let room = MAX_FILE_NAME.saturating_sub(uid.len() + "-".len() + TEMPORARY_SUFFIX);
+        let room = room_for_name(uid);
         let name = local_name(&title, "", room);
         if taken.contains(&cache_name(&name)) {
             tagged_name(&title, key, room, |name| !taken.contains(name))
@@ -748,7 +770,7 @@ fn tagged_name(
 /// The key, and not the position, keeps a name on its file when another client
 /// adds or removes a file. EDS puts `uid` and `-` before each name.
 fn local_names(uid: &str, files: &[(&str, String)]) -> Vec<String> {
-    let room = MAX_FILE_NAME.saturating_sub(uid.len() + "-".len() + TEMPORARY_SUFFIX);
+    let room = room_for_name(uid);
     let names: Vec<String> = files
         .iter()
         .map(|(_, title)| local_name(title, "", room))
@@ -1514,8 +1536,9 @@ mod tests {
             ("CE1", format!("a.{}", "\u{1f600}".repeat(100))),
         ] {
             let names = local_names(uid, &[("a1", title.clone()), ("a2", title)]);
+            let of_occurrence = occurrence_path_uid(uid, "20261211T100000Z");
             for name in &names {
-                let bytes = uid.len() + 1 + name.len() + 7;
+                let bytes = uid.len().max(of_occurrence.len()) + 1 + name.len() + 7;
                 assert!((250..=255).contains(&bytes), "{bytes}: {name}");
             }
             assert_ne!(cache_name(&names[0]), cache_name(&names[1]));

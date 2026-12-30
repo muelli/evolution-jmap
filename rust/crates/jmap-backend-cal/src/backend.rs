@@ -25,8 +25,8 @@ use eds_sys::{
     ECalComponent, ECalComponentId, ECalMetaBackend, ECalMetaBackendClass, ECalObjModType,
     ECalOperationFlags, EConflictResolution, EDataCal, ENamedParameters, EOfflineState,
     ESourceAuthentication, ESourceAuthenticationResult, GTlsCertificateFlags, I_CAL_ANY_COMPONENT,
-    I_CAL_ANY_PROPERTY, I_CAL_ATTACH_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE,
-    I_CAL_METHOD_PUBLISH, I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
+    I_CAL_ANY_PROPERTY, I_CAL_METHOD_CANCEL, I_CAL_METHOD_NONE, I_CAL_METHOD_PUBLISH,
+    I_CAL_METHOD_REPLY, I_CAL_METHOD_REQUEST, I_CAL_RECURRENCEID_PROPERTY,
     I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, I_CAL_X_PROPERTY, ICalComponent,
     e_backend_get_source, e_cache_contains, e_cache_error_quark, e_cache_get_filename,
     e_cache_lock, e_cache_unlock, e_cal_backend_get_registry, e_cal_backend_notify_error,
@@ -46,10 +46,10 @@ use eds_sys::{
     e_cal_meta_backend_info_free, e_cal_meta_backend_inline_local_attachments_sync,
     e_cal_meta_backend_process_changes_sync, e_cal_meta_backend_ref_cache,
     e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_schedule_refresh,
-    e_cal_meta_backend_set_sync_tag, e_cal_meta_backend_store_inline_attachments_sync,
-    e_cal_util_component_dup_x_property, e_cal_util_component_set_x_property,
-    e_cal_util_is_first_instance, e_cal_util_set_alarm_acknowledged, e_client_error_create,
-    e_client_error_quark, e_source_authentication_dup_user, e_source_authentication_get_type,
+    e_cal_meta_backend_set_sync_tag, e_cal_util_component_dup_x_property,
+    e_cal_util_component_set_x_property, e_cal_util_is_first_instance,
+    e_cal_util_set_alarm_acknowledged, e_client_error_create, e_client_error_quark,
+    e_source_authentication_dup_user, e_source_authentication_get_type,
     e_util_free_nullable_object_slist, e_util_generate_uid, i_cal_component_as_ical_string,
     i_cal_component_clone, i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_method, i_cal_component_get_next_component,
@@ -99,6 +99,7 @@ use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
+use crate::files;
 use crate::marshal;
 use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
@@ -653,6 +654,11 @@ unsafe extern "C" fn list_existing_sync(
                     }
                     if !out_existing_objects.is_null() {
                         keep_cached_versions(meta_backend, *out_existing_objects, cancellable);
+                        files::store_of_occurrences(
+                            meta_backend,
+                            *out_existing_objects,
+                            cancellable,
+                        );
                     }
                 }
                 listed
@@ -836,6 +842,11 @@ unsafe extern "C" fn get_changes_sync(
                                     marshal::keep_versions(list, cached);
                                     list
                                 });
+                            files::store_of_occurrences(
+                                meta_backend,
+                                *out_modified_objects,
+                                cancellable,
+                            );
                         }
                         GTRUE
                     }
@@ -1138,46 +1149,7 @@ unsafe extern "C" fn load_component_sync(
                     return loaded;
                 }
                 let component = *out_component;
-                let stored = if i_cal_component_isa(component) == I_CAL_VCALENDAR_COMPONENT {
-                    let mut ok = true;
-                    let mut child =
-                        i_cal_component_get_first_component(component, I_CAL_VEVENT_COMPONENT);
-                    while !child.is_null() {
-                        let attach =
-                            i_cal_component_get_first_property(child, I_CAL_ATTACH_PROPERTY);
-                        if !attach.is_null() {
-                            g_object_unref(attach.cast());
-                            if ok
-                                && e_cal_meta_backend_store_inline_attachments_sync(
-                                    meta_backend,
-                                    child,
-                                    cancellable,
-                                    error,
-                                ) == GFALSE
-                            {
-                                ok = false;
-                            }
-                        }
-                        g_object_unref(child.cast());
-                        child =
-                            i_cal_component_get_next_component(component, I_CAL_VEVENT_COMPONENT);
-                    }
-                    ok
-                } else {
-                    let attach =
-                        i_cal_component_get_first_property(component, I_CAL_ATTACH_PROPERTY);
-                    if attach.is_null() {
-                        true
-                    } else {
-                        g_object_unref(attach.cast());
-                        e_cal_meta_backend_store_inline_attachments_sync(
-                            meta_backend,
-                            component,
-                            cancellable,
-                            error,
-                        ) != GFALSE
-                    }
-                };
+                let stored = files::store(meta_backend, component, cancellable, error);
                 if !stored {
                     retry_uid = None;
                     g_object_unref(component.cast());
@@ -4623,6 +4595,7 @@ unsafe fn reconcile_components(
             } else {
                 let list = marshal::info_list(&modified_infos);
                 keep_cached_versions(meta_backend, list, cancellable);
+                files::store_of_occurrences(meta_backend, list, cancellable);
                 list
             };
             let removed_list = if removed_uids.is_empty() {

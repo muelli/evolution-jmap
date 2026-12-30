@@ -19,6 +19,7 @@
 pub mod backend;
 pub mod connect;
 pub mod factory;
+mod files;
 pub mod marshal;
 pub mod module;
 mod moved_base;
