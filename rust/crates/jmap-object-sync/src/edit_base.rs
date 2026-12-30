@@ -192,13 +192,14 @@ fn sent_from(entry: &str) -> Option<(&str, &str)> {
 
 /// `extra` that also keeps `base`, the base of an edit that no version of `extra` names.
 ///
-/// It comes directly after the version of the server, so that the next refreshes keep it.
+/// It comes directly after the version of the server, so that the next refreshes keep it. It can
+/// be one more than [`KEPT`], because the edit still needs the oldest version.
 pub fn with_base(extra: &str, base: &str) -> String {
     let (sent, mut versions): (Vec<_>, Vec<_>) = entries_of(extra)
         .into_iter()
         .partition(|entry| entry.starts_with(SENT));
     if !versions.iter().any(|version| version == base) {
-        versions.truncate(KEPT - 1);
+        versions.truncate(KEPT);
         versions.insert(versions.len().min(1), base.to_owned());
     }
     joined(versions, sent)
@@ -410,7 +411,12 @@ mod tests {
             all = extra(&format!("v{index}"), Some(&all));
         }
         let all = with_base(&all, V2);
-        assert_eq!(versions_of(&all), ["v3", V2, "v2", "v1"]);
+        assert_eq!(versions_of(&all), ["v3", V2, "v2", "v1", "v0"]);
+        assert_eq!(versions_of(&with_base(&all, "v4")).len(), KEPT + 1);
+        assert_eq!(
+            versions_of(&extra("v4", Some(&all))),
+            ["v4", "v3", V2, "v2"]
+        );
         let all = with_sent(&all, Some(&revision_of(V2)), "sent").unwrap();
         assert_eq!(sent_after(&all, V2), ["sent"]);
         assert_eq!(sent_after(&with_base(&all, V2), V2), ["sent"]);

@@ -1038,7 +1038,7 @@ unsafe fn note_sent_update(
         let given_sent = moved_base::sent_for(&text, here.as_deref().unwrap_or_default())
             .and_then(|(given, _)| edit_base::versions_of(&given).into_iter().next());
         // The same order as in the save.
-        let base = if is_create {
+        let mut base = if is_create {
             given_sent.or(given)
         } else {
             given.or(given_sent)
@@ -1052,6 +1052,9 @@ unsafe fn note_sent_update(
         let extra = extra
             .as_ref()
             .map_or("".into(), |extra| extra.to_string_lossy());
+        if base.is_none() && !is_moved {
+            base = jmap_cal_sync::base_of_rows(&saved.icalendar, &extra);
+        }
         // EDS calls the first offline edit of an occurrence a create, also in a row of the server.
         let is_edit = |base| {
             let is_known = !is_moved && ops::has_version(&extra);

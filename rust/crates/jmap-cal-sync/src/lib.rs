@@ -27,7 +27,7 @@ mod file_merge;
 pub mod freebusy;
 mod occurrence_files;
 pub mod patch;
-mod seen_changes;
+mod row_versions;
 mod transfer;
 
 use std::cell::OnceCell;
@@ -52,7 +52,7 @@ use serde_json::{Map, Value};
 pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
-pub use seen_changes::without_seen_changes;
+pub use row_versions::base_of_rows;
 pub use transfer::{Transfer, is_generated_uid};
 
 pub use attachments::{occurrence_path_uid, with_links_of};

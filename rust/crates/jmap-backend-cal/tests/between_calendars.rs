@@ -4492,6 +4492,55 @@ fn an_older_occurrence_takes_no_later_change_of_another_client_back() {
     }
 }
 
+/// The user edits a second occurrence, which has the new version, before the upload.
+#[test]
+fn an_older_occurrence_does_not_change_the_version_of_another_edit() {
+    let run = "recurrenceOverrides/2026-12-31T10:00:00";
+    // The other client changes the series, or takes back its change of the occurrence.
+    for (patch, title) in [
+        (json!({"description": "New"}), "Run"),
+        (json!({"duration": "PT2H"}), "Run"),
+        (json!({run: null}), "Team"),
+    ] {
+        for old_first in [true, false] {
+            let mut more = series();
+            more["description"] = json!("Old");
+            let calendars = Calendars::with_event(more);
+            let from = &calendars.from;
+            let old = retitled(from, "Sauna", "Chess");
+            calendars.change_on_the_server(patch.clone());
+            from.upload_and_refresh();
+            let mut expected = calendars.events().remove(0);
+            calendars.set_online(false);
+            let new = if title == "Run" {
+                retitled(from, "Run", "Golf")
+            } else {
+                let texts = texts_of(from);
+                let series = texts.iter().find(|text| text.contains("SUMMARY:Team"));
+                let own = "RECURRENCE-ID:20261231T100000Z\r\nSUMMARY:Golf\r\n\
+                           DTSTART:20261231T100000Z\r\nDTEND:20261231T110000Z";
+                occurrence_of_series(series.unwrap(), own)
+            };
+            let edits = if old_first { [old, new] } else { [new, old] };
+            for text in edits {
+                from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            }
+            calendars.go_online(true);
+
+            let after = calendars.events().remove(0);
+            let overrides = &mut expected["recurrenceOverrides"];
+            overrides["2026-12-29T10:00:00"]["title"] = json!("Chess");
+            overrides["2026-12-31T10:00:00"] = json!({"title": "Golf"});
+            for name in ["description", "duration", "recurrenceOverrides"] {
+                assert_eq!(
+                    after[name], expected[name],
+                    "{patch}, old first: {old_first}"
+                );
+            }
+        }
+    }
+}
+
 /// The occurrence of the day before can still run at the start of this one.
 #[test]
 fn an_unchanged_occurrence_in_an_open_editor_can_move_to_the_day_before() {
@@ -5213,4 +5262,30 @@ fn a_deleted_series_with_a_deleted_occurrence_goes() {
     assert_eq!(calendars.events(), [json!(null); 0]);
     assert_eq!(calendars.rows(), [0, 0]);
     assert_eq!(from.notices(), [""; 0]);
+}
+
+/// The row keeps four versions, and the one of the open editor is the oldest of them.
+#[test]
+fn an_older_occurrence_keeps_its_version_after_a_lost_answer() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let open = retitled(from, "Sauna", "Chess");
+    for number in 1..=3 {
+        calendars.change_on_the_server(json!({"description": format!("New {number}")}));
+        from.upload_and_refresh();
+    }
+    let this = Some(E_CAL_OBJ_MOD_THIS);
+    calendars.set_online(false);
+    from.save(&open, this).unwrap();
+    calendars.lose_the_update(false);
+    from.save(&retitled(from, "Chess", "Golf"), this).unwrap();
+    calendars.go_online(true);
+
+    let event = calendars.events().remove(0);
+    let expected = json!({"title": "Golf", "example.com:room": "7"});
+    assert_eq!(event["description"], "New 3");
+    assert_eq!(
+        event["recurrenceOverrides"]["2026-12-29T10:00:00"],
+        expected
+    );
 }
