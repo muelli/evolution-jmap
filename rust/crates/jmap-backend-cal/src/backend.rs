@@ -99,7 +99,7 @@ use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
-use crate::files;
+use crate::files::{self, OwnCopies};
 use crate::marshal;
 use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
@@ -3335,7 +3335,7 @@ unsafe fn deleted_row(
 /// # Safety
 ///
 /// `calobj` must be null or a valid string.
-unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
+pub(crate) unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
     // SAFETY: `calobj` is valid by contract; `Owned` takes the new object.
     unsafe {
         if calobj.is_null() {
@@ -3996,6 +3996,10 @@ unsafe fn save_object(
         else {
             return false;
         };
+        let own = guard("own_copies", None, || {
+            scope.and_then(|_| OwnCopies::of(backend.cast(), text))
+        });
+        let text = own.as_ref().map_or(text, |own| own.text.as_ptr());
         let edition = generated_uid();
         let named = (!text.is_null()).then(|| {
             let text = CStr::from_ptr(text).to_string_lossy();
@@ -4045,7 +4049,13 @@ unsafe fn save_object(
             }
         }
         g_slist_free(one);
-        if let Some(row) = objects_in(uids).last().and_then(|uid| read_string(uid)) {
+        let row = objects_in(uids).last().and_then(|uid| read_string(uid));
+        if let Some(own) = own {
+            guard("drop_unused", (), || {
+                own.drop_unused(backend.cast(), row.as_deref())
+            });
+        }
+        if let Some(row) = row {
             guard("keep_edition", (), || {
                 keep_edition(backend.cast(), &row, &edition, cancellable);
             });

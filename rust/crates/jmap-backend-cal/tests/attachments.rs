@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use std::ptr;
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_NONE,
-    E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend, ECalBackendSync, ECalComponent,
-    ICalComponent, e_backend_get_source, e_backend_set_online, e_cache_get_filename,
-    e_cal_backend_set_cache_dir, e_cal_component_get_as_string, e_cal_component_id_free,
-    e_cal_component_id_new, e_cal_component_new_from_string, e_cal_meta_backend_disconnect_sync,
+    E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
+    E_CAL_OPERATION_FLAG_NONE, E_SOURCE_EXTENSION_AUTHENTICATION, EBackend, ECalBackend,
+    ECalBackendSync, ECalComponent, ECalObjModType, ICalComponent, e_backend_get_source,
+    e_backend_set_online, e_cache_get_filename, e_cal_backend_set_cache_dir,
+    e_cal_component_get_as_string, e_cal_component_id_free, e_cal_component_id_new,
+    e_cal_component_new_from_string, e_cal_meta_backend_disconnect_sync,
     e_cal_meta_backend_schedule_refresh, e_source_authentication_set_port, e_source_get_extension,
     e_util_free_nullable_object_slist, i_cal_component_as_ical_string,
 };
@@ -154,6 +155,10 @@ impl Harness {
     }
 
     fn modify_object(&self, calobj: &str) -> Result<String, String> {
+        self.modify(calobj, E_CAL_OBJ_MOD_ALL)
+    }
+
+    fn modify(&self, calobj: &str, scope: ECalObjModType) -> Result<String, String> {
         let gtype = register_static::<JmapCalBackend>();
         // SAFETY: live instance keeps its class referenced.
         let class = unsafe { &*g_type_class_peek(gtype).cast::<JmapCalBackendClass>() };
@@ -175,7 +180,7 @@ impl Harness {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 list,
-                E_CAL_OBJ_MOD_ALL,
+                scope,
                 E_CAL_OPERATION_FLAG_NONE,
                 &mut old_comps,
                 &mut new_comps,
@@ -212,6 +217,25 @@ impl Harness {
             let mut error: *mut GError = ptr::null_mut();
             e_cal_meta_backend_disconnect_sync(self.backend.raw, ptr::null_mut(), &mut error);
             assert_no_gerror(error, "e_cal_meta_backend_disconnect_sync");
+        }
+    }
+
+    /// Goes online, and waits until the only event on the server is as `done` wants it.
+    fn go_online(&self, done: impl Fn(&CalendarEvent) -> bool) {
+        let port = self.server.origin().rsplit_once(':').unwrap().1.parse();
+        // SAFETY: a live backend, whose source has an authentication extension.
+        unsafe {
+            let source = e_backend_get_source(self.backend.raw.cast::<EBackend>());
+            let auth = e_source_get_extension(source, E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr());
+            e_source_authentication_set_port(auth.cast(), port.unwrap());
+            e_backend_set_online(self.backend.raw.cast::<EBackend>(), GTRUE);
+            e_cal_meta_backend_schedule_refresh(self.backend.raw);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !self.server_events().first().is_some_and(&done) {
+            let now = std::time::Instant::now();
+            assert!(now < deadline, "{:?}", self.server_events());
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
     }
 
@@ -1398,4 +1422,147 @@ fn the_series_keeps_its_file_when_the_user_deletes_a_changed_occurrence() {
 
     assert_eq!(h.backend.cached_components().len(), 1);
     assert_series_keeps_its_file(&h, &id);
+}
+
+/// The text of the occurrence on [`DAY`] with a new title, as Evolution makes it from `series`.
+fn retitled_occurrence(series: &str) -> String {
+    let unfolded = series.replace("\r\n ", "").replace("\n ", "");
+    let lines = unfolded.lines().filter(|line| {
+        let of_series = ["RRULE", "DTSTART", "SUMMARY"];
+        !of_series.iter().any(|name| line.starts_with(name))
+    });
+    let text: String = lines.map(|line| format!("{line}\r\n")).collect();
+    let own = format!("SUMMARY:Longer\r\nRECURRENCE-ID:{RID}\r\nDTSTART:{RID}\r\nEND:VEVENT");
+    text.replace("END:VEVENT", &own)
+}
+
+#[test]
+fn an_occurrence_that_the_user_changes_and_deletes_offline_does_not_stop_the_upload() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+    h.modify(&retitled_occurrence(&series), E_CAL_OBJ_MOD_THIS)
+        .unwrap();
+    assert_eq!(h.backend.cached_components().len(), 2);
+
+    delete_occurrence(&h, &id);
+
+    let series = h.backend.cached_component_ical(id.as_str());
+    assert_eq!(local_files(&series), ["agenda"]);
+    h.go_online(|event| event.recurrence_overrides.is_some());
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY], json!({ "excluded": true }));
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+/// The files that EDS and the backend keep beside the cache, but for the database.
+fn files_beside_the_cache(h: &Harness) -> Vec<String> {
+    let names = std::fs::read_dir(&h.cache_dir).unwrap();
+    let mut names: Vec<String> = names
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".pdf"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_online_change_of_an_occurrence_leaves_no_extra_local_file() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    let series = h.backend.cached_component_ical(id.as_str());
+
+    h.modify(&retitled_occurrence(&series), E_CAL_OBJ_MOD_THIS)
+        .unwrap();
+
+    assert_eq!(h.backend.cached_components().len(), 2);
+    assert_eq!(files_beside_the_cache(&h), [format!("{id}-agenda.pdf")]);
+    assert_series_keeps_its_file(&h, &id);
+}
+
+#[test]
+fn an_occurrence_changed_offline_two_times_has_one_own_copy_and_uploads() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+    let longer = retitled_occurrence(&series);
+    h.modify(&longer, E_CAL_OBJ_MOD_THIS).unwrap();
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    let again = row.replace("SUMMARY:Longer", "SUMMARY:Longest");
+    h.modify(&again, E_CAL_OBJ_MOD_THIS).unwrap();
+
+    let own = format!("{id}-{RID}-agenda.pdf");
+    assert_eq!(
+        files_beside_the_cache(&h),
+        [own, format!("{id}-agenda.pdf")]
+    );
+
+    h.go_online(|event| event.recurrence_overrides.is_some());
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY], json!({ "title": "Longest" }));
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+#[test]
+fn an_occurrence_of_a_new_offline_series_shares_the_file_of_the_series_on_the_server() {
+    let h = Harness::start(MockServer::builder());
+    h.go_offline();
+    // Evolution stores a new file below this name, and gives no `FILENAME`.
+    let path = h.cache_dir.join("local-1-agenda.pdf");
+    std::fs::write(&path, "agenda").unwrap();
+    let series = format!(
+        "BEGIN:VEVENT\r\nUID:local-1\r\nDTSTART:20261210T100000Z\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Meeting\r\nATTACH:file://{}\r\nEND:VEVENT\r\n",
+        path.to_str().unwrap()
+    );
+    let (uid, series) = h.create_object(&series).unwrap();
+    assert_eq!(uid, "local-1");
+    h.modify(&retitled_occurrence(&series), E_CAL_OBJ_MOD_THIS)
+        .unwrap();
+    assert_eq!(files_beside_the_cache(&h).len(), 2);
+
+    h.go_online(|_| true);
+
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY], json!({ "title": "Longer" }));
+}
+
+#[test]
+fn the_two_parts_of_a_series_that_the_user_splits_offline_share_no_local_file() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+
+    // For this scope, Evolution keeps the rule in the text of the occurrence.
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nEND:VEVENT";
+    let later = retitled_occurrence(&series).replace("END:VEVENT", rule);
+    h.modify(&later, E_CAL_OBJ_MOD_THIS_AND_FUTURE).unwrap();
+
+    let rows = h.backend.cached_components();
+    assert_eq!(rows.len(), 2);
+    let paths: Vec<_> = rows
+        .values()
+        .flat_map(|row| extract_file_uris(row))
+        .collect();
+    assert_ne!(paths[0], paths[1]);
+    for row in rows.values() {
+        assert_eq!(local_files(row), ["agenda"]);
+    }
 }
