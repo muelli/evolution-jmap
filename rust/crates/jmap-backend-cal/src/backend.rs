@@ -3014,10 +3014,21 @@ unsafe fn text_for_split(
         if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE && is_first_occurrence(cache.as_ptr(), &event)? {
             return None;
         }
-        if let Some(joined) = joined_part(backend, &cache, &event, None) {
-            return Some(joined);
+        let event = match joined_part(backend, &cache, &event, None) {
+            Some(joined) => parsed_event(joined.as_ptr())?,
+            None => {
+                remove_x_properties(event.as_ptr(), X_JMAP_UID);
+                event
+            }
+        };
+        let uid = cstring_lossy(&read_string(i_cal_component_get_uid(event.as_ptr()))?);
+        let rows = missing_files::Rows::of(cache.as_ptr(), &uid);
+        let series = rows
+            .events()
+            .find(|row| files::occurrence_of(*row).is_none());
+        if let Some(series) = series {
+            occurrence::write_in_zone(cache.as_ptr(), series, &event);
         }
-        remove_x_properties(event.as_ptr(), X_JMAP_UID);
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }

@@ -6609,7 +6609,61 @@ fn a_split_series_keeps_an_additional_occurrence() {
     }
 }
 
-/// The editor gives a time in UTC, and the rows have the local time of the series.
+/// EDS starts the new series at the time that the editor gives, which is in UTC.
+#[test]
+fn the_new_part_of_a_split_series_keeps_its_time_zone() {
+    let ends = [json!({"count": 6}), json!({"until": "2027-01-02T10:00:00"})];
+    let zones = [
+        ("Europe/Berlin", "20261230T090000Z"),
+        ("America/New_York", "20261230T150000Z"),
+        ("Asia/Tokyo", "20261230T010000Z"),
+    ];
+    for (zone, id) in zones {
+        for (end, online) in [(&ends[0], true), (&ends[0], false), (&ends[1], false)] {
+            let mut rule = json!({"@type": "RecurrenceRule", "frequency": "daily"});
+            let members = rule.as_object_mut().unwrap();
+            members.extend(end.as_object().unwrap().clone());
+            let calendars = Calendars::with_event(json!({
+                "timeZone": zone, "recurrenceRule": rule,
+                "recurrenceOverrides": {"2027-01-01T10:00:00": {"title": "Run"}},
+            }));
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            from.save(
+                &from_time(from, id, "20261230T100000"),
+                Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE),
+            )
+            .unwrap();
+            calendars.go_online(true);
+
+            let context = format!("{zone}, {end}, online: {online}");
+            let mut events = calendars.events();
+            events.sort_by_key(|event| event["start"].to_string());
+            let [old, new] = &events[..] else {
+                panic!("{context}: {events:#?}")
+            };
+            assert_eq!(new["start"], "2026-12-30T10:00:00", "{context}");
+            assert_eq!(new["timeZone"], zone, "{context}");
+            assert_eq!(old["recurrenceOverrides"], Value::Null, "{context}");
+            let new_rule = &new["recurrenceRule"];
+            if end["count"].is_null() {
+                assert_eq!(new_rule["until"], end["until"], "{context}");
+                let until = old["recurrenceRule"]["until"].as_str().unwrap();
+                assert!(
+                    ("2026-12-29T10".."2026-12-30T10").contains(&until),
+                    "{until}"
+                );
+            } else {
+                let counts = (&old["recurrenceRule"]["count"], &new_rule["count"]);
+                assert_eq!(counts, (&json!(2), &json!(4)), "{context}");
+            }
+        }
+    }
+}
+
+/// In this rule, a different occurrence has the local time of the edited one as its UTC time.
+/// EDS would then make a new event with no time zone, so its start stays in UTC.
 #[test]
 fn an_hourly_series_has_the_right_times_after_a_split() {
     let calendars = Calendars::with_event(json!({
