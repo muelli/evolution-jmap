@@ -1310,6 +1310,12 @@ impl CalSync {
         if kept_occurrences.refused {
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
+        // A received message can bring an occurrence back.
+        if let Some(earlier) = &kept_from
+            && !matches!(itip, Itip::Received { .. })
+        {
+            patch::keep_deleted_occurrences(&mut restated, earlier, &current);
+        }
         let event = &restated;
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {

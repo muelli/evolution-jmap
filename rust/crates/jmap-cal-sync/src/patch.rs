@@ -343,6 +343,24 @@ pub(crate) fn keep_unedited_occurrences(
     result
 }
 
+/// Keeps each occurrence deleted that another client deleted after `earlier`.
+///
+/// Its row is gone, and an editor of the series from before has no `EXDATE` for it. So `edited`
+/// has nothing for that occurrence, as if the user had removed its change.
+pub(crate) fn keep_deleted_occurrences(
+    edited: &mut CalendarEvent,
+    earlier: &CalendarEvent,
+    current: &CalendarEvent,
+) {
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        let was_there = own_value(earlier, id).is_some_and(|before| !excluded(before));
+        if excluded(held) && was_there && own_value(edited, id).is_none() {
+            let overrides = edited.recurrence_overrides.get_or_insert_default();
+            overrides.insert(id.clone(), json!({EXCLUDED: true}));
+        }
+    }
+}
+
 /// The guests of an occurrence with the changes of both sides, and whether they are in conflict.
 ///
 /// The three lists are the one before the edit, the one of the server and the one of the user.

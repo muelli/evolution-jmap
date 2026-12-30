@@ -5200,6 +5200,41 @@ fn an_old_editor_of_an_occurrence_keeps_the_new_guests_of_the_series() {
     }
 }
 
+/// The editor of a series is open while another client deletes an occurrence that had its own title.
+#[test]
+fn a_save_of_the_series_in_an_old_editor_keeps_an_occurrence_deleted() {
+    const KEY: &str = "2027-01-01T10:00:00";
+    let other = "2027-01-02T10:00:00";
+    for (online, more) in [
+        (true, json!({})),
+        (true, json!({"title": "Run"})),
+        (false, json!({})),
+    ] {
+        let mut event = series();
+        event["recurrenceOverrides"] = json!({KEY: {"title": "Quiz"}});
+        if more != json!({}) {
+            event["recurrenceOverrides"][other] = more;
+        }
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let open = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+        let edited = open.replace("SUMMARY:Team", "SUMMARY:Mine");
+        assert_ne!(&edited, open);
+        let deleted = json!({"excluded": true});
+        calendars.change_on_the_server(json!({format!("recurrenceOverrides/{KEY}"): deleted}));
+        from.upload_and_refresh();
+        calendars.set_online(online);
+        from.save(&edited, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+        calendars.go_online(true);
+
+        let event = calendars.events().remove(0);
+        assert_eq!(event["title"], "Mine");
+        let own = &event["recurrenceOverrides"][KEY];
+        assert_eq!(own, &deleted, "online: {online}");
+    }
+}
+
 /// The create of an event got no answer, and both sides change its title since then.
 #[test]
 fn a_new_event_keeps_the_value_of_the_user() {
