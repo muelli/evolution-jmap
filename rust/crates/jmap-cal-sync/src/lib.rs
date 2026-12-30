@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
 use jmap_ical::{
     creation_metadata, event_to_ical, event_to_ical_with_all_attachments,
-    ical_to_event_preferring_zone, ical_to_event_with_iana_zones, maps_recurrence_rule,
+    ical_to_event_preferring_zones, ical_to_event_with_iana_zones, maps_recurrence_rule,
     maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
@@ -1258,7 +1258,7 @@ impl CalSync {
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
         // A zone that the text defines itself gets the name on the server, if that zone is equal.
-        let read = |text| ical_to_event_preferring_zone(text, current.time_zone.as_deref());
+        let read = |text| ical_to_event_preferring_zones(text, Some(&current));
         let event = &read(icalendar)?;
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| read(base.icalendar).ok());

@@ -810,8 +810,8 @@ has the same UTC offsets at the time of day of the event:
 - For one event or one occurrence, they must be equal for one year, or else at
   the start.
 - If no IANA zone is equal, the zone stays as described above.
-- An update keeps the zone that the event has on the server, if that zone is equal
-  (`ical_to_event_preferring_zone`).
+- An update keeps the zone that the event or its occurrence has on the server, if that
+  zone is equal (`ical_to_event_preferring_zones`).
 
 A definition is all or nothing. The mapping drops the whole definition in
 these cases:

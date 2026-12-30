@@ -3929,36 +3929,36 @@ pub fn ical_to_event(text: &str) -> Result<CalendarEvent, ICalError> {
 ///
 /// Returns the same errors as [`ical_to_event`].
 pub fn ical_to_event_with_iana_zones(text: &str) -> Result<CalendarEvent, ICalError> {
-    ical_to_event_preferring_zone(text, None)
+    ical_to_event_preferring_zones(text, None)
 }
 
-/// As [`ical_to_event_with_iana_zones`], but takes the IANA time zone `preferred` if it is equal.
+/// As [`ical_to_event_with_iana_zones`], but takes the IANA time zones of `held` if they are equal.
 ///
-/// Several IANA time zones can have the same UTC offsets. With the name that the server has, a
-/// received message does not change the time zone of the event.
+/// Several IANA time zones can have the same UTC offsets. With the names in the event that the
+/// server has, a received message does not change the time zone of the event or an occurrence.
 ///
 /// # Errors
 ///
 /// Returns the same errors as [`ical_to_event`].
-pub fn ical_to_event_preferring_zone(
+pub fn ical_to_event_preferring_zones(
     text: &str,
-    preferred: Option<&str>,
+    held: Option<&CalendarEvent>,
 ) -> Result<CalendarEvent, ICalError> {
     let calendar = parse_ical(text)?;
     let components = &calendar.components;
     let zones = stated_zones(components);
     let mut event = read_event(components, &zones)?;
-    if name_own_zones(&mut event, &zones, preferred) {
+    if name_own_zones(&mut event, &zones, held) {
         event.time_zones = read_time_zones(components, &event);
     }
     Ok(event)
 }
 
 /// Gives an IANA name to each time zone of `event` that has none. Returns true after a change.
-fn name_own_zones(event: &mut CalendarEvent, zones: &Zones, preferred: Option<&str>) -> bool {
+fn name_own_zones(event: &mut CalendarEvent, zones: &Zones, held: Option<&CalendarEvent>) -> bool {
     let rule = event.recurrence_rule.as_ref();
     let until = rule.and_then(|rule| rule.until.clone());
-    let iana_name = |tzid: Option<&str>, start: Option<&str>, repeats: bool| {
+    let iana_name = |tzid: Option<&str>, start: Option<&str>, repeats, preferred: Option<&str>| {
         let tzid = tzid.filter(|tzid| !is_utc(tzid) && !crate::iana::is_known(tzid))?;
         let observances = &find_zone(tzid, zones)?.observances;
         let offset = |local: &str| local_offset_in_zone(observances, local);
@@ -3968,14 +3968,18 @@ fn name_own_zones(event: &mut CalendarEvent, zones: &Zones, preferred: Option<&s
     // A series can also consist of single dates (`RDATE`).
     let repeats = rule.is_some() || event.recurrence_overrides.is_some();
     let start = event.start.as_deref();
-    if let Some(name) = iana_name(event.time_zone.as_deref(), start, repeats) {
+    let of_series = held.and_then(|held| held.time_zone.as_deref());
+    if let Some(name) = iana_name(event.time_zone.as_deref(), start, repeats, of_series) {
         event.time_zone = Some(name);
         changed = true;
     }
     for (id, patch) in event.recurrence_overrides.iter_mut().flatten() {
         let start = patch.get("start").and_then(Value::as_str).unwrap_or(id);
         let tzid = patch.get("timeZone").and_then(Value::as_str);
-        if let Some(name) = iana_name(tzid, Some(start), false) {
+        let of_occurrence = held
+            .and_then(|held| held.recurrence_overrides.as_ref()?.get(id)?.get("timeZone"))
+            .and_then(Value::as_str);
+        if let Some(name) = iana_name(tzid, Some(start), false, of_occurrence.or(of_series)) {
             patch["timeZone"] = Value::String(name);
             changed = true;
         }

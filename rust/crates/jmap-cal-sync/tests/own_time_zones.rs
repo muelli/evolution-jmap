@@ -152,3 +152,59 @@ fn live_server_an_event_with_an_own_time_zone_can_be_saved() {
         assert_eq!(zone.as_deref(), Some("Europe/Budapest"), "{tzid}");
     }
 }
+
+/// The server kept its own name for an equal time zone, and the answer of the save was lost.
+#[test]
+fn a_save_with_an_equal_own_time_zone_is_found_after_a_lost_answer() {
+    for tzid in NAMES {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Review", "2027-07-15T09:00:00");
+        fixture.patch(&id, json!({"timeZone": "Europe/Berlin"}));
+        let sync = fixture.sync();
+        let base = sync.load_component(id.as_str()).unwrap().icalendar;
+        let sent = event(tzid, id.as_str(), "").replace("SUMMARY:Review", "SUMMARY:Agenda");
+        save(&sync, Some(&base), &sent, Some(id.as_str()));
+        let landed = sync.version_after(id.as_str(), &base, &[sent]);
+        let landed = landed.expect(tzid);
+        assert!(landed.contains("SUMMARY:Agenda"), "{landed}");
+        assert!(landed.contains("Europe/Berlin"), "{landed}");
+    }
+}
+
+/// An occurrence can have a different time zone than its series.
+#[test]
+fn an_occurrence_keeps_an_equal_time_zone_of_the_server() {
+    for tzid in NAMES {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Review", "2027-07-15T09:00:00");
+        let moved = json!({"start": "2027-07-22T18:00:00", "timeZone": "Europe/Berlin"});
+        let held = json!({
+            "uid": "review",
+            "timeZone": "America/New_York",
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "weekly"},
+            "recurrenceOverrides": {"2027-07-22T09:00:00": moved},
+        });
+        fixture.patch(&id, held);
+        let sync = fixture.sync();
+        let base = sync.load_component(id.as_str()).unwrap().icalendar;
+        let edited = base
+            .replace("TZID=Europe/Berlin", &format!("TZID=\"{tzid}\""))
+            .replace("SUMMARY:Review", "SUMMARY:Agenda")
+            .replacen("BEGIN:VEVENT", &(definition(tzid) + "BEGIN:VEVENT"), 1);
+        assert!(
+            edited.contains(&format!("DTSTART;TZID=\"{tzid}\"")),
+            "{edited}"
+        );
+        save(&sync, Some(&base), &edited, Some(id.as_str()));
+        let stored = serde_json::to_value(fixture.event(&id)).unwrap();
+        assert_eq!(stored["title"], "Agenda");
+        assert_eq!(
+            stored["recurrenceOverrides"]["2027-07-22T09:00:00"]["timeZone"], "Europe/Berlin",
+            "{tzid}"
+        );
+        let landed = sync.version_after(id.as_str(), &base, &[edited]);
+        let landed = landed.expect(tzid);
+        assert!(landed.contains("SUMMARY:Agenda"), "{landed}");
+        assert!(landed.contains("DTSTART;TZID=Europe/Berlin"), "{landed}");
+    }
+}

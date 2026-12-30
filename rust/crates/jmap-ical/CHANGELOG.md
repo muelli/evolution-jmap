@@ -25,8 +25,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `occurrence_ends_after_on_the_wall_clock` tells the same for one occurrence.
 - `ical_to_event_with_iana_zones` reads an event as `ical_to_event` does, but gives
   an equal IANA time zone to a time zone that the file defines itself. JSCalendar 2.0
-  permits only IANA names. `ical_to_event_preferring_zone` does the same, but takes a
-  given IANA time zone if it is equal.
+  permits only IANA names. `ical_to_event_preferring_zones` does the same, but takes
+  the IANA time zones of a given event if they are equal.
 
 ### Fixed
 - `event_to_ical_with_all_attachments` did not write an occurrence with an empty list of

@@ -3,7 +3,7 @@
 
 //! The IANA name for a time zone that the text defines itself (JSCalendar 2.0 permits no other).
 
-use jmap_ical::{ical_to_event, ical_to_event_preferring_zone, ical_to_event_with_iana_zones};
+use jmap_ical::{ical_to_event, ical_to_event_preferring_zones, ical_to_event_with_iana_zones};
 
 /// A `VTIMEZONE` with the rules `standard` and `daylight`: offset before, offset after, rule.
 fn zone(tzid: &str, standard: [&str; 3], daylight: Option<[&str; 3]>) -> String {
@@ -206,7 +206,9 @@ fn an_equal_preferred_time_zone_comes_first() {
         ("Europe/London", "Europe/Budapest"),
         ("/example.com/None", "Europe/Budapest"),
     ] {
-        let event = ical_to_event_preferring_zone(&text, Some(preferred)).unwrap();
+        let mut held = ical_to_event(&text).unwrap();
+        held.time_zone = Some(preferred.to_owned());
+        let event = ical_to_event_preferring_zones(&text, Some(&held)).unwrap();
         assert_eq!(event.time_zone.as_deref(), Some(expected));
     }
 }
