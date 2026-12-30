@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jmap_ical::event::{ical_to_event_with_iana_zones, unique_tzid_to_iana};
+use jmap_ical::event::unique_tzid_to_iana;
+use jmap_ical::ical_to_event;
 use jmap_object_sync::edit_base::{STAMP, revision_of, versions_of, without_property};
 
 use crate::SHOWN_OCCURRENCE;
@@ -69,7 +70,8 @@ impl Rows {
             "{before}{BEGIN}\r\nUID:1\r\n{start}{END}\r\n\
              {BEGIN}\r\nUID:1\r\n{id}{own}SUMMARY:1\r\n{END}\r\n{after}"
         );
-        let event = ical_to_event_with_iana_zones(&text).ok()?;
+        // The IANA name of the zone makes no difference for the key, and its search is slow.
+        let event = ical_to_event(&text).ok()?;
         event.recurrence_overrides?.into_keys().next()
     }
 
@@ -79,7 +81,7 @@ impl Rows {
         let text = format!("{before}{}{occurrence}{after}", self.series);
         // The series can also have deleted and additional occurrences.
         let fields = self.id_of(occurrence).and_then(|id| {
-            let mut event = ical_to_event_with_iana_zones(&text).ok()?;
+            let mut event = ical_to_event(&text).ok()?;
             let own = event.recurrence_overrides.take()?.remove(&id)?;
             let mut fields: Vec<_> = own.as_object()?.keys().cloned().collect();
             if let Some(guests) = own.get(PARTICIPANTS) {
@@ -337,6 +339,7 @@ pub(crate) fn own_fields(base: &str) -> BTreeMap<String, BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jmap_ical::ical_to_event_with_iana_zones;
     use jmap_object_sync::edit_base::{extra, stamp};
 
     fn event(lines: &str) -> String {
@@ -523,5 +526,48 @@ mod tests {
         let edited =
             text(&zone("2")[1], &[mine]).replacen(":?", &format!(":{}", revision_of(&new)), 1);
         assert_eq!(base_of_rows(&edited, &extra(&new, Some(&old))), None);
+    }
+
+    #[test]
+    fn a_time_zone_of_the_event_is_named_only_one_time() {
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Customized Time Zone\r\n\
+            BEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\n\
+            TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\n\
+            BEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\n\
+            TZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\n\
+            END:VTIMEZONE\r\n";
+        let start = |day| format!(";TZID=Customized Time Zone:202601{day}T090000");
+        let own = |day, title: &str| {
+            let start = start(day);
+            event(&format!(
+                "RECURRENCE-ID{start}\r\nDTSTART{start}\r\nSUMMARY:{title}\r\n"
+            ))
+        };
+        let text = |series: &str, rows: &[String]| {
+            text(series, rows).replacen("BEGIN:VEVENT", &format!("{zone}BEGIN:VEVENT"), 1)
+        };
+        let rows = |title| (16..28).map(|day| own(day, title)).collect::<Vec<_>>();
+        let [a, b] = ["A", "B"].map(|title| series(&start(15), title));
+        let (old, new) = (text(&a, &rows("Run")), text(&b, &rows("Jog")));
+        let mut edited = rows("Jog")
+            .iter()
+            .map(|row| edited_from(&new, row))
+            .collect::<Vec<_>>();
+        edited[11] = edited_from(&old, &own(27, "Mine"));
+        let edited = text(&edited_from(&new, &b), &edited);
+
+        ical_to_event_with_iana_zones(&new).unwrap();
+        let one_name = std::time::Instant::now();
+        ical_to_event_with_iana_zones(&new).unwrap();
+        let one_name = one_name.elapsed();
+        let begin = std::time::Instant::now();
+        let base = base_of_rows(&edited, &extra(&new, Some(&old)));
+        let all = begin.elapsed();
+
+        let mut expected = rows("Jog");
+        let mark = format!("{SHOWN_OCCURRENCE}:title\r\n{END}");
+        expected[11] = own(27, "Run").replace(END, &mark);
+        assert_eq!(base, Some(text(&b, &expected)));
+        assert!(all < one_name, "{all:?} for all, {one_name:?} for one name");
     }
 }
