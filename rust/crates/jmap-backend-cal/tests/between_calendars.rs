@@ -7104,6 +7104,50 @@ fn a_deletion_of_later_occurrences_keeps_an_offline_change_a_few_hours_earlier()
     assert_eq!(texts_of(from).len(), 2);
 }
 
+/// With the row that EDS drops, it deletes its local file, which no server has yet.
+#[test]
+fn a_deletion_of_later_occurrences_keeps_the_new_offline_files_of_earlier_ones() {
+    let calendars = Calendars::with_event(json!({
+        "timeZone": "Europe/Berlin",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "hourly", "count": 6},
+    }));
+    let from = &calendars.from;
+    calendars.set_online(false);
+    for hour in [11, 12, 13] {
+        let time = format!("20261228T{hour}0000");
+        let id = format!(";TZID=Europe/Berlin:{time}");
+        let text = from_time(from, &id, &time).replace("RECURRENCE-ID:;", "RECURRENCE-ID;");
+        let text = text.replace("Chess", &format!("Chess {hour}"));
+        let text = with_file_of_the_editor(from, &text, &format!("at {hour}"));
+        from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        assert_eq!(
+            contents_in(from, &format!("Chess {hour}")),
+            [format!("at {hour}")]
+        );
+    }
+
+    // EDS drops the row at 12:00 only, and the row at 11:00 keeps its file.
+    let check = || {
+        assert_eq!(contents_in(from, "Chess 11"), ["at 11"]);
+        assert_eq!(contents_in(from, "Chess 12"), ["at 12"]);
+    };
+    from.remove_scope(ID, Some("20261228T120000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+    assert_eq!(texts_of(from).len(), 3);
+    check();
+    // The file of the deleted occurrence goes.
+    let files = || {
+        let names = std::fs::read_dir(local_folder(from)).unwrap();
+        let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.contains("one.txt")).count()
+    };
+    assert_eq!(files(), 2);
+    calendars.go_online(true);
+
+    check();
+    assert_eq!(files(), 2);
+    assert_eq!(from.notices(), [""; 0]);
+}
+
 #[test]
 fn a_deletion_of_later_occurrences_keeps_an_earlier_deletion_of_another_client() {
     for (zone, id) in [

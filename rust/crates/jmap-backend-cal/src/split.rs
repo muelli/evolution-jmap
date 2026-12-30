@@ -15,6 +15,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
@@ -55,6 +58,8 @@ struct End {
     until: Option<Until>,
     /// The changed occurrences that stay after a deletion.
     kept: Vec<Owned<ECalComponent>>,
+    /// The open local files of those that EDS can drop.
+    files: Vec<(PathBuf, File)>,
 }
 
 /// The `UNTIL` for a deletion.
@@ -210,6 +215,7 @@ impl Split {
                 gone,
                 until: None,
                 kept: Vec::new(),
+                files: Vec::new(),
             }));
             Some(Self {
                 text: text.map(|text| cstring_lossy(&text)),
@@ -258,13 +264,15 @@ impl Split {
             };
             let kept = rows.components().filter(stays);
             let kept = kept.filter_map(|row| Owned::from_raw(e_cal_component_clone(row)));
-            let kept = kept.collect();
+            let kept: Vec<_> = kept.collect();
+            let files = files_before(cache.as_ptr(), &kept, &from);
             let until = Until::before(from, zone, series_in(&rows)?);
             END.set(Some(End {
                 uid,
                 gone,
                 until,
                 kept,
+                files,
             }));
         }
         Some(Self { text: None })
@@ -306,10 +314,19 @@ impl Split {
             let state =
                 e_cal_cache_get_offline_state(cache, uid.as_ptr(), series, none, ptr::null_mut());
             let waits = state != E_OFFLINE_STATE_SYNCED;
-            let kept =
-                END.with_borrow_mut(|end| end.as_mut().map(|end| std::mem::take(&mut end.kept)));
+            let kept = END.with_borrow_mut(|end| {
+                let end = end.as_mut()?;
+                Some((
+                    std::mem::take(&mut end.kept),
+                    std::mem::take(&mut end.files),
+                ))
+            });
+            let (kept, files) = kept.unwrap_or_default();
             let is_lost = |row: &Owned<ECalComponent>| waits && !has_row(cache, row.as_ptr());
-            let lost: Vec<_> = kept.into_iter().flatten().filter(is_lost).collect();
+            let lost: Vec<_> = kept.into_iter().filter(is_lost).collect();
+            if !lost.is_empty() {
+                write_again(files);
+            }
             for row in &lost {
                 if missing_files::put_waiting_row(cache, &uid, row.as_ptr(), extra) {
                     e_cal_backend_notify_component_created(backend.cast(), row.as_ptr());
@@ -515,6 +532,53 @@ unsafe fn lost_from(rows: impl Iterator<Item = *mut ECalComponent>) -> Vec<Owned
                 .collect()
         }
     })
+}
+
+/// Opens the local files of the `rows` less than one day before `end`.
+///
+/// EDS deletes the files of a row that it drops, and a new file is on no server. The UTC offset
+/// is always less than one day, so EDS drops no earlier row.
+///
+/// # Safety
+///
+/// `cache`, `rows` and `end` must be live.
+unsafe fn files_before(
+    cache: *mut ECalCache,
+    rows: &[Owned<ECalComponent>],
+    end: &Owned<ICalTime>,
+) -> Vec<(PathBuf, File)> {
+    // SAFETY: the contract of this function. `Owned` frees each time.
+    unsafe {
+        let Some(day_before) = Owned::from_raw(i_cal_time_clone(end.as_ptr())) else {
+            return Vec::new();
+        };
+        i_cal_time_adjust(day_before.as_ptr(), -1, 0, 0, 0);
+        let events = rows
+            .iter()
+            .map(|row| e_cal_component_get_icalcomponent(row.as_ptr()));
+        let near = events.filter(|event| {
+            occurrence::time_of(cache, *event)
+                .is_some_and(|time| i_cal_time_compare(time.as_ptr(), day_before.as_ptr()) > 0)
+        });
+        let paths = near.flat_map(|event| files::local_files(event));
+        paths
+            .filter_map(|(_, path)| File::open(&path).ok().map(|file| (path, file)))
+            .collect()
+    }
+}
+
+/// Writes each of `files` that EDS deleted again.
+fn write_again(files: Vec<(PathBuf, File)>) {
+    for (path, mut content) in files {
+        let written =
+            File::create_new(&path).and_then(|mut file| std::io::copy(&mut content, &mut file));
+        match written {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                tracing::warn!(%error, "could not write a local file again");
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Whether `cache` has `row`, and not only its deletion that waits for the upload.
