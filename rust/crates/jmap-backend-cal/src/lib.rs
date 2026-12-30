@@ -30,6 +30,7 @@ mod old_zones;
 pub mod ops;
 pub mod scheduling;
 mod split;
+mod view_rows;
 
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]

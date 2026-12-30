@@ -112,6 +112,7 @@ use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
 };
 use crate::split::{self, Split};
+use crate::view_rows::{self, TellAtEnd};
 
 const OUT_OF_SYNC: i32 = E_CLIENT_ERROR_OUT_OF_SYNC as i32;
 
@@ -404,6 +405,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
                 None,
                 0,
             );
+            view_rows::watch(instance.cast());
         }
     }
 
@@ -1105,7 +1107,7 @@ unsafe fn note_sent_update(
 /// # Safety
 ///
 /// `component` must be a live component.
-unsafe fn cache_row(component: *mut ECalComponent) -> Option<String> {
+pub(crate) unsafe fn cache_row(component: *mut ECalComponent) -> Option<String> {
     // SAFETY: a live component. The id is freed here.
     unsafe {
         let id = e_cal_component_get_id(component);
@@ -2456,6 +2458,7 @@ unsafe extern "C" fn receive_objects_sync(
     // SAFETY: Follows safety requirements of connect_sync.
     unsafe {
         guard_value("receive_objects_sync", error, (), || {
+            let _tell = TellAtEnd::new(backend.cast());
             let Some(parent) =
                 parent_class().and_then(|class| class.parent_class.receive_objects_sync)
             else {
@@ -4146,6 +4149,7 @@ unsafe extern "C" fn create_objects_sync(
             "vfunc entered"
         );
         guard_value("create_objects_sync", error, (), || {
+            let _tell = TellAtEnd::new(backend.cast());
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut old = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
@@ -4605,6 +4609,7 @@ unsafe extern "C" fn modify_objects_sync(
             "vfunc entered"
         );
         guard_value("modify_objects_sync", error, (), || {
+            let _tell = TellAtEnd::new(backend.cast());
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
@@ -4733,6 +4738,7 @@ unsafe extern "C" fn remove_objects_sync(
     // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
     unsafe {
         guard_value("remove_objects_sync", error, (), || {
+            let _tell = TellAtEnd::new(backend.cast());
             let Some(parent) =
                 parent_class().and_then(|class| class.parent_class.remove_objects_sync)
             else {
@@ -5659,6 +5665,8 @@ unsafe extern "C" fn refresh_completed(
     _user_data: glib_sys::gpointer,
 ) {
     guard("refresh_completed", (), || {
+        // SAFETY: the instance is live. EDS emits the signal in the thread of the refresh.
+        let _tell = unsafe { TellAtEnd::new(meta_backend) };
         // SAFETY: GObject emits the signal on a live instance.
         let Some(backend) = (unsafe { instance(meta_backend) }) else {
             return;
