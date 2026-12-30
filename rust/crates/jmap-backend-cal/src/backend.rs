@@ -1336,6 +1336,7 @@ unsafe extern "C" fn save_component_sync(
         let mut refused = None;
         let mut sent = None;
         let mut retry_uid = None;
+        let mut lost_occurrences = Vec::new();
         // The text of a create has no stamp.
         let mut is_create = overwrite_existing == GFALSE || created_again.is_some();
         let saved = with_connection(
@@ -1387,6 +1388,7 @@ unsafe extern "C" fn save_component_sync(
                         &mut refused,
                         &mut sent,
                         &mut retry_uid,
+                        &mut lost_occurrences,
                         error,
                     );
                     let is_gone = matches!(refused, Some(RefusedSave::Deleted));
@@ -1470,6 +1472,13 @@ unsafe extern "C" fn save_component_sync(
             if !ClientSave::runs() {
                 guard("note_uploaded_editions", (), || {
                     note_uploaded_editions(meta_backend, &row, instances, out_new_uid);
+                });
+                // The upload succeeds, because the deletion of another client wins, as in a refresh.
+                guard("notify_lost_occurrences", (), || {
+                    for title in &lost_occurrences {
+                        let message = message_cstring(&ops::changed_after_deletion(title));
+                        e_cal_backend_notify_error(meta_backend.cast(), message.as_ptr());
+                    }
                 });
             }
             guard("forget_refused_save", (), || {

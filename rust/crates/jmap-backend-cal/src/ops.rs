@@ -501,6 +501,7 @@ pub unsafe fn save_component(
             refused,
             sent,
             &mut None,
+            &mut Vec::new(),
             error,
         )
     }
@@ -508,6 +509,8 @@ pub unsafe fn save_component(
 
 /// As [`save_component`], setting `retry_uid` to the saved JMAP id when an
 /// attachment failed to download transiently.
+///
+/// `lost_occurrences` gets the titles of [`LoadedComponent::lost_occurrences`].
 ///
 /// `moves_here` tells that the event waits for its deletion from another calendar. Then the
 /// save also adds it to this one.
@@ -530,6 +533,7 @@ pub(crate) unsafe fn save_component_with_retry(
     refused: &mut Option<RefusedSave>,
     sent: &mut Option<String>,
     retry_uid: &mut Option<String>,
+    lost_occurrences: &mut Vec<String>,
     error: *mut *mut GError,
 ) -> gboolean {
     let account_id = sync.account_id().as_str();
@@ -769,6 +773,7 @@ pub(crate) unsafe fn save_component_with_retry(
             return unsafe { fail_bool(error, &failure, to_gerror) };
         }
     };
+    *lost_occurrences = loaded.lost_occurrences;
     let info = loaded.info;
     if loaded.retry_files {
         *retry_uid = Some(info.uid.clone());

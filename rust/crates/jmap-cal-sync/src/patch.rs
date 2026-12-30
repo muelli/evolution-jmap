@@ -222,13 +222,24 @@ pub(crate) fn keep_unedited_occurrences(
                 occurrence_ends_after_on_the_wall_clock(icalendar, id, length)
             })
         };
+        let is_edited = |name: &str| {
+            differs(name)
+                && !(name == DURATION && ends_as_before(&value(before, &series_was, name)))
+        };
+        let is_deleted = newer
+            .and_then(|event| own_value(event, id))
+            .is_some_and(|own| own[EXCLUDED] == true);
+        let mut names = before.keys().chain(stated.keys());
+        if is_deleted && names.any(|name| is_edited(name)) {
+            let title = value(stated, &series_stated, "title");
+            let title = title.as_str().unwrap_or_default().to_owned();
+            result.deleted.push((id.clone(), title));
+        }
         // The two sides gave a field, or a field that belongs to it, different values.
         let in_conflict = |name: &str| {
             let unit = fields_of_unit(&name);
-            unit.iter().any(|name| {
-                differs(name)
-                    && !(*name == DURATION && ends_as_before(&value(before, &series_was, name)))
-            }) && unit.iter().any(|name| own.get(*name) != before.get(*name))
+            unit.iter().any(|name| is_edited(name))
+                && unit.iter().any(|name| own.get(*name) != before.get(*name))
                 && unit.iter().any(|name| {
                     value(own, series_of_own, name) != value(stated, &series_stated, name)
                 })
@@ -451,6 +462,20 @@ pub(crate) struct KeptOccurrences {
     pub joined: BTreeSet<String>,
     /// Both sides changed the same guest of an occurrence, and the save must fail then.
     pub refused: bool,
+    /// The ids and titles of the overrides that the user edited and another client deleted.
+    pub deleted: Vec<(String, String)>,
+}
+
+impl KeptOccurrences {
+    /// The titles of the edited occurrences that stay deleted after `patch`.
+    pub(crate) fn titles_of_lost(&self, patch: &Map<String, Value>) -> Vec<String> {
+        let is_lost = |id: &str| match patch.get(OVERRIDES) {
+            Some(all) => all[id][EXCLUDED] == true,
+            None => !patch.contains_key(&format!("{OVERRIDES}/{}", escaped(id))),
+        };
+        let lost = self.deleted.iter().filter(|(id, _)| is_lost(id));
+        lost.map(|(_, title)| title.clone()).collect()
+    }
 }
 
 /// The fields of an override that have a meaning only together with `name`.

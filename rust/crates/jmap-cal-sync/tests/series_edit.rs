@@ -2373,3 +2373,69 @@ fn a_new_floating_time_of_an_occurrence_stays_floating_when_the_series_gets_a_zo
         json!({"start": "2026-01-20T12:00:00", "timeZone": null})
     );
 }
+
+/// Another client deletes an occurrence, and the save tells if that ends an edit of the user.
+#[test]
+fn a_save_names_each_edited_occurrence_that_stays_deleted() {
+    for (old, new, title) in [
+        ("SUMMARY:Own", "SUMMARY:Review", Some("Review")),
+        ("DTSTART:20260120T11", "DTSTART:20260120T10", Some("Own")),
+        (":Room A", ":Room 7", Some("Own")),
+        (
+            "SUMMARY:Own",
+            "SUMMARY:Own\r\nDESCRIPTION:Towel",
+            Some("Own"),
+        ),
+        ("SUMMARY:Own", "SUMMARY:Own", None),
+    ] {
+        for policy in [OnConflict::KeepLocal, OnConflict::KeepServer] {
+            let context = format!("{new:?}, {policy:?}");
+            let fixture = Fixture::start();
+            let own = json!({"title": "Own", "start": "2026-01-20T11:00:00"});
+            let id = seed_shown_in_part(&fixture, own);
+            let sync = fixture.sync();
+            let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+            let excluded = json!({"excluded": true});
+            fixture.patch(&id, json!({"recurrenceOverrides": {MOVED: excluded}}));
+            let edited = in_the_occurrence(&shown, old, new);
+            let base = Base {
+                icalendar: &shown,
+                on_conflict: policy,
+            };
+
+            let uid = Some(id.as_str());
+            let saved = sync.save_component_since_status(Some(base), &edited, uid, Itip::Send);
+
+            let lost = saved.unwrap().lost_occurrences;
+            let is_deleted = occurrence(&fixture, &id) == excluded;
+            let expected: Vec<&str> = title.filter(|_| is_deleted).into_iter().collect();
+            assert_eq!(lost, expected, "{context}");
+            let stays = title.is_none() || policy == OnConflict::KeepServer;
+            assert_eq!(is_deleted, stays, "{context}");
+        }
+    }
+}
+
+/// The title of the server wins, but the occurrence is still there.
+#[test]
+fn a_save_does_not_name_an_occurrence_that_another_client_only_changed() {
+    let fixture = Fixture::start();
+    let id = seed_shown_in_part(&fixture, json!({"title": "Own"}));
+    let sync = fixture.sync();
+    let shown = sync.load_component(id.as_str()).unwrap().icalendar;
+    fixture.patch(
+        &id,
+        json!({"recurrenceOverrides": {MOVED: {"title": "Theirs"}}}),
+    );
+    let edited = in_the_occurrence(&shown, "SUMMARY:Own", "SUMMARY:Review");
+    let base = Base {
+        icalendar: &shown,
+        on_conflict: OnConflict::KeepServer,
+    };
+
+    let uid = Some(id.as_str());
+    let saved = sync.save_component_since_status(Some(base), &edited, uid, Itip::Send);
+
+    assert_eq!(saved.unwrap().lost_occurrences, [""; 0]);
+    assert_eq!(occurrence(&fixture, &id), json!({"title": "Theirs"}));
+}

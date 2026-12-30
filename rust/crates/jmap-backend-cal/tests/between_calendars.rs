@@ -5456,3 +5456,42 @@ fn a_first_edit_of_an_occurrence_keeps_a_later_change_of_another_client() {
         expected["recurrenceOverrides"]
     );
 }
+
+/// Another client deletes an occurrence that the user changed offline.
+#[test]
+fn a_change_of_a_deleted_occurrence_gives_a_notice() {
+    let gone = "The event “Chess” was deleted on the server, so your change to it was not saved";
+    let excluded = json!({"excluded": true});
+    let of_sauna = "recurrenceOverrides/2026-12-29T10:00:00";
+    let of_run = "recurrenceOverrides/2026-12-31T10:00:00";
+    for (deleted, old_editor, notices) in [
+        (of_sauna, false, vec![gone]),
+        (of_sauna, true, vec![gone]),
+        // The user did not change the occurrence of this deletion.
+        (of_run, false, vec![]),
+    ] {
+        let context = format!("{deleted}, old editor: {old_editor}");
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        let open = retitled(from, "Sauna", "Chess");
+        calendars.change_on_the_server(json!({deleted: excluded}));
+        if old_editor {
+            from.upload_and_refresh();
+        }
+        calendars.set_online(false);
+        from.save(&open, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        // An edit of the series sends each occurrence again.
+        let series = retitled(from, "Team", "Team 2");
+        from.save(&series, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+        calendars.go_online(true);
+
+        let event = calendars.events().remove(0);
+        let id = deleted.split_once('/').unwrap().1;
+        assert_eq!(event["title"], "Team 2", "{context}");
+        assert_eq!(event["recurrenceOverrides"][id], excluded, "{context}");
+        assert_eq!(from.notices(), notices, "{context}");
+        // The next refresh and save must not give it again.
+        from.upload_and_refresh();
+        assert_eq!(from.notices(), notices, "{context}");
+    }
+}

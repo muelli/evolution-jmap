@@ -78,6 +78,8 @@ pub struct LoadedComponent {
     pub info: ComponentInfo,
     /// True when at least one attachment failed to download and can succeed later.
     pub retry_files: bool,
+    /// The titles of the occurrences whose edit is lost, because another client deleted them.
+    pub lost_occurrences: Vec<String>,
 }
 
 /// The copy of an event that a local edit started from.
@@ -823,6 +825,7 @@ impl CalSync {
         Ok(LoadedComponent {
             info,
             retry_files: retry_files || own.later.is_some(),
+            lost_occurrences: Vec::new(),
         })
     }
 
@@ -1230,6 +1233,7 @@ impl CalSync {
                     Ok(LoadedComponent {
                         info,
                         retry_files: false,
+                        lost_occurrences: Vec::new(),
                     })
                 }
             };
@@ -1441,15 +1445,16 @@ impl CalSync {
             }
             Itip::Send | Itip::Suppress => default_schedule,
         };
+        let lost_occurrences = kept_occurrences.titles_of_lost(&patch);
+        let with_lost = |loaded| LoadedComponent {
+            lost_occurrences,
+            ..loaded
+        };
         if patch.is_empty() {
             let downloaded = files.unchanged.unwrap_or_default();
-            return self.render_downloaded(
-                &current,
-                downloaded,
-                &files.base,
-                &shown_contents,
-                kept,
-            );
+            let loaded =
+                self.render_downloaded(&current, downloaded, &files.base, &shown_contents, kept);
+            return loaded.map(with_lost);
         }
         let account_id = self.account_id().to_string();
         let calendar_id = self.calendar_id().to_string();
@@ -1478,6 +1483,7 @@ impl CalSync {
                     contents.add_downloaded(unchanged, &current);
                 }
                 self.load_saved(uid, read, kept, &files.base, contents)
+                    .map(with_lost)
             }
             Err(error) if tries > 1 && error.is_state_mismatch() => {
                 self.write_update(uid, base, icalendar, itip, default_schedule, how, tries - 1)
