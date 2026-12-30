@@ -62,7 +62,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Now it goes too.
 - You deleted the first occurrence of a repeating event and all future ones. If
   the event had a number of repetitions, it then repeated without an end. Now
-  the event is deleted.
+  the event is deleted. Only an additional occurrence before the first one stays.
 - You changed or deleted an occurrence and all future ones, and another client
   had just changed a later occurrence. That day then stayed in the old series, so
   it showed two times, or it came back. Now it goes. If you were offline, the

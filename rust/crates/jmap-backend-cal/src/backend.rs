@@ -1247,8 +1247,7 @@ unsafe extern "C" fn save_component_sync(
         let instances = left.as_ref().map_or(instances, |left| left.as_ptr());
         guard("write_end_date", (), || {
             if let Some(series) = master_of(instances) {
-                split::write_until(series);
-                split::write_end_date(meta_backend, series);
+                split::write_end(meta_backend, series);
             }
         });
         let row = guard("cached_row", None, || {
@@ -4466,6 +4465,7 @@ unsafe extern "C" fn remove_objects_sync(
                 Split::start_deletion(backend.cast(), ids, mod_type)
             });
             let mut replaced = Vec::new();
+            let mut is_done = false;
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut link = rows;
                 let mut place = 0;
@@ -4488,6 +4488,7 @@ unsafe extern "C" fn remove_objects_sync(
                     *old_components = g_slist_concat(*old_components, old);
                     *new_components = g_slist_concat(*new_components, new);
                     if failure.is_null() {
+                        is_done = true;
                         return;
                     }
                     place += deleted as usize;
@@ -4503,7 +4504,8 @@ unsafe extern "C" fn remove_objects_sync(
                     replaced.push(place);
                 }
             });
-            if let Some(deletion) = deletion {
+            // After a refusal, the calendar still has the occurrences.
+            if let Some(deletion) = deletion.filter(|_| is_done) {
                 guard("finish_deletion", (), || {
                     deletion.finish_deletion(backend.cast(), *new_components);
                 });

@@ -7050,19 +7050,86 @@ fn a_deletion_from_the_first_occurrence_on_deletes_the_series() {
     }
 }
 
-/// No rule gives the day before the series, so only its override tells of it.
+/// The start of a series is an occurrence also if its rule ends before it.
 #[test]
 fn a_deletion_from_the_first_occurrence_on_keeps_an_earlier_additional_one() {
-    let mut more = series();
-    more["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "daily",
+    let extra = "2026-12-20T10:00:00";
+    let count = json!({"@type": "RecurrenceRule", "frequency": "daily", "count": 6});
+    let until = json!({"@type": "RecurrenceRule", "frequency": "daily",
         "until": "2027-01-02T10:00:00"});
-    more["recurrenceOverrides"]["2026-12-20T10:00:00"] = json!({"title": "Extra"});
-    let calendars = Calendars::with_event(more);
-    let from = &calendars.from;
+    for (zone, id) in [
+        ("Etc/UTC", "20261228T100000Z"),
+        ("America/New_York", "20261228T150000Z"),
+    ] {
+        for (rule, title, online) in [
+            (&count, json!({}), true),
+            (&until, json!({}), true),
+            (&count, json!({"title": "Extra"}), true),
+            (&until, json!({"title": "Extra"}), true),
+            (&count, json!({}), false),
+            (&until, json!({}), false),
+        ] {
+            let mut more = series();
+            more["timeZone"] = json!(zone);
+            more["recurrenceRule"] = rule.clone();
+            more["recurrenceOverrides"][extra] = title.clone();
+            let calendars = Calendars::with_event(more);
+            let from = &calendars.from;
+            calendars.set_online(online);
 
-    from.remove_scope(ID, Some("20261228T100000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            from.remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            calendars.go_online(true);
+
+            let context = format!("{zone}, {rule}, {title}, online: {online}");
+            let event = &calendars.events()[0];
+            let left = json!({extra: title, "2026-12-28T10:00:00": {"excluded": true}});
+            assert_eq!(event["recurrenceOverrides"], left, "{context}");
+            let until = &event["recurrenceRule"]["until"];
+            assert_eq!(until, "2026-12-28T09:59:59", "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_deletion_from_the_first_day_on_keeps_an_earlier_additional_day() {
+    let calendars = Calendars::with_event(json!({
+        "timeZone": null, "showWithoutTime": true, "start": "2026-12-28T00:00:00",
+        "duration": "P1D",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+        "recurrenceOverrides": {"2026-12-20T00:00:00": {}},
+    }));
+
+    let scope = E_CAL_OBJ_MOD_THIS_AND_FUTURE;
+    calendars.from.remove_scope(ID, Some("20261228"), scope);
 
     let event = &calendars.events()[0];
-    let left = event["recurrenceOverrides"].as_object().unwrap();
-    assert_eq!(left.keys().collect::<Vec<_>>(), ["2026-12-20T10:00:00"]);
+    let left = json!({"2026-12-20T00:00:00": {}, "2026-12-28T00:00:00": {"excluded": true}});
+    assert_eq!(event["recurrenceOverrides"], left);
+    assert_eq!(event["recurrenceRule"]["until"], "2026-12-27T00:00:00");
+}
+
+/// The server refuses the shorter series, so the calendar still shows its occurrences.
+#[test]
+fn a_refused_deletion_of_later_occurrences_changes_no_row() {
+    for (zone, id) in [
+        ("Etc/UTC", "20261229T100000Z"),
+        ("Europe/Berlin", "20261229T090000Z"),
+        ("America/New_York", "20261229T150000Z"),
+    ] {
+        let mut more = series();
+        more["timeZone"] = json!(zone);
+        let calendars = Calendars::with_event(more);
+        let from = &calendars.from;
+        let before = texts_of(from);
+        let answer = json!({"accountId": "A1", "newState": "9",
+            "notUpdated": {"CE1": {"type": "forbidden"}}});
+        let update = r#""update":{"CE1""#.to_owned();
+        *from.refusal.answered.lock().unwrap() = Some((update, answer));
+
+        let deleted = from.try_remove_scope(ID, Some(id), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+
+        assert!(deleted.is_err(), "{zone}");
+        assert_eq!(texts_of(from), before, "{zone}");
+    }
 }

@@ -373,6 +373,15 @@ impl<R: Refuse> Fixture<R> {
 
     /// Deletes the occurrences in `scope`, which starts at `rid`.
     pub fn remove_scope(&self, id: &str, rid: Option<&str>, scope: ECalObjModType) {
+        self.try_remove_scope(id, rid, scope).unwrap();
+    }
+
+    pub fn try_remove_scope(
+        &self,
+        id: &str,
+        rid: Option<&str>,
+        scope: ECalObjModType,
+    ) -> Result<(), String> {
         let uid = CString::new(id).unwrap();
         let rid = rid.map(|rid| CString::new(rid).unwrap());
         // SAFETY: as in `save`, with a list of one live id.
@@ -398,7 +407,7 @@ impl<R: Refuse> Fixture<R> {
             e_util_free_nullable_object_slist(new);
             g_slist_free(ids);
             e_cal_component_id_free(id.cast());
-            result(error).unwrap();
+            result(error)
         }
     }
 
