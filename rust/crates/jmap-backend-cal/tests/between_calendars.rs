@@ -4276,6 +4276,158 @@ fn edit_an_unchanged_occurrence_after_the_upload(kind: &str) {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
+/// The editor was open during the upload, and the user changes an occurrence and all later ones.
+fn change_the_later_occurrences_after_the_upload(kind: &str) {
+    let file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=one.txt:b25lIHR3bw==\r\nEND:VEVENT";
+    let mut wrong = Vec::new();
+    for case in 0..8 {
+        let (remote, online, from_first) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let with_file = remote != from_first;
+        let case = format!(
+            "{kind} file: {with_file} online: {online} remote: {remote} first: {from_first}"
+        );
+        let calendars = Calendars::with_event(series());
+        let (from, to) = (&calendars.from, &calendars.to);
+        let edit = |text: &str| match with_file {
+            true => BOARD(text).replace("END:VEVENT", file),
+            false => BOARD(text),
+        };
+        let uid = if kind == "move" { TEAM } else { FRESH };
+        if kind == "new" {
+            calendars.set_online(false);
+            let text = retitled(from, "Team", "Team");
+            let lines = text.split_inclusive('\n');
+            let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+            let own = own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+            to.save(&edit(&own), None).unwrap();
+        } else {
+            from.modify_all(&edit(&retitled(from, "Team", "Team")))
+                .unwrap();
+            calendars.set_online(false);
+            put(from, to, ID, kind == "copy", str::to_owned).unwrap();
+            if kind == "move" {
+                from.remove(ID);
+            }
+        }
+        let open = board_in(to).replace("\r\n ", "");
+        calendars.go_online(true);
+        let of_uid = |uid: &str| {
+            let mut events = calendars.events();
+            events.retain(|event| event["uid"] == uid);
+            assert_eq!(events.len(), 1, "{case}: {events:?}");
+            events.remove(0)
+        };
+        let before = of_uid(uid);
+        if remote {
+            let id = before["id"].as_str().unwrap().into();
+            let account = from.server.account_id();
+            let patch = json!({"description": "New"});
+            from.client.event_update(&account, &id, patch).unwrap();
+            to.upload_and_refresh();
+        }
+        calendars.set_online(online);
+
+        let day = if from_first { "20261228" } else { "20270101" };
+        let rule = open.split_inclusive("\r\n");
+        let rule = rule.filter(|line| line.starts_with("RRULE") || line.starts_with("EXDATE"));
+        let own = format!(
+            "{}RECURRENCE-ID:{day}T100000Z\r\nSUMMARY:Chess\r\n\
+             DTSTART:{day}T100000Z\r\nDTEND:{day}T110000Z",
+            rule.collect::<String>()
+        );
+        let edited = occurrence_of_series(&open, &own);
+        let saved = to.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE));
+        calendars.go_online(true);
+
+        let mut after = calendars.events();
+        after.retain(|event| event["calendarIds"]["CAL2"] == true);
+        after.sort_by_key(|event| event["start"].to_string());
+        let count = |event: &Value| event["recurrenceRule"]["count"].as_i64();
+        let mut series = before.clone();
+        series["description"] = json!(remote.then_some("New"));
+        let good = if from_first {
+            series["title"] = json!("Chess");
+            after.len() == 1 && count(&after[0]) == Some(6)
+        } else {
+            after.len() == 2
+                && (count(&after[0]), count(&after[1])) == (Some(4), Some(2))
+                && after[1]["title"] == "Chess"
+                && after[1]["start"] == "2027-01-01T10:00:00"
+                && after[1]["links"].is_object() == with_file
+        };
+        let names = ["uid", "title", "description", "links"];
+        let same = |name: &str| after[0][name] == series[name];
+        // A move can add the new description to the changed occurrences too.
+        let titles = |event: &Value| {
+            let overrides = event["recurrenceOverrides"].as_object().unwrap();
+            let titles = overrides
+                .iter()
+                .map(|(id, one)| (id.clone(), one["title"].clone()));
+            titles.collect::<Vec<_>>()
+        };
+        let good = good && names.into_iter().all(same) && titles(&after[0]) == titles(&series);
+        if saved.is_err() || !good {
+            wrong.push(format!("{case}: {saved:?} {after:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn the_later_occurrences_can_change_in_an_open_editor_of_a_copy() {
+    change_the_later_occurrences_after_the_upload("copy");
+}
+
+/// The editor shows an occurrence that had a change of its own before the copy.
+#[test]
+fn a_changed_occurrence_and_the_later_ones_can_change_in_an_open_editor_of_a_copy() {
+    for (from_first, online) in [(false, true), (false, false), (true, true), (true, false)] {
+        let calendars = Calendars::with_event(series());
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.set_online(false);
+        copy_event(from, to).unwrap();
+        if from_first {
+            let own = "RECURRENCE-ID:20261228T100000Z\r\nSUMMARY:Walk\r\n\
+                       DTSTART:20261228T100000Z\r\nDTEND:20261228T110000Z";
+            let first = occurrence_of_series(&retitled(to, "Team", "Team"), own);
+            to.save(&first, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        }
+        let open = retitled(to, if from_first { "Walk" } else { "Run" }, "Chess");
+        let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Chess";
+        let edited = open.replace("SUMMARY:Chess", rule);
+        calendars.go_online(true);
+        calendars.set_online(online);
+        let saved = to.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE));
+        calendars.go_online(true);
+
+        let context = format!("first: {from_first}, online: {online}, {saved:?}");
+        let mut after = calendars.events();
+        after.retain(|event| event["calendarIds"]["CAL2"] == true);
+        after.sort_by_key(|event| event["start"].to_string());
+        let shown = after.iter().map(|event| {
+            let count = event["recurrenceRule"]["count"].as_i64();
+            (event["title"].as_str().unwrap(), count.unwrap())
+        });
+        let split = [("Team", 3), ("Chess", 3)];
+        let expected = if from_first {
+            &[("Chess", 6)][..]
+        } else {
+            &split
+        };
+        assert_eq!(shown.collect::<Vec<_>>(), expected, "{context}");
+    }
+}
+
+#[test]
+fn the_later_occurrences_can_change_in_an_open_editor_of_a_move() {
+    change_the_later_occurrences_after_the_upload("move");
+}
+
+#[test]
+fn the_later_occurrences_can_change_in_an_open_editor_of_a_new_event() {
+    change_the_later_occurrences_after_the_upload("new");
+}
+
 #[test]
 fn an_editor_of_an_unchanged_occurrence_can_be_open_during_the_upload_of_a_copy() {
     edit_an_unchanged_occurrence_after_the_upload("copy");

@@ -3002,30 +3002,45 @@ unsafe fn text_for_split(
         // From the first occurrence on, EDS changes the series and does not split it.
         if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-            let uid = i_cal_component_get_uid(event.as_ptr());
-            let mut master = ptr::null_mut();
-            e_cal_cache_get_component(
-                cache.as_ptr(),
-                uid,
-                ptr::null(),
-                &mut master,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-            let master = Owned::from_raw(master)?;
-            let rid = Owned::from_raw(i_cal_component_get_recurrenceid(event.as_ptr()))?;
-            if e_cal_util_is_first_instance(
-                master.as_ptr(),
-                rid.as_ptr(),
-                Some(e_cal_cache_resolve_timezone_cb),
-                cache.as_ptr().cast(),
-            ) != GFALSE
-            {
+            if is_first_occurrence(cache.as_ptr(), &event)? {
                 return None;
             }
         }
         remove_x_properties(event.as_ptr(), X_JMAP_UID);
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+    }
+}
+
+/// Whether the occurrence `event` is the first one of its series in `cache`.
+///
+/// `None` means that `event` is no occurrence, or that `cache` does not have its series.
+///
+/// # Safety
+///
+/// `cache` and `event` must be live.
+unsafe fn is_first_occurrence(cache: *mut ECalCache, event: &Owned<ICalComponent>) -> Option<bool> {
+    // SAFETY: the contract of this function. `Owned` frees each object, and the callback gets
+    // the cache that it needs.
+    unsafe {
+        let mut master = ptr::null_mut();
+        e_cal_cache_get_component(
+            cache,
+            i_cal_component_get_uid(event.as_ptr()),
+            ptr::null(),
+            &mut master,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let master = Owned::from_raw(master)?;
+        files::occurrence_of(event.as_ptr())?;
+        let rid = Owned::from_raw(i_cal_component_get_recurrenceid(event.as_ptr()))?;
+        let is_first = e_cal_util_is_first_instance(
+            master.as_ptr(),
+            rid.as_ptr(),
+            Some(e_cal_cache_resolve_timezone_cb),
+            cache.cast(),
+        );
+        Some(is_first != GFALSE)
     }
 }
 
@@ -3974,7 +3989,17 @@ unsafe fn text_after_upload(
             set_jmap_uid(event.as_ptr(), &uid);
         }
         files::replace_deleted(&event, &before, &rows);
-        // With "all", EDS changes the series and not the occurrence in the text.
+        let is_split =
+            scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE || scope == E_CAL_OBJ_MOD_THIS_AND_PRIOR;
+        // EDS makes a new event from this text, so it needs no base.
+        let for_split = || {
+            let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+            Some(cstring_lossy(&ops::without_private(
+                &cstring_lossy(&text).to_string_lossy(),
+            )))
+        };
+        // With "all", EDS changes the series and not the occurrence in the text. It does the
+        // same for "this and future" from the first occurrence on.
         let occurrence = match scope {
             E_CAL_OBJ_MOD_ALL => None,
             E_CAL_OBJ_MOD_THIS => {
@@ -3983,13 +4008,18 @@ unsafe fn text_after_upload(
                 let edited = Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))?;
                 occurrence_of(edited.as_ptr())
             }
-            _ => return None,
+            E_CAL_OBJ_MOD_THIS_AND_FUTURE
+                if is_first_occurrence(cache.as_ptr(), &event) == Some(true) =>
+            {
+                None
+            }
+            _ => return for_split(),
         };
         let text = take_string(i_cal_component_as_ical_string(before.as_ptr()))?;
         let text = cstring_lossy(&text);
         let before = Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))?;
         if occurrence_of(before.as_ptr()) != occurrence {
-            return None;
+            return is_split.then(for_split).flatten();
         }
         // A row can hold a new edit of another occurrence, so these come from the server version.
         let extra = component_extra(cache.as_ptr(), &id)?;

@@ -17,6 +17,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   again was lost, a file that you added and removed stayed on the server, and a
   new file did not always reach the server. Now the server has the files that
   you see.
+- You copied a repeating event offline, and its editor stayed open during the
+  upload. A change of an occurrence and all future ones then failed with "Object
+  not found". Now it is saved. For a new event, such a change from the first
+  occurrence on undid what another client had changed since then, with no
+  message. Now that change stays.
 - You added a file to an event, and the event already had a different file with
   the same name. The new file then replaced the older one on the server, with no
   message. This also applied to a file of one occurrence and a file of its
