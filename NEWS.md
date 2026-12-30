@@ -98,6 +98,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You copied an event offline, or you moved an event with a file, and its editor
   was open when the change went to the server. The next save in that editor
   failed, or your change stayed on this computer. Now it reaches the server.
+- Two files of an event had the same name, and its editor was open when an offline
+  change went to the server. When you then removed one of the files, it stayed on
+  the server. Now it goes.
 - The same loss occurred in the contact editor, also for the members of a contact
   list. Now a field that you set back to its old value is saved.
 - When you added or removed a member of a contact list offline, and another

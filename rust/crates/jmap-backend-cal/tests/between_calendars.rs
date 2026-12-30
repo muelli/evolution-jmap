@@ -4021,6 +4021,89 @@ fn the_series_keeps_its_file_when_an_occurrence_with_an_equal_one_goes() {
     assert_eq!(contents_in(from, "Board"), ["same"]);
 }
 
+/// `text` without the file that has `content`.
+fn without_file(text: &str, content: &str) -> String {
+    let text = text.replace("\r\n ", "");
+    let data = base64::engine::general_purpose::STANDARD.encode(content);
+    let has_content = |line: &str| {
+        line.starts_with("ATTACH")
+            && (line.trim_end().ends_with(&format!(":{data}"))
+                || files_in(line).iter().any(|(_, own)| own == content))
+    };
+    assert_eq!(
+        text.lines().filter(|line| has_content(line)).count(),
+        1,
+        "{text}"
+    );
+    let lines = text.split_inclusive('\n');
+    lines.filter(|line| !has_content(line)).collect()
+}
+
+/// Two files have one title, so the local name of each file is not its title.
+#[test]
+fn an_editor_open_during_the_upload_can_remove_one_of_two_files_with_one_name() {
+    let with_files = |text: &str| {
+        let text = with_file(text, "one.txt", "first");
+        with_file(&text, "one.txt", "second")
+    };
+    let kinds = ["edit", "new file", "copy", "move", "occurrence"];
+    for (kind, removed) in kinds
+        .into_iter()
+        .flat_map(|kind| ["first", "second"].map(|removed| (kind, removed)))
+    {
+        for online in [true, false] {
+            let case = format!("{kind}, {removed}, online: {online}");
+            let of_one = kind == "occurrence";
+            let scope = Some(if of_one {
+                E_CAL_OBJ_MOD_THIS
+            } else {
+                E_CAL_OBJ_MOD_ALL
+            });
+            let more = if of_one { series() } else { json!({}) };
+            let calendars = Calendars::with_event(more);
+            let from = &calendars.from;
+            let to = match kind {
+                "copy" | "move" => &calendars.to,
+                _ => from,
+            };
+            let old = if of_one { "Sauna" } else { "Team" };
+            if kind != "new file" {
+                let text = with_files(&retitled(from, old, old));
+                from.save(&text, scope).unwrap();
+            }
+            calendars.set_online(false);
+            match kind {
+                "copy" => copy_event(from, to).unwrap(),
+                "move" => move_event(from, to, ID).unwrap(),
+                _ => {}
+            }
+            let mut text = retitled(to, old, "Board");
+            if kind == "new file" {
+                text = with_files(&text);
+            }
+            to.save(&text, scope).unwrap();
+            // The upload deletes the local files of a moved event.
+            let edited = without_file(&board_in(to), removed);
+            let edited = edited.replace("SUMMARY:Board", "SUMMARY:Chess");
+            calendars.go_online(true);
+            calendars.set_online(online);
+
+            to.save(&edited, scope).expect(&case);
+            calendars.go_online(true);
+
+            let kept = match removed {
+                "first" => "second",
+                _ => "first",
+            };
+            let events = calendars.events();
+            let uid = if kind == "copy" { FRESH } else { TEAM };
+            let event = events.iter().find(|event| event["uid"] == uid).unwrap();
+            assert!(event.to_string().contains("Chess"), "{case}: {event}");
+            assert_eq!(contents_in(to, "Chess"), [kept], "{case}: {event}");
+        }
+    }
+}
+
 /// The new row of an occurrence has files of its own, too.
 #[test]
 fn an_editor_of_an_occurrence_open_during_the_upload_can_name_deleted_local_files() {

@@ -53,7 +53,7 @@ pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use transfer::{Transfer, is_generated_uid};
 
-pub use attachments::occurrence_path_uid;
+pub use attachments::{occurrence_path_uid, with_links_of};
 use occurrence_files::EventFiles;
 
 /// One event in the form that the meta backend uses: an identifier, a change

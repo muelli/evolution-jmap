@@ -546,6 +546,48 @@ pub(crate) fn with_occurrence_files(
     lines.concat()
 }
 
+/// `shown` with the link key and the title that each of its files has in `server`.
+///
+/// `shown` is the text of an open editor. EDS dropped the two when it stored the files, and with
+/// no title, a file whose local name is a different one is not found on the server.
+pub fn with_links_of(shown: &str, server: &str) -> String {
+    let stored = read_inline_attachments(server).unwrap_or_default();
+    let mut text = shown.to_owned();
+    let mut files = read_inline_attachments(shown).unwrap_or_default();
+    if take_links(&mut files, &stored) {
+        text = with_files(&text, &resolved(files));
+    }
+    let of_occurrences = |text| read_detached_inline_attachments(text, None).unwrap_or_default();
+    let stored_there = of_occurrences(server);
+    for (id, mut files) in of_occurrences(shown) {
+        // An occurrence with no component of its own has the files of the series.
+        if take_links(&mut files, stored_there.get(&id).unwrap_or(&stored)) {
+            text = with_occurrence_files(&text, &id, &resolved(files), None);
+        }
+    }
+    text
+}
+
+/// Gives the files with no key and no title those of an equal file in `stored`. Returns
+/// whether one changed.
+fn take_links(files: &mut [InlineAttachment], stored: &[InlineAttachment]) -> bool {
+    let is_known = |file: &InlineAttachment| file.key.is_some() || file.title.is_some();
+    let used: Vec<_> = files.iter().filter_map(|file| file.key.clone()).collect();
+    let mut free: Vec<_> = stored.iter().collect();
+    free.retain(|own| own.key.as_ref().is_some_and(|key| !used.contains(key)));
+    let mut is_changed = false;
+    for file in files.iter_mut().filter(|file| !is_known(file)) {
+        let same = |own: &&InlineAttachment| own.data == file.data && own.filename == file.filename;
+        if let Some(at) = free.iter().position(same) {
+            let own = free.remove(at);
+            file.key = own.key.clone();
+            file.title = own.title.clone();
+            is_changed = true;
+        }
+    }
+    is_changed
+}
+
 fn replace_files(lines: &mut [String], event: EventLines, files: &[ResolvedAttachment]) {
     let rendered = event_to_ical_with_attachments(&CalendarEvent::default(), files);
     let rendered = split_lines(&rendered);
@@ -1741,6 +1783,47 @@ mod tests {
         // Only new files.
         check(&[other], &[other, new, new], &[other, new, new]);
         check(&[old], &[old, new], &[old, new]);
+    }
+
+    #[test]
+    fn a_shown_file_gets_the_link_of_an_equal_server_file() {
+        let event = |lines: &[&str]| {
+            let files: String = lines
+                .iter()
+                .map(|line| format!("ATTACH;VALUE=BINARY;ENCODING=BASE64;{line}\r\n"))
+                .collect();
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261228T100000Z\r\n\
+                 {files}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let server = event(&[
+            "X-JMAP-KEY=a1;X-JMAP-TITLE=x.txt;FILENAME=x (a1).txt:b25l",
+            "X-JMAP-KEY=a2;X-JMAP-TITLE=y.txt;FILENAME=x (a1).txt:b25l",
+            "X-JMAP-KEY=a3;FILENAME=z.txt:dHdv",
+        ]);
+        let links = |shown: &[&str]| -> Vec<_> {
+            let text = with_links_of(&event(shown), &server);
+            let files = read_inline_attachments(&text).unwrap();
+            let link = |file: InlineAttachment| (file.key, file.title);
+            files.into_iter().map(link).collect()
+        };
+        let link = |key: &str, title: Option<&str>| (Some(key.into()), title.map(str::to_owned));
+
+        // Each of two equal files gets a link of its own, and a third one gets none.
+        let copy = "FILENAME=x (a1).txt:b25l";
+        let (first, second) = (link("a1", Some("x.txt")), link("a2", Some("y.txt")));
+        assert_eq!(
+            links(&[copy, copy, copy]),
+            [first.clone(), second, (None, None)]
+        );
+        // A link that a file has already is not given again.
+        let known = "X-JMAP-KEY=a2;FILENAME=x (a1).txt:b25l";
+        assert_eq!(links(&[known, copy]), [link("a2", None), first]);
+        // Another name or another content is a different file.
+        assert_eq!(links(&["FILENAME=z.txt:dHdv"]), [link("a3", None)]);
+        assert_eq!(links(&["FILENAME=y.txt:dHdv"]), [(None, None)]);
+        assert_eq!(links(&["FILENAME=z.txt:b25l"]), [(None, None)]);
     }
 
     #[test]

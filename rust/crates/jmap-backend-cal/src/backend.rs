@@ -95,7 +95,7 @@ use jmap_backend_core::source::{SourceConfig, backend_source, destination_addres
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
 use jmap_backend_core::waiting_moves;
-use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base};
+use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base, with_links_of};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -3865,6 +3865,7 @@ unsafe fn text_after_upload(
         g_slist_free(shown);
         let base = base.ok().flatten();
         let base = edit_base::unstamp(&base?.icalendar).0;
+        let base = with_links_of(&base, versions.first()?);
         let base = moved_base::encoded(&origin_of_rows(backend)?, &base);
         let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
         let text = ops::without_private(&cstring_lossy(&text).to_string_lossy());
