@@ -69,16 +69,17 @@ pub(crate) fn offset_of_local(name: &str, local: &str) -> Option<i64> {
 /// Returns true if `name` is an IANA time zone for an event at the local time `start`.
 ///
 /// `offset` gives the UTC offset of a local time in the definition of the document. For a current
-/// name, only the name counts. Some programs use an old name for a different zone, for example
-/// `EST` for the time of New York. An old name is thus correct only if the definition agrees in
-/// the year after `start`, or from today for an event in the past.
+/// name or a name with a region, only the name counts. A definition can be incomplete, and on some
+/// systems `Europe/Stockholm` is also an old name. Some programs use a short old name for a
+/// different zone, for example `EST` for the time of New York. Such a name is thus correct only if
+/// the definition agrees in the year after `start`, or from today for an event in the past.
 pub(crate) fn is_correct_name(
     name: &str,
     offset: impl Fn(&str) -> Option<i64>,
     start: Option<&str>,
 ) -> bool {
-    if new_zone_name(name).is_none() {
-        return TimeZone::get(name).is_ok();
+    if name.contains('/') || new_zone_name(name).is_none() {
+        return zone_of(name).is_some();
     }
     let Some(start) = start.and_then(civil) else {
         return true;

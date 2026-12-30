@@ -108,6 +108,24 @@ fn an_old_name_stays_only_if_its_definition_agrees() {
     }
 }
 
+/// Some programs define only the part of the year of the event. On Fedora, `Europe/Stockholm` is an
+/// old name too.
+#[test]
+fn a_name_with_a_region_stays_with_an_incomplete_definition() {
+    let regions = [
+        ("US/Eastern", "-0500"),
+        ("Asia/Calcutta", "+0200"),
+        ("Europe/Stockholm", "+0100"),
+    ];
+    for (tzid, winter) in regions {
+        for repeats in ["", DAILY] {
+            let text = event(&zone(tzid, [winter, winter, ""], None), tzid, repeats);
+            let expected = (Some(tzid.to_owned()), false);
+            assert_eq!(named(&text), expected, "{repeats:?}");
+        }
+    }
+}
+
 /// The clocks change on a different day than in each IANA time zone.
 #[test]
 fn a_time_zone_with_no_equal_one_has_the_offset_of_the_event() {
