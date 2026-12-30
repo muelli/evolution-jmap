@@ -100,6 +100,7 @@ use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::files::{self, OwnCopies};
+use crate::later_part;
 use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
@@ -2982,7 +2983,8 @@ unsafe fn text_that_returns(
 /// The text `calobj` without `X-JMAP-UID`, if EDS splits the series at this occurrence.
 ///
 /// EDS creates one part of the series from this text with a new `UID`. With `X-JMAP-UID`,
-/// the save finds the old series and replaces it. `None` means "no change".
+/// the save finds the old series and replaces it. That new event has no base, so the text also
+/// gets what another client changed after the editor opened. `None` means "no change".
 ///
 /// # Safety
 ///
@@ -3003,14 +3005,41 @@ unsafe fn text_for_split(
             i_cal_component_get_first_property(event.as_ptr(), I_CAL_RECURRENCEID_PROPERTY);
         Owned::from_raw(property)?;
         // From the first occurrence on, EDS changes the series and does not split it.
-        if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE {
-            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-            if is_first_occurrence(cache.as_ptr(), &event)? {
-                return None;
-            }
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE && is_first_occurrence(cache.as_ptr(), &event)? {
+            return None;
+        }
+        if let Some(joined) = joined_part(backend, &cache, &event, None) {
+            return Some(joined);
         }
         remove_x_properties(event.as_ptr(), X_JMAP_UID);
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+    }
+}
+
+/// [`later_part::joined`] with the rows of `cache`, the cache of `backend`.
+///
+/// # Safety
+///
+/// `backend` must be a live instance.
+unsafe fn joined_part(
+    backend: *mut ECalMetaBackend,
+    cache: &Owned<ECalCache>,
+    event: &Owned<ICalComponent>,
+    before: Option<&Owned<ICalComponent>>,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `Owned` has live objects.
+    unsafe {
+        let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
+        let extra = component_extra(cache.as_ptr(), &row).unwrap_or_default();
+        later_part::joined(
+            cache.as_ptr(),
+            event,
+            before,
+            &later_part::Rows::of(&rows),
+            &extra,
+        )
     }
 }
 
@@ -3994,12 +4023,15 @@ unsafe fn text_after_upload(
         files::replace_deleted(&event, &before, &rows);
         let is_split =
             scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE || scope == E_CAL_OBJ_MOD_THIS_AND_PRIOR;
-        // EDS makes a new event from this text, so it needs no base.
+        // EDS makes a new event from this text, so it needs no base. With no stamp, nothing
+        // compares it with an older version.
         let for_split = || {
+            if let Some(joined) = joined_part(backend, &cache, &event, Some(&before)) {
+                return Some(joined);
+            }
             let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
-            Some(cstring_lossy(&ops::without_private(
-                &cstring_lossy(&text).to_string_lossy(),
-            )))
+            let text = ops::without_private(&cstring_lossy(&text).to_string_lossy());
+            Some(cstring_lossy(&edit_base::unstamp(&text).0))
         };
         // With "all", EDS changes the series and not the occurrence in the text. It does the
         // same for "this and future" from the first occurrence on.

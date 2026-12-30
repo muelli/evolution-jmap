@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The text of an edited occurrence from which EDS makes a new event.
+//!
+//! See [`jmap_cal_sync::joined_part`].
+
+use std::ffi::{CStr, CString};
+
+use eds_sys::{ECalCache, I_CAL_VEVENT_COMPONENT, ICalComponent, i_cal_component_new_from_string};
+use jmap_backend_core::owned::Owned;
+use jmap_cal_sync::{ShownOccurrence, edit_base, joined_part};
+
+use crate::ops::EDITION;
+use crate::{files, marshal, occurrence};
+
+/// The rows of one series.
+pub(crate) struct Rows(Vec<Owned<ICalComponent>>);
+
+impl Rows {
+    /// The rows with the texts `rows`.
+    pub(crate) fn of(rows: &[CString]) -> Self {
+        let parsed = rows.iter().filter_map(|row| {
+            // SAFETY: a valid string. `Owned` takes the new object.
+            unsafe { Owned::from_raw(i_cal_component_new_from_string(row.as_ptr())) }
+        });
+        Self(parsed.collect())
+    }
+
+    /// The events of a server version of the series.
+    fn of_version(version: &str) -> Option<Self> {
+        // SAFETY: a new object that lives until the end of the block.
+        unsafe {
+            let calendar = Owned::from_raw(marshal::component_from_ical(version))?;
+            let events = marshal::child_components(calendar.as_ptr(), I_CAL_VEVENT_COMPONENT);
+            Some(Self(events))
+        }
+    }
+
+    /// The occurrence that the edit `event` changes, and its series.
+    ///
+    /// # Safety
+    ///
+    /// `cache` and `event` must be live.
+    unsafe fn shown(&self, cache: *mut ECalCache, event: &Owned<ICalComponent>) -> Option<Shown> {
+        // SAFETY: the contract of this function, and each row is live.
+        unsafe {
+            let wanted = files::occurrence_of(event.as_ptr())?;
+            let of = |id: Option<&String>| {
+                let mut rows = self.0.iter();
+                rows.find(|row| files::occurrence_of(row.as_ptr()).as_ref() == id)
+            };
+            let series = of(None)?;
+            let text = |event: &Owned<ICalComponent>| marshal::ical_from_component(event.as_ptr());
+            let own = match of(Some(&wanted)) {
+                Some(own) => text(own)?,
+                None => text(&occurrence::shown(
+                    cache,
+                    series,
+                    event,
+                    std::ptr::null_mut(),
+                )?)?,
+            };
+            let series = text(series)?;
+            Some(Shown { event: own, series })
+        }
+    }
+}
+
+struct Shown {
+    event: String,
+    series: String,
+}
+
+impl Shown {
+    fn as_ref(&self) -> ShownOccurrence<'_> {
+        ShownOccurrence {
+            event: &self.event,
+            series: &self.series,
+        }
+    }
+}
+
+/// The edited occurrence `event` with what another client changed after its editor opened.
+///
+/// `before` is what the editor showed, if this computer had it only. If it is `None`, the stamp
+/// of `event` names the version in `extra`, the extra of the series. `now` has the rows of today.
+/// `None` as the result means "no change".
+///
+/// # Safety
+///
+/// `cache` must be live.
+pub(crate) unsafe fn joined(
+    cache: *mut ECalCache,
+    event: &Owned<ICalComponent>,
+    before: Option<&Owned<ICalComponent>>,
+    now: &Rows,
+    extra: &CStr,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `Owned` has live objects.
+    unsafe {
+        let edited = marshal::ical_from_component(event.as_ptr())?;
+        let now = now.shown(cache, event)?;
+        let was = if let Some(before) = before {
+            let event = marshal::ical_from_component(before.as_ptr())?;
+            let series = if event.contains("\nRRULE") {
+                event.clone()
+            } else {
+                now.series.clone()
+            };
+            Shown { event, series }
+        } else {
+            // The text of an offline edit has more than its version, so the version is no base.
+            let is_offline_edit = |text| edit_base::without_property(text, EDITION).1.is_some();
+            if is_offline_edit(&edited) {
+                return None;
+            }
+            let stamp = edit_base::unstamp(&edited).1?;
+            let is_same = edit_base::unstamp(&now.event).1.as_ref() == Some(&stamp);
+            if is_same && !is_offline_edit(&now.event) {
+                return None;
+            }
+            let version = edit_base::base_for(Some(&extra.to_string_lossy()), Some(&stamp));
+            Rows::of_version(&version.ok()??)?.shown(cache, event)?
+        };
+        CString::new(joined_part(&edited, was.as_ref(), now.as_ref())?).ok()
+    }
+}

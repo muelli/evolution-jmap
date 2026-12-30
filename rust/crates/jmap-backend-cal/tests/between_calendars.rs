@@ -4352,6 +4352,7 @@ fn change_the_later_occurrences_after_the_upload(kind: &str) {
             after.len() == 2
                 && (count(&after[0]), count(&after[1])) == (Some(4), Some(2))
                 && after[1]["title"] == "Chess"
+                && after[1]["description"] == series["description"]
                 && after[1]["start"] == "2027-01-01T10:00:00"
                 && after[1]["links"].is_object() == with_file
         };

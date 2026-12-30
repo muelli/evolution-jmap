@@ -635,6 +635,19 @@ pub fn with_edits<K: ObjectKind<Object: Serialize + DeserializeOwned>>(
     serde_json::from_value(object).ok()
 }
 
+/// `current` with the edits from `base` to `edited`. An edit wins over a change in `current`.
+pub fn with_edits_since<K: ObjectKind<Object: Serialize + DeserializeOwned>>(
+    base: &K::Object,
+    current: &K::Object,
+    edited: &K::Object,
+) -> Option<K::Object> {
+    let mut object = serde_json::to_value(current).ok()?;
+    for (path, value) in K::diff_since_except(base, current, edited, &BTreeSet::new()) {
+        apply_at(&mut object, &path, value);
+    }
+    serde_json::from_value(object).ok()
+}
+
 /// Sets the member of `target` at the PatchObject path `path` to `value`. Null removes it.
 fn apply_at(target: &mut Value, path: &str, value: Value) {
     let Value::Object(members) = target else {
@@ -1327,6 +1340,19 @@ mod tests {
         assert_eq!(
             value,
             json!({"a~/b": {"c": 3}, "text": "e", "new": {"f": 4}})
+        );
+    }
+
+    #[test]
+    fn the_edits_since_the_base_win_over_the_current_object() {
+        let base = object(json!({"title": "a", "place": "b", "tags": {"x": 1, "z": 1}}));
+        let current = object(json!({"title": "c", "place": "c", "tags": {"x": 1, "z": 1}}));
+        let edited = object(json!({"title": "A", "place": "b", "tags": {"x": 1, "z": 2}}));
+        assert_eq!(
+            with_edits_since::<Props>(&base, &current, &edited),
+            Some(object(
+                json!({"title": "A", "place": "c", "tags": {"x": 1, "z": 2}})
+            ))
         );
     }
 

@@ -22,6 +22,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   not found". Now it is saved. For a new event, such a change from the first
   occurrence on undid what another client had changed since then, with no
   message. Now that change stays.
+- You had an occurrence of a repeating event open in the editor while another
+  client changed the event. When you then saved this occurrence and all future
+  ones, they got the old values back, for example an old description or guest
+  list, with no message. Now they keep the change of the other client.
 - You added a file to an event, and the event already had a different file with
   the same name. The new file then replaced the older one on the server, with no
   message. This also applied to a file of one occurrence and a file of its
