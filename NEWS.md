@@ -11,8 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 - You deleted one occurrence of a repeating event that you had changed before, or
   another client did this or undid the change. The whole event then disappeared
-  from the calendar view until you opened the calendar again. The server still had
-  it. Now the other occurrences stay in the view.
+  from the calendar view until you opened the calendar again, and you could get no
+  reminder for it. The server still had it. Now the other occurrences stay in the
+  view, with their reminders.
 - A repeating event had an additional date before its start, and you deleted its first
   regular occurrence and all future ones. With Evolution 3.58 or later, the whole
   event was deleted from the server. Now the additional date stays.
