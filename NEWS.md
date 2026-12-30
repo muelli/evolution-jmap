@@ -81,7 +81,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed only the title of an event in a time zone such as `Etc/GMT-5`. The
   event then moved to the time zone `Etc/GMT`, so it was some hours wrong for
   each other person. The deleted days of a repeating event came back too. Now
-  the event keeps its time zone.
+  the event keeps its time zone, also if you select a different calendar of the
+  account in the same editor.
 - Offline, you changed a repeating event and selected a different calendar in the
   same editor. An occurrence that you had changed before then lost its changes, or
   Evolution said that the server did not accept the event. Now the event moves

@@ -7698,3 +7698,108 @@ fn a_series_that_changes_its_calendar_in_the_editor_keeps_its_occurrences() {
         assert_eq!(calendars.rows(), [0, 3], "{context}");
     }
 }
+
+/// The user changes the title and selects a different calendar in the same editor.
+#[test]
+fn an_event_that_changes_its_calendar_in_the_editor_keeps_a_zone_that_eds_does_not_know() {
+    let (changed, deleted) = ("2026-12-29T10:00:00", "2026-12-30T10:00:00");
+    let series = json!({
+        "timeZone": "Etc/GMT-5",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+        "recurrenceOverrides": {changed: {"title": "Sauna"}, deleted: {"excluded": true}},
+    });
+    let single = json!({"timeZone": "Etc/GMT-5"});
+    for (more, old) in [(&single, "Team"), (&series, "Team"), (&series, "Sauna")] {
+        for online in [true, false] {
+            let context = format!("{old}, {more}, online: {online}");
+            let calendars = Calendars::with_event(more.clone());
+            let (from, to) = (&calendars.from, &calendars.to);
+            calendars.set_online(online);
+            let text = as_evolution_writes(&retitled(from, old, "Chess"));
+
+            // For an occurrence, Evolution first moves the rows of the series.
+            if old == "Sauna" {
+                move_event(from, to, ID).unwrap();
+                to.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            } else {
+                to.save(&text, None).unwrap();
+                from.remove(ID);
+                if more == &series {
+                    to.modify_all(&text).unwrap();
+                }
+            }
+            let rows = texts_of(to).concat().replace("\r\n ", "");
+            assert!(!rows.contains("Etc/GMT:"), "{context}: {rows}");
+            calendars.go_online(true);
+
+            let events = calendars.events();
+            assert_eq!(events.len(), 1, "{context}");
+            let event = &events[0];
+            let found = [&event["timeZone"], &event["start"]];
+            assert_eq!(found, ["Etc/GMT-5", "2026-12-28T10:00:00"], "{context}");
+            let mut expected = more["recurrenceOverrides"].clone();
+            if old == "Sauna" {
+                expected[changed]["title"] = json!("Chess");
+            } else {
+                assert_eq!(event["title"], "Chess", "{context}");
+            }
+            assert_eq!(event["recurrenceOverrides"], expected, "{context}");
+            assert_eq!(calendars.rows()[0], 0, "{context}");
+            assert_eq!(to.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// The event waits in the second calendar when its editor selects the first one again.
+#[test]
+fn a_waiting_event_that_changes_its_calendar_in_the_editor_keeps_its_zone() {
+    for is_new in [false, true] {
+        let calendars = Calendars::with_event(json!({"timeZone": "Etc/GMT-5"}));
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.set_online(false);
+        if is_new {
+            let text = texts_of(from)[0].replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+            to.save(&text.replace("Team", "Copy"), None).unwrap();
+        } else {
+            move_event(from, to, ID).unwrap();
+        }
+        let row = row_of(to);
+        let old = if is_new { "Copy" } else { "Team" };
+        let text = as_evolution_writes(&retitled(to, old, "Chess"));
+        if get(from, &row).is_some() {
+            from.modify_all(&text).unwrap();
+        } else {
+            from.save(&text, None).unwrap();
+        }
+        to.remove(&row);
+        calendars.go_online(true);
+
+        let events = calendars.events();
+        assert_eq!(events.len(), if is_new { 2 } else { 1 }, "{is_new}");
+        for event in &events {
+            assert_eq!(event["timeZone"], "Etc/GMT-5", "{is_new}: {event}");
+            assert_eq!(event["start"], "2026-12-28T10:00:00", "{is_new}");
+        }
+        assert!(events.iter().any(|event| event["title"] == "Chess"));
+        assert_eq!(calendars.rows()[1], 0, "{is_new}");
+    }
+}
+
+/// An imported event can have the id of a different event of the account.
+#[test]
+fn an_imported_event_does_not_get_the_zone_of_a_different_event() {
+    for online in [true, false] {
+        let calendars = Calendars::with_event(json!({"timeZone": "Etc/GMT-5"}));
+        calendars.set_online(online);
+        let text = format!(
+            "BEGIN:VEVENT\r\nUID:{ID}\r\nDTSTART;TZID=Etc/GMT:20270102T080000\r\n\
+             DTEND;TZID=Etc/GMT:20270102T090000\r\nSUMMARY:Import\r\nEND:VEVENT\r\n"
+        );
+        calendars.to.save(&text, None).unwrap();
+        calendars.go_online(true);
+
+        let events = calendars.events();
+        let import = events.iter().find(|event| event["title"] == "Import");
+        assert_eq!(import.unwrap()["timeZone"], "Etc/GMT", "{online}");
+    }
+}

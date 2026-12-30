@@ -36,7 +36,7 @@ use jmap_backend_core::refused_uploads::{self, Pending};
 use jmap_backend_core::weak::WeakBackend;
 use jmap_cal_sync::edit_base;
 
-use crate::backend::{component_extra, instance, origin_of_rows};
+use crate::backend::{component_extra, instance, origin_of_rows, rows_text, shown_version};
 use crate::ops::{self, GIVEN_BASE, GIVEN_SENT};
 
 /// The live calendars of this process.
@@ -298,6 +298,36 @@ unsafe fn with_version(
     let base = encoded(&origin, &version);
     let text = edit_base::with_property(&text, "VEVENT", GIVEN_BASE, &base);
     CString::new(text).ok()
+}
+
+/// The text of the event `given` that the editor of Evolution showed.
+///
+/// That is the server version that its stamp names, in a calendar of the account. An event that
+/// the server does not know has only its rows. Each other event can have the id of a different
+/// one here.
+///
+/// # Safety
+///
+/// As [`with_base`].
+pub(crate) unsafe fn shown_text(backend: *mut ECalMetaBackend, given: &CStr) -> Option<String> {
+    let given = given.to_string_lossy();
+    let row = uid_of(&given)?;
+    let stamp = edit_base::unstamp(&given).1;
+    let is_new = jmap_cal_sync::is_generated_uid(&row);
+    let read = |calendar: *mut ECalMetaBackend| {
+        // SAFETY: a live calendar.
+        unsafe {
+            let version = stamp
+                .as_deref()
+                .and_then(|stamp| shown_version(calendar, &row, Some(stamp)));
+            version.or_else(|| is_new.then(|| rows_text(calendar, &row))?)
+        }
+    };
+    // SAFETY: the contract of this function, and `read` needs only a live calendar.
+    unsafe {
+        let here = origin_of_rows(backend);
+        Some(in_account(here.as_deref(), read)?.0)
+    }
 }
 
 /// Whether another calendar of the account, open in this process, shows the row `id`.

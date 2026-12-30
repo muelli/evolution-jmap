@@ -3148,17 +3148,11 @@ unsafe fn text_in_zone_with_number(
     unsafe {
         let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
         let text = CStr::from_ptr(calobj).to_string_lossy();
-        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-        let extra = component_extra(cache.as_ptr(), &row);
-        let extra = extra.as_ref().map(|extra| extra.to_string_lossy());
         let stamp = edit_base::unstamp(&text).1;
-        let base = edit_base::base_for(extra.as_deref(), stamp.as_deref());
+        let base = shown_version(backend, &row, stamp.as_deref());
         // An event that the server does not know has only its rows.
-        let base = base.ok().flatten().or_else(|| {
-            let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
-            Some(rows.iter().map(|row| row.to_string_lossy()).collect())
-        });
-        let text = jmap_cal_sync::in_zone_with_number(&text, &base?)?;
+        let base = base.or_else(|| rows_text(backend, &row))?;
+        let text = jmap_cal_sync::in_zone_with_number(&text, &base)?;
         tracing::debug!(row, "EDS did not know the time zone of the event");
         CString::new(text).ok()
     }
@@ -3196,12 +3190,55 @@ unsafe fn text_of_moved_row(
     }
 }
 
+/// As [`text_in_zone_with_number`], for the text `calobj` that EDS adds to `backend` as `text`.
+///
+/// The user can select a different calendar in the editor. The version that the editor showed
+/// is then in the calendar that the event leaves.
+///
+/// # Safety
+///
+/// As for [`with_own_uids`]. `text` must be a valid string or NULL.
+unsafe fn new_text_in_zone_with_number(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    text: *const gchar,
+) -> Option<CString> {
+    if calobj.is_null() || text.is_null() {
+        return None;
+    }
+    // SAFETY: the contract of this function, and both strings are not NULL.
+    unsafe {
+        let base = moved_base::shown_text(backend, CStr::from_ptr(calobj))?;
+        let text = CStr::from_ptr(text).to_string_lossy();
+        CString::new(jmap_cal_sync::in_zone_with_number(&text, &base)?).ok()
+    }
+}
+
+/// The server version with the stamp `stamp` that `calendar` keeps for the row `row`.
+///
+/// # Safety
+///
+/// `calendar` must point to a valid `ECalMetaBackend`.
+pub(crate) unsafe fn shown_version(
+    calendar: *mut ECalMetaBackend,
+    row: &str,
+    stamp: Option<&str>,
+) -> Option<String> {
+    // SAFETY: the contract of this function. This function owns the reference `cache`.
+    let extra = unsafe {
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(calendar))?;
+        component_extra(cache.as_ptr(), row)?
+    };
+    let version = edit_base::base_for(Some(&extra.to_string_lossy()), stamp);
+    version.ok().flatten()
+}
+
 /// The texts of the event `row` and of its occurrences in the cache of `calendar`.
 ///
 /// # Safety
 ///
 /// `calendar` must point to a valid `ECalMetaBackend`.
-unsafe fn rows_text(calendar: *mut ECalMetaBackend, row: &str) -> Option<String> {
+pub(crate) unsafe fn rows_text(calendar: *mut ECalMetaBackend, row: &str) -> Option<String> {
     // SAFETY: the contract of this function. NULL means "no cancellable" and "no error".
     let rows = unsafe { cached_texts(calendar, row, ptr::null_mut(), ptr::null_mut()) }.ok()?;
     let rows = rows.iter().map(|row| row.to_string_lossy());
@@ -4023,6 +4060,10 @@ unsafe extern "C" fn create_objects_sync(
                         Target::Other(text) => (text.as_ptr(), Some(E_CAL_OBJ_MOD_ALL)),
                         Target::New(text) => (text.as_ptr(), None),
                     };
+                    let in_zone = guard("new_text_in_zone_with_number", None, || {
+                        new_text_in_zone_with_number(backend.cast(), calobj, text)
+                    });
+                    let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
                     let based = text_with_base(backend.cast(), calobj, text);
                     let text = based.as_ref().map_or(text, |text| text.as_ptr());
                     let lists = SavedLists {
