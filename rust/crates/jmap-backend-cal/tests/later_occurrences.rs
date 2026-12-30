@@ -255,6 +255,84 @@ fn the_later_occurrences_keep_the_value_of_the_user() {
     assert_eq!(texts(later), ["Chess", "New"]);
 }
 
+/// Another client deletes the edited occurrence, or the series does not have it any more. The new
+/// series has the other changes of that client, at the time that the editor shows.
+#[test]
+fn the_later_occurrences_keep_a_change_of_another_client_without_the_edited_one() {
+    let weekly = json!({"@type": "RecurrenceRule", "frequency": "weekly", "count": 8});
+    let deleted = json!({"excluded": true});
+    let key = |day: &str| format!("recurrenceOverrides/{day}T10:00:00");
+    let [own, first, next] = ["2026-12-31", "2027-01-01", "2027-01-02"].map(key);
+    let next_deleted = json!({"2027-01-02T10:00:00": deleted});
+    for (day, patch, count, overrides) in [
+        (PLAIN, json!({&first: deleted}), 2, &Value::Null),
+        (CHANGED, json!({&own: deleted}), 3, &Value::Null),
+        (
+            PLAIN,
+            json!({&first: deleted, &next: deleted}),
+            2,
+            &next_deleted,
+        ),
+        (PLAIN, json!({"recurrenceRule": weekly}), 2, &Value::Null),
+        (PLAIN, json!({"recurrenceRule/count": 2}), 2, &Value::Null),
+        (
+            PLAIN,
+            json!({"start": "2026-12-28T14:00:00"}),
+            2,
+            &Value::Null,
+        ),
+    ] {
+        for online in [true, false] {
+            let how = Save {
+                day,
+                online,
+                scope: FUTURE,
+            };
+            let mut patch = patch.clone();
+            patch["description"] = json!("New");
+            patch["locations/l1/name"] = json!("Room 2");
+            let which = format!("{how:?} {patch}");
+            let [first, later] = &save(how, false, &patch, new_title)[..] else {
+                panic!("not two events: {which}");
+            };
+            assert_eq!(first["title"], "Team", "{which}");
+            assert_eq!(later["title"], "Chess", "{which}");
+            assert_eq!(later["description"], "New", "{which}");
+            assert_eq!(later["locations"][0]["name"], "Room 2", "{which}");
+            let start = later["start"].as_str().unwrap().replace('-', "");
+            assert_eq!(start, format!("{day}T10:00:00"), "{which}");
+            let rule = &later["recurrenceRule"];
+            let expected = (&json!("daily"), &json!(count));
+            assert_eq!((&rule["frequency"], &rule["count"]), expected, "{which}");
+            assert_eq!(&later["recurrenceOverrides"], overrides, "{which}");
+        }
+    }
+}
+
+/// The user does not change the title that only the edited occurrence has. The server does not have
+/// the occurrence any more.
+#[test]
+fn the_later_occurrences_keep_the_own_title_of_a_deleted_one() {
+    let how = Save {
+        day: CHANGED,
+        online: true,
+        scope: FUTURE,
+    };
+    let patch = json!({
+        "recurrenceOverrides/2026-12-31T10:00:00": {"excluded": true},
+        "locations/l1/name": "Room 2",
+    });
+    let new_text = |text: &str| text.replace("DESCRIPTION:Old\r", "DESCRIPTION:Mine\r");
+    let events = save(how, false, &patch, new_text);
+    let later = &events[1];
+    let shown = [
+        &later["title"],
+        &later["description"],
+        &later["locations"][0]["name"],
+    ];
+    assert_eq!(shown, ["Run", "Mine", "Room 2"]);
+}
+
 /// Evolution gives the time of an occurrence in UTC, and the row of a changed one has the local
 /// time of the series.
 #[test]

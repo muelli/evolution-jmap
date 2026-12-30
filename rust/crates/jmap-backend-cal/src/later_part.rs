@@ -40,7 +40,7 @@ impl Rows {
         }
     }
 
-    /// The occurrence that the edit `event` changes, and its series.
+    /// The occurrence that the edit `event` changes, if the series still has it, and its series.
     ///
     /// # Safety
     ///
@@ -58,13 +58,9 @@ impl Rows {
             let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none())?;
             let text = |event: &Owned<ICalComponent>| marshal::ical_from_component(event.as_ptr());
             let own = match self.0.iter().find(is_wanted) {
-                Some(own) => text(own)?,
-                None => text(&occurrence::shown(
-                    cache,
-                    series,
-                    event,
-                    std::ptr::null_mut(),
-                )?)?,
+                Some(own) => Some(text(own)?),
+                None => occurrence::shown(cache, series, event, std::ptr::null_mut())
+                    .and_then(|own| text(&own)),
             };
             let series = text(series)?;
             Some(Shown { event: own, series })
@@ -73,14 +69,15 @@ impl Rows {
 }
 
 struct Shown {
-    event: String,
+    /// `None` if the series does not have the occurrence.
+    event: Option<String>,
     series: String,
 }
 
 impl Shown {
     fn as_ref(&self) -> ShownOccurrence<'_> {
         ShownOccurrence {
-            event: &self.event,
+            event: self.event.as_deref(),
             series: &self.series,
         }
     }
@@ -113,6 +110,7 @@ pub(crate) unsafe fn joined(
             } else {
                 now.series.clone()
             };
+            let event = Some(event);
             Shown { event, series }
         } else {
             // The text of an offline edit has more than its version, so the version is no base.
@@ -121,8 +119,9 @@ pub(crate) unsafe fn joined(
                 return None;
             }
             let stamp = edit_base::unstamp(&edited).1?;
-            let is_same = edit_base::unstamp(&now.event).1.as_ref() == Some(&stamp);
-            if is_same && !is_offline_edit(&now.event) {
+            let row = now.event.as_ref().unwrap_or(&now.series);
+            let is_same = edit_base::unstamp(row).1.as_ref() == Some(&stamp);
+            if is_same && !is_offline_edit(row) {
                 return None;
             }
             let version = edit_base::base_for(Some(&extra.to_string_lossy()), Some(&stamp));

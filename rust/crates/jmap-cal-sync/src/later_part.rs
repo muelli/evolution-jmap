@@ -22,17 +22,22 @@ const RULES: [&str; 4] = ["RRULE", "RDATE", "EXDATE", "EXRULE"];
 /// The member with the relations to other events.
 const RELATIONS: &str = "relatedTo";
 
+/// The properties with the time of an occurrence.
+const TIMES: [&str; 3] = ["DTSTART", "DTEND", "DURATION"];
+
 /// An occurrence as an editor shows it: the text of its event, and the one of its series.
 #[derive(Clone, Copy, Debug)]
 pub struct ShownOccurrence<'a> {
-    pub event: &'a str,
+    /// `None` if the series does not have the occurrence.
+    pub event: Option<&'a str>,
     pub series: &'a str,
 }
 
 /// The edited occurrence `edited` with what another client changed since the editor opened.
 ///
 /// `was` is the occurrence that the editor showed, and `now` the one that a new editor shows.
-/// If both sides changed a value, the one of the user stays.
+/// If both sides changed a value, the one of the user stays. If the series does not have the
+/// occurrence any more, only the changes of the series count, without a change of its times.
 /// `None` means "no change".
 pub fn joined_part(
     edited: &str,
@@ -43,19 +48,41 @@ pub fn joined_part(
     let line = |name: &str| edited_lines.iter().find(|line| is_line_of(line, name));
     // An editor can leave out the rules, for example if the occurrence has its own row.
     let has_rules = RULES.iter().any(|name| line(name).is_some());
-    let shown = |shown: ShownOccurrence<'_>| {
-        let mut lines = own_lines(shown.event);
+    let shown = |mut lines: Vec<String>, series: &str| {
         lines.retain(|line| !is_rule(line));
         if has_rules {
-            let rules = own_lines(shown.series);
+            let rules = own_lines(series);
             lines.extend(rules.into_iter().filter(|line| is_rule(line)));
         }
         lines
     };
     let series_lines = own_lines(now.series);
-    let (was_lines, now_lines) = (shown(was), shown(now));
+    let was_event = own_lines(was.event?);
+    let (was_lines, now_lines) = if let Some(event) = now.event {
+        let now_lines = shown(own_lines(event), now.series);
+        (shown(was_event, was.series), now_lines)
+    } else {
+        // Only the changes of the series count, so a value of the occurrence itself stays.
+        let at_its_time = |series: &str| {
+            let is_time = |line: &&String| TIMES.iter().any(|name| is_line_of(line, name));
+            let mut lines = own_lines(series);
+            lines.retain(|line| !is_time(&line));
+            lines.extend(was_event.iter().filter(is_time).cloned());
+            lines
+        };
+        // The rules of a series at other times do not fit the time of the occurrence.
+        let is_same = has_same_times(was.series, now.series);
+        let rules = if is_same { now.series } else { was.series };
+        let now_lines = shown(at_its_time(now.series), rules);
+        (shown(at_its_time(was.series), was.series), now_lines)
+    };
     let files = joined_files(&edited_lines, &was_lines, &now_lines, &series_lines);
-    let (was, now) = (event_of(&was_lines)?, event_of(&now_lines)?);
+    let is_gone = now.event.is_none();
+    let (was, mut now) = (event_of(&was_lines)?, event_of(&now_lines)?);
+    if is_gone && let (Some(start), Some(own)) = (&now.start, &mut now.recurrence_overrides) {
+        // The user edits this occurrence, so the new series has it.
+        own.remove(start);
+    }
     let user = event_of(&edited_lines)?;
     if was == now && files == files_in(&edited_lines) {
         return None;
@@ -87,6 +114,13 @@ pub fn joined_part(
     lines.extend(edited_lines.iter().filter(is_name).cloned());
     lines.extend(files.into_iter().cloned());
     Some(format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
+}
+
+/// Whether two versions of a series have the same start and the same rule.
+fn has_same_times(was: &str, now: &str) -> bool {
+    let [was, now] = [was, now].map(|series| event_of(&own_lines(series)));
+    let times = |event: CalendarEvent| (event.start, event.time_zone, event.recurrence_rule);
+    was.map(times) == now.map(times)
 }
 
 type Entries = BTreeMap<String, Value>;
@@ -278,7 +312,7 @@ mod tests {
         ] {
             let was = text("");
             let [was, now] = [&was, &now].map(|event| ShownOccurrence {
-                event,
+                event: Some(event),
                 series: event,
             });
             let joined = joined_part(&edited, was, now).unwrap();
@@ -346,13 +380,45 @@ mod tests {
                 (text(&[]), text(&[&gone]), text(&[&gone, title]), &[]),
             ] {
                 let [was, now] = [&was, &now].map(|event| ShownOccurrence {
-                    event,
+                    event: Some(event),
                     series: event,
                 });
                 let joined = joined_part(&edited, was, now).unwrap();
                 assert_eq!(names(&joined), expected, "{joined}");
             }
         }
+    }
+
+    /// Another client moves the series, so it does not have the edited occurrence any more.
+    #[test]
+    fn a_deleted_day_stays_deleted_after_a_move_of_the_series() {
+        let rules = |hour: &str| format!("RRULE:FREQ=DAILY\r\nEXDATE:20270103T{hour}0000Z\r\n");
+        let text = |day: &str, hour: &str, more: &str| {
+            let rules = rules(hour);
+            format!(
+                "BEGIN:VEVENT\r\nUID:1\r\nDTSTART:202701{day}T{hour}0000Z\r\nDURATION:PT1H\r\n\
+                 {more}{rules}END:VEVENT\r\n"
+            )
+        };
+        let event = text("02", "10", "");
+        let was = ShownOccurrence {
+            event: Some(&event),
+            series: &text("01", "10", ""),
+        };
+        let now = ShownOccurrence {
+            event: None,
+            series: &text("01", "14", "DESCRIPTION:New\r\n"),
+        };
+        let joined = joined_part(&text("02", "10", "SUMMARY:Chess\r\n"), was, now).unwrap();
+        for line in [
+            "DTSTART:20270102T100000Z",
+            "SUMMARY:Chess",
+            "DESCRIPTION:New",
+        ] {
+            assert!(joined.lines().any(|l| l == line), "{joined}");
+        }
+        assert!(joined.contains("20270103T10"), "{joined}");
+        assert!(!joined.contains("T14"), "{joined}");
     }
 
     #[test]
@@ -367,7 +433,7 @@ mod tests {
             };
             let [was, now] = [text("Team", ""), text("Team", "DESCRIPTION:New\r\n")];
             let [was, now] = [&was, &now].map(|event| ShownOccurrence {
-                event,
+                event: Some(event),
                 series: event,
             });
             let joined = joined_part(&text("Chess", ""), was, now).unwrap();
