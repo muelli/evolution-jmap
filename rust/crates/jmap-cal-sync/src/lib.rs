@@ -937,7 +937,9 @@ impl CalSync {
         let now = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
         let none = EventFiles::default();
         let shown = sent.iter().find_map(|text| {
-            let sent = ical_to_event_with_iana_zones(text).ok()?;
+            let mut sent = ical_to_event_with_iana_zones(text).ok()?;
+            // The update gave its new reminders these keys.
+            new_alerts::name_new_alerts(&mut sent, &old, &current);
             let landed = jmap_object_sync::after_update::<Events>(&old, &current, &sent);
             let event = match &now {
                 Some(now) => patch::with_landed_occurrences(landed, &old, now, &sent)?,

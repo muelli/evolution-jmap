@@ -14,18 +14,21 @@ use serde_json::{Map, Value};
 
 use crate::patch::{ALERTS, unescaped};
 
+const DISMISSED: &str = "acknowledged";
+
 type Alerts = BTreeMap<String, Value>;
 
 /// Gives each reminder of `edited` that is not in `base` a key that is free in `current`.
 ///
 /// If `current` has an equal reminder, the two get one key. That reminder can come from an
-/// earlier save with no answer, or the editor wrote it again with no name.
+/// earlier save with no answer, or the editor wrote it again with no name. If the user
+/// dismissed it in the meantime, it stays dismissed.
 pub(crate) fn name_new_alerts(
     edited: &mut CalendarEvent,
     base: &CalendarEvent,
     current: &CalendarEvent,
 ) {
-    if !has_new_alert(edited, base) {
+    if !has_other_alert(edited, base) {
         return;
     }
     // The text does not show each value as the server has it.
@@ -54,14 +57,14 @@ pub(crate) fn name_new_alerts(
     }
 }
 
-fn has_new_alert(edited: &CalendarEvent, base: &CalendarEvent) -> bool {
-    let is_new = |id: Option<&str>| {
+fn has_other_alert(edited: &CalendarEvent, base: &CalendarEvent) -> bool {
+    let is_other = |id: Option<&str>| {
         let was = alerts_of(base, id);
         let now = alerts_of(edited, id);
-        now.keys().any(|key| !was.contains_key(key))
+        now.iter().any(|(key, alert)| was.get(key) != Some(alert))
     };
     let mut ids = edited.recurrence_overrides.iter().flat_map(BTreeMap::keys);
-    is_new(None) || ids.any(|id| is_new(Some(id)))
+    is_other(None) || ids.any(|id| is_other(Some(id)))
 }
 
 /// The reminders of the occurrence `id`, or of the series.
@@ -96,6 +99,11 @@ fn keys_of(event: &CalendarEvent, id: &str) -> BTreeSet<String> {
 
 /// Renames the entries of `alerts` that are not in `was`. `taken` has the keys on the server.
 fn rename(alerts: &mut Alerts, was: &Alerts, held: &Alerts, taken: BTreeSet<String>) {
+    for (key, alert) in alerts.iter_mut() {
+        if let Some(was) = was.get(key).filter(|was| is_dismissed_form(was, alert)) {
+            alert.clone_from(was);
+        }
+    }
     let new = alerts.keys().filter(|key| !was.contains_key(*key));
     let new: Vec<String> = new.cloned().collect();
     let used: BTreeSet<String> = [was, alerts]
@@ -111,16 +119,24 @@ fn rename(alerts: &mut Alerts, was: &Alerts, held: &Alerts, taken: BTreeSet<Stri
         .filter_map(|key| alerts.remove_entry(&key))
         .collect();
     for (key, alert) in new {
-        let mut same = held
-            .iter()
-            .filter(|(other, held)| **held == alert && !alerts.contains_key(*other));
-        let key = match same.next() {
-            Some((other, _)) => other.clone(),
+        let same = held.iter().find(|(other, held)| {
+            let is_equal = **held == alert || is_dismissed_form(held, &alert);
+            is_equal && !alerts.contains_key(*other)
+        });
+        let (key, alert) = match same {
+            Some((other, held)) => (other.clone(), held.clone()),
             None if taken.contains(&key) || alerts.contains_key(&key) => {
-                free.next().expect("the range has no end")
+                (free.next().expect("the range has no end"), alert)
             }
-            None => key,
+            None => (key, alert),
         };
         alerts.insert(key, alert);
     }
+}
+
+/// Whether `held` is `alert` after the user dismissed it.
+fn is_dismissed_form(held: &Value, alert: &Value) -> bool {
+    let mut held = held.clone();
+    let dismissal = held.as_object_mut().and_then(|held| held.remove(DISMISSED));
+    dismissal.is_some() && held == *alert
 }

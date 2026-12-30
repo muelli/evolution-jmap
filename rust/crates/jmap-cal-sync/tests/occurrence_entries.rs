@@ -360,3 +360,74 @@ fn a_category_that_went_after_a_lost_answer_can_come_back() {
         json!({"keywords": tags(&["work", "mine", "gone"])})
     );
 }
+
+/// The offsets of the reminders after two saves of an editor, for the event or an occurrence.
+///
+/// The first save adds a reminder with the offset 30, and gets no answer. The next one has `next`
+/// in its place. `their_key` is the key of a new reminder of another client, and `dismisses` tells
+/// whether the user dismisses the reminder of the first save between the two.
+fn after_a_lost_answer(
+    in_occurrence: bool,
+    their_key: Option<&str>,
+    dismisses: bool,
+    next: Option<&str>,
+) -> BTreeSet<String> {
+    let series = Series::start(None);
+    if let Some(key) = their_key {
+        series.change(&format!("alerts/{key}"), alert("-PT20M"));
+    }
+    let edited = |before: Option<&str>| {
+        let add = |text: &str| before.map_or(text.to_owned(), |before| with_reminder(text, before));
+        match in_occurrence {
+            true => series.with_occurrence(add),
+            false => add(&series.shown),
+        }
+    };
+    let alerts = || {
+        let of_series = json!(series.fixture.event(&series.id).alerts);
+        let own = in_occurrence.then(|| series.occurrence().get("alerts").cloned());
+        own.flatten().unwrap_or(of_series)
+    };
+    let sent = edited(Some("30"));
+    let keep = OnConflict::KeepServer;
+    series.save(&series.shown, &sent, keep).unwrap();
+    if dismisses {
+        let mut dismissed = alerts();
+        let new = dismissed.as_object_mut().unwrap().values_mut();
+        let mut new = new.filter(|alert| alert["trigger"]["offset"] == "-PT30M");
+        new.next().unwrap()["acknowledged"] = json!("2026-01-01T00:00:00Z");
+        match in_occurrence {
+            true => series.change_occurrence(json!({"alerts": dismissed})),
+            false => series.change("alerts", dismissed),
+        }
+    }
+    let sync = series.fixture.sync();
+    let base = sync.version_after(series.id.as_str(), &series.shown, &[sent]);
+    let base = base.expect("the server shows the first save");
+    series.save(&base, &edited(next), keep).unwrap();
+    let alerts = alerts();
+    let count = alerts.as_object().unwrap().len();
+    let offsets = offsets(&json!({"alerts": alerts}));
+    assert_eq!(count, offsets.len(), "{alerts}");
+    let is_dismissed = alerts.to_string().contains("acknowledged");
+    assert_eq!(is_dismissed, dismisses && next == Some("30"), "{alerts}");
+    offsets
+}
+
+#[test]
+fn a_new_reminder_after_a_lost_answer_follows_the_editor() {
+    for in_occurrence in [false, true] {
+        for their_key in [None, Some("a1"), Some("r2")] {
+            for dismisses in [false, true] {
+                for next in [None, Some("25"), Some("30")] {
+                    let found = after_a_lost_answer(in_occurrence, their_key, dismisses, next);
+                    let mut expected = BTreeSet::from(["-PT10M".to_owned()]);
+                    expected.extend(their_key.map(|_| "-PT20M".to_owned()));
+                    expected.extend(next.map(|next| format!("-PT{next}M")));
+                    let case = format!("{in_occurrence} {their_key:?} {dismisses} {next:?}");
+                    assert_eq!(found, expected, "{case}");
+                }
+            }
+        }
+    }
+}
