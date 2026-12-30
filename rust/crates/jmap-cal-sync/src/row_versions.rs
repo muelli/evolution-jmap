@@ -7,7 +7,7 @@
 //! of an old version, and the series and each other occurrence of a newer one. The user can also
 //! edit one of these before the upload. So each occurrence needs the version that its stamp names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{ical_to_event_with_iana_zones, unique_tzid_to_iana};
 use jmap_object_sync::edit_base::{STAMP, revision_of, versions_of, without_property};
@@ -70,6 +70,23 @@ impl Rows {
         );
         let event = ical_to_event_with_iana_zones(&text).ok()?;
         event.recurrence_overrides?.into_keys().next()
+    }
+
+    /// `occurrence` of this event with the mark that names its own fields.
+    fn with_own_fields(&self, occurrence: &str) -> String {
+        let [before, after] = &self.around;
+        let text = format!("{before}{}{occurrence}{after}", self.series);
+        let event = ical_to_event_with_iana_zones(&text).ok();
+        let fields = event
+            .and_then(|event| event.recurrence_overrides?.into_values().next())
+            .and_then(|fields| Some(fields.as_object()?.keys().cloned().collect::<Vec<_>>()));
+        match fields {
+            Some(fields) => {
+                let mark = format!("{SHOWN_OCCURRENCE}:{}\r\n{END}", fields.join(","));
+                occurrence.replacen(END, &mark, 1)
+            }
+            None => occurrence.to_owned(),
+        }
     }
 
     /// The occurrence `id` as an editor shows it if it has no row, with the mark for that.
@@ -227,7 +244,8 @@ impl Mixed {
         let id = base.id_of(row)?;
         let mut own = version.occurrences.iter();
         let own = own.find(|own| base.id_of(own).as_ref() == Some(&id));
-        let shown = own.cloned().or_else(|| version.shown(&id))?;
+        let own = own.map(|own| version.with_own_fields(own));
+        let shown = own.or_else(|| version.shown(&id))?;
         if let Some(moved) = in_new_zone {
             self.has_new_zone = true;
             // A time that the user changed stays the time that the editor showed.
@@ -270,6 +288,20 @@ pub fn base_of_rows(edited: &str, extra: &str) -> Option<String> {
     let [before, after] = &base.around;
     let rows: String = rows.into_values().collect();
     Some(format!("{before}{}{rows}{after}", base.series))
+}
+
+/// The fields that each occurrence with a [`SHOWN_OCCURRENCE`] in `base` had itself.
+pub(crate) fn own_fields(base: &str) -> BTreeMap<String, BTreeSet<String>> {
+    if !base.contains(SHOWN_OCCURRENCE) {
+        return BTreeMap::new();
+    }
+    let rows = Rows::of(base).unwrap_or_default();
+    let fields = rows.occurrences.iter().filter_map(|row| {
+        let (_, fields) = line_of(row, SHOWN_OCCURRENCE)?.trim_end().split_once(':')?;
+        let fields = fields.split(',').filter(|field| !["", "1"].contains(field));
+        Some((rows.id_of(row)?, fields.map(str::to_owned).collect()))
+    });
+    fields.collect()
 }
 
 #[cfg(test)]
@@ -317,7 +349,8 @@ mod tests {
             base_of_rows(&text(&edited, &[rows, mine.to_owned()]), &extra)
         };
         let expected = |rows: &[String]| Some(text(&series(START, "B"), rows));
-        let of_18 = [row(17, "Jog"), row(18, "Tea"), row(19, "Nap")];
+        let tea = row(18, "Tea").replace(END, &format!("{SHOWN_OCCURRENCE}:title\r\n{END}"));
+        let of_18 = [row(17, "Jog"), tea, row(19, "Nap")];
         assert_eq!(base(&edited_from(&old, &row(18, "Mine"))), expected(&of_18));
         // The old version has no row for this one, so the editor showed the series.
         let shown = row(20, "A").replacen("UID:CE1\r\n", "", 1).replacen(
@@ -381,7 +414,11 @@ mod tests {
         assert_eq!(in_zone(&mine, &shown), Some(expected));
         assert_eq!(
             base_of_rows(&edited(&mine, &shown), &extra),
-            Some(new.clone())
+            Some(new.replacen(
+                &format!("Run\r\nDURATION:PT1H\r\n{END}"),
+                &format!("Run\r\nDURATION:PT1H\r\n{SHOWN_OCCURRENCE}:title\r\n{END}"),
+                1
+            ))
         );
 
         // The user gave the occurrence a new time in the zone that the editor showed.

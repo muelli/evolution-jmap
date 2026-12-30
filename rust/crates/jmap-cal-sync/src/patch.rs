@@ -155,8 +155,9 @@ pub(crate) fn with_restated_length(
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
 /// with the length from [`with_restated_length`].
 ///
-/// `of_series` has the occurrences of `earlier` that show only the series, see
-/// [`SHOWN_OCCURRENCE`](crate::SHOWN_OCCURRENCE). They get only the fields that the user changed.
+/// `own_fields` has the occurrences of `earlier` that are older than the series there, with the
+/// fields that each had itself, see [`SHOWN_OCCURRENCE`](crate::SHOWN_OCCURRENCE). One that had
+/// none gets only the fields that the user changed.
 ///
 /// If the user and another client changed the same field of an occurrence, `on_conflict`
 /// decides. Each different field keeps the change of its side.
@@ -166,7 +167,7 @@ pub(crate) fn keep_unedited_occurrences(
     icalendar: &str,
     earlier: &CalendarEvent,
     newer: Option<&CalendarEvent>,
-    of_series: &BTreeSet<String>,
+    own_fields: &BTreeMap<String, BTreeSet<String>>,
     on_conflict: OnConflict,
 ) -> KeptOccurrences {
     let mut result = KeptOccurrences::default();
@@ -209,8 +210,9 @@ pub(crate) fn keep_unedited_occurrences(
             .filter(|fields| !fields.contains_key(EXCLUDED));
         let has_newer = own.is_some();
         // The server has no override that this one could be in conflict with.
-        let is_gone =
-            of_series.contains(id) && newer.is_some_and(|event| own_value(event, id).is_none());
+        let had = own_fields.get(id);
+        let is_gone = had.is_some_and(BTreeSet::is_empty)
+            && newer.is_some_and(|event| own_value(event, id).is_none());
         let (own, series_of_own) = match (own, &series_newer) {
             (Some(own), Some(series)) => (own, series),
             _ => (before, &series_was),
@@ -235,11 +237,16 @@ pub(crate) fn keep_unedited_occurrences(
             let title = title.as_str().unwrap_or_default().to_owned();
             result.deleted.push((id.clone(), title));
         }
+        // A value that the editor showed from the old series is no value that the server removed.
+        let changed_on_the_server = |name: &str| {
+            let was_of_series = had.is_some_and(|had| !had.contains(name));
+            own.get(name) != before.get(name) && !(was_of_series && !own.contains_key(name))
+        };
         // The two sides gave a field, or a field that belongs to it, different values.
         let in_conflict = |name: &str| {
             let unit = fields_of_unit(&name);
             unit.iter().any(|name| is_edited(name))
-                && unit.iter().any(|name| own.get(*name) != before.get(*name))
+                && unit.iter().any(|name| changed_on_the_server(name))
                 && unit.iter().any(|name| {
                     value(own, series_of_own, name) != value(stated, &series_stated, name)
                 })

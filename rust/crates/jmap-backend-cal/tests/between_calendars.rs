@@ -5495,3 +5495,98 @@ fn a_change_of_a_deleted_occurrence_gives_a_notice() {
         assert_eq!(from.notices(), notices, "{context}");
     }
 }
+
+/// Another client changes the series while the editor of an occurrence is open.
+#[test]
+fn a_field_that_an_occurrence_had_from_its_series_is_no_conflict() {
+    let sauna = "2026-12-29T10:00:00";
+    let free = "2027-01-01T10:00:00";
+    let priority = json!({"priority": 5});
+    for online in [false, true] {
+        for (id, patch, mut expected) in [
+            (sauna, json!({"description": "New"}), json!({})),
+            (
+                sauna,
+                json!({"description": "New", format!("recurrenceOverrides/{sauna}/priority"): 5}),
+                priority.clone(),
+            ),
+            (
+                free,
+                json!({"description": "New", format!("recurrenceOverrides/{free}"): priority}),
+                priority.clone(),
+            ),
+        ] {
+            let context = format!("{patch}, online: {online}");
+            let mut event = series();
+            event["description"] = json!("Old");
+            let calendars = Calendars::with_event(event);
+            let from = &calendars.from;
+            let shown = match id == sauna {
+                true => retitled(from, "Sauna", "Sauna"),
+                false => {
+                    let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Team\r\n\
+                               DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+                    let texts = texts_of(from);
+                    let series = texts.iter().find(|text| text.contains("SUMMARY:Team"));
+                    occurrence_of_series(series.unwrap(), own)
+                }
+            };
+            let mine = shown.replace("DESCRIPTION:Old", "DESCRIPTION:Mine");
+            assert_ne!(shown, mine);
+            calendars.change_on_the_server(patch);
+            from.upload_and_refresh();
+            calendars.set_online(online);
+            from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            calendars.go_online(true);
+
+            if id == sauna {
+                expected["title"] = json!("Sauna");
+                expected["example.com:room"] = json!("7");
+            }
+            expected["description"] = json!("Mine");
+            let event = calendars.events().remove(0);
+            assert_eq!(event["description"], "New", "{context}");
+            assert_eq!(event["recurrenceOverrides"][id], expected, "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// The deletion or the change of the other client wins, as the upload asks for.
+#[test]
+fn a_field_of_an_occurrence_that_another_client_changed_is_a_conflict() {
+    let sauna = "recurrenceOverrides/2026-12-29T10:00:00";
+    for (had, patch, expected) in [
+        // The occurrence had this title itself, and the other client removed it.
+        (
+            json!({"title": "Sauna", "priority": 5}),
+            json!({"title": "Crew", format!("{sauna}/title"): null}),
+            json!({"priority": 5}),
+        ),
+        // The occurrence had the title of the series, and the other client gave it one.
+        (
+            json!({"priority": 5}),
+            json!({"title": "Crew", format!("{sauna}/title"): "Theirs"}),
+            json!({"priority": 5, "title": "Theirs"}),
+        ),
+    ] {
+        let mut event = series();
+        event["recurrenceOverrides"]["2026-12-29T10:00:00"] = had;
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let shown = texts.iter().find(|text| text.contains("PRIORITY:5"));
+        let mine = shown.unwrap().replace("SUMMARY:", "SUMMARY:My ");
+        calendars.change_on_the_server(patch);
+        from.upload_and_refresh();
+        calendars.set_online(false);
+        from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        calendars.go_online(true);
+
+        let event = calendars.events().remove(0);
+        assert_eq!(
+            event["recurrenceOverrides"]["2026-12-29T10:00:00"],
+            expected
+        );
+    }
+}
