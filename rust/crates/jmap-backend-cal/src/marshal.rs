@@ -456,7 +456,7 @@ unsafe fn take_referenced_time_zones(
 /// # Safety
 ///
 /// `zones` must be NULL or a valid `ETimezoneCache`.
-unsafe fn time_zone_definition(
+pub(crate) unsafe fn time_zone_definition(
     tzid: &CStr,
     zones: *mut ETimezoneCache,
 ) -> Option<Owned<ICalComponent>> {

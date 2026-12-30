@@ -26,6 +26,7 @@ mod missing_files;
 pub mod module;
 mod moved_base;
 mod occurrence;
+mod old_zones;
 pub mod ops;
 pub mod scheduling;
 mod split;

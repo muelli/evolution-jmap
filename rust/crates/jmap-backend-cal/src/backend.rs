@@ -105,6 +105,7 @@ use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
 use crate::occurrence;
+use crate::old_zones;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
@@ -458,6 +459,9 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             };
             // No refresh holds the cache yet.
             backend.settle(origin_of_rows(object.cast()));
+            if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(object.cast())) {
+                old_zones::add_missing(cache.as_ptr());
+            }
             moved_base::register(object);
             let source = e_backend_get_source(object.cast());
             if let Some(slot) = backend.last_known_color() {
