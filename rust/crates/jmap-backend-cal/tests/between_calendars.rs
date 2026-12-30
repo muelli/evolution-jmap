@@ -8129,3 +8129,34 @@ fn an_event_that_moved_back_can_change_again_in_the_same_editor() {
         assert_eq!(from.notices(), [""; 0], "{more}");
     }
 }
+
+/// The rule does not give this occurrence, and a client can name it by its time in UTC.
+#[test]
+fn an_older_additional_occurrence_stays_the_same_one_in_a_new_time_zone() {
+    let additional = "2026-12-30T15:00:00";
+    for (zone, id) in [
+        ("Europe/Berlin", "20261230T140000Z"),
+        ("America/New_York", "20261230T200000Z"),
+    ] {
+        for (new_zone, online) in [("Asia/Kolkata", true), ("Etc/UTC", false)] {
+            let context = format!("{zone}, {new_zone}");
+            let mut series = daily_in(zone);
+            series["recurrenceOverrides"] = json!({additional: {"title": "Own"}});
+            let calendars = Calendars::with_event(series);
+            let from = &calendars.from;
+            let editor = with_id(&retitled(from, "Own", "Chess"), id);
+            calendars.change_on_the_server(json!({"timeZone": new_zone}));
+            from.upload_and_refresh();
+
+            calendars.set_online(online);
+            from.save(&editor, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            assert_eq!(texts_of(from).len(), 2, "{context}");
+            calendars.go_online(true);
+
+            let event = &calendars.events()[0];
+            let expected = json!({additional: {"title": "Chess"}});
+            assert_eq!(event["recurrenceOverrides"], expected, "{context}");
+            assert_eq!(event["timeZone"], new_zone, "{context}");
+        }
+    }
+}

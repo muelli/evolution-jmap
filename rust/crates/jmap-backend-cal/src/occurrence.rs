@@ -224,12 +224,25 @@ unsafe fn row_with_time(
     rows: &Rows,
     time: &Owned<ICalTime>,
 ) -> Option<*mut ICalComponent> {
-    rows.events().find(|row| {
-        // SAFETY: the contract of this function, and `rows` keeps its events alive.
-        unsafe {
-            time_of(cache, *row)
-                .is_some_and(|own| i_cal_time_compare(own.as_ptr(), time.as_ptr()) == 0)
-        }
+    // SAFETY: the contract of this function, and `rows` keeps its events alive.
+    rows.events()
+        .find(|row| unsafe { is_at(cache, *row, time) })
+}
+
+/// Whether `event` is the changed occurrence at `time`.
+///
+/// # Safety
+///
+/// `cache`, `event` and `time` must be live.
+pub(crate) unsafe fn is_at(
+    cache: *mut ECalCache,
+    event: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe { time_of(cache, event) }.is_some_and(|own| {
+        // SAFETY: two live times.
+        unsafe { i_cal_time_compare(own.as_ptr(), time.as_ptr()) == 0 }
     })
 }
 

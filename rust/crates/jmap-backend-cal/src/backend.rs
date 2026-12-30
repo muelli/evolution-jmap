@@ -3182,10 +3182,15 @@ unsafe fn text_with_shown_time(
         let version = Owned::from_raw(marshal::component_from_ical(&version))?;
         let events = files::events_of(version.as_ptr());
         let mut events = events.iter().map(Owned::as_ptr);
-        let series = events.find(|event| files::occurrence_of(*event).is_none())?;
+        let series = events
+            .clone()
+            .find(|event| files::occurrence_of(*event).is_none())?;
         let zone = occurrence::zone_of_start(cache.as_ptr(), series)?;
         // The row of an earlier save can also be from before one more change of the time zone.
-        if !occurrence::has_occurrence(cache.as_ptr(), series, &time) {
+        // No rule gives an additional occurrence with changes of its own.
+        if !occurrence::has_occurrence(cache.as_ptr(), series, &time)
+            && !events.any(|event| occurrence::is_at(cache.as_ptr(), event, &time))
+        {
             return None;
         }
         let local = Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()))?;
