@@ -106,12 +106,14 @@ impl Until {
                 let is_date = i_cal_time_is_date(from.as_ptr()) != GFALSE;
                 let (days, seconds) = if is_date { (-1, 0) } else { (0, -1) };
                 i_cal_time_adjust(correct.as_ptr(), days, 0, 0, seconds);
+                let start = Owned::from_raw(i_cal_component_get_dtstart(series))?;
+                let count = count_before(series, &start, &from);
                 return Some(Self {
                     local: Owned::from_raw(i_cal_time_clone(from.as_ptr()))?,
                     from,
                     misread: Vec::new(),
                     correct,
-                    count: None,
+                    count,
                 });
             };
             let start = Owned::from_raw(i_cal_component_get_dtstart(series))?;
@@ -228,14 +230,14 @@ impl Split {
                     return None;
                 }
                 // The editor can show an occurrence that is gone. An additional one can also be
-                // before the start. Then no regular occurrence stays, and EDS writes a wrong end.
+                // before the start, and the rule can give no day at the start. Then no regular
+                // occurrence stays, and EDS writes a wrong end.
                 let start = occurrence::start_of(cache.as_ptr(), series);
                 let is_empty = start
                     .is_some_and(|start| i_cal_time_compare(from.as_ptr(), start.as_ptr()) <= 0);
-                if is_empty {
-                    let zone = occurrence::zone_of_start(cache.as_ptr(), series);
-                    until = Until::before(from, zone, series);
-                }
+                let zone = occurrence::zone_of_start(cache.as_ptr(), series);
+                until = Until::before(from, zone, series)
+                    .filter(|until| is_empty || until.count == Some(0));
             }
             let text = take_string(i_cal_component_as_ical_string(event));
             END.set(Some(End {

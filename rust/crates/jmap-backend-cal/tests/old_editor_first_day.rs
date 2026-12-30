@@ -198,3 +198,36 @@ fn an_all_day_series_with_an_additional_day_keeps_its_changed_occurrence() {
         assert_eq!(overrides.as_object().unwrap().len(), 2, "{event}");
     }
 }
+
+/// Another client can start a series on a day that its rule does not give.
+#[test]
+fn a_series_ends_if_only_its_start_stays() {
+    for (shape, _) in shapes() {
+        for is_online in [true, false] {
+            let name = format!("{shape} online={is_online}");
+            let (fixture, id) = with_series(&shape);
+            let tuesdays = json!({"@type": "RecurrenceRule", "frequency": "weekly", "count": 5,
+                "byDay": [{"@type": "NDay", "day": "tu"}]});
+            let account = fixture.server.account_id();
+            let patch = json!({ "recurrenceRule": tuesdays });
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+            let edited = edited_first_day(&fixture).replace("20261228", "20261229");
+            fixture.set_online(is_online);
+            let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            fixture.save(&edited, scope).unwrap();
+            let row = row(&fixture, "Daily");
+            assert!(row.contains("UNTIL=2026122"), "{name}: {row}");
+            assert!(!row.contains("EXDATE"), "{name}: {row}");
+            fixture.set_online(true);
+            let old = on_server(&fixture, "Daily");
+            let until = old["recurrenceRule"]["until"].as_str();
+            assert!(
+                until.is_some_and(|until| until < "2026-12-29T10:00:00"),
+                "{name}: {old}"
+            );
+            let new = on_server(&fixture, "Renamed");
+            assert_eq!(new["recurrenceRule"]["count"], json!(5), "{name}: {new}");
+        }
+    }
+}

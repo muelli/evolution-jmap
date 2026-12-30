@@ -16,7 +16,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed the first day of a repeating event and all future ones, and that day was
   gone from the event, or the event had an additional date before it. For example, you
   or another client had deleted or moved the day while the editor was open. The old
-  event then stayed beside the new one, often with no end. Now it ends.
+  event then stayed beside the new one, often with no end. Now it ends. The same
+  occurred if the event started on a day that its rule does not give, for example on
+  a Monday with a rule for each Tuesday, and you changed the first Tuesday.
 - An all-day repeating event had an additional date before its start. A change of its
   first regular day and all future ones removed the occurrences that you had changed
   before, with no message. Now they stay.
