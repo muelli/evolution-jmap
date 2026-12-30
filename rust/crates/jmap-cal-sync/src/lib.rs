@@ -543,8 +543,9 @@ fn names_guests(key: &str, value: &Value) -> bool {
 /// The property of an occurrence in a [`Base`] that is older than its series.
 ///
 /// The value is `1` if the occurrence showed only its series, so the server has no override
-/// for it. Else it is a list of the fields that the occurrence had itself. The editor showed
-/// the others from the series, before another client changed the series.
+/// for it. Else it is a list of the fields that the occurrence had itself, and of what it
+/// changed for each guest. The editor showed the others from the series, before another client
+/// changed the series.
 pub const SHOWN_OCCURRENCE: &str = "X-JMAP-SHOWN-OCCURRENCE";
 
 /// What [`CalSync::write_update`] does.

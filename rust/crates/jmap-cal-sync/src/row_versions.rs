@@ -13,6 +13,7 @@ use jmap_ical::event::{ical_to_event_with_iana_zones, unique_tzid_to_iana};
 use jmap_object_sync::edit_base::{STAMP, revision_of, versions_of, without_property};
 
 use crate::SHOWN_OCCURRENCE;
+use crate::patch::{PARTICIPANTS, own_guest_units};
 
 const BEGIN: &str = "BEGIN:VEVENT";
 const END: &str = "END:VEVENT";
@@ -78,9 +79,13 @@ impl Rows {
         let text = format!("{before}{}{occurrence}{after}", self.series);
         // The series can also have deleted and additional occurrences.
         let fields = self.id_of(occurrence).and_then(|id| {
-            let event = ical_to_event_with_iana_zones(&text).ok()?;
-            let fields = event.recurrence_overrides?.remove(&id)?;
-            Some(fields.as_object()?.keys().cloned().collect::<Vec<_>>())
+            let mut event = ical_to_event_with_iana_zones(&text).ok()?;
+            let own = event.recurrence_overrides.take()?.remove(&id)?;
+            let mut fields: Vec<_> = own.as_object()?.keys().cloned().collect();
+            if let Some(guests) = own.get(PARTICIPANTS) {
+                fields.extend(own_guest_units(&event, guests));
+            }
+            Some(fields)
         });
         match fields {
             Some(fields) => {

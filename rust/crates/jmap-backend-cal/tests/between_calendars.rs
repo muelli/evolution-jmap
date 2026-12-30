@@ -5708,3 +5708,54 @@ fn an_answer_for_one_occurrence_stays_beside_a_new_answer_for_the_series() {
         }
     }
 }
+
+/// An occurrence with an answer of its own for one guest, in an editor from before a refresh.
+#[test]
+fn an_answer_for_one_occurrence_stays_if_a_different_guest_has_an_own_answer() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let answer = |guest: &str| format!("participants/{guest}/participationStatus");
+    let of_sauna = |guest: &str| {
+        let answer = answer(guest).replace('/', "~1");
+        format!("recurrenceOverrides/{SAUNA}/{answer}")
+    };
+    for (path, expected) in [
+        (answer("bob"), "tentative"),
+        // Another client gave the occurrence itself an answer, and the upload asks for
+        // "keep server".
+        (of_sauna("bob"), "accepted"),
+    ] {
+        let mut event = series();
+        let guests = ["ann", "bob"].map(|name| {
+            let guest = json!({
+                "@type": "Participant",
+                "calendarAddress": format!("mailto:{name}@example.com"),
+                "roles": {"attendee": true},
+                "participationStatus": "needs-action",
+            });
+            (name.to_owned(), guest)
+        });
+        event["participants"] = Value::Object(guests.into_iter().collect());
+        event["recurrenceOverrides"] =
+            json!({SAUNA: {"title": "Sauna", answer("ann"): "declined"}});
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let shown = texts.iter().find(|text| text.contains("SUMMARY:Sauna"));
+        let mine = shown.unwrap().replace("\r\n ", "");
+        let mine = mine.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=TENTATIVE");
+        calendars.change_on_the_server(json!({path.as_str(): "accepted"}));
+        from.upload_and_refresh();
+        calendars.set_online(false);
+        from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        let own = &event["recurrenceOverrides"][SAUNA];
+        let status = |guest: &str| match &own[answer(guest)] {
+            Value::Null => &event["participants"][guest]["participationStatus"],
+            own => own,
+        };
+        assert_eq!(status("ann"), "declined", "{path}");
+        assert_eq!(status("bob"), expected, "{path}");
+    }
+}

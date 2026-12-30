@@ -259,13 +259,24 @@ pub(crate) fn keep_unedited_occurrences(
             };
             let was = value(before, &series_was, PARTICIPANTS);
             let now = value(stated, &series_stated, PARTICIPANTS);
-            let guests_of = |series: &Value| series.get(PARTICIPANTS).cloned();
-            let series_guests = guests_of(&series_was).filter(|_| !was_of_series(PARTICIPANTS));
-            let of_series = [
-                series_guests.unwrap_or_else(|| was.clone()),
-                guests_of(series_of_own).unwrap_or_default(),
-            ];
-            joined_guests(earlier, [was, own, now], Some(of_series), on_conflict)
+            let own_units = |series: &Value, guests: &Value| {
+                let of_series = series.get(PARTICIPANTS).cloned().unwrap_or_default();
+                guest_units(
+                    &with_guests(earlier, of_series),
+                    &with_guests(earlier, guests.clone()),
+                )
+            };
+            // The series in `earlier` is newer than an occurrence that has a mark.
+            let mut of_occurrence = match had {
+                Some(had) => had
+                    .iter()
+                    .filter(|name| *name != PARTICIPANTS)
+                    .cloned()
+                    .collect(),
+                None => own_units(&series_was, &was),
+            };
+            of_occurrence.extend(own_units(series_of_own, &own));
+            joined_guests(earlier, [was, own, now], Some(&of_occurrence), on_conflict)
         });
         result.refused |= on_conflict == OnConflict::Fail
             && guests.as_ref().is_some_and(|(_, conflict)| *conflict);
@@ -334,19 +345,17 @@ pub(crate) fn keep_unedited_occurrences(
 ///
 /// The three lists are the one before the edit, the one of the server and the one of the user.
 /// Each is a map of participants or null. `series` gives the other properties of the event.
-/// `of_series` has the guests of the series before the edit and on the server.
+/// `of_occurrence` has what the occurrence gives other values than its series, by
+/// [`conflict_unit`], before the edit or on the server.
 fn joined_guests(
     series: &CalendarEvent,
     lists: [Value; 3],
-    of_series: Option<[Value; 2]>,
+    of_occurrence: Option<&[String]>,
     on_conflict: OnConflict,
 ) -> (Value, bool) {
     let [was, own, edited] = lists.map(|guests| with_guests(series, guests));
     let mut conflicts = Events::conflicts(&was, &own, &edited);
-    if let Some(of_series) = of_series.filter(|_| !conflicts.is_empty()) {
-        let [series_was, series_now] = of_series.map(|guests| with_guests(series, guests));
-        let mut of_occurrence = guest_units(&series_was, &was);
-        of_occurrence.extend(guest_units(&series_now, &own));
+    if let Some(of_occurrence) = of_occurrence {
         // An answer that another client changed only for the series is no conflict. A guest
         // that is gone from the series still is one.
         conflicts.retain(|unit| {
@@ -368,6 +377,12 @@ fn guest_units(from: &CalendarEvent, to: &CalendarEvent) -> Vec<String> {
     units
         .map(|(path, value)| conflict_unit(path, value, from))
         .collect()
+}
+
+/// What differs between the guests of the series `event` and `guests` of an occurrence, by
+/// [`conflict_unit`].
+pub(crate) fn own_guest_units(event: &CalendarEvent, guests: &Value) -> Vec<String> {
+    guest_units(event, &with_guests(event, guests.clone()))
 }
 
 /// The guests of an occurrence after an update that got no answer, without the changes of
@@ -2419,7 +2434,7 @@ fn drop_answers_of_removed_guests(patch: &mut Map<String, Value>, current: &Cale
 
 const ALERTS: &str = "alerts";
 const KEYWORDS: &str = "keywords";
-const PARTICIPANTS: &str = "participants";
+pub(crate) const PARTICIPANTS: &str = "participants";
 const LOCATIONS: &str = "locations";
 
 /// Replaces the entries that remove each server entry of the map `property`
