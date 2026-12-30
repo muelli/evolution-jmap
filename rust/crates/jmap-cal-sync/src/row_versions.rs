@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use jmap_ical::event::ical_to_event_with_iana_zones;
+use jmap_ical::event::{ical_to_event_with_iana_zones, unique_tzid_to_iana};
 use jmap_object_sync::edit_base::{STAMP, revision_of, versions_of, without_property};
 
 use crate::SHOWN_OCCURRENCE;
@@ -117,12 +117,21 @@ fn zone_of(line: &str) -> Option<(Zone, &str)> {
     digits.contains('T').then_some(((parameters, utc), digits))
 }
 
+/// `zone` with a short name. An editor can write the name as libical does, for example
+/// `/freeassociation.sourceforge.net/Europe/Berlin`.
+fn short((parameters, utc): &Zone) -> Zone {
+    let name = parameters.strip_prefix(";TZID=");
+    let name = name.and_then(|name| unique_tzid_to_iana(name.trim_matches('"')));
+    let parameters = name.map_or(parameters.clone(), |name| format!(";TZID={name}"));
+    (parameters, utc)
+}
+
 /// `event` with the lines `names` in the zone `to`, if they are in the zone `from`.
 fn with_zone(event: &str, names: &[&str], from: &Zone, to: &Zone) -> String {
     let lines = event.split_inclusive('\n').map(|line| {
         let name = names.iter().find(|name| is_line_of(line, name));
         match name.zip(zone_of(line)) {
-            Some((name, (zone, digits))) if zone == *from => {
+            Some((name, (zone, digits))) if short(&zone) == short(from) => {
                 format!("{name}{}:{digits}{}\r\n", to.0, to.1)
             }
             _ => line.to_owned(),

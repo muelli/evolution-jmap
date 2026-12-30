@@ -4620,6 +4620,55 @@ fn an_older_occurrence_in_a_new_time_zone_takes_an_edit_after_a_lost_answer() {
     }
 }
 
+/// The editor can write the name of a zone as libical does.
+#[test]
+fn an_older_occurrence_with_a_long_zone_name_goes_to_the_new_time_zone() {
+    let new_zone = json!("America/New_York");
+    let all = ["DTSTART", "DTEND", "RECURRENCE-ID"];
+    for online in [true, false] {
+        for names in [&all[..2], &all] {
+            for is_moved in [false, true] {
+                let mut event = series();
+                event["timeZone"] = json!("Europe/Berlin");
+                let calendars = Calendars::with_event(event);
+                let from = &calendars.from;
+                let mut open = retitled(from, "Sauna", "Chess");
+                let end = if is_moved { "10" } else { "11" };
+                let end = format!("DTEND;TZID=Europe/Berlin:20261229T{end}0000");
+                open = open.replace("DURATION:PT1H", &end);
+                if is_moved {
+                    let start = "DTSTART;TZID=Europe/Berlin:20261229T";
+                    assert!(open.contains(start), "{open}");
+                    open = open.replace(&format!("{start}10"), &format!("{start}09"));
+                }
+                for name in names {
+                    let long = format!("{name};TZID=/freeassociation.sourceforge.net/Europe/");
+                    open = open.replace(&format!("{name};TZID=Europe/"), &long);
+                    assert!(open.contains(&long), "{open}");
+                }
+                calendars.change_on_the_server(json!({"timeZone": new_zone}));
+                from.upload_and_refresh();
+                let mut expected = calendars.events().remove(0);
+                calendars.set_online(online);
+                from.save(&open, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+                calendars.go_online(true);
+
+                let overrides = &mut expected["recurrenceOverrides"];
+                let own = &mut overrides["2026-12-29T10:00:00"];
+                own["title"] = json!("Chess");
+                if is_moved {
+                    own["start"] = json!("2026-12-29T09:00:00");
+                    own["timeZone"] = json!("Europe/Berlin");
+                }
+                let after = calendars.events().remove(0);
+                let case = format!("{online}, {names:?}, {is_moved}");
+                assert_eq!(after["timeZone"], new_zone, "{case}");
+                assert_eq!(after["recurrenceOverrides"], *overrides, "{case}");
+            }
+        }
+    }
+}
+
 /// The occurrence of the day before can still run at the start of this one.
 #[test]
 fn an_unchanged_occurrence_in_an_open_editor_can_move_to_the_day_before() {
