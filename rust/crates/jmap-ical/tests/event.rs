@@ -49728,3 +49728,50 @@ fn a_space_from_a_paste_at_the_edge_of_an_address_keeps_the_person() {
         );
     }
 }
+
+/// The series has only the guest `bob`, but the override also has a path to `ann`.
+#[test]
+fn a_path_to_a_missing_guest_hides_no_other_value_of_an_occurrence() {
+    let guest = |status: &str| {
+        json!({"@type": "Participant", "calendarAddress": "mailto:bob@example.com",
+               "roles": {"attendee": true}, "participationStatus": status})
+    };
+    let text = |own: Value| {
+        let event: CalendarEvent = serde_json::from_value(json!({
+            "@type": "Event", "uid": "u", "title": "Team", "start": "2026-12-28T10:00:00",
+            "timeZone": "Etc/UTC", "duration": "PT1H",
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+            "participants": {"bob": guest("needs-action")},
+            "locations": {"1": {"@type": "Location", "name": "Hall"}},
+            "recurrenceOverrides": {"2026-12-29T10:00:00": own},
+        }))
+        .unwrap();
+        event_to_ical(&event)
+    };
+    let shown = |own: Value| {
+        let shown = ical_to_event(&text(own)).unwrap();
+        let own = shown.recurrence_overrides?.remove("2026-12-29T10:00:00")?;
+        let guests = own["participants"].as_object().cloned().unwrap_or_default();
+        let answers = guests.values().map(|guest| {
+            let of = |name: &str| guest[name].as_str().unwrap_or_default().to_owned();
+            (of("calendarAddress"), of("participationStatus"))
+        });
+        Some((own["title"].clone(), answers.collect::<Vec<_>>()))
+    };
+    let missing = "participants/ann/participationStatus";
+    let bob = "participants/bob/participationStatus";
+    let declined = vec![("mailto:bob@example.com".to_owned(), "declined".to_owned())];
+    assert_eq!(
+        shown(json!({missing: "accepted", bob: "declined", "title": "Sauna"})),
+        Some((json!("Sauna"), declined.clone()))
+    );
+    assert_eq!(
+        shown(json!({missing: "accepted", bob: "declined"})),
+        Some((Value::Null, declined))
+    );
+    // With no other value, the occurrence is no component of its own.
+    for path in [missing, "locations/2/name"] {
+        let text = text(json!({path: "accepted"}));
+        assert!(!text.contains("RECURRENCE-ID"), "{text}");
+    }
+}

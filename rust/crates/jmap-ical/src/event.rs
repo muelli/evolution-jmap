@@ -2200,6 +2200,16 @@ pub fn override_maps_by(
 /// The override with each pointer key (RFC 8984 §1.4.9) applied to the series
 /// value, so every key is a whole property. `None` for a patch §1.4.9 rejects.
 pub fn override_fields(series: &CalendarEvent, patch: &Value) -> Option<Map<String, Value>> {
+    applied_fields(series, patch, false)
+}
+
+/// As [`override_fields`]. `skip_missing` leaves out a pointer that has no parent, for
+/// example the answer of a guest that is not in the series any more.
+fn applied_fields(
+    series: &CalendarEvent,
+    patch: &Value,
+    skip_missing: bool,
+) -> Option<Map<String, Value>> {
     let patch = patch.as_object()?;
     let keys: Vec<&String> = patch.keys().collect();
     // §1.4.9 rule 3: no pointer may be the prefix of another.
@@ -2217,12 +2227,20 @@ pub fn override_fields(series: &CalendarEvent, patch: &Value) -> Option<Map<Stri
             continue;
         };
         let name = unescaped_pointer(name);
-        if !fields.contains_key(&name) {
+        let is_new = !fields.contains_key(&name);
+        if is_new {
             let series = whole.get_or_insert_with(|| serde_json::to_value(series).ok());
             let held = series.as_ref()?.get(&name).cloned().unwrap_or(Value::Null);
             fields.insert(name.clone(), held);
         }
-        patch_at(fields.get_mut(&name)?, path, value)?;
+        if patch_at(fields.get_mut(&name)?, path, value).is_none() {
+            if !skip_missing {
+                return None;
+            }
+            if is_new {
+                fields.remove(&name);
+            }
+        }
     }
     Some(fields)
 }
@@ -3010,8 +3028,9 @@ fn modified_instance(event: &CalendarEvent, id: &str, patch: &Value) -> Option<C
     if excluded(patch) {
         return None;
     }
-    // A patch whose pointers do not resolve still draws its whole keys.
-    let fields = override_fields(event, patch).or_else(|| patch.as_object().cloned())?;
+    // A pointer that does not resolve hides no other key. If one pointer is the prefix of
+    // another, the patch still draws its whole keys.
+    let fields = applied_fields(event, patch, true).or_else(|| patch.as_object().cloned())?;
     let mut instance = inherited_instance(event, id);
 
     let mut modified = false;

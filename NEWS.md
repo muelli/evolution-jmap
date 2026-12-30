@@ -30,6 +30,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed an occurrence of a repeating event offline, and another client
   deleted that occurrence. Your change was lost with no message. The occurrence
   stays deleted, but now Evolution tells you.
+- Another client removed a guest from a repeating event, and one occurrence still
+  had an answer of that guest. Evolution then showed wrong answers of the other
+  guests in that occurrence, and an answer that you gave there offline was lost.
+  Now the answers are correct, and yours reaches the server.
 - An invitation can have a time zone of its own, for example "Customized Time
   Zone" from Exchange. When you accepted or saved such an event, its time could
   be wrong in other time zones, or the server refused the event. Now the event

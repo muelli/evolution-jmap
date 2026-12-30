@@ -5980,3 +5980,57 @@ fn an_answer_for_one_occurrence_stays_if_a_different_guest_has_an_own_answer() {
         assert_eq!(status("bob"), expected, "{path}");
     }
 }
+
+/// Another client removes a guest from the series, but not the answer of that guest for one
+/// occurrence.
+#[test]
+fn an_answer_for_one_occurrence_stays_if_a_different_guest_leaves_the_series() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let answer = |guest: &str| format!("participants/{guest}/participationStatus");
+    for refreshed in [false, true] {
+        let mut event = series();
+        let guests = ["ann", "bob"].map(|name| {
+            let guest = json!({
+                "@type": "Participant",
+                "calendarAddress": format!("mailto:{name}@example.com"),
+                "roles": {"attendee": true},
+                "participationStatus": "needs-action",
+            });
+            (name.to_owned(), guest)
+        });
+        event["participants"] = Value::Object(guests.into_iter().collect());
+        event["recurrenceOverrides"] = json!({SAUNA: {
+            "title": "Sauna", answer("ann"): "accepted", answer("bob"): "declined",
+        }});
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let sauna = || {
+            let mut texts = texts_of(from).into_iter();
+            let text = texts.find(|text| text.contains("SUMMARY:Sauna"));
+            text.unwrap().replace("\r\n ", "")
+        };
+        let mut shown = sauna();
+        if refreshed {
+            calendars.change_on_the_server(json!({"participants/ann": null}));
+            from.upload_and_refresh();
+            shown = sauna();
+            assert!(!shown.contains("ann@example.com"), "{shown}");
+        }
+        assert!(shown.contains("PARTSTAT=DECLINED"), "{shown}");
+        let mine = shown.replace("PARTSTAT=DECLINED", "PARTSTAT=TENTATIVE");
+        calendars.set_online(false);
+        from.save(&mine, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        if !refreshed {
+            calendars.change_on_the_server(json!({"participants/ann": null}));
+        }
+        calendars.go_online(true);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["participants"]["ann"], Value::Null);
+        assert_eq!(
+            event["recurrenceOverrides"][SAUNA],
+            json!({"title": "Sauna", answer("bob"): "tentative"}),
+            "refreshed: {refreshed}"
+        );
+    }
+}
