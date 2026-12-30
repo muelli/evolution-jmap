@@ -894,6 +894,18 @@ own. The scenario does these steps and checks:
    description of the user. The second one must keep the title that the test set.
    The two series must not change.
 
+### `event-changed-occurrence-goes`
+
+The account has two daily series that start yesterday. Today has a title of its own in
+each one. The scenario does these steps and checks:
+
+1. Another client undoes the change of the first series. The calendar must show today
+   with the title of the series.
+2. The user deletes the occurrence of today in the second series. The calendar must not
+   show it, and tomorrow it must show both series.
+
+The log must show no error of evolution-jmap.
+
 ### `event-save-occurrence-twice`
 
 The account has a daily series in Tokyo that starts yesterday. The scenario does
