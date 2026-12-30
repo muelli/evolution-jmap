@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! "This and future" from a day with no regular occurrence of the series before it.
+//! "This and future" from a day at the start or at the end of a series, where EDS writes no
+//! correct end.
 
 mod common;
 #[path = "common/offline_upload.rs"]
@@ -228,6 +229,43 @@ fn a_series_ends_if_only_its_start_stays() {
             );
             let new = on_server(&fixture, "Renamed");
             assert_eq!(new["recurrenceRule"]["count"], json!(5), "{name}: {new}");
+        }
+    }
+}
+
+/// A server can end a series at the start of its last occurrence. EDS compares this end, in UTC,
+/// with the local time of the occurrence.
+#[test]
+fn a_series_ends_before_its_last_day() {
+    // EDS shows `Etc/GMT-5` as UTC, and thus not the last day of such a series.
+    let is_shown = |shape: &Value| shape["timeZone"] != json!("Etc/GMT-5");
+    for (shape, _) in shapes().into_iter().filter(|(shape, _)| is_shown(shape)) {
+        for is_online in [true, false] {
+            let name = format!("{shape} online={is_online}");
+            let (fixture, id) = with_series(&shape);
+            let start = on_server_alone(&fixture)["start"].clone();
+            let last = start.as_str().unwrap().replace("12-28", "12-31");
+            let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "until": last});
+            let account = fixture.server.account_id();
+            let patch = json!({ "recurrenceRule": rule });
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+            let edited = edited_first_day(&fixture).replace("20261228", "20261231");
+            fixture.set_online(is_online);
+            let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            fixture.save(&edited, scope).unwrap();
+            let text = row(&fixture, "Daily");
+            assert!(text.contains("UNTIL=202612"), "{name}: {text}");
+            assert!(!text.contains("EXDATE"), "{name}: {text}");
+            fixture.set_online(true);
+            let old = on_server(&fixture, "Daily");
+            let until = old["recurrenceRule"]["until"].as_str().unwrap();
+            assert!(
+                ("2026-12-30"..last.as_str()).contains(&until),
+                "{name}: {old}"
+            );
+            let new = on_server(&fixture, "Renamed");
+            assert_eq!(new["start"], json!(last), "{name}: {new}");
         }
     }
 }

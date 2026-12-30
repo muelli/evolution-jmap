@@ -82,8 +82,8 @@ struct Until {
     from: Owned<ICalTime>,
     /// The same time in the time zone of the start.
     local: Owned<ICalTime>,
-    /// The ends that EDS can write. EDS before 3.57.3 reads the UTC time in the time zone of the
-    /// series, and each EDS shows a zone such as `Etc/GMT-5` as UTC.
+    /// The ends that EDS can write or keep. EDS before 3.57.3 reads the UTC time in the time zone
+    /// of the series, and each EDS shows a zone such as `Etc/GMT-5` as UTC.
     misread: Vec<Owned<ICalTime>>,
     correct: Owned<ICalTime>,
     /// The number of occurrences that stay, for a rule with a `COUNT`.
@@ -145,6 +145,22 @@ impl Until {
                 from,
             })
         }
+    }
+}
+
+/// The `UNTIL` of `series`.
+///
+/// # Safety
+///
+/// `series` must be live.
+unsafe fn end_of(series: *mut ICalComponent) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let line = i_cal_component_get_first_property(series, I_CAL_RRULE_PROPERTY);
+        let line = Owned::from_raw(line)?;
+        let rule = Owned::from_raw(i_cal_property_get_rrule(line.as_ptr()))?;
+        let end = Owned::from_raw(i_cal_recurrence_get_until(rule.as_ptr()))?;
+        (i_cal_time_is_null_time(end.as_ptr()) == GFALSE).then_some(end)
     }
 }
 
@@ -235,9 +251,16 @@ impl Split {
                 let start = occurrence::start_of(cache.as_ptr(), series);
                 let is_empty = start
                     .is_some_and(|start| i_cal_time_compare(from.as_ptr(), start.as_ptr()) <= 0);
+                // EDS compares an end in UTC with the local time of the occurrence. It then does
+                // not see a late occurrence, and keeps the end.
+                let kept = end_of(series)
+                    .filter(|end| i_cal_time_compare(end.as_ptr(), from.as_ptr()) >= 0);
                 let zone = occurrence::zone_of_start(cache.as_ptr(), series);
                 until = Until::before(from, zone, series)
-                    .filter(|until| is_empty || until.count == Some(0));
+                    .filter(|until| is_empty || until.count == Some(0) || kept.is_some());
+                if let Some(until) = &mut until {
+                    until.misread.extend(kept);
+                }
             }
             let text = take_string(i_cal_component_as_ical_string(event));
             END.set(Some(End {

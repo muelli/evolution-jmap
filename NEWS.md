@@ -13,6 +13,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the
   screen. Now each dismissal reaches the server.
+- A repeating event ended exactly at the start of its last occurrence, and you changed
+  this last occurrence with "This and Future". In a time zone east of UTC, the day
+  then showed two times, also on the server. Now it shows one time.
 - You changed the first day of a repeating event and all future ones, and that day was
   gone from the event, or the event had an additional date before it. For example, you
   or another client had deleted or moved the day while the editor was open. The old
