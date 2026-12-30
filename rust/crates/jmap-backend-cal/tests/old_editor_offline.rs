@@ -500,3 +500,40 @@ fn a_deleted_day_stays_deleted_after_a_change_from_the_first_day_on() {
     assert_eq!(events[0]["title"], "Renamed");
     assert!(events[0].to_string().contains("Room"), "{events:?}");
 }
+
+/// Two editors of Thursday are open, and each one adds one of `entries`.
+fn day_after_two_editors(entries: [&str; 2], online: bool) -> Value {
+    let (fixture, _) = with_series();
+    let opened = thursday(&fixture);
+    fixture.set_online(online);
+    for entry in entries {
+        let edited = opened.replacen("END:VEVENT", &format!("{entry}\r\nEND:VEVENT"), 1);
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    }
+    fixture.set_online(true);
+    fixture.overrides("daily-1").remove(THURSDAY).unwrap()
+}
+
+#[test]
+fn two_editors_each_add_a_category_to_a_day() {
+    for online in [true, false] {
+        let own = day_after_two_editors(["CATEGORIES:mine", "CATEGORIES:other"], online);
+        let both = json!({"mine": true, "other": true});
+        assert_eq!(own["keywords"], both, "online: {online}");
+    }
+}
+
+#[test]
+fn two_editors_each_add_a_reminder_to_a_day() {
+    let alarm = |before: &str| {
+        format!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Daily\r\n\
+             TRIGGER;RELATED=START:-PT{before}M\r\nEND:VALARM"
+        )
+    };
+    for online in [true, false] {
+        let own = day_after_two_editors([&alarm("5"), &alarm("15")], online);
+        let alerts = own["alerts"].as_object().map_or(0, |alerts| alerts.len());
+        assert_eq!(alerts, 2, "online: {online}, {own}");
+    }
+}

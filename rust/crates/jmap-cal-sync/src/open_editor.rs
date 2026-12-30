@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use jmap_proto::calendars::CalendarEvent;
+use serde_json::Value;
 
 use crate::later_part::{RULES, TIMES, event_of, is_line_of, own_lines};
 
@@ -43,6 +44,27 @@ const NAMES: [&str; 6] = [
 /// The first line of the alarms, which [`own_lines`] gives as one entry.
 const ALARMS: &str = "BEGIN";
 
+const ALARM_END: &str = "END:VALARM\r\n";
+
+/// One reminder of an event.
+struct Alarm {
+    /// The key on the server. A new reminder has none.
+    name: Option<String>,
+    /// The reminder on the server, or its text if the server cannot have it.
+    alert: Value,
+    text: String,
+}
+
+impl Alarm {
+    /// The reminder in `alarms` with the name of this one, or an equal one.
+    fn find_in<'a>(&self, alarms: &'a [Alarm]) -> Option<&'a Alarm> {
+        let has_name = |other: &&Alarm| self.name.is_some() && other.name == self.name;
+        let is_equal = |other: &&Alarm| other.alert == self.alert;
+        let named = alarms.iter().find(has_name);
+        named.or_else(|| alarms.iter().find(is_equal))
+    }
+}
+
 /// The lines of one event, and the event itself.
 struct Side {
     lines: Vec<String>,
@@ -65,6 +87,25 @@ impl Side {
         let names = lines.flat_map(|line| categories_in(entry_of(line)));
         names
             .map(|name| format!("{CATEGORIES}:{name}\r\n"))
+            .collect()
+    }
+
+    fn alarms(&self) -> Vec<Alarm> {
+        let of_event = self.lines.iter().filter(|line| group_of(line) != ALARMS);
+        let of_event: Vec<String> = of_event.cloned().collect();
+        let alarms = self.lines_of(ALARMS).concat();
+        let alarms = alarms.split_inclusive(ALARM_END);
+        alarms
+            .map(|text| {
+                let event = event_of(&[&of_event[..], &[text.to_owned()]].concat());
+                let alerts = event.and_then(|event| event.alerts).unwrap_or_default();
+                let name = text.lines().find_map(|line| line.strip_prefix("UID:"));
+                Alarm {
+                    name: name.map(str::to_owned),
+                    alert: alerts.into_values().next().unwrap_or_else(|| text.into()),
+                    text: text.to_owned(),
+                }
+            })
             .collect()
     }
 
@@ -103,6 +144,8 @@ pub fn with_later_changes(edited: &str, was: &str, now: &str) -> Option<String> 
         }
         let new = if is_same(group, &edited, &was) {
             now.lines_of(group)
+        } else if group == ALARMS {
+            joined_alarms([&edited, &was, &now].map(Side::alarms))
         } else if LISTS.contains(&group) {
             joined_list([&edited, &was, &now].map(|side| side.lines_of(group)))
         } else if let Some(times) = joined_times(&edited, &was, &now).filter(|_| group == START) {
@@ -188,6 +231,23 @@ fn joined_list([edited, was, now]: [Vec<String>; 3]) -> Vec<String> {
     });
     let is_new = |line: &&String| find(&was, line).is_none() && find(&edited, line).is_none();
     kept.chain(now.iter().filter(is_new).cloned()).collect()
+}
+
+/// The text of the reminders `edited`, with those that came, changed or went from `was` to `now`.
+fn joined_alarms([edited, was, now]: [Vec<Alarm>; 3]) -> Vec<String> {
+    let kept = edited.iter().filter_map(|alarm| match alarm.find_in(&was) {
+        Some(old) if old.alert == alarm.alert => old.find_in(&now),
+        _ => Some(alarm),
+    });
+    let is_new = |alarm: &&Alarm| alarm.find_in(&was).or(alarm.find_in(&edited)).is_none();
+    let joined: String = kept
+        .chain(now.iter().filter(is_new))
+        .map(|alarm| &*alarm.text)
+        .collect();
+    Some(joined)
+        .filter(|text| !text.is_empty())
+        .into_iter()
+        .collect()
 }
 
 /// The value of `line` without its parameters: the time, the address or the file.
@@ -362,5 +422,66 @@ mod tests {
             "{joined}"
         );
         assert!(!joined.contains(&old), "{joined}");
+    }
+
+    #[test]
+    fn each_side_can_change_the_alarms() {
+        let alarm = |name: &str, minutes: u8| {
+            let name = match name {
+                "" => String::new(),
+                name => format!("UID:{name}\r\n"),
+            };
+            format!(
+                "BEGIN:VALARM\r\n{name}ACTION:DISPLAY\r\nTRIGGER:-PT{minutes}M\r\nEND:VALARM\r\n"
+            )
+        };
+        let [a, b, a_user, a_later] =
+            [("a", 5), ("b", 10), ("a", 6), ("a", 7)].map(|(name, minutes)| alarm(name, minutes));
+        let [user, later] = [20, 30].map(|minutes| alarm("", minutes));
+        for (edited, was, now, expected) in [
+            // Each side adds one.
+            (
+                vec![&a, &user],
+                vec![&a],
+                vec![&a, &later],
+                vec![&a, &user, &later],
+            ),
+            (vec![&user], vec![], vec![&later], vec![&user, &later]),
+            // Each side adds the same one.
+            (
+                vec![&a, &user],
+                vec![&a],
+                vec![&a, &b, &user],
+                vec![&a, &user, &b],
+            ),
+            // One side removes or changes one, and the other side adds one.
+            (
+                vec![&b],
+                vec![&a, &b],
+                vec![&a, &b, &later],
+                vec![&b, &later],
+            ),
+            (vec![&a, &b, &user], vec![&a, &b], vec![&b], vec![&b, &user]),
+            (
+                vec![&a, &user],
+                vec![&a],
+                vec![&a_later],
+                vec![&a_later, &user],
+            ),
+            // Both sides change or remove all of them.
+            (vec![&a_user], vec![&a], vec![&a_later], vec![&a_user]),
+            (vec![&a], vec![&a, &b], vec![&b], vec![]),
+        ] {
+            let [edited, was, now] = [edited, was, now].map(|alarms| {
+                let alarms: String = alarms.into_iter().map(String::as_str).collect();
+                event(&[START, HOUR, &alarms])
+            });
+            let joined = with_later_changes(&edited, &was, &now).unwrap_or(edited);
+            let expected: String = expected.into_iter().map(String::as_str).collect();
+            assert_eq!(
+                own_lines(&joined).get(4).cloned().unwrap_or_default(),
+                expected
+            );
+        }
     }
 }
