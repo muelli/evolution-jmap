@@ -1827,6 +1827,30 @@ fn is_cut_off(
     }
 }
 
+/// Removes each deletion of an occurrence that is not in `earlier`, if `patch` removes the rule.
+///
+/// Evolution removes each `EXDATE` that it knows with the rule. One that stays at the start of
+/// the single event hides that event.
+pub(crate) fn drop_unseen_deletions_with_rule(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    earlier: &CalendarEvent,
+) {
+    if patch.get(RECURRENCE_RULE) != Some(&Value::Null) {
+        return;
+    }
+    let unseen: Vec<&String> = overrides_left(patch, current)
+        .filter(|(id, held)| excluded(held) && !own_value(earlier, id).is_some_and(excluded))
+        .map(|(id, _)| id)
+        .collect();
+    for id in unseen {
+        patch.insert(format!("{OVERRIDES}/{}", escaped(id)), Value::Null);
+    }
+    if let Some(held) = &current.recurrence_overrides {
+        no_entries_left(patch, OVERRIDES, held);
+    }
+}
+
 /// Removes each occurrence after the new end of the series that only a different client changed.
 ///
 /// `base` is the event before the edit. An occurrence of `edited` stays, and one that the rule of

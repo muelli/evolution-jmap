@@ -72,3 +72,37 @@ fn a_received_message_brings_a_deleted_occurrence_back() {
     let own = save_series(json!({"title": "Quiz"}), deleted, received);
     assert_eq!(own, Value::Null);
 }
+
+/// The text has no rule any more, but it still names a deletion that the editor knew.
+#[test]
+fn a_known_deletion_in_the_text_stays_without_the_rule() {
+    const OTHER: &str = "2026-12-12T10:00:00";
+    const THIRD: &str = "2026-12-13T10:00:00";
+    let deleted = json!({"excluded": true});
+    let fixture = Fixture::start();
+    let id = fixture.seed(&fixture.ours, "Weekly", "2026-12-10T10:00:00");
+    let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "count": 6});
+    let mut known = json!({DAY: deleted});
+    fixture.patch(
+        &id,
+        json!({"recurrenceRule": rule, "recurrenceOverrides": known}),
+    );
+    let sync = fixture.sync();
+    let base = sync.load_component(id.as_str()).unwrap().icalendar;
+    let unseen = format!("recurrenceOverrides/{OTHER}");
+    let titled = format!("recurrenceOverrides/{THIRD}");
+    fixture.patch(&id, json!({unseen: deleted, titled: {"title": "Quiz"}}));
+
+    let lines = base.split_inclusive('\n');
+    let edited: String = lines.filter(|line| !line.starts_with("RRULE")).collect();
+    let since = Base {
+        icalendar: &base,
+        on_conflict: OnConflict::KeepLocal,
+    };
+    sync.save_component_since(Some(since), &edited, Some(id.as_str()), Itip::Send)
+        .unwrap();
+    let event = serde_json::to_value(fixture.event(&id)).unwrap();
+    assert_eq!(event["recurrenceRule"], Value::Null);
+    known[THIRD] = json!({"title": "Quiz"});
+    assert_eq!(event["recurrenceOverrides"], known);
+}

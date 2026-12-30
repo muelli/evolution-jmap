@@ -5235,6 +5235,39 @@ fn a_save_of_the_series_in_an_old_editor_keeps_an_occurrence_deleted() {
     }
 }
 
+/// In an old editor, the user makes a single event of a series whose first occurrence another client
+/// deleted. A deletion at the start of a single event would hide the event.
+#[test]
+fn a_series_that_becomes_a_single_event_in_an_old_editor_stays_visible() {
+    const FIRST: &str = "2026-12-28T10:00:00";
+    for online in [true, false] {
+        for own in [json!({}), json!({FIRST: {"title": "Quiz"}})] {
+            let mut event = series();
+            event["recurrenceOverrides"] = own.clone();
+            let calendars = Calendars::with_event(event);
+            let from = &calendars.from;
+            let texts = texts_of(from);
+            let open = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+            let lines = open.split_inclusive('\n');
+            let edited: String = lines.filter(|line| !line.starts_with("RRULE")).collect();
+            calendars.change_on_the_server(json!({
+                "recurrenceOverrides": {FIRST: {"excluded": true}},
+            }));
+            from.upload_and_refresh();
+            calendars.set_online(online);
+            from.save(&edited, Some(E_CAL_OBJ_MOD_ALL)).unwrap();
+            calendars.go_online(true);
+
+            let event = calendars.events().remove(0);
+            let which = format!("online: {online}, {own}");
+            assert_eq!(event["recurrenceRule"], Value::Null, "{which}");
+            assert_eq!(event["recurrenceOverrides"], Value::Null, "{which}");
+            let rows = texts_of(from);
+            assert!(!rows.concat().contains("EXDATE"), "{which}: {rows:?}");
+        }
+    }
+}
+
 /// The create of an event got no answer, and both sides change its title since then.
 #[test]
 fn a_new_event_keeps_the_value_of_the_user() {

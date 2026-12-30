@@ -43,6 +43,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You had a repeating event open in the editor while another client deleted an
   occurrence that had a change of its own. When you then saved the event, that
   occurrence came back with no message. Now it stays deleted.
+- You had a repeating event open in the editor while another client deleted its
+  first occurrence. When you then made it an event that does not repeat, the
+  calendar did not show it any more. Now it shows the event.
 - You changed an occurrence and all future ones, and a later occurrence had a
   change of its own. The calendar then showed that day two times: in the new
   series and in the old one. Now it shows the day one time, as in the new series.
