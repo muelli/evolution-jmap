@@ -8160,3 +8160,36 @@ fn an_older_additional_occurrence_stays_the_same_one_in_a_new_time_zone() {
         }
     }
 }
+
+/// Another client changes a series while its editor is open. Then the user selects a different
+/// calendar in that editor.
+#[test]
+fn a_series_that_moves_in_an_old_editor_gives_no_new_value_to_its_occurrences() {
+    let new = json!({"description": "New", "priority": 5, "duration": "PT2H"});
+    for (online, target_first) in WAYS {
+        let context = format!("online: {online}, target first: {target_first}");
+        let mut event = series();
+        event["description"] = json!("Old");
+        let calendars = Calendars::with_event(event);
+        let (from, to) = (&calendars.from, &calendars.to);
+        calendars.change_unseen(online, new.clone());
+        let rows = texts_of(from);
+        let row = rows.iter().find(|text| text.contains("RRULE")).unwrap();
+        let text = row.replace("SUMMARY:Team", "SUMMARY:Board");
+
+        to.save(&text, None).unwrap();
+        from.remove(ID);
+        // Evolution saves the text of the editor again after the move.
+        to.modify_all(&text).unwrap();
+        calendars.go_online(target_first);
+
+        let event = &calendars.events()[0];
+        assert_eq!(event["title"], "Board", "{context}");
+        for (field, value) in new.as_object().unwrap() {
+            assert_eq!(&event[field], value, "{context}");
+        }
+        let overrides = &event["recurrenceOverrides"];
+        assert_eq!(overrides, &series()["recurrenceOverrides"], "{context}");
+        assert_eq!(calendars.rows()[0], 0, "{context}");
+    }
+}
