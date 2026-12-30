@@ -108,7 +108,7 @@ pub(crate) unsafe fn store_of_occurrences(
 /// # Safety
 ///
 /// `component` must be live.
-unsafe fn events_of(component: *mut ICalComponent) -> Vec<Owned<ICalComponent>> {
+pub(crate) unsafe fn events_of(component: *mut ICalComponent) -> Vec<Owned<ICalComponent>> {
     // SAFETY: the contract of this function. `Owned` takes a new reference.
     unsafe {
         if i_cal_component_isa(component) == I_CAL_VEVENT_COMPONENT {
@@ -125,7 +125,7 @@ unsafe fn events_of(component: *mut ICalComponent) -> Vec<Owned<ICalComponent>> 
 /// # Safety
 ///
 /// `event` must be live.
-unsafe fn occurrence_of(event: *mut ICalComponent) -> Option<String> {
+pub(crate) unsafe fn occurrence_of(event: *mut ICalComponent) -> Option<String> {
     // SAFETY: the contract of this function. `Owned` and `take_string` free the new objects.
     unsafe {
         let time = Owned::from_raw(i_cal_component_get_recurrenceid(event))?;
@@ -333,7 +333,7 @@ unsafe fn own_copies_of_event(
 /// # Safety
 ///
 /// `backend` must be live.
-unsafe fn path_start(backend: *mut ECalBackend, uid: &str) -> Option<String> {
+pub(crate) unsafe fn path_start(backend: *mut ECalBackend, uid: &str) -> Option<String> {
     // SAFETY: the contract of this function, and valid strings. `take_string` frees the path.
     let path = unsafe {
         let uid = cstring_lossy(uid);
@@ -385,7 +385,7 @@ fn copy_of(path: &Path, start: &str, name: &str) -> Option<(PathBuf, CString)> {
 /// # Safety
 ///
 /// `event` must be live.
-unsafe fn local_files(event: *mut ICalComponent) -> Vec<(Owned<ICalProperty>, PathBuf)> {
+pub(crate) unsafe fn local_files(event: *mut ICalComponent) -> Vec<(Owned<ICalProperty>, PathBuf)> {
     let mut files = Vec::new();
     // SAFETY: the contract of this function. `Owned` takes each new object.
     unsafe {

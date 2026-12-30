@@ -9,6 +9,7 @@
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eds_sys::{
     E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
@@ -618,22 +619,28 @@ fn server_files(h: &Harness) -> Vec<(String, String)> {
     files
 }
 
+/// The path of each local file that the component points to.
+fn local_paths(ical: &str) -> Vec<String> {
+    let path = |uri: &String| {
+        let uri = CString::new(uri.replace('\\', "")).unwrap();
+        // SAFETY: a valid C string, and the returned path is freed after the copy.
+        unsafe {
+            let raw = g_filename_from_uri(uri.as_ptr(), ptr::null_mut(), ptr::null_mut());
+            let path = read_string(raw).expect("a file URI");
+            g_free(raw.cast());
+            path
+        }
+    };
+    extract_file_uris(ical).iter().map(path).collect()
+}
+
 /// The content of each local file that the component points to, sorted.
 fn local_files(ical: &str) -> Vec<String> {
-    let mut files: Vec<_> = extract_file_uris(ical)
+    let paths = local_paths(ical);
+    let files = paths
         .iter()
-        .map(|uri| {
-            let uri = CString::new(uri.replace('\\', "")).unwrap();
-            // SAFETY: a valid C string, and the returned path is freed after the copy.
-            let path = unsafe {
-                let raw = g_filename_from_uri(uri.as_ptr(), ptr::null_mut(), ptr::null_mut());
-                let path = read_string(raw).expect("a file URI");
-                g_free(raw.cast());
-                path
-            };
-            std::fs::read_to_string(path).unwrap()
-        })
-        .collect();
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    let mut files: Vec<_> = files.collect();
     files.sort();
     files
 }
@@ -1776,4 +1783,230 @@ fn a_new_offline_event_names_a_file_of_the_user_at_its_place() {
     let uris = extract_file_uris(&row);
     assert_eq!(uris.len(), 1);
     assert!(uris[0].ends_with(path.to_str().unwrap()), "{uris:?}");
+}
+
+/// The error messages for the user, from all backends of this program.
+static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn notices() -> MutexGuard<'static, Vec<String>> {
+    NOTICES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes the place of the EDS function, which needs a client on D-Bus.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn e_cal_backend_notify_error(_backend: *mut ECalBackend, message: *const gchar) {
+    // SAFETY: the caller gives a valid string.
+    let message = unsafe { read_string(message) }.unwrap_or_default();
+    notices().push(message);
+}
+
+/// Deletes each local file that `row` names.
+fn delete_local_files(row: &str) {
+    let paths = local_paths(row);
+    assert!(!paths.is_empty(), "{row}");
+    for path in paths {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn an_offline_change_of_an_event_uploads_and_keeps_the_file_after_its_local_copy_is_gone() {
+    let h = Harness::start(MockServer::builder());
+    let odd = "a^b;c,d:e \"q\" 'x' \\ é%20/..pdf";
+    let long = format!("{}.pdf", "é".repeat(200));
+    let names = ["agenda.pdf", "Agenda.pdf", odd, &long, ""];
+    let files = names.iter().enumerate().map(|(at, name)| {
+        let file = seed_file(&h, name, format!("content {at}").as_bytes());
+        (format!("a{at}"), file)
+    });
+    let links = files.collect::<serde_json::Map<_, _>>();
+    let id = seed_event_with_links(&h, links.into());
+    let before = server_files(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let row = h.backend.cached_component_ical(id.as_str());
+    h.modify_object(&retitled(&row)).unwrap();
+    delete_local_files(&row);
+
+    h.go_online(|event| event.title.as_deref() == Some("Moved"));
+
+    assert_eq!(server_files(&h), before);
+}
+
+#[test]
+fn a_changed_occurrence_gets_its_own_file_back_and_not_the_one_of_the_series() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    // Both files have the same name.
+    let own = seed_file(&h, "agenda.pdf", b"own agenda");
+    let change = json!({ "title": "Longer", "links/a1": own });
+    patch_links(&h, &id, json!({ "recurrenceOverrides": { DAY: change } }));
+    h.backend.refresh();
+    h.go_offline();
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    assert_eq!(local_files(&row), ["own agenda"]);
+    let edited = row.replace("SUMMARY:Longer", "SUMMARY:Longest");
+    h.modify(&edited, E_CAL_OBJ_MOD_THIS).unwrap();
+    delete_local_files(&row);
+
+    let title = |event: &CalendarEvent| {
+        let own = event.recurrence_overrides.as_ref()?.get(DAY)?.clone();
+        Some(own["title"].as_str()?.to_owned())
+    };
+    h.go_online(|event| title(event).as_deref() == Some("Longest"));
+
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+    h.backend.refresh();
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    assert_eq!(local_files(&row), ["own agenda"]);
+}
+
+#[test]
+fn an_online_change_of_an_event_keeps_the_file_after_its_local_copy_is_gone() {
+    let h = Harness::start(MockServer::builder());
+    let agenda = seed_file(&h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    let row = h.backend.cached_component_ical(id.as_str());
+    delete_local_files(&row);
+
+    let saved = h.modify_object(&retitled(&row)).unwrap();
+
+    assert_eq!(local_files(&saved), ["agenda"]);
+    assert_eq!(h.server_events()[0].title.as_deref(), Some("Moved"));
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+/// Nobody has the content of the file, so the event goes to the server without it.
+#[test]
+fn a_new_event_whose_file_is_gone_does_not_stop_the_upload_of_the_calendar() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_event_with_links(&h, json!({}));
+    h.backend.refresh();
+    h.go_offline();
+    let (gone, uri) = h.write_local_file("gone.txt", b"gone");
+    let (_, kept) = h.write_local_file("kept.txt", b"kept");
+    let event = format!(
+        "BEGIN:VEVENT\r\nUID:local-1\r\nDTSTART:20261211T100000Z\r\nDURATION:PT1H\r\n\
+         SUMMARY:With a lost file\r\nATTACH:{uri}\r\nATTACH:{kept}\r\nEND:VEVENT\r\n"
+    );
+    h.create_object(&event).unwrap();
+    std::fs::remove_file(gone).unwrap();
+    let row = h.backend.cached_component_ical(id.as_str());
+    h.modify_object(&retitled(&row)).unwrap();
+
+    h.go_online(|_| {
+        let events = h.server_events();
+        let has = |title| events.iter().any(|one| one.title.as_deref() == Some(title));
+        has("With a lost file") && has("Moved")
+    });
+
+    let events = h.server_events();
+    assert_eq!(events.len(), 2, "{events:?}");
+    let links = events.iter().flat_map(|event| event.links.iter().flatten());
+    let titles: Vec<_> = links.map(|(_, link)| link["title"].clone()).collect();
+    assert_eq!(titles, ["kept.txt"]);
+    // EDS tells the user first that it cannot open the file.
+    let notices = notices().clone();
+    let told = notices.iter().filter(|one| one.contains("“gone.txt”"));
+    let told: Vec<_> = told.collect();
+    assert_eq!(told.len(), 1, "{notices:?}");
+    assert!(told[0].contains("“With a lost file”"), "{told:?}");
+}
+
+#[test]
+fn a_lost_new_file_does_not_stop_the_other_changes_of_the_user_and_of_another_client() {
+    let h = Harness::start(MockServer::builder());
+    let agenda = seed_file(&h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    h.go_offline();
+    let (gone, uri) = h.write_local_file("new.txt", b"new");
+    let row = h.backend.cached_component_ical(id.as_str());
+    let edited = retitled(&row).replace("END:VEVENT", &format!("ATTACH:{uri}\r\nEND:VEVENT"));
+    h.modify_object(&edited).unwrap();
+    std::fs::remove_file(gone).unwrap();
+    patch_links(
+        &h,
+        &id,
+        json!({ "description": "Theirs", "duration": "PT2H" }),
+    );
+
+    h.go_online(|event| event.title.as_deref() == Some("Moved"));
+
+    let event = h.server_events().remove(0);
+    assert_eq!(event.description.as_deref(), Some("Theirs"));
+    assert_eq!(event.duration.as_deref(), Some("PT2H"));
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+/// The text of an event can come from another person.
+#[test]
+fn a_missing_file_outside_of_the_calendar_folders_is_not_written() {
+    let h = Harness::start(MockServer::builder());
+    let agenda = seed_file(&h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    let row = h.backend.cached_component_ical(id.as_str());
+    let (path, uri) = h.write_local_file("agenda.pdf", b"other");
+    std::fs::remove_file(&path).unwrap();
+    let unfolded = row.replace("\r\n ", "");
+    let old = extract_file_uris(&row).remove(0);
+
+    let saved = h.modify_object(&retitled(&unfolded).replace(&old, &uri));
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert!(!path.exists());
+    assert_eq!(h.server_events()[0].title.as_deref(), Some("Meeting"));
+}
+
+#[test]
+fn a_changed_occurrence_gets_the_file_of_its_series_back() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+    h.modify(&retitled_occurrence(&series), E_CAL_OBJ_MOD_THIS)
+        .unwrap();
+    delete_local_files(&h.backend.cached_components()[&format!("{id} {RID}")]);
+
+    h.go_online(|event| event.recurrence_overrides.is_some());
+
+    let overrides = h.server_events()[0].recurrence_overrides.clone().unwrap();
+    assert_eq!(overrides[DAY], json!({ "title": "Longer" }));
+}
+
+/// The file can be on a disk that the user connects again.
+#[test]
+fn a_file_that_comes_back_before_the_upload_goes_to_the_server() {
+    let h = Harness::start(MockServer::builder());
+    h.go_offline();
+    let (path, uri) = h.write_local_file("disk.txt", b"disk");
+    let event = format!(
+        "BEGIN:VEVENT\r\nUID:local-1\r\nDTSTART:20261211T100000Z\r\nDURATION:PT1H\r\n\
+         SUMMARY:Meeting\r\nATTACH:{uri}\r\nEND:VEVENT\r\n"
+    );
+    h.create_object(&event).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    // SAFETY: a live backend.
+    unsafe { e_cal_meta_backend_schedule_refresh(h.backend.raw) };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(&path, "disk").unwrap();
+
+    h.go_online(|_| true);
+
+    assert_eq!(
+        server_files(&h),
+        [("disk.txt".to_owned(), "disk".to_owned())]
+    );
 }

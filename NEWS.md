@@ -47,6 +47,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You changed a guest of one occurrence of a repeating meeting, and another
   client changed a different guest of the same occurrence, for example with an
   answer. One of the two changes was lost with no message. Now both stay.
+- When the local copy of a file of an event was gone, no save of the event
+  worked. If the event waited for its upload, the calendar did not upload or
+  show any other change either. Now the calendar writes the file again. If
+  nobody has the file, the event goes to the server without it, and a message
+  tells you so.
 - The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.

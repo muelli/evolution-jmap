@@ -21,6 +21,7 @@ pub mod connect;
 pub mod factory;
 mod files;
 pub mod marshal;
+mod missing_files;
 pub mod module;
 mod moved_base;
 pub mod ops;

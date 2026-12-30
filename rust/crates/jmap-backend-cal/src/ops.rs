@@ -1089,6 +1089,15 @@ pub(crate) fn changed_after_deletion(title: &str) -> String {
     )
 }
 
+/// The message for an event that goes to the server without a file that nobody has.
+pub(crate) fn saved_without_file(title: &str, name: &str) -> String {
+    translate_with(
+        // TRANSLATORS: shown when an event with an attachment waited for its upload, and somebody deleted the file. %1$s is the title of the event and %2$s is the name of the file.
+        c"The event “%1$s” was saved without the file “%2$s”, because the file is no longer on this computer",
+        &[title, name],
+    )
+}
+
 fn refused_save(failure: &SyncError) -> Option<RefusedSave> {
     let reason = match failure {
         SyncError::NotFound(_) => return Some(RefusedSave::Deleted),

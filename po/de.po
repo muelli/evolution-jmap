@@ -108,6 +108,16 @@ msgstr ""
 "Der Termin »%1$s« wurde auf dem Server gelöscht, daher wurde Ihre Änderung "
 "nicht gespeichert"
 
+#. TRANSLATORS: shown when an event with an attachment waited for its upload, and somebody deleted the file. %1$s is the title of the event and %2$s is the name of the file.
+#: rust/crates/jmap-backend-cal/src/ops.rs:1096
+#, c-format
+msgid ""
+"The event “%1$s” was saved without the file “%2$s”, because the file is no "
+"longer on this computer"
+msgstr ""
+"Der Termin »%1$s« wurde ohne die Datei »%2$s« gespeichert, da die Datei nicht "
+"mehr auf diesem Computer ist"
+
 #. TRANSLATORS: shown when the user copies or moves a repeating event to a calendar of another account, and that calendar has a different event with the same internal identifier.
 #: rust/crates/jmap-backend-cal/src/ops.rs:1064
 msgid ""

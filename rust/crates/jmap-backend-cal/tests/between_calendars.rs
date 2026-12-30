@@ -561,14 +561,58 @@ fn the_server_gets_no_private_property() {
     }
 }
 
+/// The path of the first local file that `text` names.
+#[track_caller]
+fn local_path(text: &str) -> String {
+    let text = text.replace("\r\n ", "");
+    let (_, path) = text.split_once(":file://").expect(&text);
+    path.lines().next().unwrap().replace('\\', "")
+}
+
 /// The content of the local file that the only event of `calendar` names.
 #[track_caller]
 fn local_file(calendar: &Fixture) -> String {
     let rows = calendar.backend.cached_components();
-    let text = rows.values().next().unwrap().replace("\r\n ", "");
-    let (_, path) = text.split_once(":file://").expect(&text);
-    let path = path.lines().next().unwrap().replace('\\', "");
+    let path = local_path(rows.values().next().unwrap());
     std::fs::read_to_string(&path).unwrap_or_else(|error| format!("{path}: {error}"))
+}
+
+/// The version of the server goes with the event, so the calendar can write the file again.
+#[test]
+fn an_event_that_moved_offline_keeps_its_file_after_the_local_copy_is_gone() {
+    for target_first in [true, false] {
+        let calendars = Calendars::with_event(json!({}));
+        let server = &calendars.from.server;
+        let blob = server.with_account_mut(server.account_id(), |account| {
+            account.add_blob("text/plain", b"one two".to_vec())
+        });
+        let link = json!({"@type": "Link", "rel": "enclosure", "blobId": blob.as_str(),
+            "title": "numbers.txt", "contentType": "text/plain", "size": 7});
+        let id = jmap_proto::Id::from(ID);
+        let client = &calendars.from.client;
+        client
+            .event_update(&server.account_id(), &id, json!({"links": {"n1": link}}))
+            .unwrap();
+        calendars.from.upload_and_refresh();
+        calendars.set_online(false);
+        put(&calendars.from, &calendars.to, ID, false, |text| {
+            text.replace("SUMMARY:Team", "SUMMARY:Edited")
+        })
+        .unwrap();
+        calendars.from.remove(ID);
+        let cached = calendars.to.backend.cached_components();
+        std::fs::remove_file(local_path(cached.values().next().unwrap())).unwrap();
+
+        calendars.go_online(target_first);
+        calendars.to.upload_and_refresh();
+
+        let events = calendars.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["title"], "Edited", "{target_first}");
+        assert_eq!(events[0]["links"]["n1"]["title"], "numbers.txt");
+        assert_eq!(calendars.rows(), [0, 1]);
+        assert_eq!(local_file(&calendars.to), "one two");
+    }
 }
 
 #[test]

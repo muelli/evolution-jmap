@@ -101,6 +101,7 @@ use jmap_client::Credentials;
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::files::{self, OwnCopies};
 use crate::marshal;
+use crate::missing_files;
 use crate::moved_base;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
@@ -1824,7 +1825,7 @@ unsafe fn master_of(instances: *const GSList) -> Option<*mut ECalComponent> {
 /// # Safety
 ///
 /// `component` must be NULL or a live component.
-unsafe fn shown_title(component: *mut ICalComponent, row: String) -> String {
+pub(crate) unsafe fn shown_title(component: *mut ICalComponent, row: String) -> String {
     if component.is_null() {
         return row;
     }
@@ -3996,6 +3997,9 @@ unsafe fn save_object(
         else {
             return false;
         };
+        guard("restore_files", (), || {
+            missing_files::restore(backend.cast(), text);
+        });
         let own = guard("own_copies", None, || {
             OwnCopies::of(backend.cast(), text, scope)
         });
@@ -5065,6 +5069,12 @@ unsafe extern "C" fn refresh_completed(
         let Some(backend) = (unsafe { instance(meta_backend) }) else {
             return;
         };
+        // SAFETY: the instance is live, and EDS holds no lock at this signal.
+        if unsafe { missing_files::repair_waiting(meta_backend) } {
+            tracing::debug!("an offline change can upload now; refreshing the calendar again");
+            // SAFETY: the instance is live for the time of the emission.
+            unsafe { e_cal_meta_backend_schedule_refresh(meta_backend) };
+        }
         if backend.push_pending.swap(false, Ordering::AcqRel) {
             tracing::debug!("a push arrived during the refresh; refreshing the calendar again");
             // SAFETY: the instance is live for the time of the emission.
