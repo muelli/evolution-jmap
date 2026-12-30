@@ -7445,3 +7445,63 @@ fn a_change_of_one_occurrence_keeps_its_day_in_a_zone_that_eds_does_not_know() {
         assert_eq!(from.notices(), [""; 0], "online: {online}");
     }
 }
+
+/// The occurrence `id` as a client gets it.
+fn get_occurrence(calendar: &Fixture, id: &str) -> Option<String> {
+    let (uid, id) = (CString::new(ID).unwrap(), CString::new(id).unwrap());
+    let (mut text, mut error) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: a live backend and valid out-parameters. The text is freed one time.
+    unsafe {
+        let none = ptr::null_mut();
+        let (backend, id) = (calendar.backend.raw.cast(), id.as_ptr());
+        let (cal, uid) = (ptr::null_mut(), uid.as_ptr());
+        e_cal_backend_sync_get_object(backend, cal, none, uid, id, &mut text, &mut error);
+        let found = read_string(text);
+        g_free(text.cast());
+        offline_upload::result(error).ok().and(found)
+    }
+}
+
+/// After "Save", Evolution reads the occurrence by the time in UTC that its editor has.
+/// If that fails, the editor shows the series, and the next save undoes the first one.
+#[test]
+fn an_open_editor_shows_the_occurrence_that_it_saved() {
+    for (zone, id) in [
+        ("Asia/Tokyo", "20261230T010000Z"),
+        ("America/New_York", "20261230T150000Z"),
+        ("Etc/GMT-5", "20261230T100000Z"),
+        ("Etc/UTC", "20261230T100000Z"),
+    ] {
+        for (online, upload) in [(true, false), (false, true), (false, false)] {
+            let calendars = Calendars::with_event(json!({
+                "timeZone": zone,
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+            }));
+            let from = &calendars.from;
+            let context = format!("{zone}, online: {online}, upload: {upload}");
+            calendars.set_online(online);
+            let this = Some(E_CAL_OBJ_MOD_THIS);
+            from.save(&from_time(from, id, "20261230T110000"), this)
+                .unwrap();
+            if upload {
+                calendars.go_online(true);
+                calendars.set_online(false);
+            }
+
+            let shown = get_occurrence(from, id).expect(&context);
+            assert!(shown.contains("SUMMARY:Chess"), "{context}: {shown}");
+            let edited = shown.replace("SUMMARY:Chess", "SUMMARY:Sauna");
+            from.save(&edited, this).unwrap();
+            calendars.go_online(true);
+
+            let own = &calendars.events()[0]["recurrenceOverrides"];
+            let own = own.as_object().unwrap();
+            assert_eq!(own.len(), 1, "{context}: {own:?}");
+            let own = &own["2026-12-30T10:00:00"];
+            assert_eq!(own["title"], "Sauna", "{context}");
+            assert_eq!(own["start"], "2026-12-30T11:00:00", "{context}");
+            // The series still gives this day.
+            assert_eq!(get_occurrence(from, "20261231T010000Z"), None, "{context}");
+        }
+    }
+}

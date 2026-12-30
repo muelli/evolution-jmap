@@ -6,6 +6,7 @@
 //! No row has such an occurrence. The client makes it from the series, in `add_instance_cb`
 //! of `ECalClient`. An occurrence that still has the rules of its series reads as one with none.
 
+use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
@@ -25,8 +26,12 @@ use eds_sys::{
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
+use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard;
+
+use crate::files::occurrence_of;
+use crate::missing_files::Rows;
 
 /// What [`generated`] looks for, and what it finds.
 struct Wanted {
@@ -186,6 +191,30 @@ pub(crate) unsafe fn correct_time(
         let is_shown =
             i_cal_time_is_utc(time.as_ptr()) == GFALSE || has_occurrence(cache, series, time);
         (is_wrong && is_shown).then_some(local)
+    }
+}
+
+/// The id of the row for the occurrence of `uid` that a client names by its time in UTC.
+///
+/// The result is `None` if the client gave the id of a row, or if no row has this time.
+///
+/// # Safety
+///
+/// `cache` must be live.
+pub(crate) unsafe fn row_at(cache: *mut ECalCache, uid: &CString, id: &CStr) -> Option<CString> {
+    if !id.to_bytes().ends_with(b"Z") {
+        return None;
+    }
+    // SAFETY: the contract of this function. `Owned` frees each time, and `rows` its events.
+    unsafe {
+        let wanted = Owned::from_raw(i_cal_time_new_from_string(id.as_ptr()))?;
+        let rows = Rows::of(cache, uid);
+        let found = rows.events().find(|row| {
+            time_of(cache, *row)
+                .is_some_and(|time| i_cal_time_compare(time.as_ptr(), wanted.as_ptr()) == 0)
+        })?;
+        let found = cstring_lossy(&occurrence_of(found)?);
+        (*found != *id).then_some(found)
     }
 }
 

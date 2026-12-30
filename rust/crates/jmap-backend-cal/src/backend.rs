@@ -357,6 +357,9 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         // Overrides parent receive_objects_sync to mark received changes.
         vfuncs.parent_class.receive_objects_sync = Some(receive_objects_sync);
 
+        // Finds the row of an occurrence that a client names by its time in UTC.
+        vfuncs.parent_class.get_object_sync = Some(get_object_sync);
+
         // Wrap ECalBackendSync write vfuncs so a concurrent refresh cannot be
         // overwritten by a save that loaded an older server version before locking.
         vfuncs.parent_class.create_objects_sync = Some(create_objects_sync);
@@ -4336,6 +4339,38 @@ unsafe fn save_object(
         }
         g_propagate_error(error, failure);
         false
+    }
+}
+
+/// Wraps `ECalMetaBackend::get_object_sync`, which finds an occurrence only by the id of its row.
+///
+/// After a save, Evolution names the occurrence by its time in UTC, but the row has the local
+/// time. If the call fails, the open editor shows the series in place of the occurrence.
+unsafe extern "C" fn get_object_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    uid: *const gchar,
+    rid: *const gchar,
+    calobj: *mut *mut gchar,
+    error: *mut *mut GError,
+) {
+    // SAFETY: Valid `ECalBackendSync` instance and parameters per EDS vfunc contract.
+    unsafe {
+        guard_value("get_object_sync", error, (), || {
+            let Some(parent) = parent_class().and_then(|class| class.parent_class.get_object_sync)
+            else {
+                return;
+            };
+            let row = guard("row_at", None, || {
+                let uid = cstring_lossy(&read_string(uid)?);
+                let id = cstring_lossy(&read_string(rid)?);
+                let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend.cast()))?;
+                occurrence::row_at(cache.as_ptr(), &uid, &id)
+            });
+            let rid = row.as_ref().map_or(rid, |row| row.as_ptr());
+            parent(backend, cal, cancellable, uid, rid, calobj, error);
+        });
     }
 }
 

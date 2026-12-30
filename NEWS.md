@@ -9,6 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
 
+- You changed one occurrence of a repeating event, and its editor stayed open after
+  "Save". In each time zone but UTC, the editor then showed the title and the date of
+  the whole series. A second save wrote them over your change, with no message. Now
+  the editor shows the occurrence that you saved.
 - You changed an event or a contact offline, and the connection broke during the
   upload. When you then changed the same text again, the second change was lost
   with no message. Now it reaches the server.
