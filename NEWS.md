@@ -26,6 +26,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   while offline. For example, you deleted one of its occurrences or moved it to a
   different time. When you then saved the editor, that change was lost, with no
   message. Now it stays, unless you changed the same field in the editor.
+- You changed only the reminders or the categories of one occurrence of a repeating
+  event. With a Stalwart server, this change was lost, with no message, and you could
+  not take back such a change. The same occurred when you dismissed a reminder of
+  one occurrence. Now the server gets these changes.
 - You added a reminder to an event, and another client did the same before the calendar
   showed it. One of the two reminders was lost, with no message. For one occurrence of
   a repeating event, the same occurred with categories and with changed reminders. Now

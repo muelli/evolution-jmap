@@ -2503,3 +2503,74 @@ fn two_clients_change_different_guests_of_one_occurrence_on_the_real_server() {
         assert!(line.contains(&format!("PARTSTAT={status}")), "{own}");
     }
 }
+
+/// Two clients change only the categories and the reminders of one occurrence, and one of them
+/// takes its changes back. The server must have what each save stated.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn the_categories_and_reminders_of_one_occurrence_reach_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar = client.calendars(&account_id).unwrap().into_iter().next();
+    let calendar_id = calendar
+        .and_then(|calendar| calendar.id)
+        .expect("the write-test account needs a default calendar");
+    let sync = CalSync::new(client, account_id, calendar_id);
+    let suffix = unique_suffix();
+    let component = |day: &str, rest: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:agent-entries-{suffix}\r\nSUMMARY:agent-entries-{suffix}\r\n\
+             DTSTART:{day}T100000Z\r\nDURATION:PT1H\r\n{rest}END:VEVENT\r\n"
+        )
+    };
+    let text = |own: Option<&str>| {
+        let series = "RRULE:FREQ=DAILY;COUNT=5\r\nCATEGORIES:work\r\n";
+        let named = |own| format!("RECURRENCE-ID:20261211T100000Z\r\n{own}");
+        let own = own.map(|own| component("20261211", &named(own)));
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n{}{}END:VCALENDAR\r\n",
+            component("20261210", series),
+            own.unwrap_or_default()
+        )
+    };
+    let alarm = |minutes: u32| {
+        format!(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\n\
+             TRIGGER:-PT{minutes}M\r\nEND:VALARM\r\n"
+        )
+    };
+    let id = sync.save_component(&text(None), None).unwrap().uid;
+    let load = || sync.load_component(&id).unwrap().icalendar;
+    let save = |shown: &str, own: Option<&str>| {
+        let base = Base {
+            icalendar: shown,
+            on_conflict: OnConflict::KeepServer,
+        };
+        sync.save_component_since(Some(base), &text(own), Some(&id), Itip::Send)
+            .unwrap();
+    };
+
+    let shown = load();
+    let theirs = format!("CATEGORIES:work,theirs\r\n{}", alarm(20));
+    let mine = format!("CATEGORIES:work,mine\r\n{}", alarm(30));
+    save(&shown, Some(&theirs));
+    save(&shown, Some(&mine));
+    let both = load().replace("\r\n ", "");
+    save(&both, None);
+    let none = load().replace("\r\n ", "");
+    sync.remove_component(&id).unwrap();
+
+    let own = &both[both.rfind("BEGIN:VEVENT").unwrap()..];
+    assert!(own.contains("RECURRENCE-ID"), "{both}");
+    for entry in ["theirs", "mine", "-PT20M", "-PT30M"] {
+        assert!(own.contains(entry), "no {entry} in {own}");
+    }
+    for entry in ["theirs", "mine", "-PT20M", "-PT30M"] {
+        assert!(!none.contains(entry), "{entry} is still in {none}");
+    }
+}

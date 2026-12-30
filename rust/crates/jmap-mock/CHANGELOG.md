@@ -13,6 +13,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `ServerState::drops_per_user_overrides`: an update that changes only per-user
+  properties of an occurrence is answered with `updated` and not stored, as on
+  Stalwart 1.3.2.
 - `MockServerBuilder::event_get_omits_foreign_ids`: `CalendarEvent/get` leaves
   an id that no event can have out of the whole answer, as Stalwart does.
 - `MockServerBuilder::event_get_finds_uids`: `CalendarEvent/get` for the `uid` of

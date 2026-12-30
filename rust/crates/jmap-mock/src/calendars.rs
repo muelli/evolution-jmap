@@ -268,6 +268,51 @@ fn overrides_have_parents(event: &CalendarEvent) -> Result<(), SetError> {
     Ok(())
 }
 
+/// Undoes what [`ServerState::drops_per_user_overrides`] names, and removes each title of an
+/// occurrence that is the title of the series.
+fn drop_per_user_overrides(before: &CalendarEvent, patched: &mut CalendarEvent) {
+    let shared = |event: &CalendarEvent| {
+        let mut event = event.clone();
+        for own in event.recurrence_overrides.iter_mut().flatten() {
+            if let Some(own) = own.1.as_object_mut() {
+                own.retain(|name, _| !is_per_user(name));
+            }
+        }
+        let overrides = event.recurrence_overrides.get_or_insert_default();
+        overrides.retain(|_, own| own.as_object().is_none_or(|own| !own.is_empty()));
+        event
+    };
+    let is_shared_change =
+        !crate::scheduling::changed_shared_properties(&shared(before), &shared(patched)).is_empty();
+    if !is_shared_change {
+        let was = before.recurrence_overrides.clone().unwrap_or_default();
+        let now = patched.recurrence_overrides.get_or_insert_default();
+        // An empty override is a removed one here.
+        let is_empty = |own: &Value| own.as_object().is_some_and(serde_json::Map::is_empty);
+        now.retain(|id, own| was.contains_key(id) && !is_empty(own));
+        for (id, own) in was {
+            now.entry(id).or_insert(own);
+        }
+        if now.is_empty() {
+            patched.recurrence_overrides = None;
+        }
+    }
+    let title = patched.title.clone().map(Value::String);
+    for own in patched.recurrence_overrides.iter_mut().flatten() {
+        if let Some(own) = own.1.as_object_mut()
+            && own.get("title") == title.as_ref()
+        {
+            own.remove("title");
+        }
+    }
+}
+
+/// Whether `path` in an override names a per-user property or a value below one.
+fn is_per_user(path: &str) -> bool {
+    let name = path.split('/').next().unwrap_or(path);
+    jmap_proto::calendars::PER_USER_PROPERTIES.contains(&name)
+}
+
 /// Validate JSCalendar (RFC 8984) event properties for create and update.
 fn validate_calendar_event_properties(event: &CalendarEvent) -> Result<(), SetError> {
     // RFC 8984 §4.1.5 showWithoutTime invariants.
@@ -449,6 +494,7 @@ pub fn calendar_event_set(
     }
     let send_scheduling_messages = request.send_scheduling_messages.unwrap_or(false);
     let patch_needs_parents = state.calendar_event_patch_needs_parents;
+    let drops_per_user_overrides = state.drops_per_user_overrides;
     let max_participants = state.calendar_max_participants_per_event;
     let itip_writer = state.mappers.itip.clone();
     let mut request = request.set;
@@ -655,6 +701,16 @@ pub fn calendar_event_set(
         },
         |_id, existing| schedulable(existing, &own_addresses, send_scheduling_messages),
     )?;
+
+    if drops_per_user_overrides {
+        for id in response.updated.iter().flat_map(BTreeMap::keys) {
+            if let Some(was) = before.get(id)
+                && let Some(event) = account.calendar_events.get_mut(id)
+            {
+                drop_per_user_overrides(was, event);
+            }
+        }
+    }
 
     // Draft §8 notifies other sharing principals.
     // Exclude `actor` (caller or owner).

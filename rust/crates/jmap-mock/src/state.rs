@@ -145,6 +145,10 @@ pub struct ServerState {
     /// It then also refuses an update that leaves an override path with no parent.
     /// Stalwart does this; RFC 8984 section 1.4.9 requires it.
     pub calendar_event_patch_needs_parents: bool,
+    /// Whether `CalendarEvent/set` ignores the per-user fields of an occurrence if an update
+    /// changes no shared property: it stores no new override and keeps a removed one.
+    /// The answer is still `updated`. Stalwart 1.3.2 does this.
+    pub drops_per_user_overrides: bool,
     /// Optional `maxParticipantsPerEvent` (draft-ietf-jmap-calendars section 5.9).
     /// `None` means no limit, and the capability stays unadvertised.
     pub calendar_max_participants_per_event: Option<u64>,
@@ -314,6 +318,7 @@ impl ServerState {
             terse_calendar_event_create: false,
             without_scheduling: false,
             calendar_event_patch_needs_parents: false,
+            drops_per_user_overrides: false,
             calendar_max_participants_per_event: None,
             terse_collection_create: false,
             id_omitting_collection_create: false,

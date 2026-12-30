@@ -595,7 +595,10 @@ fn newly_excluded(before: &CalendarEvent, after: &CalendarEvent) -> Vec<String> 
 }
 
 /// Return changed top-level properties, excluding per-user fields.
-fn changed_shared_properties(before: &CalendarEvent, after: &CalendarEvent) -> BTreeSet<String> {
+pub(crate) fn changed_shared_properties(
+    before: &CalendarEvent,
+    after: &CalendarEvent,
+) -> BTreeSet<String> {
     let as_object = |event: &CalendarEvent| match serde_json::to_value(event) {
         Ok(Value::Object(map)) => map,
         _ => serde_json::Map::new(),

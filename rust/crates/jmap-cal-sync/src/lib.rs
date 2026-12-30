@@ -32,6 +32,7 @@ mod open_editor;
 pub mod patch;
 mod row_versions;
 mod transfer;
+mod unstored;
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1472,17 +1473,29 @@ impl CalSync {
             schedule,
             "updating calendar event"
         );
-        let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
-            .update(Id::from(uid), Value::Object(patch))
-            .if_in_state(state);
-        let mut request = CalendarEventSetRequest::new(set);
-        if schedule {
-            request = request.send_scheduling_messages(true);
-        }
-        let outcome = self
-            .client
-            .event_set_and_get(&request)
-            .and_then(|(response, read)| expect_updated(&response, &Id::from(uid)).map(|()| read));
+        let update = |patch, state, schedule| {
+            let mut set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
+                .update(Id::from(uid), patch);
+            set.if_in_state = state;
+            let mut request = CalendarEventSetRequest::new(set);
+            if schedule {
+                request = request.send_scheduling_messages(true);
+            }
+            let (response, read) = self.client.event_set_and_get(&request)?;
+            expect_updated(&response, &Id::from(uid)).map(|()| (read, response.new_state))
+        };
+        let sent = Value::Object(patch.clone());
+        let outcome = update(sent, Some(state), schedule).and_then(|(read, state)| {
+            let after = read.as_ref();
+            match after.and_then(|after| unstored::repeated(&current, &patch, after)) {
+                Some(again) => {
+                    tracing::debug!(uid, "the server did not store a change of an occurrence");
+                    // The guests have the message of the first update.
+                    update(again, state, false).map(|(read, _)| read)
+                }
+                None => Ok(read),
+            }
+        });
         match outcome {
             Ok(read) => {
                 let mut contents = files.contents;
