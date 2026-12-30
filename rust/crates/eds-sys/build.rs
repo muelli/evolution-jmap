@@ -384,6 +384,9 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     // Tell if EDS splits a series at an occurrence, as `ecmb_modify_object_sync` does.
     "e_cal_util_is_first_instance",
     "e_cal_cache_resolve_timezone_cb",
+    // Make the occurrence of a series that an editor shows, as `ECalClient` does.
+    "e_cal_recur_generate_instances_sync",
+    "i_cal_timezone_get_utc_timezone",
     "e_cache_error_quark",
     // Not an EDS symbol, but each loadable EDS module must export it. The
     // signature in scope lets the compiler check the module trampoline.

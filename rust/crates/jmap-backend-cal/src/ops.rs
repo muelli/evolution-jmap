@@ -566,6 +566,10 @@ pub(crate) unsafe fn save_component_with_retry(
     let (icalendar, _) = edit_base::without_property(&icalendar, GIVEN_SENT);
     let (mut icalendar, given_uid) = edit_base::without_property(&icalendar, GIVEN_UID);
 
+    // EDS calls the first offline edit of an occurrence a create, also in a row of the server.
+    let edited_row = saved.uid.clone().filter(|_| {
+        !is_overwrite && given_uid.is_none() && extra.as_deref().is_some_and(has_version)
+    });
     let existing_uid = if !is_overwrite {
         // Local UID is ignored on create; server assigns identifier.
         None
@@ -610,6 +614,7 @@ pub(crate) unsafe fn save_component_with_retry(
         (None, Itip::Send | Itip::Suppress) if given_base.is_some() => {
             // Only the event with the id of the base joins this calendar.
             let id = given_uid.as_deref().map(jmap_cal_sync::unescaped_text);
+            let id = id.or_else(|| edited_row.clone());
             given_base.map(|(base, given)| match id {
                 Some(id) if moved_base::is_version_of(&base, &id) => after_sent(&id, base, &given),
                 _ => base,
@@ -679,6 +684,10 @@ pub(crate) unsafe fn save_component_with_retry(
                 Some((base_after_create(sync, &extra, &uid)?, uid))
             });
             let (earlier, sent_uid) = earlier.unzip();
+            // An editor that was open during an upload gives the text that it showed.
+            let shown = edited_row.as_ref().zip(base);
+            let shown = shown.filter(|(row, base)| moved_base::is_version_of(base.icalendar, row));
+            let earlier = shown.map(|(_, base)| base.icalendar.to_owned()).or(earlier);
             let transfer = match (&given_sent, itip) {
                 (_, Itip::Received { .. }) => Ok(Transfer::Create),
                 (Some((_, uid)), _) => {

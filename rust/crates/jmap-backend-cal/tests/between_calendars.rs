@@ -4192,6 +4192,268 @@ fn an_editor_of_an_occurrence_open_during_the_upload_can_name_deleted_local_file
     }
 }
 
+/// An occurrence with no row of its own shows the files of its series.
+fn edit_an_unchanged_occurrence_after_the_upload(kind: &str) {
+    let file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=one.txt:b25lIHR3bw==\r\nEND:VEVENT";
+    let mut wrong = Vec::new();
+    for case in 0..16 {
+        let (with_file, online, remote) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let series_too = case & 8 != 0;
+        if online && series_too {
+            continue;
+        }
+        let case = format!("{kind} {case} file: {with_file} online: {online} remote: {remote}");
+        let calendars = Calendars::with_event(series());
+        let (from, to) = (&calendars.from, &calendars.to);
+        let edit = |text: &str| match with_file {
+            true => BOARD(text).replace("END:VEVENT", file),
+            false => BOARD(text),
+        };
+        let uid = if kind == "move" { TEAM } else { FRESH };
+        if kind == "new" {
+            calendars.set_online(false);
+            let text = retitled(from, "Team", "Team");
+            let lines = text.split_inclusive('\n');
+            let own: String = lines.filter(|line| !line.starts_with("X-JMAP-")).collect();
+            let own = own.replace(&format!("UID:{ID}"), &format!("UID:{FRESH}"));
+            to.save(&edit(&own), None).unwrap();
+        } else {
+            from.modify_all(&edit(&retitled(from, "Team", "Team")))
+                .unwrap();
+            calendars.set_online(false);
+            put(from, to, ID, kind == "copy", str::to_owned).unwrap();
+            if kind == "move" {
+                from.remove(ID);
+            }
+        }
+        let open = board_in(to).replace("\r\n ", "");
+        calendars.go_online(true);
+        let event = || {
+            let mut events = calendars.events();
+            events.retain(|event| event["uid"] == uid);
+            assert_eq!(events.len(), 1, "{case}: {events:?}");
+            events.remove(0)
+        };
+        let before = event();
+        if remote {
+            let id = before["id"].as_str().unwrap().into();
+            let patch = json!({"title": "Newer", "description": "New"});
+            let account = from.server.account_id();
+            from.client.event_update(&account, &id, patch).unwrap();
+            to.upload_and_refresh();
+        }
+        calendars.set_online(online);
+
+        let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Chess\r\n\
+                   DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+        let edited = occurrence_of_series(&open, own);
+        // With a change of the series, the upload is an update and not a create.
+        if series_too {
+            let texts = texts_of(to);
+            let series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+            let end = "LOCATION:Hall\r\nEND:VEVENT";
+            to.modify_all(&series.replace("END:VEVENT", end)).unwrap();
+        }
+        let saved = to.save(&edited, Some(E_CAL_OBJ_MOD_THIS));
+        let shown = texts_of(to);
+        let shown = shown.iter().find(|text| text.contains("SUMMARY:Chess"));
+        let shown = shown.map(|text| text.replace("\r\n ", ""));
+        calendars.go_online(true);
+
+        let after = event();
+        let mut expected = before["recurrenceOverrides"].clone();
+        expected["2027-01-01T10:00:00"] = json!({"title": "Chess"});
+        let title = if remote { "Newer" } else { "Board" };
+        let good = after["title"] == title
+            && after["recurrenceOverrides"] == expected
+            && after["links"] == before["links"]
+            && shown.is_some_and(|text| online || text.contains("one.txt") == with_file);
+        if !good || saved.is_err() {
+            let after = &after["recurrenceOverrides"];
+            wrong.push(format!("{case}: {saved:?} {after} {:?}", to.notices()));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn an_editor_of_an_unchanged_occurrence_can_be_open_during_the_upload_of_a_copy() {
+    edit_an_unchanged_occurrence_after_the_upload("copy");
+}
+
+#[test]
+fn an_editor_of_an_unchanged_occurrence_can_be_open_during_the_upload_of_a_move() {
+    edit_an_unchanged_occurrence_after_the_upload("move");
+}
+
+#[test]
+fn an_editor_of_an_unchanged_occurrence_can_be_open_during_the_upload_of_a_new_event() {
+    edit_an_unchanged_occurrence_after_the_upload("new");
+}
+
+/// The base of the edit has the start and the length that the client gave the occurrence.
+#[test]
+fn an_editor_of_an_unchanged_occurrence_shows_the_times_of_its_series() {
+    let mut wrong = Vec::new();
+    let summer = "2027-03-29T10:00:00";
+    for (zone, whole_day, id, at, times) in [
+        (
+            json!("Etc/UTC"),
+            false,
+            summer,
+            "20270329T100000Z",
+            ("DTSTART:20270329T100000Z", "DTEND:20270329T110000Z"),
+        ),
+        // The clocks change on the day before.
+        (
+            json!("Europe/Vienna"),
+            false,
+            summer,
+            "20270329T080000Z",
+            (
+                "DTSTART;TZID=Europe/Vienna:20270329T100000",
+                "DTEND;TZID=Europe/Vienna:20270329T110000",
+            ),
+        ),
+        (
+            json!(null),
+            false,
+            summer,
+            "20270329T100000",
+            ("DTSTART:20270329T100000", "DTEND:20270329T110000"),
+        ),
+        (
+            json!(null),
+            true,
+            "2027-03-29T00:00:00",
+            "20270329",
+            ("DTSTART;VALUE=DATE:20270329", "DTEND;VALUE=DATE:20270330"),
+        ),
+    ] {
+        for longer in [false, true] {
+            let mut more = json!({
+                "timeZone": zone, "start": "2027-03-26T10:00:00",
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+            });
+            if whole_day {
+                more["start"] = json!("2027-03-26T00:00:00");
+                more["duration"] = json!("P1D");
+                more["showWithoutTime"] = json!(true);
+            }
+            let calendars = Calendars::with_event(more);
+            let (from, to) = (&calendars.from, &calendars.to);
+            calendars.set_online(false);
+            put(from, to, ID, false, BOARD).unwrap();
+            from.remove(ID);
+            let open = board_in(to).replace("\r\n ", "");
+            calendars.go_online(true);
+            calendars.change_on_the_server(json!({"description": "New"}));
+            to.upload_and_refresh();
+
+            let end = match (longer, whole_day) {
+                (true, true) => times.1.replace("0330", "0331"),
+                (true, false) => times.1.replace("T11", "T12"),
+                _ => times.1.to_owned(),
+            };
+            let value = if whole_day { ";VALUE=DATE" } else { "" };
+            let own = format!(
+                "RECURRENCE-ID{value}:{at}\r\n{}\r\n{end}\r\nSUMMARY:Chess",
+                times.0
+            );
+            let edited = occurrence_of_series(&open, &own);
+            to.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+
+            let mut expected = json!({"title": "Chess"});
+            if longer {
+                expected["duration"] = json!(if whole_day { "P2D" } else { "PT2H" });
+            }
+            let overrides = &calendars.events()[0]["recurrenceOverrides"];
+            if *overrides != json!({id: expected}) {
+                wrong.push(format!("{zone} {whole_day} {longer}: {overrides}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The text of an occurrence of `series` that has the rules of the series no more.
+fn occurrence_of_series(series: &str, own: &str) -> String {
+    let series = series.replace("\r\n ", "");
+    let rules = ["RRULE", "EXDATE", "DTSTART", "DTEND", "DURATION", "SUMMARY"];
+    let lines = series.split_inclusive('\n');
+    let lines = lines.filter(|line| !rules.iter().any(|name| line.starts_with(name)));
+    let text: String = lines.collect();
+    text.replace("END:VEVENT", &format!("{own}\r\nEND:VEVENT"))
+}
+
+/// The occurrence of the day before can still run at the start of this one.
+#[test]
+fn an_unchanged_occurrence_in_an_open_editor_can_move_to_the_day_before() {
+    for (length, end) in [("PT1H", "20261228T110000Z"), ("PT30H", "20261229T160000Z")] {
+        let mut more = series();
+        more["duration"] = json!(length);
+        more["recurrenceOverrides"] = json!(null);
+        let calendars = Calendars::with_event(more);
+        let from = &calendars.from;
+        calendars.set_online(false);
+        from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+        let open = board_in(from);
+        calendars.go_online(true);
+
+        let own = format!(
+            "RECURRENCE-ID:20261229T100000Z\r\nSUMMARY:Board\r\n\
+             DTSTART:20261228T100000Z\r\nDTEND:{end}"
+        );
+        let edited = occurrence_of_series(&open, &own);
+        from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+
+        let overrides = &calendars.events()[0]["recurrenceOverrides"];
+        let expected = json!({"2026-12-29T10:00:00": {"start": "2026-12-28T10:00:00"}});
+        assert_eq!(*overrides, expected, "{length}");
+    }
+}
+
+/// The first edit of the occurrence gets no answer, and the user changes the field again.
+#[test]
+fn a_new_occurrence_with_no_answer_can_change_again() {
+    for title in ["Golf", "Board"] {
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        calendars.set_online(false);
+        from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+        let open = board_in(from);
+        calendars.go_online(true);
+        calendars.set_online(false);
+        let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Chess\r\n\
+                   DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+        let edited = occurrence_of_series(&open, own);
+        let this = Some(E_CAL_OBJ_MOD_THIS);
+        from.save(&edited, this).unwrap();
+        calendars.lose_the_update(false);
+        let key = "2027-01-01T10:00:00";
+        let occurrence = || calendars.events()[0]["recurrenceOverrides"][key].clone();
+        assert_eq!(occurrence()["title"], "Chess");
+
+        from.save(&retitled(from, "Chess", title), this).unwrap();
+        calendars.change_on_the_server(json!({"description": "New"}));
+        calendars.go_online(true);
+
+        let expected = if title == "Board" {
+            json!(null)
+        } else {
+            json!(title)
+        };
+        assert_eq!(occurrence()["title"], expected, "{title}: {}", occurrence());
+        assert_eq!(calendars.events()[0]["title"], "Board");
+        assert_eq!(occurrence()["description"], json!(null));
+        assert!(
+            occurrence().get("description").is_none(),
+            "{}",
+            occurrence()
+        );
+    }
+}
+
 /// The save from the open editor gets no answer, and the user changes the field again.
 #[test]
 fn a_field_set_back_with_no_answer_can_change_again() {

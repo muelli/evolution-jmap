@@ -98,6 +98,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You copied an event offline, or you moved an event with a file, and its editor
   was open when the change went to the server. The next save in that editor
   failed, or your change stayed on this computer. Now it reaches the server.
+  This also applies to the editor of one occurrence of a series. It no longer
+  puts back what another client changed in the series in the meantime.
 - Two files of an event had the same name, and its editor was open when an offline
   change went to the server. When you then removed one of the files, it stayed on
   the server. Now it goes.

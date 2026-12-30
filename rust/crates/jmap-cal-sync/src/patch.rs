@@ -155,6 +155,9 @@ pub(crate) fn with_restated_length(
 /// `edited` is the event as `icalendar` states it. `restated` is the same event
 /// with the length from [`with_restated_length`].
 ///
+/// `of_series` has the occurrences of `earlier` that show only the series, see
+/// [`SHOWN_OCCURRENCE`](crate::SHOWN_OCCURRENCE). They get only the fields that the user changed.
+///
 /// If the user and another client changed the same field of an occurrence, `on_conflict`
 /// decides. Each different field keeps the change of its side.
 pub(crate) fn keep_unedited_occurrences(
@@ -163,6 +166,7 @@ pub(crate) fn keep_unedited_occurrences(
     icalendar: &str,
     earlier: &CalendarEvent,
     newer: Option<&CalendarEvent>,
+    of_series: &BTreeSet<String>,
     on_conflict: OnConflict,
 ) -> KeptOccurrences {
     let mut result = KeptOccurrences::default();
@@ -204,6 +208,9 @@ pub(crate) fn keep_unedited_occurrences(
             .and_then(|event| event.recurrence_overrides.as_ref()?.get(id)?.as_object())
             .filter(|fields| !fields.contains_key(EXCLUDED));
         let has_newer = own.is_some();
+        // The server has no override that this one could be in conflict with.
+        let is_gone =
+            of_series.contains(id) && newer.is_some_and(|event| own_value(event, id).is_none());
         let (own, series_of_own) = match (own, &series_newer) {
             (Some(own), Some(series)) => (own, series),
             _ => (before, &series_was),
@@ -255,7 +262,10 @@ pub(crate) fn keep_unedited_occurrences(
             .map(String::as_str)
             .chain([DURATION, START, TIME_ZONE])
             .collect();
-        if has_newer && (on_conflict != OnConflict::Fail || !names.iter().any(|n| in_conflict(n))) {
+        if is_gone
+            || (has_newer
+                && (on_conflict != OnConflict::Fail || !names.iter().any(|n| in_conflict(n))))
+        {
             result.joined.insert(format!("{OVERRIDES}/{}", escaped(id)));
         }
         for name in names {
@@ -269,6 +279,9 @@ pub(crate) fn keep_unedited_occurrences(
                 || (name == DURATION && ends_as_before(&was))
                 || of_server(name);
             if unedited {
+                if is_gone {
+                    continue;
+                }
                 if let Some(own) = own.get(name) {
                     kept.insert(name.to_owned(), own.clone());
                 } else if name == TIME_ZONE && kept.contains_key(START) {

@@ -535,6 +535,36 @@ fn names_guests(key: &str, value: &Value) -> bool {
     }
 }
 
+/// The property of an occurrence in a [`Base`] that shows only its series.
+///
+/// The server has no override for it. A client with an open editor showed the series to the user
+/// before another client changed it.
+pub const SHOWN_OCCURRENCE: &str = "X-JMAP-SHOWN-OCCURRENCE";
+
+/// The overrides of the event in `icalendar` that come from a [`SHOWN_OCCURRENCE`].
+fn shown_only(icalendar: &str) -> BTreeSet<String> {
+    const END: &str = "END:VEVENT\r\n";
+    let ids = |text: &str| -> BTreeSet<String> {
+        let event = ical_to_event_with_iana_zones(text).ok();
+        let overrides = event.and_then(|event| event.recurrence_overrides);
+        overrides.into_iter().flatten().map(|(id, _)| id).collect()
+    };
+    let marked = |event: &&str| event.contains(&format!("\r\n{SHOWN_OCCURRENCE}:"));
+    let events: Vec<&str> = icalendar.split_inclusive(END).collect();
+    if !events.iter().any(marked) {
+        return BTreeSet::new();
+    }
+    let others: String = events
+        .iter()
+        .copied()
+        .filter(|event| !marked(event))
+        .collect();
+    let others = ids(&others);
+    let mut shown = ids(icalendar);
+    shown.retain(|id| !others.contains(id));
+    shown
+}
+
 /// What [`CalSync::write_update`] does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Update {
@@ -1284,6 +1314,7 @@ impl CalSync {
                         icalendar,
                         earlier,
                         shown.as_ref(),
+                        &base.map_or_else(BTreeSet::new, |base| shown_only(base.icalendar)),
                         base.map(|base| base.on_conflict).unwrap_or_default(),
                     )
                 } else {
@@ -2140,6 +2171,25 @@ mod tests {
             event_out.organizer_calendar_address = organizer.map(str::to_owned);
             event_out
         }
+    }
+
+    #[test]
+    fn only_a_marked_occurrence_shows_its_series() {
+        let event = |lines: &str| {
+            let start = "DTSTART:20260115T090000Z\r\nDURATION:PT1H\r\nSUMMARY:A\r\n";
+            format!("BEGIN:VEVENT\r\nUID:CE1\r\n{start}{lines}END:VEVENT\r\n")
+        };
+        let own = event("RECURRENCE-ID:20260116T090000Z\r\nDESCRIPTION:B\r\n");
+        let marked = own.replace("0116", "0117");
+        let marked = marked.replace("DESC", &format!("{SHOWN_OCCURRENCE}:1\r\nDESC"));
+        let series = event("RRULE:FREQ=DAILY\r\n");
+        let text = |events: &str| {
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{series}{events}END:VCALENDAR\r\n")
+        };
+        let expected = BTreeSet::from(["2026-01-17T09:00:00".to_owned()]);
+        assert_eq!(shown_only(&text(&format!("{own}{marked}"))), expected);
+        assert_eq!(shown_only(&text(&format!("{marked}{own}"))), expected);
+        assert!(shown_only(&text(&own)).is_empty());
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod marshal;
 mod missing_files;
 pub mod module;
 mod moved_base;
+mod occurrence;
 pub mod ops;
 pub mod scheduling;
 

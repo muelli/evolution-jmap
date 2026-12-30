@@ -468,10 +468,14 @@ pub(crate) unsafe fn replace_deleted(
             return;
         }
         let occurrence = occurrence_of(event.as_ptr());
-        let current = rows.iter().find_map(|row| {
-            let row = Owned::from_raw(i_cal_component_new_from_string(row.as_ptr()))?;
-            (occurrence_of(row.as_ptr()) == occurrence).then(|| local_files(row.as_ptr()))
-        });
+        let files_of = |occurrence: &Option<String>| {
+            rows.iter().find_map(|row| {
+                let row = Owned::from_raw(i_cal_component_new_from_string(row.as_ptr()))?;
+                (occurrence_of(row.as_ptr()) == *occurrence).then(|| local_files(row.as_ptr()))
+            })
+        };
+        // An occurrence with no row has the files of its series.
+        let current = files_of(&occurrence).or_else(|| files_of(&None));
         let current = current.unwrap_or_default();
         for (event, files) in [(event, gone(event)), (before, gone(before))] {
             for (property, path) in files {

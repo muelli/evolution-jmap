@@ -103,6 +103,7 @@ use crate::files::{self, OwnCopies};
 use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
+use crate::occurrence;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
@@ -1027,7 +1028,7 @@ unsafe fn note_sent_update(
             return;
         };
         let (text, stamp) = edit_base::unstamp(&saved.icalendar);
-        let mut stamp = stamp.filter(|_| !is_create);
+        let stamp = stamp.filter(|_| !is_create);
         // The base of a move or of an open editor is in the text, and not in the row.
         let given = edit_base::without_property(&text, ops::GIVEN_BASE).1;
         let here = origin_of_rows(meta_backend);
@@ -1043,15 +1044,20 @@ unsafe fn note_sent_update(
         } else {
             given.or(given_sent)
         };
-        if let Some(base) = base.as_ref().filter(|_| !is_create) {
-            stamp = Some(edit_base::revision_of(base));
-        }
+        let is_moved = edit_base::without_property(&text, ops::GIVEN_UID)
+            .1
+            .is_some();
         let text = ops::without_private(&text);
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
         let extra = component_extra(cache, row);
         let extra = extra
             .as_ref()
             .map_or("".into(), |extra| extra.to_string_lossy());
+        // EDS calls the first offline edit of an occurrence a create, also in a row of the server.
+        let is_edit = |base| {
+            let is_known = !is_moved && ops::has_version(&extra);
+            !is_create || (is_known && moved_base::is_version_of(base, row))
+        };
         let noted = match &base {
             // The next save and a deletion look for the event of that create.
             Some(base) if is_create && in_known_row && !ops::has_version(&extra) => {
@@ -1060,9 +1066,9 @@ unsafe fn note_sent_update(
             Some(base) if !ops::has_version(&extra) => {
                 Some(edit_base::with_sent_since(&extra, base, &text))
             }
-            Some(base) if !is_create => {
+            Some(base) if is_edit(base) => {
                 let extra = edit_base::with_base(&extra, base);
-                edit_base::with_sent(&extra, stamp.as_deref(), &text)
+                edit_base::with_sent(&extra, Some(&edit_base::revision_of(base)), &text)
             }
             _ => edit_base::with_sent(&extra, stamp.as_deref(), &text),
         };
@@ -3824,7 +3830,21 @@ unsafe fn text_after_upload(
             .or_else(|| jmap_uid(event.as_ptr()))
             .or_else(|| read_string(i_cal_component_get_uid(event.as_ptr())))?;
         let text = cstring_lossy(&ops::without_private(&saved.text));
-        let before = parsed_event(text.as_ptr())?;
+        let mut before = parsed_event(text.as_ptr())?;
+        // An occurrence that the user did not change before has no text of its own.
+        let of_series =
+            scope == E_CAL_OBJ_MOD_THIS && files::occurrence_of(before.as_ptr()).is_none();
+        let new =
+            of_series.then(|| occurrence::shown(cache.as_ptr(), &before, &event, cancellable));
+        let is_new = match new.flatten() {
+            Some(shown) => {
+                before = shown;
+                let name = cstring_lossy(jmap_cal_sync::SHOWN_OCCURRENCE);
+                set_x_property(before.as_ptr(), &name, "1");
+                true
+            }
+            None => false,
+        };
         for event in [&event, &before] {
             i_cal_component_set_uid(event.as_ptr(), cstring_lossy(&id).as_ptr());
             set_jmap_uid(event.as_ptr(), &uid);
@@ -3852,7 +3872,7 @@ unsafe fn text_after_upload(
         let mut others = marshal::events_of(server.as_ptr());
         let all = others.len();
         others.retain(|event| occurrence_of(event.as_ptr()) != occurrence);
-        if others.len() == all {
+        if others.len() == all && !is_new {
             return None;
         }
         let shown = others.iter().chain([&before]);

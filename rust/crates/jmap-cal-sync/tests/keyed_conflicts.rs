@@ -819,6 +819,51 @@ fn a_second_edit_of_an_occurrence_after_a_lost_answer_is_no_conflict_with_the_fi
     }
 }
 
+/// The editor showed the series before another client changed it.
+#[test]
+fn an_edit_of_an_occurrence_that_shows_its_series_sends_only_the_edit() {
+    let edit = json!({"title": "Retro"});
+    let own = json!({"priority": 1});
+    for (theirs, expected) in [
+        (None, edit.clone()),
+        (Some(&own), json!({"title": "Retro", "priority": 1})),
+    ] {
+        for on_conflict in [
+            OnConflict::KeepServer,
+            OnConflict::KeepLocal,
+            OnConflict::Fail,
+        ] {
+            let fixture = Fixture::start();
+            let (id, loaded) = series_with_one_override(&fixture);
+            let base = loaded.replace(
+                "SUMMARY:Review",
+                "X-JMAP-SHOWN-OCCURRENCE:1\r\nDESCRIPTION:Old\r\nSUMMARY:Standup",
+            );
+            assert_ne!(base, loaded);
+            let key = "2026-01-20T09:00:00";
+            let overrides = theirs.map(|own| json!({key: own}));
+            fixture.patch(
+                &id,
+                json!({"recurrenceOverrides": overrides, "title": "Daily", "description": "New"}),
+            );
+            let edited = base.replacen("SUMMARY:Standup", "SUMMARY:Daily\r\nDESCRIPTION:New", 1);
+            let (series, occurrence) = edited.split_at(edited.rfind("BEGIN:VEVENT").unwrap());
+            let edited = format!("{series}{}", occurrence.replace(":Standup", ":Retro"));
+            let base = Base {
+                icalendar: &base,
+                on_conflict,
+            };
+            let sync = fixture.sync();
+            sync.save_component_since(Some(base), &edited, Some(id.as_str()), Itip::Send)
+                .unwrap();
+            let event = fixture.event(&id);
+            let result = json!(event.recurrence_overrides.unwrap_or_default());
+            assert_eq!(result, json!({key: expected}), "{on_conflict:?}");
+            assert_eq!(event.title.as_deref(), Some("Daily"));
+        }
+    }
+}
+
 /// The first update of an occurrence with no override yet, or with one that the user removed.
 #[test]
 fn a_lost_answer_shows_the_first_edit_of_an_occurrence() {
