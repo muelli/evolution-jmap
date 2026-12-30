@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What an open calendar view shows after the row of an occurrence goes away.
+//! What an open calendar view shows after the row of an occurrence goes away or changes.
 //!
 //! The view runs in EDS, and the test reads its signals over a private D-Bus connection.
 
@@ -10,13 +10,14 @@ use std::ffi::{CStr, CString};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eds_sys::{
-    E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalBackend, EDataCalView, e_cal_backend_add_view,
-    e_cal_backend_sexp_new, e_data_cal_view_new,
+    E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, ECalBackend, ECalComponent, EDataCalView,
+    e_cal_backend_add_view, e_cal_backend_sexp_new, e_data_cal_view_new,
 };
 use gio_sys::{
     G_DBUS_CALL_FLAGS_NONE, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_ALLOW_ANONYMOUS,
@@ -57,6 +58,38 @@ const VIEW_INTERFACE: &CStr = c"org.gnome.evolution.dataserver.CalendarView";
 const DAY: &str = "2026-12-30T10:00:00";
 /// The id that EDS gives to the row of `DAY`.
 const DAY_ID: &str = "20261230T100000";
+
+/// The days from 2026-12-28 to 2026-12-30, as in a calendar that shows a part of the series.
+const THREE_DAYS: &CStr = c"(occur-in-time-range? (make-time \"20261228T000000Z\") (make-time \"20261231T000000Z\") \"UTC\")";
+/// A day that no view of `THREE_DAYS` shows.
+const LATER: &str = "2027-01-05T10:00:00";
+const LATER_ID: &str = "20270105T100000";
+
+/// The backend whose next notice of a row with no change waits. EDS itself gives two components.
+static HOLD: AtomicUsize = AtomicUsize::new(0);
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// Takes the place of the EDS function for the calls of the backend, and then calls it.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn e_cal_backend_notify_component_modified(
+    backend: *mut ECalBackend,
+    old: *mut ECalComponent,
+    new: *mut ECalComponent,
+) {
+    type Notify = unsafe extern "C" fn(*mut ECalBackend, *mut ECalComponent, *mut ECalComponent);
+    let hold = || HOLD.compare_exchange(backend as usize, 0, Ordering::SeqCst, Ordering::SeqCst);
+    if old == new && hold().is_ok() {
+        HELD.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_secs(1));
+    }
+    let name = c"e_cal_backend_notify_component_modified";
+    // SAFETY: the next symbol of this name is the function of EDS, with the same type.
+    unsafe {
+        let real = libc::dlsym(libc::RTLD_NEXT, name.as_ptr());
+        assert!(!real.is_null());
+        std::mem::transmute::<*mut libc::c_void, Notify>(real)(backend, old, new);
+    }
+}
 
 /// The titles that a client of the view shows, by uid and by the time of the occurrence.
 ///
@@ -156,8 +189,8 @@ unsafe extern "C" fn on_signal(
     }
 }
 
-/// Opens a view of all events, and gives what its client shows.
-fn open_view(fixture: &Fixture) -> Arc<Mutex<Shown>> {
+/// Opens a view of the events that match `query`, and gives what its client shows.
+fn open_view(fixture: &Fixture, query: &CStr) -> Arc<Mutex<Shown>> {
     let (factory, client) = dbus_pair();
     let backend = fixture.backend.raw.cast::<ECalBackend>();
     let shown = Arc::new(Mutex::new(Shown::new()));
@@ -177,7 +210,7 @@ fn open_view(fixture: &Fixture) -> Arc<Mutex<Shown>> {
             Arc::into_raw(Arc::clone(&shown)).cast_mut().cast(),
             None,
         );
-        let sexp = e_cal_backend_sexp_new(c"#t".as_ptr());
+        let sexp = e_cal_backend_sexp_new(query.as_ptr());
         let view: *mut EDataCalView =
             e_data_cal_view_new(backend, sexp, factory, VIEW_PATH.as_ptr(), &mut error);
         g_object_unref(sexp.cast());
@@ -236,6 +269,11 @@ fn assert_shows(shown: &Mutex<Shown>, expected: &[(&str, &str)]) {
 
 /// A calendar with a daily series whose day `DAY` has a title of its own, and an open view.
 fn series_in_a_view() -> (Fixture, Id, Arc<Mutex<Shown>>) {
+    series_in(c"#t")
+}
+
+/// As [`series_in_a_view`], with a view of the events that match `query`.
+fn series_in(query: &CStr) -> (Fixture, Id, Arc<Mutex<Shown>>) {
     let fixture = Fixture::start();
     let event = CalendarEvent::simple(
         fixture.calendar_id.clone(),
@@ -249,7 +287,7 @@ fn series_in_a_view() -> (Fixture, Id, Arc<Mutex<Shown>>) {
     event["recurrenceOverrides"] = json!({DAY: {"title": "Own"}});
     let id = fixture.create(&serde_json::from_value(event).unwrap());
     fixture.upload_and_refresh();
-    let shown = open_view(&fixture);
+    let shown = open_view(&fixture, query);
     assert_shows(&shown, &[("", "Daily"), (DAY_ID, "Own")]);
     (fixture, id, shown)
 }
@@ -323,5 +361,67 @@ fn a_series_that_the_user_deletes_offline_leaves_the_view() {
     let (fixture, id, shown) = series_in_a_view();
     fixture.set_online(false);
     fixture.remove(id.as_str());
+    assert_shows(&shown, &[]);
+}
+
+/// Moves the changed occurrence to `LATER`, as an editor does.
+fn move_out(fixture: &Fixture) {
+    let rows = fixture.backend.cached_components();
+    let own = rows.values().find(|row| row.contains("SUMMARY:Own"));
+    let lines = own.unwrap().lines().map(|line| match line.split_once(':') {
+        Some((name, _)) if name.starts_with("DTSTART") => format!("{name}:{LATER_ID}"),
+        Some((name, _)) if name.starts_with("DTEND") => format!("{name}:20270105T110000"),
+        _ => line.to_owned(),
+    });
+    let edited = lines.collect::<Vec<_>>().join("\r\n");
+    fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+}
+
+#[track_caller]
+fn assert_moved_out(fixture: &Fixture) {
+    let rows = fixture.backend.cached_components();
+    assert!(rows.values().any(|row| row.contains(LATER_ID)), "{rows:?}");
+}
+
+#[test]
+fn a_series_stays_in_the_view_when_a_changed_occurrence_moves_out_of_it() {
+    let (fixture, _, shown) = series_in(THREE_DAYS);
+    move_out(&fixture);
+    assert_moved_out(&fixture);
+    assert_shows(&shown, &[("", "Daily")]);
+}
+
+#[test]
+fn a_series_stays_in_the_view_when_a_changed_occurrence_moves_out_of_it_offline() {
+    let (fixture, _, shown) = series_in(THREE_DAYS);
+    fixture.set_online(false);
+    move_out(&fixture);
+    assert_moved_out(&fixture);
+    assert_shows(&shown, &[("", "Daily")]);
+}
+
+#[test]
+fn a_series_stays_in_the_view_when_another_client_moves_a_changed_occurrence_out_of_it() {
+    let (fixture, id, shown) = series_in(THREE_DAYS);
+    let own = json!({"title": "Own", "start": LATER});
+    change_on_the_server(&fixture, &id, json!({"recurrenceOverrides": {DAY: own}}));
+    assert_moved_out(&fixture);
+    assert_shows(&shown, &[("", "Daily")]);
+}
+
+#[test]
+fn a_series_that_goes_while_the_views_learn_about_its_rows_does_not_come_back() {
+    let (fixture, id, shown) = series_in_a_view();
+    fixture.set_online(false);
+    HOLD.store(fixture.backend.raw as usize, Ordering::SeqCst);
+    thread::scope(|scope| {
+        scope.spawn(|| fixture.remove_one(id.as_str(), Some(DAY_ID)));
+        let start = Instant::now();
+        while !HELD.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < WAIT, "the backend named no row");
+            thread::sleep(Duration::from_millis(5));
+        }
+        fixture.remove(id.as_str());
+    });
     assert_shows(&shown, &[]);
 }

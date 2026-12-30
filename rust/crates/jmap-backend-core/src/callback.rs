@@ -24,7 +24,7 @@
 /// A C function pointer that [`gcallback`] can erase.
 ///
 /// Sealed: implemented for `unsafe extern "C" fn` types of up to six
-/// arguments. This is sufficient for every signal this project connects to.
+/// arguments, or of nine. This is sufficient for every signal this project connects to.
 pub trait CHandler: sealed::Sealed + Copy {
     /// The same address, typed as GLib's erased `void (*)(void)`.
     fn erase(self) -> unsafe extern "C" fn();
@@ -58,6 +58,7 @@ c_handler!(A, B, C);
 c_handler!(A, B, C, D);
 c_handler!(A, B, C, D, E);
 c_handler!(A, B, C, D, E, F);
+c_handler!(A, B, C, D, E, F, G, H, I);
 
 /// `handler` as the `GCallback` a GLib connect function takes: `G_CALLBACK()`.
 pub fn gcallback(handler: impl CHandler) -> Option<unsafe extern "C" fn()> {
