@@ -1566,3 +1566,102 @@ fn the_two_parts_of_a_series_that_the_user_splits_offline_share_no_local_file() 
         assert_eq!(local_files(row), ["agenda"]);
     }
 }
+
+/// The later part of the series takes the files of the occurrence at which the user splits it.
+#[test]
+fn a_split_at_a_changed_occurrence_offline_shares_no_local_file() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    let minutes = seed_file(&h, "minutes.pdf", b"minutes");
+    let change = json!({ "title": "Longer", "links/b1": minutes });
+    patch_links(&h, &id, json!({ "recurrenceOverrides": { DAY: change } }));
+    h.backend.refresh();
+    h.go_offline();
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nEND:VEVENT";
+    let later = row.replace("END:VEVENT", rule);
+    h.modify(&later, E_CAL_OBJ_MOD_THIS_AND_FUTURE).unwrap();
+
+    let rows = h.backend.cached_components();
+    let mut paths: Vec<_> = rows
+        .values()
+        .flat_map(|row| extract_file_uris(row))
+        .collect();
+    let count = paths.len();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), count, "{rows:#?}");
+    h.go_online(|_| h.server_events().len() == 2);
+    let events = h.server_events();
+    let later = events.iter().find(|event| event.id.as_ref() != Some(&id));
+    let links = later.unwrap().links.clone().unwrap();
+    let mut titles: Vec<_> = links
+        .values()
+        .map(|link| link["title"].as_str().unwrap().to_owned())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["agenda.pdf", "minutes.pdf"]);
+}
+
+/// For the first occurrence, EDS replaces the series with the text of the occurrence.
+#[test]
+fn a_change_of_all_from_the_first_occurrence_keeps_the_file_of_the_series() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let first = |text: &str| {
+        let day = text
+            .lines()
+            .find(|line| line.starts_with("DTSTART"))
+            .unwrap();
+        let day = day.rsplit_once(':').unwrap().1.trim();
+        (day.to_owned(), retitled_occurrence(text).replace(RID, day))
+    };
+    let series = h.backend.cached_component_ical(id.as_str());
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nEND:VEVENT";
+    let (day, text) = first(&series);
+    h.modify(
+        &text.replace("END:VEVENT", rule),
+        E_CAL_OBJ_MOD_THIS_AND_FUTURE,
+    )
+    .unwrap();
+    let series = h.backend.cached_component_ical(id.as_str());
+    h.modify(&first(&series).1, E_CAL_OBJ_MOD_THIS).unwrap();
+
+    let rows = h.backend.cached_components();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    let of_series = extract_file_uris(&rows[&format!("{id} ")]);
+    let key = rows
+        .keys()
+        .find(|key| key.contains(&day))
+        .unwrap_or_else(|| panic!("{day} {rows:#?}"));
+    let of_first = extract_file_uris(&rows[key]);
+    assert_eq!((of_series.len(), of_first.len()), (1, 1));
+    assert_ne!(of_series, of_first);
+}
+
+/// The later part has a `UID` of its own, but its local files still have the name of the old one.
+#[test]
+fn an_occurrence_of_a_split_series_deleted_offline_does_not_take_its_file() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nEND:VEVENT";
+    let later = retitled_occurrence(&series).replace("END:VEVENT", rule);
+    h.modify(&later, E_CAL_OBJ_MOD_THIS_AND_FUTURE).unwrap();
+    let rows = h.backend.cached_components();
+    let is_later = |key: &&String| !key.starts_with(id.as_str());
+    let uid = rows.keys().find(is_later).unwrap().trim().to_owned();
+    let of_day = retitled_occurrence(&rows[&format!("{uid} ")])
+        .replace(&format!(":{RID}"), ":20261212T100000Z");
+    h.modify(&of_day, E_CAL_OBJ_MOD_THIS).unwrap();
+
+    let rows = h.backend.cached_components();
+    let of_later = extract_file_uris(&rows[&format!("{uid} ")]);
+    let of_day = extract_file_uris(&rows[&format!("{uid} 20261212T100000Z")]);
+    assert_eq!((of_later.len(), of_day.len()), (1, 1));
+    assert_ne!(of_later, of_day);
+}

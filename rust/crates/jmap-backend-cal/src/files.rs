@@ -13,17 +13,17 @@ use std::path::PathBuf;
 use std::ptr;
 
 use eds_sys::{
-    E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN, ECalBackend, ECalMetaBackend,
-    ECalMetaBackendInfo, I_CAL_ATTACH_PROPERTY, I_CAL_FILENAME_PARAMETER, I_CAL_VEVENT_COMPONENT,
-    ICalComponent, ICalProperty, e_cal_backend_create_cache_filename,
-    e_cal_cache_get_offline_state, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_store_inline_attachments_sync, i_cal_attach_get_is_url,
-    i_cal_attach_get_url, i_cal_attach_new_from_url, i_cal_component_as_ical_string,
-    i_cal_component_get_first_property, i_cal_component_get_next_property,
-    i_cal_component_get_recurrenceid, i_cal_component_get_uid, i_cal_component_isa,
-    i_cal_component_set_uid, i_cal_parameter_new_filename, i_cal_property_get_attach,
-    i_cal_property_get_first_parameter, i_cal_property_set_attach, i_cal_property_take_parameter,
-    i_cal_time_as_ical_string, i_cal_time_is_null_time,
+    E_CAL_OBJ_MOD_ONLY_THIS, E_CAL_OBJ_MOD_THIS, E_OFFLINE_STATE_SYNCED, E_OFFLINE_STATE_UNKNOWN,
+    ECalBackend, ECalMetaBackend, ECalMetaBackendInfo, ECalObjModType, I_CAL_ATTACH_PROPERTY,
+    I_CAL_FILENAME_PARAMETER, I_CAL_VEVENT_COMPONENT, ICalComponent, ICalProperty,
+    e_cal_backend_create_cache_filename, e_cal_cache_get_offline_state,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_store_inline_attachments_sync,
+    i_cal_attach_get_is_url, i_cal_attach_get_url, i_cal_attach_new_from_url,
+    i_cal_component_as_ical_string, i_cal_component_get_first_property,
+    i_cal_component_get_next_property, i_cal_component_get_recurrenceid, i_cal_component_get_uid,
+    i_cal_component_isa, i_cal_component_set_uid, i_cal_parameter_new_filename,
+    i_cal_property_get_attach, i_cal_property_get_first_parameter, i_cal_property_set_attach,
+    i_cal_property_take_parameter, i_cal_time_as_ical_string, i_cal_time_is_null_time,
 };
 use gio_sys::GCancellable;
 use glib_sys::{
@@ -178,28 +178,47 @@ impl OwnCopies {
     /// Makes the copies for `calobj`. `None` if it is no occurrence, or shares no file.
     ///
     /// Offline, EDS stores the text of the user, which has the paths of the series.
+    /// For a `scope` of more than this occurrence, EDS makes a series from the text. Its
+    /// files then have paths of their own, because the row of the occurrence can stay.
     ///
     /// # Safety
     ///
     /// `backend` must be live, and `calobj` a valid string or NULL.
-    pub unsafe fn of(backend: *mut ECalBackend, calobj: *const gchar) -> Option<Self> {
+    pub unsafe fn of(
+        backend: *mut ECalBackend,
+        calobj: *const gchar,
+        scope: ECalObjModType,
+    ) -> Option<Self> {
         // SAFETY: the contract of this function. `Owned` frees each object.
         unsafe {
             let event = parsed_event(calobj)?;
             let uid = read_string(i_cal_component_get_uid(event.as_ptr()))?;
             let occurrence = occurrence_of(event.as_ptr())?;
+            let is_one = scope == E_CAL_OBJ_MOD_THIS || scope == E_CAL_OBJ_MOD_ONLY_THIS;
             let of_series = path_start(backend, &uid)?;
             let of_occurrence = path_start(backend, &occurrence_path_uid(&uid, &occurrence))?;
+            let of_split = path_start(
+                backend,
+                &occurrence_path_uid(&uid, &format!("f{occurrence}")),
+            )?;
+            let own = if is_one { &of_occurrence } else { &of_split };
+            let folder = own.rfind('/').map(|end| &own[..=end])?;
             let mut copies = Vec::new();
             for (property, path) in local_files(event.as_ptr()) {
                 let path = path.to_str().unwrap_or_default();
-                if path.starts_with(&of_occurrence) {
-                    continue;
-                }
-                let Some(name) = path.strip_prefix(&of_series) else {
+                // EDS deletes only the files beside its cache.
+                let Some(name) = path.strip_prefix(folder) else {
                     continue;
                 };
-                let Some((copy, uri)) = copy_of(path, &of_occurrence, name) else {
+                if path.starts_with(own) {
+                    continue;
+                }
+                // A name with the old start can be too long for the file system.
+                let name = [&of_occurrence, &of_series]
+                    .into_iter()
+                    .find_map(|start| path.strip_prefix(start.as_str()))
+                    .unwrap_or(name);
+                let Some((copy, uri)) = copy_of(path, own, name) else {
                     continue;
                 };
                 // Without this parameter, EDS makes the name of the file from its path.

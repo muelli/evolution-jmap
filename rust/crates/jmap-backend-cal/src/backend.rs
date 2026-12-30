@@ -3997,7 +3997,7 @@ unsafe fn save_object(
             return false;
         };
         let own = guard("own_copies", None, || {
-            scope.and_then(|_| OwnCopies::of(backend.cast(), text))
+            OwnCopies::of(backend.cast(), text, scope?)
         });
         let text = own.as_ref().map_or(text, |own| own.text.as_ptr());
         let edition = generated_uid();
