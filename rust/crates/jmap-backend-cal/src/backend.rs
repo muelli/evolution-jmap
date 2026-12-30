@@ -108,6 +108,7 @@ use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
 };
+use crate::split::{self, Split};
 
 const OUT_OF_SYNC: i32 = E_CLIENT_ERROR_OUT_OF_SYNC as i32;
 
@@ -1241,6 +1242,8 @@ unsafe extern "C" fn save_component_sync(
     // SAFETY: Follows safety requirements of connect_sync, with instances pointing to valid ECalComponent list.
     // `cache` is a reference that this function owns.
     unsafe {
+        let left = guard("instances_left", None, || split::instances_left(instances));
+        let instances = left.as_ref().map_or(instances, |left| left.as_ptr());
         let row = guard("cached_row", None, || {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(meta_backend))?;
             let row = cache_row(master_of(instances)?)?;
@@ -4298,9 +4301,12 @@ unsafe extern "C" fn modify_objects_sync(
                         if scope.is_none() {
                             tracing::debug!("the change of a client is a new event");
                         }
-                        let split =
+                        let for_split =
                             scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
-                        let text = split.as_ref().map_or(text, |text| text.as_ptr());
+                        let text = for_split.as_ref().map_or(text, |text| text.as_ptr());
+                        let split = for_split
+                            .as_ref()
+                            .and_then(|text| Split::start(text.as_ptr(), mod_type));
                         let in_zone = guard("text_in_new_zone", None, || {
                             let event = parsed_event(text)?;
                             let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
@@ -4315,7 +4321,7 @@ unsafe extern "C" fn modify_objects_sync(
                             old: old_components,
                             new: new_components,
                         };
-                        save_object(
+                        let saved = save_object(
                             backend,
                             cal,
                             cancellable,
@@ -4324,7 +4330,11 @@ unsafe extern "C" fn modify_objects_sync(
                             opflags,
                             lists,
                             error,
-                        )
+                        );
+                        if let Some(split) = split.filter(|_| saved) {
+                            guard("drop_rows", (), || split.drop_rows(backend.cast()));
+                        }
+                        saved
                     };
                     let mut failure = ptr::null_mut();
                     let mut saved = change(&target, &mut failure);

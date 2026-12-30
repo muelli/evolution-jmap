@@ -6367,3 +6367,149 @@ fn an_edit_of_one_occurrence_is_saved_beside_a_path_with_no_parent() {
         }
     }
 }
+
+/// The text of an editor that changes the occurrence with `title` and all later ones.
+fn from_occurrence(calendar: &Fixture, title: &str) -> String {
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Chess";
+    retitled(calendar, title, "Chess").replace("SUMMARY:Chess", rule)
+}
+
+/// The start, the title and the titles of the changed occurrences of each series.
+fn shown_series(calendars: &Calendars) -> Vec<(String, String, Vec<String>)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let events = calendars.events().into_iter().map(|event| {
+        let overrides = event["recurrenceOverrides"].as_object();
+        let titles = overrides
+            .into_iter()
+            .flatten()
+            .map(|(_, one)| &one["title"]);
+        let titles = titles.filter(|title| !title.is_null()).map(text).collect();
+        (text(&event["start"]), text(&event["title"]), titles)
+    });
+    let mut events: Vec<_> = events.collect();
+    events.sort();
+    events
+}
+
+/// The old series ends before the split, so its later changed occurrences must go too.
+#[test]
+fn a_split_series_shows_each_day_one_time() {
+    let one = |start: &str, title: &str, titles: &[&str]| {
+        let titles = titles.iter().map(|title| (*title).to_owned()).collect();
+        (format!("{start}T10:00:00"), title.to_owned(), titles)
+    };
+    let split = [
+        (
+            "Sauna",
+            [
+                one("2026-12-28", "Team", &[]),
+                one("2026-12-29", "Chess", &[]),
+            ],
+        ),
+        (
+            "Run",
+            [
+                one("2026-12-28", "Team", &["Sauna"]),
+                one("2026-12-31", "Chess", &[]),
+            ],
+        ),
+    ];
+    for (title, expected) in split {
+        // The last case is a series that the server does not have yet.
+        for (online, is_new) in [(true, false), (false, false), (false, true)] {
+            let calendars = Calendars::with_event(series());
+            let from = &calendars.from;
+            let context = format!("{title}, online: {online}, new: {is_new}");
+            calendars.set_online(online);
+            let calendar = if is_new {
+                move_event(from, &calendars.to, ID).unwrap();
+                &calendars.to
+            } else {
+                from
+            };
+
+            let edited = from_occurrence(calendar, title);
+            calendar
+                .save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            let rows = texts_of(calendar);
+            calendars.go_online(true);
+
+            assert_eq!(shown_series(&calendars), expected, "{context}");
+            let changed = expected[0].2.len();
+            assert_eq!(rows.len(), 2 + changed, "{context}: {rows:#?}");
+            assert_eq!(texts_of(calendar).len(), 2 + changed, "{context}");
+            assert_eq!(calendar.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+/// EDS does not split a series for a text with no rule, so nothing goes.
+#[test]
+fn a_series_that_stays_whole_keeps_its_changed_occurrences() {
+    for online in [true, false] {
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        let before = shown_series(&calendars);
+        calendars.set_online(online);
+
+        let edited = retitled(from, "Sauna", "Chess");
+        from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+            .unwrap();
+        calendars.go_online(true);
+
+        assert_eq!(shown_series(&calendars), before, "online: {online}");
+        assert_eq!(texts_of(from).len(), 3, "online: {online}");
+    }
+}
+
+/// The server refuses the shorter series, so the calendar still shows its occurrences.
+#[test]
+fn a_refused_split_keeps_the_changed_occurrences() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let answer = json!({"accountId": "A1", "newState": "9",
+        "notUpdated": {"CE1": {"type": "forbidden"}}});
+    let update = r#""update":{"CE1""#.to_owned();
+    *from.refusal.answered.lock().unwrap() = Some((update, answer));
+
+    let edited = from_occurrence(from, "Sauna");
+    let saved = from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE));
+
+    assert!(saved.is_err());
+    let titles = |title: &str| {
+        let line = format!("SUMMARY:{title}\r");
+        texts_of(from)
+            .iter()
+            .filter(|text| text.contains(&line))
+            .count()
+    };
+    assert_eq!((titles("Sauna"), titles("Run")), (1, 1));
+}
+
+/// Another client makes the old series longer, and a later save keeps its new occurrence.
+#[test]
+fn a_series_can_get_later_occurrences_after_a_split() {
+    let calendars = Calendars::with_event(series());
+    let from = &calendars.from;
+    let edited = from_occurrence(from, "Sauna");
+    from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+        .unwrap();
+    let patch = json!({
+        "recurrenceRule/count": 6,
+        "recurrenceOverrides": {"2026-12-31T10:00:00": {"title": "Swim"}},
+    });
+    let account = from.server.account_id();
+    from.client
+        .event_update(&account, &ID.into(), patch)
+        .unwrap();
+    from.upload_and_refresh();
+
+    from.modify_all(&retitled(from, "Team", "Board")).unwrap();
+
+    let series = &shown_series(&calendars)[0];
+    assert_eq!(
+        (series.1.as_str(), &series.2[..]),
+        ("Board", &["Swim".to_owned()][..])
+    );
+}

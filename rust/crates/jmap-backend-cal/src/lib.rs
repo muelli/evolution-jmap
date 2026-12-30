@@ -27,6 +27,7 @@ mod moved_base;
 mod occurrence;
 pub mod ops;
 pub mod scheduling;
+mod split;
 
 // Test binaries initialise the parent classes before their tests start threads.
 #[cfg(feature = "testing")]
