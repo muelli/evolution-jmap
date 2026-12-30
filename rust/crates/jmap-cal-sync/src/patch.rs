@@ -359,9 +359,14 @@ fn joined_guests(
     let mut conflicts = Events::conflicts(&was, &own, &edited);
     if let Some(of_occurrence) = of_occurrence {
         // An answer that another client changed only for the series is no conflict. A guest
-        // that is gone from the series still is one.
-        conflicts.retain(|unit| {
-            unit.split('/').count() < 3 || of_occurrence.iter().any(|other| overlaps(other, unit))
+        // that is gone from the series still is one, and so is a guest that both sides added.
+        let before = was.participants.clone().unwrap_or_default();
+        let is_new = |address: &str| !holds(&before, &unescaped(address));
+        conflicts.retain(|unit| match unit.splitn(3, '/').collect::<Vec<_>>()[..] {
+            [_, guest, _] => {
+                is_new(guest) || of_occurrence.iter().any(|other| overlaps(other, unit))
+            }
+            _ => true,
         });
     }
     let kept = match on_conflict {

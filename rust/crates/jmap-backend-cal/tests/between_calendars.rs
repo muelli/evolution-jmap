@@ -5114,6 +5114,47 @@ fn a_first_answer_for_an_occurrence_stays_beside_one_for_the_series() {
     );
 }
 
+/// Both sides add a guest, and only the server knows the answer. The value of the
+/// new line in the editor is no answer.
+#[test]
+fn a_guest_whom_both_sides_add_keeps_the_answer_of_the_server() {
+    const KEY: &str = "2027-01-01T10:00:00";
+    let guest = |name: &str, answer: &str| {
+        json!({"@type": "Participant", "calendarAddress": format!("mailto:{name}@example.com"),
+            "roles": {"attendee": true}, "participationStatus": answer})
+    };
+    let mut titled = series();
+    titled["recurrenceOverrides"] = json!({KEY: {"title": "Quiz"}});
+    // The occurrence has no change on the server, or a different one.
+    for mut event in [series(), titled] {
+        event["participants"] = json!({"ann": guest("ann", "needs-action")});
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let texts = texts_of(from);
+        let of_series = texts.iter().find(|text| text.contains("RRULE")).unwrap();
+        let own = "RECURRENCE-ID:20270101T100000Z\r\nSUMMARY:Team\r\n\
+                   DTSTART:20270101T100000Z\r\nDTEND:20270101T110000Z";
+        let shown = match texts.iter().find(|text| text.contains("SUMMARY:Quiz")) {
+            Some(text) => text.clone(),
+            None => occurrence_of_series(of_series, own),
+        };
+        let eve = "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:eve@example.com\r\nEND:VEVENT";
+        let edited = shown.replace("END:VEVENT", eve);
+        calendars.set_online(false);
+        from.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        calendars.change_on_the_server(json!({"participants/eve": guest("eve", "accepted")}));
+        calendars.go_online(true);
+
+        let event = calendars.events().remove(0);
+        let own = event["recurrenceOverrides"][KEY].to_string();
+        assert!(!own.contains("needs-action"), "{own}");
+        assert_eq!(
+            event["participants"]["eve"]["participationStatus"],
+            "accepted"
+        );
+    }
+}
+
 /// The create of an event got no answer, and both sides change its title since then.
 #[test]
 fn a_new_event_keeps_the_value_of_the_user() {
