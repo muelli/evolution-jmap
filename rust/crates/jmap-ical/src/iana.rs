@@ -66,8 +66,30 @@ pub(crate) fn offset_of_local(name: &str, local: &str) -> Option<i64> {
     Some(i64::from(offset.seconds()))
 }
 
-pub(crate) fn is_known(name: &str) -> bool {
-    zone_of(name).is_some()
+/// Returns true if `name` is an IANA time zone for an event at the local time `start`.
+///
+/// `offset` gives the UTC offset of a local time in the definition of the document. For a current
+/// name, only the name counts. Some programs use an old name for a different zone, for example
+/// `EST` for the time of New York. An old name is thus correct only if the definition agrees in
+/// the year after `start`, or from today for an event in the past.
+pub(crate) fn is_correct_name(
+    name: &str,
+    offset: impl Fn(&str) -> Option<i64>,
+    start: Option<&str>,
+) -> bool {
+    if new_zone_name(name).is_none() {
+        return TimeZone::get(name).is_ok();
+    }
+    let Some(start) = start.and_then(civil) else {
+        return true;
+    };
+    let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
+    let first = start.max(today.to_datetime(start.time()));
+    let weeks = (0..=366).step_by(7).filter_map(|day: i32| {
+        let local = first.checked_add(day.days()).ok()?;
+        Some((local, offset(&local.to_string())?))
+    });
+    has_offsets(name, &weeks.collect::<Vec<_>>())
 }
 
 /// The IANA time zone that has the same UTC offsets as `offset` at the time of day of `start`.

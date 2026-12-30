@@ -36,6 +36,15 @@ const EUROPE: ([&str; 3], Option<[&str; 3]>) = (
 );
 const DAILY: &str = "RRULE:FREQ=DAILY\r\n";
 
+fn zone_of_america(tzid: &str) -> String {
+    let daylight = ["-0500", "-0400", "BYDAY=2SU;BYMONTH=3"];
+    zone(
+        tzid,
+        ["-0400", "-0500", "BYDAY=1SU;BYMONTH=11"],
+        Some(daylight),
+    )
+}
+
 /// The time zone of the event, and whether the event defines a time zone.
 fn named(text: &str) -> (Option<String>, bool) {
     let event = ical_to_event_with_iana_zones(text).unwrap();
@@ -67,6 +76,34 @@ fn an_own_time_zone_gets_the_name_of_an_equal_one() {
                 let expected = (Some(expected.to_owned()), false);
                 assert_eq!(named(&text), expected, "{tzid} {repeats:?}");
             }
+        }
+    }
+}
+
+/// Some programs write `EST` for the time of New York, also in summer. The zone of that name has no
+/// summer time.
+#[test]
+fn an_old_name_stays_only_if_its_definition_agrees() {
+    let america = zone_of_america;
+    let eastern = |tzid: &str| zone(tzid, ["-0500", "-0500", ""], None);
+    for (zones, tzid, expected) in [
+        (america("EST"), "EST", "America/New_York"),
+        (eastern("EST"), "EST", "EST"),
+        (america("US/Eastern"), "US/Eastern", "US/Eastern"),
+        (String::new(), "EST", "EST"),
+        // For a current name, only the name counts.
+        (america("Europe/Berlin"), "Europe/Berlin", "Europe/Berlin"),
+    ] {
+        // In 2005, the definition is wrong for some weeks, because it has only the rules of today.
+        for (day, repeats) in [
+            ("20270115", ""),
+            ("20270715", ""),
+            ("20270715", DAILY),
+            ("20050715", DAILY),
+        ] {
+            let text = event(&zones, tzid, repeats).replace("20270115", day);
+            let expected = (Some(expected.to_owned()), false);
+            assert_eq!(named(&text), expected, "{day} {repeats:?} {zones}");
         }
     }
 }

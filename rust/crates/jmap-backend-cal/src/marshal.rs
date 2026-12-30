@@ -469,18 +469,19 @@ unsafe fn time_zone_definition(
         if zone.is_null() {
             zone = i_cal_timezone_get_builtin_timezone(tzid.as_ptr());
         }
-        // The system can have an old name, such as `US/Eastern`, only in an additional package.
-        let new_name = tzid.to_str().ok().and_then(jmap_ical::new_zone_name);
-        let new_name = new_name.filter(|_| zone.is_null());
-        if let Some(name) = new_name {
-            zone = i_cal_timezone_get_builtin_timezone(c_string(name).as_ptr());
-        }
         if zone.is_null() && !zones.is_null() {
             // A refresh can hold the lock of the cache for a long time, and each calendar
             // needs the table.
             drop(table);
             zone = e_timezone_cache_get_timezone(zones, tzid.as_ptr());
             table = lock();
+        }
+        // The system can have an old name, such as `US/Eastern`, only in an additional package.
+        // An invitation can define the same name in a different way, so its definition is first.
+        let new_name = tzid.to_str().ok().and_then(jmap_ical::new_zone_name);
+        let new_name = new_name.filter(|_| zone.is_null());
+        if let Some(name) = new_name {
+            zone = i_cal_timezone_get_builtin_timezone(c_string(name).as_ptr());
         }
         if zone.is_null() {
             return None;

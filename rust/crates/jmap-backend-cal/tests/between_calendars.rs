@@ -3363,17 +3363,14 @@ fn a_deletion_after_a_new_connection_does_not_stop_the_calendar() {
 
 const OWN_ZONE: &str = "/Example Corp/Reindeer Standard Time";
 
-/// Gives the time zone `OWN_ZONE` to the cache of `calendar`.
-fn add_own_zone(calendar: &Fixture) {
+/// Gives the time zone `name` with the offset +02:00 to the cache of `calendar`.
+fn add_zone(calendar: &Fixture, name: &str) {
     let object = format!(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:{OWN_ZONE}\r\n\
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:{name}\r\n\
          BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\n\
          TZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
     );
-    let (object, name) = (
-        CString::new(object).unwrap(),
-        CString::new(OWN_ZONE).unwrap(),
-    );
+    let (object, name) = (CString::new(object).unwrap(), CString::new(name).unwrap());
     // SAFETY: valid strings and a live cache, which takes its own reference to the zone.
     unsafe {
         let object = i_cal_component_new_from_string(object.as_ptr());
@@ -3418,7 +3415,7 @@ fn save_to_the_server(calendar: &Fixture, event: &str) {
 #[test]
 fn a_save_with_an_own_time_zone_does_not_stop_the_calendar() {
     let calendars = Arc::new(Calendars::with_event(json!({})));
-    add_own_zone(&calendars.from);
+    add_zone(&calendars.from, OWN_ZONE);
     let files = TempDir::new("own-zone");
     let file = files.path().join("list.txt");
     let made = Command::new("mkfifo").arg(&file).status().unwrap();
@@ -3441,6 +3438,19 @@ fn a_save_with_an_own_time_zone_does_not_stop_the_calendar() {
     let sleigh = sleigh.expect("the event is on the server");
     // The definition is known: UTC+2 the whole year.
     assert_eq!(sleigh["timeZone"], "Europe/Kaliningrad");
+}
+
+/// An invitation can define a zone with an old name in its own way.
+#[test]
+fn the_definition_in_the_calendar_comes_before_an_old_zone_name() {
+    let calendars = Calendars::with_event(json!({}));
+    add_zone(&calendars.from, "EST");
+    let event = "BEGIN:VEVENT\r\nUID:own-zone\r\nSUMMARY:Sleigh\r\n\
+                 DTSTART;TZID=EST:20270105T090000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n";
+    save_to_the_server(&calendars.from, event);
+    let events = calendars.events();
+    let sleigh = events.iter().find(|event| event["title"] == "Sleigh");
+    assert_eq!(sleigh.unwrap()["timeZone"], "Europe/Kaliningrad");
 }
 
 /// When another client changes the description of an event beside an open editor.

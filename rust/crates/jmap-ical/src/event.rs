@@ -4019,9 +4019,12 @@ fn name_own_zones(event: &mut CalendarEvent, zones: &Zones, held: Option<&Calend
     let rule = event.recurrence_rule.as_ref();
     let until = rule.and_then(|rule| rule.until.clone());
     let iana_name = |tzid: Option<&str>, start: Option<&str>, repeats, preferred: Option<&str>| {
-        let tzid = tzid.filter(|tzid| !is_utc(tzid) && !crate::iana::is_known(tzid))?;
+        let tzid = tzid.filter(|tzid| !is_utc(tzid))?;
         let observances = &find_zone(tzid, zones)?.observances;
         let offset = |local: &str| local_offset_in_zone(observances, local);
+        if crate::iana::is_correct_name(tzid, offset, start) {
+            return None;
+        }
         crate::iana::equivalent(offset, start?, repeats, until.as_deref(), preferred)
     };
     let mut changed = false;
