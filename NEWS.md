@@ -67,6 +67,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   of UTC, for example Berlin. An occurrence a few hours earlier then lost its own
   title or time. Now it keeps them, and a file that you added to it offline. In a
   time zone such as `Etc/GMT-5`, the event also ends at the correct time.
+- You changed or deleted one occurrence of an event in a time zone such as
+  `Etc/GMT-5`. The server then got this for a time some hours later, so the
+  occurrence stayed, or the calendar showed it two times. Now the server gets the
+  correct time.
 - You changed or deleted an occurrence and all future ones, and another client
   had just changed a later occurrence. That day then stayed in the old series, so
   it showed two times, or it came back. Now it goes. If you were offline, the

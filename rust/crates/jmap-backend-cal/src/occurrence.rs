@@ -14,11 +14,14 @@ use eds_sys::{
     e_cal_cache_resolve_timezone_cb, e_cal_component_datetime_free, e_cal_component_datetime_new,
     e_cal_component_get_icalcomponent, e_cal_component_new_from_icalcomponent,
     e_cal_component_set_dtend, e_cal_component_set_dtstart, e_cal_recur_generate_instances_sync,
-    i_cal_component_clone, i_cal_component_get_first_property, i_cal_component_get_recurrenceid,
-    i_cal_component_set_recurrenceid, i_cal_parameter_clone, i_cal_parameter_get_tzid,
-    i_cal_property_get_first_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_convert_to_zone, i_cal_time_get_tzid, i_cal_time_is_null_time,
-    i_cal_time_new_from_string, i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
+    i_cal_component_clone, i_cal_component_get_dtstart, i_cal_component_get_first_property,
+    i_cal_component_get_recurrenceid, i_cal_component_remove_property,
+    i_cal_component_set_recurrenceid, i_cal_component_take_property, i_cal_parameter_clone,
+    i_cal_parameter_get_tzid, i_cal_property_get_first_parameter, i_cal_property_new_recurrenceid,
+    i_cal_property_take_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
+    i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_get_tzid, i_cal_time_is_date,
+    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
@@ -153,6 +156,61 @@ pub(crate) unsafe fn has_occurrence(
 ) -> bool {
     // SAFETY: the contract of this function.
     unsafe { times_at(cache, series, time, ptr::null_mut()) }.is_some()
+}
+
+/// The local time of the occurrence of `series` that a client names as `time`, if that is wrong.
+///
+/// EDS shows a zone such as `Etc/GMT-5` as UTC, so its clients give the local time as a time in
+/// UTC. libical reads the start of the series in the correct zone.
+///
+/// # Safety
+///
+/// `cache`, `series` and `time` must be live.
+pub(crate) unsafe fn correct_time(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees each new object.
+    unsafe {
+        let zone = zone_of_start(cache, series)?;
+        let start = Owned::from_raw(i_cal_component_get_dtstart(series))?;
+        let own_zone = NonNull::new(i_cal_time_get_timezone(start.as_ptr()))?;
+        if i_cal_time_is_date(time.as_ptr()) != GFALSE {
+            return None;
+        }
+        let local = Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()))?;
+        i_cal_time_set_timezone(local.as_ptr(), own_zone.as_ptr());
+        let is_wrong = i_cal_time_compare(local.as_ptr(), time.as_ptr()) != 0;
+        // A row has its time in the zone of the series. No rule gives some of these occurrences.
+        let is_shown =
+            i_cal_time_is_utc(time.as_ptr()) == GFALSE || has_occurrence(cache, series, time);
+        (is_wrong && is_shown).then_some(local)
+    }
+}
+
+/// Writes `local`, a time in the zone of the start of `series`, as the `RECURRENCE-ID` of `event`.
+///
+/// # Safety
+///
+/// `series`, `event` and `local` must be live.
+pub(crate) unsafe fn write_local_time(
+    series: *mut ICalComponent,
+    event: *mut ICalComponent,
+    local: &Owned<ICalTime>,
+) {
+    // SAFETY: the contract of this function. `event` takes the new property.
+    unsafe {
+        let old = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
+        if let Some(old) = Owned::from_raw(old) {
+            i_cal_component_remove_property(event, old.as_ptr());
+        }
+        let line = i_cal_property_new_recurrenceid(local.as_ptr());
+        if let Some(name) = zone_name_of_start(series) {
+            i_cal_property_take_parameter(line, name);
+        }
+        i_cal_component_take_property(event, line);
+    }
 }
 
 /// Writes a time one second before `time` as the `RECURRENCE-ID` of the edit `event` of `series`.

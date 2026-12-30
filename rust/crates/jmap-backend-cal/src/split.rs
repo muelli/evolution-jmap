@@ -8,6 +8,9 @@
 //! occurrences after the end, so the calendar shows these days two times. The local calendar
 //! of EDS removes them, and this module does the same.
 //!
+//! EDS also writes a wrong day for a deleted occurrence in a zone that it does not know, which
+//! this module corrects.
+//!
 //! For a deletion of an occurrence and all later ones, EDS reads some times in a wrong time zone.
 //! This module then corrects the rows and the end of the rule. It also puts back a changed
 //! occurrence before the end that EDS drops, because EDS compares its local time with UTC.
@@ -21,21 +24,23 @@ use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
-    E_CACHE_EXCLUDE_DELETED, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_THIS_AND_FUTURE,
-    E_OFFLINE_STATE_SYNCED, ECalCache, ECalComponent, ECalComponentId, ECalMetaBackend,
-    ECalObjModType, I_CAL_RRULE_PROPERTY, ICalComponent, ICalTime, ICalTimezone,
-    e_cal_backend_notify_component_created, e_cal_backend_notify_component_removed,
-    e_cal_cache_contains, e_cal_cache_get_offline_state, e_cal_cache_remove_component,
-    e_cal_cache_resolve_timezone_cb, e_cal_component_clone, e_cal_component_get_icalcomponent,
-    e_cal_component_get_id, e_cal_component_has_recurrences, e_cal_component_id_free,
-    e_cal_component_id_get_rid, e_cal_component_id_get_uid, e_cal_component_new_from_string,
-    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_as_ical_string,
-    i_cal_component_get_dtstart, i_cal_component_get_first_property, i_cal_component_get_uid,
-    i_cal_component_take_property, i_cal_property_get_rrule, i_cal_property_new_exdate,
-    i_cal_property_set_rrule, i_cal_property_take_parameter, i_cal_recur_iterator_new,
-    i_cal_recur_iterator_next, i_cal_recurrence_get_count, i_cal_recurrence_get_until,
-    i_cal_recurrence_set_count, i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_clone,
-    i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
+    E_CACHE_EXCLUDE_DELETED, E_CACHE_IS_ONLINE, E_CAL_OBJ_MOD_ONLY_THIS, E_CAL_OBJ_MOD_THIS,
+    E_CAL_OBJ_MOD_THIS_AND_FUTURE, E_OFFLINE_STATE_SYNCED, ECalCache, ECalComponent,
+    ECalComponentId, ECalMetaBackend, ECalObjModType, I_CAL_EXDATE_PROPERTY, I_CAL_RRULE_PROPERTY,
+    ICalComponent, ICalTime, ICalTimezone, e_cal_backend_notify_component_created,
+    e_cal_backend_notify_component_removed, e_cal_cache_contains, e_cal_cache_get_offline_state,
+    e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb, e_cal_component_clone,
+    e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
+    e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_id_get_uid,
+    e_cal_component_new_from_string, e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates,
+    i_cal_component_as_ical_string, i_cal_component_get_dtstart,
+    i_cal_component_get_first_property, i_cal_component_get_next_property, i_cal_component_get_uid,
+    i_cal_component_take_property, i_cal_property_get_exdate, i_cal_property_get_rrule,
+    i_cal_property_new_exdate, i_cal_property_set_exdate, i_cal_property_set_rrule,
+    i_cal_property_take_parameter, i_cal_recur_iterator_new, i_cal_recur_iterator_next,
+    i_cal_recurrence_get_count, i_cal_recurrence_get_until, i_cal_recurrence_set_count,
+    i_cal_recurrence_set_until, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
+    i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_is_date,
     i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
@@ -60,6 +65,14 @@ struct End {
     kept: Vec<Owned<ECalComponent>>,
     /// The open local files of those that EDS can drop.
     files: Vec<(PathBuf, File)>,
+    day: Option<Day>,
+}
+
+/// The one occurrence that a client deletes, if EDS writes a wrong `EXDATE` for it.
+struct Day {
+    misread: Owned<ICalTime>,
+    /// The same digits in the time zone of the start.
+    local: Owned<ICalTime>,
 }
 
 /// The `UNTIL` for a deletion.
@@ -216,6 +229,7 @@ impl Split {
                 until: None,
                 kept: Vec::new(),
                 files: Vec::new(),
+                day: None,
             }));
             Some(Self {
                 text: text.map(|text| cstring_lossy(&text)),
@@ -228,9 +242,9 @@ impl Split {
         self.text.as_deref()
     }
 
-    /// Starts the deletion of the occurrence in `ids` and all later ones.
+    /// Starts the deletion of the one occurrence in `ids`, or of this one and all later ones.
     ///
-    /// The result is `None` for a different deletion.
+    /// The result is `None` if EDS makes no fault in this deletion.
     ///
     /// # Safety
     ///
@@ -247,7 +261,24 @@ impl Split {
                 cache,
                 rows,
                 from,
-            } = Deletion::of(backend, ids, scope)?;
+            } = Deletion::of(backend, ids)?;
+            if scope == E_CAL_OBJ_MOD_THIS || scope == E_CAL_OBJ_MOD_ONLY_THIS {
+                let local = occurrence::correct_time(cache.as_ptr(), series_in(&rows)?, &from)?;
+                let utc = i_cal_timezone_get_utc_timezone();
+                let misread = Owned::from_raw(i_cal_time_convert_to_zone(from.as_ptr(), utc))?;
+                END.set(Some(End {
+                    uid,
+                    gone: BTreeSet::new(),
+                    until: None,
+                    kept: Vec::new(),
+                    files: Vec::new(),
+                    day: Some(Day { misread, local }),
+                }));
+                return Some(Self { text: None });
+            }
+            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE {
+                return None;
+            }
             let zone = occurrence::zone_of_start(cache.as_ptr(), series_in(&rows)?);
             if zone.is_some() && i_cal_time_is_date(from.as_ptr()) != GFALSE {
                 return None;
@@ -273,6 +304,7 @@ impl Split {
                 until,
                 kept,
                 files,
+                day: None,
             }));
         }
         Some(Self { text: None })
@@ -304,7 +336,7 @@ impl Split {
                 return;
             }
             for link in std::iter::successors(saved.as_ref(), |link| link.next.as_ref()) {
-                write_until(cache, link.data.cast());
+                correct(cache, link.data.cast());
             }
             self.drop_rows(backend);
             let extra = component_extra(cache, &uid.to_string_lossy());
@@ -338,10 +370,8 @@ impl Split {
                 missing_files::restore_rows(backend, &[uid.to_string_lossy().into_owned()].into());
             }
             for row in Rows::of(cache, &uid).components() {
-                if write_until(cache, row)
-                    && !missing_files::put_waiting_row(cache, &uid, row, extra)
-                {
-                    tracing::warn!("could not correct the end of a series");
+                if correct(cache, row) && !missing_files::put_waiting_row(cache, &uid, row, extra) {
+                    tracing::warn!("could not correct a deletion in the calendar");
                 }
             }
         }
@@ -378,7 +408,7 @@ impl Drop for Split {
     }
 }
 
-/// The deletion of an occurrence and all later ones.
+/// The deletion of an occurrence, with or without all later ones.
 struct Deletion {
     uid: String,
     cache: Owned<ECalCache>,
@@ -393,16 +423,12 @@ impl Deletion {
     /// # Safety
     ///
     /// As for [`Split::start_deletion`].
-    unsafe fn of(
-        backend: *mut ECalMetaBackend,
-        ids: *const GSList,
-        scope: ECalObjModType,
-    ) -> Option<Self> {
+    unsafe fn of(backend: *mut ECalMetaBackend, ids: *const GSList) -> Option<Self> {
         // SAFETY: the contract of this function. `Owned` frees each object, and `Rows` its rows.
         unsafe {
             let link = ids.as_ref().filter(|link| link.next.is_null())?;
             let id: *mut ECalComponentId = link.data.cast();
-            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE || id.is_null() {
+            if id.is_null() {
                 return None;
             }
             let rid = e_cal_component_id_get_rid(id);
@@ -442,9 +468,12 @@ pub(crate) unsafe fn deletes_all(
     ids: *const GSList,
     scope: ECalObjModType,
 ) -> bool {
+    if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE {
+        return false;
+    }
     // SAFETY: the contract of this function. `deletion` keeps its events alive.
     unsafe {
-        let Some(deletion) = Deletion::of(backend, ids, scope) else {
+        let Some(deletion) = Deletion::of(backend, ids) else {
             return false;
         };
         let (cache, from) = (deletion.cache.as_ptr(), &deletion.from);
@@ -616,7 +645,7 @@ pub(crate) unsafe fn write_end(backend: *mut ECalMetaBackend, series: *mut ECalC
         let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
             return;
         };
-        write_until(cache.as_ptr(), series);
+        correct(cache.as_ptr(), series);
         e_cal_recur_ensure_end_dates(
             series,
             GTRUE,
@@ -626,6 +655,57 @@ pub(crate) unsafe fn write_end(backend: *mut ECalMetaBackend, series: *mut ECalC
             ptr::null_mut(),
         );
     }
+}
+
+/// Corrects what EDS wrote for the deletion of this thread in `component`. The result tells if it
+/// was wrong.
+///
+/// # Safety
+///
+/// `cache` must be live, and `component` NULL or live.
+unsafe fn correct(cache: *mut ECalCache, component: *mut ECalComponent) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe { write_until(cache, component) || write_day(component) }
+}
+
+/// Gives the `EXDATE` of the deleted occurrence its time zone in `component`.
+///
+/// # Safety
+///
+/// `component` must be NULL or live.
+unsafe fn write_day(component: *mut ECalComponent) -> bool {
+    END.with_borrow(|end| {
+        let Some(end) = end.as_ref().filter(|_| !component.is_null()) else {
+            return false;
+        };
+        let Some(day) = &end.day else {
+            return false;
+        };
+        // SAFETY: the contract of this function. `Owned` frees each object.
+        unsafe {
+            let event = e_cal_component_get_icalcomponent(component);
+            if read_string(i_cal_component_get_uid(event)).as_ref() != Some(&end.uid) {
+                return false;
+            }
+            let mut line = i_cal_component_get_first_property(event, I_CAL_EXDATE_PROPERTY);
+            while let Some(date) = Owned::from_raw(line) {
+                let time = Owned::from_raw(i_cal_property_get_exdate(date.as_ptr()));
+                // The other dates of the series have a time zone, so they are not in UTC.
+                if time.is_some_and(|time| {
+                    i_cal_time_is_utc(time.as_ptr()) != GFALSE
+                        && i_cal_time_compare(time.as_ptr(), day.misread.as_ptr()) == 0
+                }) {
+                    i_cal_property_set_exdate(date.as_ptr(), day.local.as_ptr());
+                    if let Some(name) = occurrence::zone_name_of_start(event) {
+                        i_cal_property_take_parameter(date.as_ptr(), name);
+                    }
+                    return true;
+                }
+                line = i_cal_component_get_next_property(event, I_CAL_EXDATE_PROPERTY);
+            }
+            false
+        }
+    })
 }
 
 /// Corrects the end of `component` if EDS wrote a wrong one in this thread. The result tells it.

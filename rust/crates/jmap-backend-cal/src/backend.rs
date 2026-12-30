@@ -57,7 +57,8 @@ use eds_sys::{
     i_cal_component_get_summary, i_cal_component_get_uid, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
-    i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name, time_t,
+    i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name,
+    i_cal_time_is_utc, time_t,
 };
 use gio_sys::{
     GCancellable, g_settings_get_boolean, g_settings_new_full, g_settings_schema_has_key,
@@ -3129,6 +3130,35 @@ unsafe fn text_in_new_zone(
     }
 }
 
+/// The text of the edit `event` with the correct time of its occurrence, if EDS shows the zone of
+/// the series as UTC. `row` is the uid of the series in the cache.
+///
+/// # Safety
+///
+/// `backend` must be a live instance.
+unsafe fn text_with_correct_time(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    event: &Owned<ICalComponent>,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `rows` keeps its events alive.
+    unsafe {
+        files::occurrence_of(event.as_ptr())?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let time = occurrence::time_of(cache.as_ptr(), event.as_ptr())?;
+        if i_cal_time_is_utc(time.as_ptr()) == GFALSE {
+            return None;
+        }
+        let rows = missing_files::Rows::of(cache.as_ptr(), &cstring_lossy(row));
+        let series = rows
+            .events()
+            .find(|row| files::occurrence_of(*row).is_none())?;
+        let local = occurrence::correct_time(cache.as_ptr(), series, &time)?;
+        occurrence::write_local_time(series, event.as_ptr(), &local);
+        take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+    }
+}
+
 /// Finds the event for the new text `calobj` of a client.
 ///
 /// EDS replaces a row that waits for its upload when the server gives its `UID` to another
@@ -4363,6 +4393,7 @@ unsafe extern "C" fn modify_objects_sync(
                             let event = parsed_event(text)?;
                             let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
                             text_in_new_zone(backend.cast(), &row, text)
+                                .or_else(|| text_with_correct_time(backend.cast(), &row, &event))
                                 .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
                         });
                         let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());

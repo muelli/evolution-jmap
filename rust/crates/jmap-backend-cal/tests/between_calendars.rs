@@ -7360,3 +7360,88 @@ fn a_refused_deletion_of_later_occurrences_changes_no_row() {
         assert_eq!(texts_of(from), before, "{zone}");
     }
 }
+
+/// EDS shows `Etc/GMT-5` as UTC, so the client gives the local time as a time in UTC.
+#[test]
+fn the_deletion_of_one_occurrence_reaches_the_server_in_a_zone_that_eds_does_not_know() {
+    let (changed, extra) = ("2026-12-30T10:00:00", "2026-12-29T07:00:00");
+    let changed_extra = "2026-12-31T07:00:00";
+    let overrides = json!({
+        changed: {"title": "Sauna"}, extra: {}, changed_extra: {"title": "Extra"},
+    });
+    // A client names an occurrence with a change of its own by the time in its row.
+    for (day, id) in [
+        ("2026-12-28T10:00:00", "20261228T100000Z"),
+        ("2026-12-29T10:00:00", "20261229T100000Z"),
+        (extra, "20261229T070000Z"),
+        ("2026-12-29T10:00:00", "20261229T100000"),
+        (changed, "20261230T100000"),
+        (changed_extra, "20261231T070000"),
+        // The correct time in UTC, which no EDS client gives.
+        ("2026-12-29T10:00:00", "20261229T050000Z"),
+    ] {
+        for online in [true, false] {
+            let calendars = Calendars::with_event(json!({
+                "timeZone": "Etc/GMT-5",
+                "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+                "recurrenceOverrides": overrides,
+            }));
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            from.remove_one(ID, Some(id));
+
+            let context = format!("{id}, online: {online}");
+            let mut left = overrides.clone();
+            left[day] = json!({"excluded": true});
+            // Without its zone, the calendar would still show the occurrence until the upload.
+            let texts = texts_of(from).concat().replace("\r\n ", "");
+            let digits = day.replace(['-', ':'], "");
+            let date = format!("EXDATE;TZID=Etc/GMT-5:{digits}\r\n");
+            let is_shown = !texts.contains(&date) || texts.matches("EXDATE").count() != 1;
+            assert_eq!(is_shown, id.contains("T05") && !online, "{context}");
+            calendars.go_online(true);
+
+            assert_eq!(
+                calendars.events()[0]["recurrenceOverrides"],
+                left,
+                "{context}"
+            );
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_change_of_one_occurrence_keeps_its_day_in_a_zone_that_eds_does_not_know() {
+    for online in [true, false] {
+        let calendars = Calendars::with_event(json!({
+            "timeZone": "Etc/GMT-5",
+            "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily", "count": 6},
+        }));
+        let from = &calendars.from;
+        calendars.set_online(online);
+
+        let text = from_time(from, "20261229T100000Z", "20261229T110000");
+        from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        let id = "RECURRENCE-ID;TZID=Etc/GMT-5:20261229T100000";
+        assert!(texts_of(from).concat().contains(id), "online: {online}");
+        // The second change must find the row of the first one.
+        let row = texts_of(from)
+            .into_iter()
+            .find(|text| text.contains("Chess"));
+        let text = row.unwrap().replace("Chess", "Sauna");
+        from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        calendars.go_online(true);
+
+        let left =
+            json!({"2026-12-29T10:00:00": {"title": "Sauna", "start": "2026-12-29T11:00:00"}});
+        assert_eq!(
+            calendars.events()[0]["recurrenceOverrides"],
+            left,
+            "online: {online}"
+        );
+        assert_eq!(texts_of(from).len(), 2, "online: {online}");
+        assert_eq!(from.notices(), [""; 0], "online: {online}");
+    }
+}
