@@ -462,7 +462,7 @@ impl Rows {
             .map(|link| link.data.cast())
     }
 
-    fn events(&self) -> impl Iterator<Item = *mut ICalComponent> {
+    pub(crate) fn events(&self) -> impl Iterator<Item = *mut ICalComponent> {
         // SAFETY: `components` gives live components.
         self.components()
             .map(|component| unsafe { e_cal_component_get_icalcomponent(component) })

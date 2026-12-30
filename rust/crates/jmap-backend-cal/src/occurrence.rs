@@ -6,15 +6,18 @@
 //! No row has such an occurrence. The client makes it from the series, in `add_instance_cb`
 //! of `ECalClient`. An occurrence that still has the rules of its series reads as one with none.
 
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use eds_sys::{
-    ECalCache, ICalComponent, ICalTime, e_cal_cache_resolve_timezone_cb,
-    e_cal_component_datetime_free, e_cal_component_datetime_new, e_cal_component_get_icalcomponent,
+    ECalCache, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER, ICalComponent, ICalPropertyKind,
+    ICalTime, ICalTimezone, e_cal_cache_resolve_timezone_cb, e_cal_component_datetime_free,
+    e_cal_component_datetime_new, e_cal_component_get_icalcomponent,
     e_cal_component_new_from_icalcomponent, e_cal_component_set_dtend, e_cal_component_set_dtstart,
-    e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_recurrenceid,
-    i_cal_component_set_recurrenceid, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_get_tzid, i_cal_time_is_null_time, i_cal_timezone_get_utc_timezone,
+    e_cal_recur_generate_instances_sync, i_cal_component_clone, i_cal_component_get_first_property,
+    i_cal_component_get_recurrenceid, i_cal_component_set_recurrenceid, i_cal_parameter_get_tzid,
+    i_cal_property_get_first_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
+    i_cal_time_get_tzid, i_cal_time_is_null_time, i_cal_time_set_timezone,
+    i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
@@ -55,6 +58,108 @@ unsafe extern "C" fn generated(
     })
 }
 
+/// The `RECURRENCE-ID` of `event`, with its time zone from `cache`.
+///
+/// A row has no definition of its zone, so libical reads its time with no zone.
+///
+/// # Safety
+///
+/// `cache` and `event` must be live.
+pub(crate) unsafe fn time_of(
+    cache: *mut ECalCache,
+    event: *mut ICalComponent,
+) -> Option<Owned<ICalTime>> {
+    // SAFETY: the contract of this function. `Owned` frees the time, and the cache owns the zone.
+    unsafe {
+        let time = Owned::from_raw(i_cal_component_get_recurrenceid(event))?;
+        if i_cal_time_is_null_time(time.as_ptr()) != GFALSE {
+            return None;
+        }
+        if let Some(zone) = zone_of(cache, event, I_CAL_RECURRENCEID_PROPERTY) {
+            i_cal_time_set_timezone(time.as_ptr(), zone.as_ptr());
+        }
+        Some(time)
+    }
+}
+
+/// The time zone of the property `kind` of `event`. The cache or libical owns it.
+///
+/// # Safety
+///
+/// As for [`time_of`].
+unsafe fn zone_of(
+    cache: *mut ECalCache,
+    event: *mut ICalComponent,
+    kind: ICalPropertyKind,
+) -> Option<NonNull<ICalTimezone>> {
+    // SAFETY: the contract of this function. `Owned` frees each object after the last use.
+    unsafe {
+        let property = Owned::from_raw(i_cal_component_get_first_property(event, kind))?;
+        let parameter = i_cal_property_get_first_parameter(property.as_ptr(), I_CAL_TZID_PARAMETER);
+        let parameter = Owned::from_raw(parameter)?;
+        let name = i_cal_parameter_get_tzid(parameter.as_ptr());
+        if name.is_null() {
+            return None;
+        }
+        let none = ptr::null_mut();
+        NonNull::new(e_cal_cache_resolve_timezone_cb(
+            name,
+            cache.cast(),
+            none,
+            ptr::null_mut(),
+        ))
+    }
+}
+
+/// Whether a rule or a date of `series` gives an occurrence at `time`.
+///
+/// # Safety
+///
+/// `cache`, `series` and `time` must be live.
+pub(crate) unsafe fn has_occurrence(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe { times_at(cache, series, time, ptr::null_mut()) }.is_some()
+}
+
+/// The start and the end of the occurrence of `series` at `time`.
+///
+/// # Safety
+///
+/// `cache`, `series` and `time` must be live, and `cancellable` valid or NULL.
+unsafe fn times_at(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+    cancellable: *mut GCancellable,
+) -> Option<(Owned<ICalTime>, Owned<ICalTime>)> {
+    // SAFETY: the contract of this function. `wanted` lives until the call returns.
+    unsafe {
+        let end = Owned::from_raw(i_cal_time_clone(time.as_ptr()))?;
+        i_cal_time_adjust(end.as_ptr(), 1, 0, 0, 0);
+        let mut wanted = Wanted {
+            rid: time.as_ptr(),
+            times: None,
+        };
+        e_cal_recur_generate_instances_sync(
+            series,
+            time.as_ptr(),
+            end.as_ptr(),
+            Some(generated),
+            (&raw mut wanted).cast(),
+            Some(e_cal_cache_resolve_timezone_cb),
+            cache.cast(),
+            i_cal_timezone_get_utc_timezone(),
+            cancellable,
+            ptr::null_mut(),
+        );
+        wanted.times
+    }
+}
+
 /// The occurrence of `series` that the edit `event` changes, as the editor showed it first.
 ///
 /// `None` if `event` is not an occurrence, or if the series does not have it.
@@ -75,25 +180,7 @@ pub(crate) unsafe fn shown(
         if i_cal_time_is_null_time(rid.as_ptr()) != GFALSE {
             return None;
         }
-        let end = Owned::from_raw(i_cal_time_clone(rid.as_ptr()))?;
-        i_cal_time_adjust(end.as_ptr(), 1, 0, 0, 0);
-        let mut wanted = Wanted {
-            rid: rid.as_ptr(),
-            times: None,
-        };
-        e_cal_recur_generate_instances_sync(
-            series.as_ptr(),
-            rid.as_ptr(),
-            end.as_ptr(),
-            Some(generated),
-            (&raw mut wanted).cast(),
-            Some(e_cal_cache_resolve_timezone_cb),
-            cache.cast(),
-            i_cal_timezone_get_utc_timezone(),
-            cancellable,
-            ptr::null_mut(),
-        );
-        let (start, end) = wanted.times?;
+        let (start, end) = times_at(cache, series.as_ptr(), &rid, cancellable)?;
         let copy = i_cal_component_clone(series.as_ptr());
         i_cal_component_set_recurrenceid(copy, rid.as_ptr());
         let component = Owned::from_raw(e_cal_component_new_from_icalcomponent(copy))?;

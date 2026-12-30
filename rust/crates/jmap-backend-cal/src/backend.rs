@@ -4343,7 +4343,7 @@ unsafe extern "C" fn modify_objects_sync(
                         let text = for_split.as_ref().map_or(text, |text| text.as_ptr());
                         let split = for_split
                             .as_ref()
-                            .and_then(|text| Split::start(text.as_ptr(), mod_type));
+                            .and_then(|text| Split::start(backend.cast(), text.as_ptr(), mod_type));
                         let in_zone = guard("text_in_new_zone", None, || {
                             let event = parsed_event(text)?;
                             let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;

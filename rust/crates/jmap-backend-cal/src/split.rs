@@ -9,6 +9,7 @@
 //! of EDS removes them, and this module does the same.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::ptr;
 
@@ -18,8 +19,8 @@ use eds_sys::{
     e_cal_cache_remove_component, e_cal_cache_resolve_timezone_cb,
     e_cal_component_get_icalcomponent, e_cal_component_get_id, e_cal_component_has_recurrences,
     e_cal_component_id_free, e_cal_component_id_get_rid, e_cal_component_new_from_string,
-    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_get_recurrenceid,
-    i_cal_component_get_uid, i_cal_time_compare, i_cal_time_is_null_time,
+    e_cal_meta_backend_ref_cache, e_cal_recur_ensure_end_dates, i_cal_component_get_uid,
+    i_cal_time_compare,
 };
 use glib_sys::{
     GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
@@ -29,12 +30,13 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 
 use crate::missing_files::Rows;
+use crate::{files, occurrence};
 
 /// The end of a series.
 struct End {
     uid: String,
-    /// The first occurrence that the series does not have any more.
-    from: Owned<ICalTime>,
+    /// The `RECURRENCE-ID` of each row that goes.
+    gone: BTreeSet<String>,
 }
 
 thread_local! {
@@ -53,8 +55,12 @@ impl Split {
     ///
     /// # Safety
     ///
-    /// `text` must be a valid string.
-    pub(crate) unsafe fn start(text: *const gchar, scope: ECalObjModType) -> Option<Self> {
+    /// `backend` must be a live instance, and `text` a valid string.
+    pub(crate) unsafe fn start(
+        backend: *mut ECalMetaBackend,
+        text: *const gchar,
+        scope: ECalObjModType,
+    ) -> Option<Self> {
         if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE {
             return None;
         }
@@ -67,8 +73,11 @@ impl Split {
             }
             let event = e_cal_component_get_icalcomponent(edited.as_ptr());
             let uid = read_string(i_cal_component_get_uid(event))?;
-            let from = occurrence_time(event)?;
-            END.set(Some(End { uid, from }));
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+            let from = occurrence::time_of(cache.as_ptr(), event)?;
+            let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
+            let gone = rows_after(cache.as_ptr(), &rows, &from);
+            END.set(Some(End { uid, gone }));
         }
         Some(Self(()))
     }
@@ -179,22 +188,43 @@ unsafe fn is_after_end(component: *mut ECalComponent) -> bool {
         unsafe {
             let event = e_cal_component_get_icalcomponent(component);
             read_string(i_cal_component_get_uid(event)).as_ref() == Some(&end.uid)
-                && occurrence_time(event)
-                    .is_some_and(|time| i_cal_time_compare(time.as_ptr(), end.from.as_ptr()) >= 0)
+                && files::occurrence_of(event).is_some_and(|id| end.gone.contains(&id))
         }
     })
 }
 
-/// The time in the `RECURRENCE-ID` of `event`.
+/// The `RECURRENCE-ID` of each occurrence in `rows` that the new series has from `from` on.
+///
+/// An additional occurrence, which no rule or date of the series gives, stays. The new series does
+/// not have it, so its day would be lost.
 ///
 /// # Safety
 ///
-/// `event` must be live.
-unsafe fn occurrence_time(event: *mut ICalComponent) -> Option<Owned<ICalTime>> {
-    // SAFETY: the contract of this function. `Owned` frees the new time.
+/// `cache` must be live.
+unsafe fn rows_after(
+    cache: *mut ECalCache,
+    rows: &Rows,
+    from: &Owned<ICalTime>,
+) -> BTreeSet<String> {
+    // SAFETY: the contract of this function, and `rows` has live events.
     unsafe {
-        let time = Owned::from_raw(i_cal_component_get_recurrenceid(event))?;
-        (i_cal_time_is_null_time(time.as_ptr()) == GFALSE).then_some(time)
+        let Some(series) = rows
+            .events()
+            .find(|row| files::occurrence_of(*row).is_none())
+        else {
+            return BTreeSet::new();
+        };
+        let goes = |row: &*mut ICalComponent| {
+            occurrence::time_of(cache, *row).is_some_and(|time| {
+                match i_cal_time_compare(time.as_ptr(), from.as_ptr()) {
+                    0 => true,
+                    1.. => occurrence::has_occurrence(cache, series, &time),
+                    _ => false,
+                }
+            })
+        };
+        let rows = rows.events().filter(goes);
+        rows.filter_map(|row| files::occurrence_of(row)).collect()
     }
 }
 

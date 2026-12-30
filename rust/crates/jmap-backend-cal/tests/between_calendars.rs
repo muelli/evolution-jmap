@@ -6559,3 +6559,81 @@ fn a_split_or_shorter_series_loses_an_unseen_later_occurrence() {
         assert_eq!(from.notices(), [""; 0]);
     }
 }
+
+/// The text of an editor that gives the occurrence at `id` in UTC, as Evolution does.
+///
+/// `start` is its local start in the time zone of the series.
+fn from_time(calendar: &Fixture, id: &str, start: &str) -> String {
+    let texts = texts_of(calendar);
+    let series = texts.iter().find(|text| text.contains("\nRRULE")).unwrap();
+    let series = series.replace("\r\n ", "");
+    let line = |name: &str| {
+        let mut lines = series.split_inclusive("\r\n");
+        lines.find(|line| line.starts_with(name)).unwrap()
+    };
+    let zone = line("DTSTART").rsplit_once(':').unwrap().0;
+    let zone = zone.trim_start_matches("DTSTART");
+    let rule = line("RRULE");
+    let own = format!(
+        "{rule}RECURRENCE-ID:{id}\r\nSUMMARY:Chess\r\nDTSTART{zone}:{start}\r\nDURATION:PT1H"
+    );
+    occurrence_of_series(&series, &own)
+}
+
+/// No rule gives this date, so the new series does not have it.
+#[test]
+fn a_split_series_keeps_an_additional_occurrence() {
+    for zone in ["Etc/UTC", "Europe/Berlin"] {
+        for online in [true, false] {
+            let mut more = series();
+            more["timeZone"] = json!(zone);
+            more["recurrenceOverrides"]["2027-01-20T10:00:00"] = json!({"title": "Extra"});
+            let calendars = Calendars::with_event(more);
+            let from = &calendars.from;
+            calendars.set_online(online);
+
+            let edited = from_occurrence(from, "Sauna");
+            from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            let rows = texts_of(from).len();
+            calendars.go_online(true);
+
+            let context = format!("{zone}, online: {online}");
+            let titles: Vec<_> = shown_series(&calendars)
+                .into_iter()
+                .map(|one| one.2)
+                .collect();
+            assert_eq!(titles, [vec!["Extra".to_owned()], vec![]], "{context}");
+            assert_eq!((rows, texts_of(from).len()), (3, 3), "{context}");
+        }
+    }
+}
+
+/// The editor gives a time in UTC, and the rows have the local time of the series.
+#[test]
+fn an_hourly_series_has_the_right_times_after_a_split() {
+    let calendars = Calendars::with_event(json!({
+        "timeZone": "Europe/Berlin",
+        "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "hourly", "count": 8},
+        "recurrenceOverrides": {
+            "2026-12-28T12:00:00": {"title": "Sauna"},
+            "2026-12-28T15:00:00": {"title": "Run"},
+        },
+    }));
+    let from = &calendars.from;
+
+    from.save(
+        &from_time(from, "20261228T120000Z", "20261228T130000"),
+        Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE),
+    )
+    .unwrap();
+
+    let events = calendars.events();
+    let new = events.iter().find(|event| event["title"] == "Chess");
+    let new = new.unwrap();
+    let start = (new["start"].as_str().unwrap(), new["timeZone"].as_str());
+    assert_eq!(start, ("2026-12-28T12:00:00", Some("Etc/UTC")));
+    let old = events.iter().find(|event| event["title"] == "Team");
+    let kept = json!({"2026-12-28T12:00:00": {"title": "Sauna"}});
+    assert_eq!(old.unwrap()["recurrenceOverrides"], kept);
+}
