@@ -4662,6 +4662,55 @@ fn an_older_occurrence_has_one_row_in_a_new_time_zone() {
     }
 }
 
+/// The time zone of the series changes again after an old editor was saved, and the user saves
+/// the row of that occurrence from before the second change.
+#[test]
+fn an_older_occurrence_stays_the_same_one_in_a_second_new_time_zone() {
+    const SAUNA: &str = "2026-12-29T10:00:00";
+    let this = Some(E_CAL_OBJ_MOD_THIS);
+    let zones = ["Etc/UTC", "Europe/Berlin", "America/New_York"];
+    for (was, then, now) in [(0, 1, 2), (1, 0, 2), (1, 2, 0), (0, 1, 0), (1, 2, 1)] {
+        for new_start in [None, Some("T120000")] {
+            for online in [false, true] {
+                let case = format!(
+                    "{}, {}, {}, {new_start:?}, online: {online}",
+                    zones[was], zones[then], zones[now]
+                );
+                let mut event = series();
+                event["timeZone"] = json!(zones[was]);
+                let calendars = Calendars::with_event(event);
+                let from = &calendars.from;
+                let open = retitled(from, "Sauna", "Chess").replace("\r\n ", "");
+                let lines = open.split_inclusive('\n').map(|line| match new_start {
+                    Some(new) if line.starts_with("DTSTART") => line.replace("T100000", new),
+                    _ => line.to_owned(),
+                });
+                let open: String = lines.collect();
+                calendars.change_on_the_server(json!({"timeZone": zones[then]}));
+                from.upload_and_refresh();
+                calendars.set_online(false);
+                from.save(&open, this).unwrap();
+                let row = retitled(from, "Chess", "Golf");
+
+                calendars.go_online(true);
+                calendars.change_on_the_server(json!({"timeZone": zones[now]}));
+                from.upload_and_refresh();
+                let mut expected = calendars.events().remove(0);
+                assert_eq!(expected["recurrenceOverrides"][SAUNA]["title"], "Chess");
+                calendars.set_online(online);
+                from.save(&row, this).unwrap();
+                calendars.go_online(true);
+
+                expected["recurrenceOverrides"][SAUNA]["title"] = json!("Golf");
+                let after = calendars.events().remove(0);
+                for name in ["timeZone", "recurrenceOverrides"] {
+                    assert_eq!(after[name], expected[name], "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// The editor stays open after an offline save, and that save uploads into a new time zone.
 #[test]
 fn an_open_occurrence_takes_a_second_save_after_an_upload_in_a_new_time_zone() {

@@ -164,6 +164,16 @@ fn with_zone(event: &str, names: &[&str], from: &Zone, to: &Zone) -> String {
     lines.collect()
 }
 
+/// The zone in the id of `row`. An earlier save can have changed it, but not the stamp.
+///
+/// `start` has the digits of the start of the series in the version of the stamp. That save kept
+/// the digits, so an id with a different time of day is in its zone for another reason.
+fn zone_from_earlier_save(row: &str, start: &str) -> Option<Zone> {
+    let (zone, digits) = zone_of(line_of(row, "RECURRENCE-ID")?)?;
+    let time = |digits: &str| Some(digits.split_once('T')?.1.to_owned());
+    (time(digits) == time(start)).then_some(zone)
+}
+
 /// An edited text, with its occurrences in the zone that the series has now.
 struct Mixed {
     edited: Rows,
@@ -230,14 +240,17 @@ impl Mixed {
             return None;
         }
         let zones = zone_of(&was).zip(zone_of(&now));
-        let zones = zones.map(|((was, _), (now, _))| (was, now));
+        let zones = zones.map(|((was, digits), (now, _))| {
+            let of_row = zone_from_earlier_save(row, digits).unwrap_or_else(|| was.clone());
+            (of_row, was, now)
+        });
         let mut in_new_zone = None;
         match &zones {
-            Some((was, now)) if was != now => {
+            Some((of_row, was, now)) if was != now || short(of_row) != short(now) => {
                 // The id is the local time of the series (RFC 8984 section 4.3.5).
                 let names = ["RECURRENCE-ID", "DTSTART", "DTEND"];
-                in_new_zone = Some(with_zone(row, &names, was, now));
-                *row = with_zone(row, &names[..1], was, now);
+                in_new_zone = Some(with_zone(row, &names, of_row, now));
+                *row = with_zone(row, &names[..1], of_row, now);
                 version.series = with_zone(&version.series, &names, was, now);
                 for own in &mut version.occurrences {
                     *own = with_zone(own, &names, was, now);
@@ -446,6 +459,43 @@ mod tests {
         );
         assert_eq!(in_zone(&later, ""), Some(edited(&moved, "")));
         assert_eq!(in_zone_of_series(&edited(&berlin(&mine), ""), ""), None);
+    }
+
+    #[test]
+    fn a_row_that_an_earlier_save_changed_goes_to_the_next_time_zone() {
+        let at = |zone: &str, day: u32, time: &str| match zone {
+            "" => format!(":202601{day}T{time}Z"),
+            zone => format!(";TZID={zone}:202601{day}T{time}"),
+        };
+        let row = |zone: &str, day: u32, time: &str| {
+            let start = at(zone, day, time);
+            event(&format!(
+                "RECURRENCE-ID{start}\r\nDTSTART{start}\r\nSUMMARY:Mine\r\n"
+            ))
+        };
+        let in_zone = |[was, of_row, now]: [&str; 3], time: &str| {
+            let version =
+                |zone: &str, title: &str| text(&series(&at(zone, 15, "090000"), title), &[]);
+            let (old, new) = (version(was, "A"), version(now, "B"));
+            let series = edited_from(&new, &series(&at(now, 15, "090000"), "B"));
+            let edited = |row: &str| text(&series, &[edited_from(&old, row)]);
+            let found =
+                in_zone_of_series(&edited(&row(of_row, 17, time)), &extra(&new, Some(&old)));
+            found.map(|found| found == edited(&row(now, 17, "090000")))
+        };
+        let (berlin, new_york) = ("Europe/Berlin", "America/New_York");
+        for zones in [
+            ["", berlin, new_york],
+            [berlin, "", new_york],
+            [berlin, new_york, ""],
+            // The series is in its first zone again.
+            ["", berlin, ""],
+            [berlin, new_york, berlin],
+        ] {
+            assert_eq!(in_zone(zones, "090000"), Some(true), "{zones:?}");
+        }
+        // The same moment in UTC is no time of an earlier save.
+        assert_eq!(in_zone([berlin, "", berlin], "080000"), None);
     }
 
     #[test]
