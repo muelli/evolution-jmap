@@ -10,19 +10,20 @@ use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
 
 use eds_sys::{
-    ECalCache, I_CAL_DTSTART_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
-    ICalComponent, ICalParameter, ICalPropertyKind, ICalTime, ICalTimezone,
+    ECalCache, I_CAL_DTSTART_PROPERTY, I_CAL_EXDATE_PROPERTY, I_CAL_RECURRENCEID_PROPERTY,
+    I_CAL_TZID_PARAMETER, ICalComponent, ICalParameter, ICalPropertyKind, ICalTime, ICalTimezone,
     e_cal_cache_resolve_timezone_cb, e_cal_component_datetime_free, e_cal_component_datetime_new,
     e_cal_component_get_icalcomponent, e_cal_component_new_from_icalcomponent,
     e_cal_component_set_dtend, e_cal_component_set_dtstart, e_cal_recur_generate_instances_sync,
     i_cal_component_clone, i_cal_component_get_dtstart, i_cal_component_get_first_property,
-    i_cal_component_get_recurrenceid, i_cal_component_remove_property,
-    i_cal_component_set_recurrenceid, i_cal_component_take_property, i_cal_parameter_clone,
-    i_cal_parameter_get_tzid, i_cal_property_get_first_parameter, i_cal_property_new_recurrenceid,
-    i_cal_property_take_parameter, i_cal_time_adjust, i_cal_time_clone, i_cal_time_compare,
-    i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_get_tzid, i_cal_time_is_date,
-    i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string, i_cal_time_set_is_date,
-    i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
+    i_cal_component_get_next_property, i_cal_component_get_recurrenceid,
+    i_cal_component_remove_property, i_cal_component_set_recurrenceid,
+    i_cal_component_take_property, i_cal_parameter_clone, i_cal_parameter_get_tzid,
+    i_cal_property_get_exdate, i_cal_property_get_first_parameter, i_cal_property_new_recurrenceid,
+    i_cal_property_set_exdate, i_cal_property_take_parameter, i_cal_time_adjust, i_cal_time_clone,
+    i_cal_time_compare, i_cal_time_convert_to_zone, i_cal_time_get_timezone, i_cal_time_get_tzid,
+    i_cal_time_is_date, i_cal_time_is_null_time, i_cal_time_is_utc, i_cal_time_new_from_string,
+    i_cal_time_set_is_date, i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
@@ -287,6 +288,43 @@ pub(crate) unsafe fn write_local_time(
             i_cal_property_take_parameter(line, name);
         }
         i_cal_component_take_property(event, line);
+    }
+}
+
+/// Gives each `EXDATE` of `event` in UTC the time zone of the start.
+///
+/// EDS writes a deleted occurrence in UTC. The mapping to JMAP reads that as a local time if the
+/// text has no definition of the time zone, and a row has none.
+///
+/// # Safety
+///
+/// `cache` and `event` must be live.
+pub(crate) unsafe fn write_local_deletions(cache: *mut ECalCache, event: *mut ICalComponent) {
+    // SAFETY: the contract of this function. `Owned` frees each object, and `dates` keeps the
+    // properties alive.
+    unsafe {
+        let Some(zone) = zone_of_start(cache, event) else {
+            return;
+        };
+        let first = i_cal_component_get_first_property(event, I_CAL_EXDATE_PROPERTY);
+        let dates = std::iter::successors(Owned::from_raw(first), |_| {
+            let next = i_cal_component_get_next_property(event, I_CAL_EXDATE_PROPERTY);
+            Owned::from_raw(next)
+        });
+        for date in dates.collect::<Vec<_>>() {
+            let time = Owned::from_raw(i_cal_property_get_exdate(date.as_ptr()));
+            let is_utc = |time: &Owned<_>| i_cal_time_is_utc(time.as_ptr()) != GFALSE;
+            let local = time
+                .filter(is_utc)
+                .map(|time| i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()));
+            let Some(local) = local.and_then(|local| Owned::from_raw(local)) else {
+                continue;
+            };
+            i_cal_property_set_exdate(date.as_ptr(), local.as_ptr());
+            if let Some(name) = zone_name_of_start(event) {
+                i_cal_property_take_parameter(date.as_ptr(), name);
+            }
+        }
     }
 }
 

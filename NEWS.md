@@ -13,6 +13,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the
   screen. Now each dismissal reaches the server.
+- The editor of an event was open, and you changed the same event in the calendar
+  while offline. For example, you deleted one of its occurrences or moved it to a
+  different time. When you then saved the editor, that change was lost, with no
+  message. Now it stays, unless you changed the same field in the editor.
 - You deleted one occurrence of a repeating event that you had changed before, or
   another client did this or undid the change. The whole event then disappeared
   from the calendar view until you opened the calendar again, and you could get no

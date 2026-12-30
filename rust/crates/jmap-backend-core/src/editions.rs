@@ -54,6 +54,21 @@ impl Editions {
         }
     }
 
+    /// Keeps `text`, which the row `row` had before its first offline change.
+    ///
+    /// Such a text has no edition, so its `name` is the stamp of its server version.
+    pub fn add_shown(&mut self, name: &str, row: &str, text: &str) {
+        if !self.shown(name, row).any(|shown| shown == text) {
+            self.add(name.to_owned(), row.to_owned(), text.to_owned());
+        }
+    }
+
+    /// The texts with the name `name` that the row `row` had. Occurrences can share a stamp.
+    pub fn shown<'a>(&'a self, name: &'a str, row: &'a str) -> impl Iterator<Item = &'a str> {
+        let is_wanted = move |saved: &&Saved| saved.name == name && saved.row == row;
+        self.0.iter().filter(is_wanted).map(|saved| &*saved.text)
+    }
+
     /// Notes that the server has the row `row` as the object `id`.
     ///
     /// `names` are the editions in the text that the upload sent. The user can save again
@@ -109,6 +124,17 @@ mod tests {
         add(&mut editions, "a", "1");
         editions.uploaded("1", &names(&["other"]), "CE1");
         assert!(editions.on_server("a").is_none());
+    }
+
+    #[test]
+    fn a_shown_text_stays_one_time_for_each_row() {
+        let mut editions = Editions::default();
+        for (row, text) in [("1", "a"), ("1", "b"), ("1", "a"), ("2", "c")] {
+            editions.add_shown("stamp", row, text);
+        }
+        assert!(editions.shown("stamp", "1").eq(["a", "b"]));
+        assert!(editions.shown("stamp", "2").eq(["c"]));
+        assert_eq!(editions.shown("other", "1").count(), 0);
     }
 
     #[test]

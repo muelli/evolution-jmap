@@ -107,6 +107,7 @@ use crate::missing_files;
 use crate::moved_base;
 use crate::occurrence;
 use crate::old_zones;
+use crate::open_editor;
 use crate::ops::{self, LateRemoval, Outcome, PendingRemoval};
 use crate::scheduling::{
     self, CAL_EMAIL_ADDRESS_PROPERTY, CAPABILITIES_PROPERTY, EmailAddressScope, Removal,
@@ -252,6 +253,11 @@ impl JmapCalBackend {
     /// Accesses the resolved calendar email address slot if initialized.
     pub fn cal_email_address(&self) -> Option<&RwLock<Option<String>>> {
         self.cal_email_address.get()
+    }
+
+    /// The texts of the offline saves of this process.
+    pub(crate) fn editions(&self) -> Option<&Mutex<Editions>> {
+        self.editions.get()
     }
 
     /// Records a temporary declined event whose cleanup destroy failed
@@ -2717,7 +2723,7 @@ fn delete_on_decline() -> bool {
 }
 
 /// An error is set in the `GError **` of the caller.
-struct Failed;
+pub(crate) struct Failed;
 
 /// A received message with its own `UID`s; see [`with_own_uids`].
 struct Renamed {
@@ -3763,7 +3769,7 @@ unsafe fn deleted_row(
 /// # Safety
 ///
 /// `calobj` must be null or a valid string.
-unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
+pub(crate) unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
     // SAFETY: `calobj` is valid by contract; `Owned` takes the new object.
     unsafe {
         if calobj.is_null() {
@@ -3785,7 +3791,7 @@ fn with_uid(event: &Owned<ICalComponent>, uid: &str) -> CString {
     cstring_lossy(&text.unwrap_or_default())
 }
 
-fn generated_uid() -> String {
+pub(crate) fn generated_uid() -> String {
     // SAFETY: no preconditions; `take_string` frees the text.
     unsafe { take_string(e_util_generate_uid()) }.unwrap_or_default()
 }
@@ -3977,7 +3983,7 @@ const X_JMAP_UID: &CStr = c"X-JMAP-UID";
 const X_JMAP_GIVEN_UID: &CStr = c"X-JMAP-GIVEN-UID";
 
 /// The [`ops::EDITION`] of a text.
-const X_JMAP_EDITION: &CStr = c"X-JMAP-EDITION";
+pub(crate) const X_JMAP_EDITION: &CStr = c"X-JMAP-EDITION";
 
 /// The uid of the event itself, when `UID` has its JMAP id.
 ///
@@ -4017,7 +4023,7 @@ unsafe fn set_jmap_uid(event: *mut ICalComponent, uid: &str) {
 /// # Safety
 ///
 /// `event` must point to a valid `ICalComponent`.
-unsafe fn set_x_property(event: *mut ICalComponent, name: &CStr, value: &str) {
+pub(crate) unsafe fn set_x_property(event: *mut ICalComponent, name: &CStr, value: &str) {
     let value = cstring_lossy(value);
     // SAFETY: `event` is valid by contract, and the strings are NUL-terminated.
     unsafe {
@@ -4055,7 +4061,7 @@ pub(crate) unsafe fn remove_x_properties(event: *mut ICalComponent, name: &CStr)
 /// # Safety
 ///
 /// `meta_backend` must point to a valid `ECalMetaBackend`; `error` must be null or a valid `GError **`.
-unsafe fn cached_texts(
+pub(crate) unsafe fn cached_texts(
     meta_backend: *mut ECalMetaBackend,
     uid: &str,
     cancellable: *mut GCancellable,
@@ -4108,7 +4114,7 @@ unsafe fn cached_texts(
 /// # Safety
 ///
 /// `calobjs` must be a list of valid strings that outlives the iterator.
-unsafe fn objects_in(calobjs: *const GSList) -> impl Iterator<Item = *const gchar> {
+pub(crate) unsafe fn objects_in(calobjs: *const GSList) -> impl Iterator<Item = *const gchar> {
     let mut link = calobjs;
     std::iter::from_fn(move || {
         // SAFETY: the list is valid by contract.
@@ -4613,6 +4619,7 @@ unsafe extern "C" fn modify_objects_sync(
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
+                    let given = calobj;
                     let edit = guard("text_after_upload", None, || {
                         text_after_upload(backend.cast(), calobj, mod_type, cancellable)
                     });
@@ -4663,8 +4670,25 @@ unsafe extern "C" fn modify_objects_sync(
                                 .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
                         });
                         let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
+                        // With "this and future", EDS splits the series and stores another text.
+                        let joined = guard("with_offline_changes", None, || {
+                            scope.filter(|one| {
+                                [E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS].contains(one)
+                            })?;
+                            open_editor::with_offline_changes(
+                                backend.cast(),
+                                given,
+                                text,
+                                cancellable,
+                            )
+                        });
+                        let text = joined.as_ref().map_or(text, |text| text.as_ptr());
                         let based = text_with_base(backend.cast(), calobj, text);
                         let text = based.as_ref().map_or(text, |text| text.as_ptr());
+                        let before = guard("rows_before", None, || {
+                            let events = missing_files::uids_in(text);
+                            open_editor::Before::of(backend.cast(), events, cancellable)
+                        });
                         let lists = SavedLists {
                             uids: &raw mut uids,
                             old: old_components,
@@ -4683,6 +4707,11 @@ unsafe extern "C" fn modify_objects_sync(
                         if let Some(split) = split.filter(|_| saved) {
                             guard("drop_rows", (), || split.drop_rows(backend.cast()));
                         }
+                        guard("keep_shown_texts", (), || {
+                            if let Some(before) = before {
+                                before.keep(backend.cast(), *new_components, cancellable);
+                            }
+                        });
                         saved
                     };
                     let mut failure = ptr::null_mut();
@@ -4744,6 +4773,10 @@ unsafe extern "C" fn remove_objects_sync(
             else {
                 return;
             };
+            let events = objects_in(ids).map(|id| id.cast_mut().cast::<ECalComponentId>());
+            let events = events.filter(|id| !id.is_null());
+            let events = events.filter_map(|id| read_string(e_cal_component_id_get_uid(id)));
+            let changed: BTreeSet<String> = events.collect();
             let mut new_events = new_events_in(backend.cast(), ids);
             let rows = g_slist_copy_deep(ids.cast_mut(), Some(copy_component_id), ptr::null_mut());
             guard("restore_files", (), || {
@@ -4790,6 +4823,9 @@ unsafe extern "C" fn remove_objects_sync(
                 }
                 link = (*link).next;
             }
+            let before = guard("rows_before", None, || {
+                open_editor::Before::of(backend.cast(), changed, cancellable)
+            });
             let mut replaced = Vec::new();
             let mut is_done = false;
             let saved = with_reconcile(backend.cast(), new_components, cancellable, || {
@@ -4843,6 +4879,11 @@ unsafe extern "C" fn remove_objects_sync(
             });
             guard("drop_deleted_occurrences", (), || {
                 drop_deleted_occurrences(backend.cast(), rows);
+            });
+            guard("keep_shown_texts", (), || {
+                if let Some(before) = before {
+                    before.keep(backend.cast(), *new_components, cancellable);
+                }
             });
             g_slist_free_full(rows, Some(e_cal_component_id_free));
             remove_uploaded_events(

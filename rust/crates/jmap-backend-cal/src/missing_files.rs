@@ -103,6 +103,16 @@ pub(crate) unsafe fn restore_rows(backend: *mut ECalMetaBackend, uids: &BTreeSet
     }
 }
 
+/// The uid of each event in the text `calobj`.
+///
+/// # Safety
+///
+/// `calobj` must be a valid string or NULL.
+pub(crate) unsafe fn uids_in(calobj: *const gchar) -> BTreeSet<String> {
+    // SAFETY: the contract of this function.
+    unsafe { events_in(calobj) }.map_or_else(BTreeSet::new, |events| uids_of(&events))
+}
+
 /// The events in the text `calobj`.
 ///
 /// # Safety
@@ -426,7 +436,7 @@ unsafe fn has_missing(event: *mut ICalComponent) -> bool {
 }
 
 /// Whether a row with this state has a text that waits for its upload.
-fn waits(state: EOfflineState) -> bool {
+pub(crate) fn waits(state: EOfflineState) -> bool {
     state == E_OFFLINE_STATE_LOCALLY_CREATED || state == E_OFFLINE_STATE_LOCALLY_MODIFIED
 }
 

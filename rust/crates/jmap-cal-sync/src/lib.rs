@@ -27,6 +27,7 @@ mod file_merge;
 pub mod freebusy;
 mod later_part;
 mod occurrence_files;
+mod open_editor;
 pub mod patch;
 mod row_versions;
 mod transfer;
@@ -54,6 +55,7 @@ pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use later_part::{ShownOccurrence, joined_part};
+pub use open_editor::with_later_changes;
 use row_versions::own_fields;
 pub use row_versions::{
     base_of_rows, in_zone_of_series, in_zone_with_number, occurrence_in_zone_of_series,

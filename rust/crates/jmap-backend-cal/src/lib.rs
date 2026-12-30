@@ -27,6 +27,7 @@ pub mod module;
 mod moved_base;
 mod occurrence;
 mod old_zones;
+mod open_editor;
 pub mod ops;
 pub mod scheduling;
 mod split;

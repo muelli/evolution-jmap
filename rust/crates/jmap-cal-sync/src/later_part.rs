@@ -17,13 +17,13 @@ use serde_json::Value;
 use crate::{Events, ICALENDAR_MEMBER};
 
 /// The properties with the rules of a series.
-const RULES: [&str; 4] = ["RRULE", "RDATE", "EXDATE", "EXRULE"];
+pub(crate) const RULES: [&str; 4] = ["RRULE", "RDATE", "EXDATE", "EXRULE"];
 
 /// The member with the relations to other events.
 const RELATIONS: &str = "relatedTo";
 
 /// The properties with the time of an occurrence.
-const TIMES: [&str; 3] = ["DTSTART", "DTEND", "DURATION"];
+pub(crate) const TIMES: [&str; 3] = ["DTSTART", "DTEND", "DURATION"];
 
 /// An occurrence as an editor shows it: the text of its event, and the one of its series.
 #[derive(Clone, Copy, Debug)]
@@ -204,7 +204,7 @@ fn file_name(line: &str) -> &str {
 }
 
 /// The unfolded lines of the first event in `text`, with those of its alarms.
-fn own_lines(text: &str) -> Vec<String> {
+pub(crate) fn own_lines(text: &str) -> Vec<String> {
     // A folded line continues the line before it (RFC 5545 section 3.1).
     let text = text.replace("\r\n", "\n");
     let text = text.replace("\n ", "").replace("\n\t", "");
@@ -230,7 +230,7 @@ fn own_lines(text: &str) -> Vec<String> {
 }
 
 /// The event with the properties `lines`, without its place in a series and without its files.
-fn event_of(lines: &[String]) -> Option<CalendarEvent> {
+pub(crate) fn event_of(lines: &[String]) -> Option<CalendarEvent> {
     let without = ["RECURRENCE-ID", "ATTACH", "UID"];
     let is_kept = |line: &&String| {
         !line.starts_with("X-JMAP-") && !without.iter().any(|name| is_line_of(line, name))
@@ -247,7 +247,7 @@ fn is_rule(line: &str) -> bool {
     RULES.iter().any(|name| is_line_of(line, name))
 }
 
-fn is_line_of(line: &str, name: &str) -> bool {
+pub(crate) fn is_line_of(line: &str, name: &str) -> bool {
     let rest = line.strip_prefix(name);
     rest.is_some_and(|rest| rest.starts_with([':', ';']))
 }
