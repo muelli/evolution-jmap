@@ -6560,6 +6560,44 @@ fn a_split_or_shorter_series_loses_an_unseen_later_occurrence() {
     }
 }
 
+/// Another client adds a day that the rule does not give, and this calendar does not know it yet.
+#[test]
+fn a_split_or_shorter_series_keeps_an_unseen_additional_occurrence() {
+    let until = json!({"@type": "RecurrenceRule", "frequency": "daily",
+        "until": "2027-01-02T10:00:00"});
+    let ids = ["2027-01-01T15:00:00", "2027-01-20T10:00:00"];
+    for (id, is_split, has_count) in [
+        (ids[0], true, true),
+        (ids[0], false, false),
+        (ids[1], true, false),
+        (ids[1], false, true),
+    ] {
+        let mut event = series();
+        if !has_count {
+            event["recurrenceRule"] = until.clone();
+        }
+        let calendars = Calendars::with_event(event);
+        let from = &calendars.from;
+        let added = format!("recurrenceOverrides/{id}");
+        calendars.change_on_the_server(json!({added: {"title": "Swim"}}));
+
+        if is_split {
+            let edited = from_occurrence(from, "Run");
+            from.save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+        } else {
+            from.remove_scope(ID, Some("20261231T100000Z"), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        }
+        calendars.go_online(true);
+
+        let context = format!("{id}, split: {is_split}, count: {has_count}");
+        let shown = shown_series(&calendars);
+        assert_eq!(shown[0].2, ["Sauna", "Swim"], "{context}");
+        assert_eq!(shown.len(), 1 + usize::from(is_split), "{context}");
+        assert_eq!(from.notices(), [""; 0], "{context}");
+    }
+}
+
 /// The text of an editor that gives the occurrence at `id` in UTC, as Evolution does.
 ///
 /// `start` is its local start in the time zone of the series.

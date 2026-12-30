@@ -1122,6 +1122,51 @@ fn an_unseen_change_of_an_occurrence_stays_beside_a_different_edit() {
     }
 }
 
+/// The rule does not give it, so no other series has its day.
+#[test]
+fn an_unseen_additional_occurrence_stays_after_an_earlier_end() {
+    for rules in [
+        [DAILY, UNTIL_20],
+        [UNTIL_22, UNTIL_20],
+        [COUNT_20, UNTIL_20],
+        [COUNT_20, COUNT_6],
+    ] {
+        let after = |id: &str| {
+            let added = json!({format!("recurrenceOverrides/{id}"): {"title": "Retro"}});
+            after_an_earlier_end(rules, added, OnConflict::KeepLocal).unwrap()
+        };
+        assert_eq!(after("2026-01-21T15:00:00"), ["20", "21"], "{rules:?}");
+        if rules[0] != DAILY {
+            assert_eq!(after("2026-02-25T09:00:00"), ["20", "25"], "{rules:?}");
+        }
+    }
+}
+
+/// The user sees these additional days, so an edit of later occurrences moves them to the new series.
+#[test]
+fn an_unseen_change_of_a_shown_additional_occurrence_goes_with_an_earlier_end() {
+    let fixture = Fixture::start();
+    let (id, _) = series_with_one_override(&fixture);
+    let added = "recurrenceOverrides/2026-01-21T15:00:00";
+    let restored = "recurrenceOverrides/2026-01-22T09:00:00";
+    fixture.patch(&id, json!({added: {}, restored: {"excluded": true}}));
+    let loaded = fixture.sync().load_component(id.as_str()).unwrap();
+    let loaded = loaded.icalendar.replace("\r\n ", "");
+    let title = json!({"title": "Retro"});
+    fixture.patch(&id, json!({added: title, restored: title}));
+
+    let lines = loaded.split_inclusive("\r\n");
+    let edited: String = lines.filter(|line| !line.starts_with("RDATE")).collect();
+    assert_ne!(edited, loaded);
+    let edited = edited.replace(DAILY, UNTIL_20);
+    save(&fixture, &id, &edited, &loaded, OnConflict::KeepLocal).unwrap();
+
+    let left = fixture.event(&id).recurrence_overrides.unwrap();
+    let days: Vec<_> = left.keys().map(|id| &id[8..10]).collect();
+    // The new series does not have the day that was deleted here.
+    assert_eq!(days, ["20", "22"]);
+}
+
 /// The user sees the occurrence after the new end, and it stays in the text.
 #[test]
 fn an_occurrence_that_the_text_still_has_stays_after_an_earlier_end() {

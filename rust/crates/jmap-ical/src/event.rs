@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use calcard::common::{IanaParse, IanaString, PartialDateTime};
+use calcard::common::{IanaParse, IanaString, PartialDateTime, timezone::Tz};
 use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameter,
     ICalendarParameterName, ICalendarParameterValue, ICalendarProperty, ICalendarValue,
@@ -5978,6 +5978,42 @@ pub fn last_counted_start(text: &str) -> Option<String> {
     let local = read_until_in(&last, ends, show_without_time == Some(true));
     // With an unknown zone, the time stays in UTC.
     (local.len() == "2026-12-30T10:00:00".len()).then_some(local)
+}
+
+/// The number of occurrences that [`rule_has_occurrence`] reads at most.
+const MAX_OCCURRENCES: usize = 100_000;
+
+/// Tells whether the rule of `event` gives an occurrence at `id`, a key of `recurrenceOverrides`.
+///
+/// The answer is also `false` for a rule that iCalendar does not have, and for one with too many
+/// occurrences before `id`.
+pub fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
+    let has_occurrence = || {
+        let start = to_ical_date_time(event.start.as_deref()?)?;
+        let mut rule = event.recurrence_rule.clone()?;
+        if rule.until.as_deref().is_some_and(|until| until < id) {
+            return None;
+        }
+        if rule.count.is_none() {
+            rule.until = Some(id.to_owned());
+        }
+        // The keys are local times, so the time zone makes no difference.
+        let local = Ends::In(Zoned {
+            name: None,
+            observances: None,
+        });
+        let rule = rule_to_rrule(&rule, local, false)?;
+        let text = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:{start}\r\nRRULE:{rule}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        // `parse_ical` keeps a rule as text.
+        let series = ICalendar::parse(&text).ok()?;
+        let all = series.expand_dates(Tz::Floating, MAX_OCCURRENCES).events;
+        let mut starts = all.iter().rev().map(|one| one.start.naive_local());
+        Some(starts.any(|start| start.format("%Y-%m-%dT%H:%M:%S").to_string() == id))
+    };
+    has_occurrence().unwrap_or(false)
 }
 
 /// Tells whether `vevent` has a `DTEND`, `duration` after its start on the wall clock.

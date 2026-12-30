@@ -92,8 +92,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, UsableOverride, alarm_lines,
     calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
-    geo_uri_position, known_privacy, normalize_keyword, safe_param_name, usable_override,
-    uses_default_alerts,
+    geo_uri_position, known_privacy, normalize_keyword, rule_has_occurrence, safe_param_name,
+    usable_override, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, event_to_ical,
@@ -1811,9 +1811,10 @@ fn is_cut_off(
 
 /// Removes each occurrence after the new end of the series that only a different client changed.
 ///
-/// `base` is the event before the edit, and an occurrence of `edited` stays. `last` is the start of the
-/// last occurrence if the new rule has a `count`. As [`is_cut_off`] says, the occurrence would
-/// stay as an additional one. For "this and future", its day would then show two times.
+/// `base` is the event before the edit. An occurrence of `edited` stays, and one that the rule of
+/// `base` does not give. `last` is the start of the last occurrence if the new rule has a `count`.
+/// As [`is_cut_off`] says, a removed occurrence would stay as an additional one. For "this and
+/// future", its day would then show two times.
 ///
 /// `on_conflict` decides about a change that `shown`, the server's event in EDS, has. The result
 /// is false if the save must fail.
@@ -1841,10 +1842,11 @@ pub(crate) fn drop_unseen_after_end(
     let Some(end) = now.until.as_deref().or(last) else {
         return true;
     };
-    let is_cut_off = |id: &str| id > end && was.until.as_deref().is_none_or(|until| id <= until);
+    // No other series has an additional occurrence, so its day would be lost.
+    let is_cut_off = |id: &str| id > end && rule_has_occurrence(base, id);
     let own = |event: &CalendarEvent, id: &str| own_value(event, id).cloned();
     let unseen: Vec<&String> = overrides_left(patch, current)
-        .filter(|(id, held)| is_cut_off(id) && !excluded(held))
+        .filter(|(id, held)| !excluded(held) && is_cut_off(id))
         .filter(|(id, _)| own(edited, id).is_none())
         .map(|(id, _)| id)
         .collect();
