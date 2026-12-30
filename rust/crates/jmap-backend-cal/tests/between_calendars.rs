@@ -15,10 +15,11 @@ use std::time::Duration;
 use eds_sys::{
     E_CACHE_LOCK_WRITE, E_CACHE_UNLOCK_COMMIT, E_CAL_OBJ_MOD_ALL, E_CAL_OBJ_MOD_THIS,
     E_CAL_OPERATION_FLAG_DISABLE_ITIP_MESSAGE, E_CONFLICT_RESOLUTION_KEEP_LOCAL, ECache,
-    ECalBackendSync, EDataCal, e_cache_lock, e_cache_unlock, e_cal_backend_set_cache_dir,
-    e_cal_cache_get_component_extra, e_cal_component_new_from_string, e_cal_meta_backend_ref_cache,
-    e_cal_meta_backend_remove_component_sync, e_cal_meta_backend_save_component_sync,
-    e_timezone_cache_add_timezone, i_cal_component_get_timezone, i_cal_component_new_from_string,
+    ECalBackendSync, EDataCal, e_cache_get_filename, e_cache_lock, e_cache_unlock,
+    e_cal_backend_set_cache_dir, e_cal_cache_get_component_extra, e_cal_component_new_from_string,
+    e_cal_meta_backend_ref_cache, e_cal_meta_backend_remove_component_sync,
+    e_cal_meta_backend_save_component_sync, e_timezone_cache_add_timezone,
+    i_cal_component_get_timezone, i_cal_component_new_from_string,
 };
 use gio_sys::GCancellable;
 use glib_sys::{GError, GFALSE, g_free, g_slist_free, g_slist_prepend, gchar};
@@ -109,20 +110,24 @@ unsafe extern "C" {
     );
 }
 
-/// EDS has one directory for each cache, side by side.
-fn cache_beside_the_others(calendar: &Fixture) -> TempDir {
-    let dir = TempDir::new("between-calendars");
-    let path = CString::new(dir.path().to_str().unwrap()).unwrap();
-    // SAFETY: a live backend and a valid string.
-    unsafe { e_cal_backend_set_cache_dir(calendar.backend.raw.cast(), path.as_ptr()) };
-    dir
+/// Puts the files of the events beside the database, as EDS does. EDS deletes no others.
+fn files_beside_the_database(calendar: &Fixture) {
+    let meta_backend = calendar.backend.raw;
+    // SAFETY: a live backend with a cache, which owns the name of its file.
+    unsafe {
+        let cache = e_cal_meta_backend_ref_cache(meta_backend);
+        let database = read_string(e_cache_get_filename(cache.cast())).unwrap();
+        g_object_unref(cache.cast());
+        let dir = std::path::Path::new(&database).parent().unwrap();
+        let dir = CString::new(dir.to_str().unwrap()).unwrap();
+        e_cal_backend_set_cache_dir(meta_backend.cast(), dir.as_ptr());
+    }
 }
 
 /// Two calendars of one account.
 struct Calendars {
     from: Fixture,
     to: Fixture,
-    _files: [TempDir; 2],
 }
 
 impl Calendars {
@@ -130,7 +135,7 @@ impl Calendars {
     fn with_event(more: Value) -> Self {
         let from = Fixture::start();
         let to = from.second_calendar();
-        let files = [&from, &to].map(cache_beside_the_others);
+        [&from, &to].into_iter().for_each(files_beside_the_database);
         let calendar = from.calendar_id.clone();
         let event = CalendarEvent::simple(calendar, "Team", "2026-12-28T10:00:00", "PT1H");
         let mut event = serde_json::to_value(event).unwrap();
@@ -145,11 +150,7 @@ impl Calendars {
         from.upload_and_refresh();
         to.upload_and_refresh();
         assert_eq!(to.backend.cached_components().len(), 0);
-        Self {
-            from,
-            to,
-            _files: files,
-        }
+        Self { from, to }
     }
 
     fn set_online(&self, online: bool) {
@@ -560,10 +561,27 @@ fn the_server_gets_no_private_property() {
     }
 }
 
+/// The content of the local file that the only event of `calendar` names.
+#[track_caller]
+fn local_file(calendar: &Fixture) -> String {
+    let rows = calendar.backend.cached_components();
+    let text = rows.values().next().unwrap().replace("\r\n ", "");
+    let (_, path) = text.split_once(":file://").expect(&text);
+    let path = path.lines().next().unwrap().replace('\\', "");
+    std::fs::read_to_string(&path).unwrap_or_else(|error| format!("{path}: {error}"))
+}
+
 #[test]
 fn a_moved_event_keeps_its_file() {
-    for online in [true, false] {
-        for is_copy in [true, false] {
+    for (online, is_copy, removes) in [
+        (true, true, false),
+        (true, true, true),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
+        for target_first in [true, false] {
             let calendars = Calendars::with_event(json!({}));
             let server = &calendars.from.server;
             let blob = server.with_account_mut(server.account_id(), |account| {
@@ -582,16 +600,25 @@ fn a_moved_event_keeps_its_file() {
             calendars.set_online(online);
 
             put(&calendars.from, &calendars.to, ID, is_copy, str::to_owned).unwrap();
-            if !is_copy {
+            if removes {
                 calendars.from.remove(ID);
             }
-            calendars.go_online(true);
+            let case = format!("online: {online}, copy: {is_copy}, removes: {removes}");
+            assert_eq!(local_file(&calendars.to), "one two", "{case}");
+            calendars.go_online(target_first);
 
+            assert_eq!(calendars.rows(), [usize::from(!removes), 1], "{case}");
+            assert_eq!(
+                calendars.events().len(),
+                usize::from(!removes) + 1,
+                "{case}"
+            );
             for event in calendars.events() {
                 let links = event["links"].as_object().cloned().unwrap_or_default();
                 let names: Vec<_> = links.values().map(|link| &link["title"]).collect();
-                assert_eq!(names, ["numbers.txt"], "online: {online}, copy: {is_copy}");
+                assert_eq!(names, ["numbers.txt"], "{case}");
             }
+            assert_eq!(local_file(&calendars.to), "one two", "{case}");
         }
     }
 }
@@ -1166,7 +1193,7 @@ fn an_offline_edit_does_not_move_an_event_beside_other_deletions() {
 fn an_event_moves_back_beside_an_edit_in_another_calendar() {
     let calendars = Calendars::with_event(json!({}));
     let third = calendars.from.third_calendar();
-    let _files = cache_beside_the_others(&third);
+    files_beside_the_database(&third);
     let server = &calendars.from.server;
     let both = json!({"calendarIds": {"CAL1": true, "CAL2": true}});
     third
@@ -1205,7 +1232,7 @@ fn an_event_does_not_move_to_an_old_row_with_an_edit() {
     ] {
         let calendars = Calendars::with_event(json!({}));
         let third = calendars.from.third_calendar();
-        let _files = cache_beside_the_others(&third);
+        files_beside_the_database(&third);
         calendars.from.set_online(false);
         calendars.move_on_the_server();
         calendars.to.upload_and_refresh();
@@ -1488,7 +1515,7 @@ fn two_offline_moves_keep_the_change_of_another_client() {
     for target_first in [true, false] {
         let calendars = Calendars::with_event(json!({}));
         let third = calendars.from.third_calendar();
-        let _files = cache_beside_the_others(&third);
+        files_beside_the_database(&third);
         calendars.change_unseen(false, json!({"title": "Newer"}));
         third.set_online(false);
         move_event(&calendars.from, &calendars.to, ID).unwrap();
@@ -1555,7 +1582,7 @@ fn an_event_of_another_account_brings_no_base() {
     for online in [true, false] {
         let from = Fixture::start();
         let to = Fixture::start();
-        let _files = [&from, &to].map(cache_beside_the_others);
+        [&from, &to].into_iter().for_each(files_beside_the_database);
         let add = |calendar: &Fixture, uid: &str, title: &str| {
             let id = calendar.calendar_id.clone();
             let mut event = CalendarEvent::simple(id, title, "2026-12-28T10:00:00", "PT1H");
@@ -1592,7 +1619,7 @@ fn a_series_brings_its_occurrences_to_another_account() {
         for online in [true, false] {
             let calendars = Calendars::with_event(series());
             let other = Fixture::start();
-            let _files = cache_beside_the_others(&other);
+            files_beside_the_database(&other);
             other.upload_and_refresh();
             other.set_online(online);
             let (from, row) = if waits {
@@ -1844,7 +1871,7 @@ fn an_event_that_was_taken_back_can_be_deleted_offline_beside_a_closed_calendar(
 fn an_event_that_moves_from_two_calendars_and_is_taken_back_stays() {
     let calendars = Calendars::with_event(json!({}));
     let third = calendars.from.third_calendar();
-    let _files = cache_beside_the_others(&third);
+    files_beside_the_database(&third);
     let server = &calendars.from.server;
     let id = jmap_proto::Id::from(ID);
     third
@@ -2032,7 +2059,7 @@ fn a_second_copy_of_a_waiting_move_does_not_move_the_event() {
         for order in [[0, 1, 2], [0, 2, 1], [2, 1, 0], [1, 2, 0]] {
             let calendars = Calendars::with_event(more.clone());
             let third = calendars.from.third_calendar();
-            let _files = cache_beside_the_others(&third);
+            files_beside_the_database(&third);
             third.upload_and_refresh();
             calendars.set_online(false);
             third.set_online(false);
@@ -2309,7 +2336,7 @@ fn a_new_event_with_no_answer_moves_two_times_or_back() {
         for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
             let calendars = Calendars::with_unanswered_event(str::to_owned);
             let third = calendars.from.third_calendar();
-            let _files = cache_beside_the_others(&third);
+            files_beside_the_database(&third);
             third.set_online(false);
             calendars.describe_fresh();
 
@@ -2381,7 +2408,7 @@ fn a_copy_with_no_answer_moves_as_the_same_event() {
     for target_first in [true, false] {
         let calendars = Calendars::with_event(json!({}));
         let third = calendars.from.third_calendar();
-        let _files = cache_beside_the_others(&third);
+        files_beside_the_database(&third);
         calendars.set_online(false);
         third.set_online(false);
         copy_event(&calendars.from, &calendars.to).unwrap();
@@ -2541,7 +2568,7 @@ fn a_series_with_no_answer_moves_with_its_occurrences() {
         for (online, target_first) in WAYS {
             let calendars = Calendars::with_event(series());
             let third = calendars.from.third_calendar();
-            let _files = cache_beside_the_others(&third);
+            files_beside_the_database(&third);
             calendars.set_online(false);
             third.set_online(false);
             if is_copy {
@@ -2640,7 +2667,7 @@ fn a_copied_series_with_no_answer_moves_two_times() {
     let edit: Edit = |text| text.replace("SUMMARY:Sauna", "SUMMARY:Bath");
     let calendars = Calendars::with_event(series());
     let third = calendars.from.third_calendar();
-    let _files = cache_beside_the_others(&third);
+    files_beside_the_database(&third);
     calendars.set_online(false);
     third.set_online(false);
     copy_event(&calendars.from, &calendars.to).unwrap();
@@ -3872,7 +3899,7 @@ fn edit_a_moved_event_after_a_lost_answer(kind: &str) {
             };
             calendars.set_online(false);
             let third = calendars.from.third_calendar();
-            let _file = cache_beside_the_others(&third);
+            files_beside_the_database(&third);
             third.upload_and_refresh();
             third.set_online(false);
             let places = [&calendars.from, &calendars.to, &third];

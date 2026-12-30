@@ -1344,17 +1344,22 @@ fn seed_series(h: &Harness) -> Id {
 
 /// Removes the occurrence on [`DAY`], as the user does in Evolution.
 fn delete_occurrence(h: &Harness, id: &Id) {
+    delete(h, id, Some(RID));
+}
+
+/// Removes the occurrence `rid` of the event `id`, or the whole event.
+fn delete(h: &Harness, id: &Id, rid: Option<&str>) {
     let gtype = register_static::<JmapCalBackend>();
-    let (uid, rid) = (
-        CString::new(id.as_str()).unwrap(),
-        CString::new(RID).unwrap(),
-    );
+    let uid = CString::new(id.as_str()).unwrap();
+    let scope = rid.map_or(E_CAL_OBJ_MOD_ALL, |_| E_CAL_OBJ_MOD_THIS);
+    let rid = rid.map(|rid| CString::new(rid).unwrap());
+    let rid = rid.as_ref().map_or(ptr::null(), |rid| rid.as_ptr());
     let (mut old, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the backend is live and keeps its class. The out-parameters are writable, and
     // the lists and the id are freed one time.
     unsafe {
         let class = &*g_type_class_peek(gtype).cast::<JmapCalBackendClass>();
-        let component_id = e_cal_component_id_new(uid.as_ptr(), rid.as_ptr());
+        let component_id = e_cal_component_id_new(uid.as_ptr(), rid);
         let ids = g_slist_prepend(ptr::null_mut(), component_id.cast());
         let sync_class = &class.parent_class.parent_class;
         sync_class.remove_objects_sync.unwrap()(
@@ -1362,7 +1367,7 @@ fn delete_occurrence(h: &Harness, id: &Id) {
             ptr::null_mut(),
             ptr::null_mut(),
             ids,
-            E_CAL_OBJ_MOD_THIS,
+            scope,
             E_CAL_OPERATION_FLAG_NONE,
             &mut old,
             &mut new,
@@ -1567,6 +1572,72 @@ fn the_two_parts_of_a_series_that_the_user_splits_offline_share_no_local_file() 
     }
 }
 
+/// The text of a copy of the event `id`: Evolution gives it a new `UID` and changes nothing else.
+fn copy_of(original: &str, id: &Id) -> String {
+    let uid = "UID:0123456789abcdef0123456789abcdef01234567";
+    let copy = original.replace(&format!("UID:{id}"), uid);
+    assert_ne!(copy, original);
+    copy
+}
+
+#[test]
+fn an_offline_copy_keeps_its_file_when_the_user_deletes_the_original() {
+    let h = Harness::start(MockServer::builder());
+    let agenda = seed_file(&h, "agenda.pdf", b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    h.go_offline();
+    let original = h.backend.cached_component_ical(id.as_str());
+    let (uid, _) = h.create_object(&copy_of(&original, &id)).unwrap();
+
+    delete(&h, &id, None);
+
+    let row = h.backend.cached_component_ical(&uid);
+    assert_eq!(local_files(&row), ["agenda"]);
+    h.go_online(|event| event.id.as_ref() != Some(&id));
+    assert_eq!(h.server_events().len(), 1);
+    assert_eq!(
+        server_files(&h),
+        [("agenda.pdf".to_owned(), "agenda".to_owned())]
+    );
+}
+
+#[test]
+fn an_occurrence_that_gets_a_file_online_keeps_all_its_local_files() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    let series = h.backend.cached_component_ical(id.as_str());
+    let file = "ATTACH;VALUE=BINARY;ENCODING=BASE64;FILENAME=new.txt:bmV3\r\nEND:VEVENT";
+    let edited = retitled_occurrence(&series).replace("END:VEVENT", file);
+
+    h.modify(&edited, E_CAL_OBJ_MOD_THIS).unwrap();
+
+    let row = h.backend.cached_components()[&format!("{id} {RID}")].clone();
+    assert_eq!(local_files(&row), ["agenda", "new"]);
+    assert_series_keeps_its_file(&h, &id);
+}
+
+/// A copy has a longer `UID` than its original, so the file of the original can be too long for it.
+#[test]
+fn an_offline_copy_keeps_a_file_with_a_long_name() {
+    let h = Harness::start(MockServer::builder());
+    let title = format!("{}.pdf", "é".repeat(200));
+    let agenda = seed_file(&h, &title, b"agenda");
+    let id = seed_event_with_links(&h, json!({ "a1": agenda }));
+    h.backend.refresh();
+    h.go_offline();
+    let original = h.backend.cached_component_ical(id.as_str());
+    let (uid, _) = h.create_object(&copy_of(&original, &id)).unwrap();
+    delete(&h, &id, None);
+
+    let row = h.backend.cached_component_ical(&uid);
+    assert_eq!(local_files(&row), ["agenda"]);
+    h.go_online(|event| event.id.as_ref() != Some(&id));
+    assert_eq!(h.server_events().len(), 1);
+    assert_eq!(server_files(&h)[0].1, "agenda");
+}
+
 /// The later part of the series takes the files of the occurrence at which the user splits it.
 #[test]
 fn a_split_at_a_changed_occurrence_offline_shares_no_local_file() {
@@ -1664,4 +1735,45 @@ fn an_occurrence_of_a_split_series_deleted_offline_does_not_take_its_file() {
     let of_day = extract_file_uris(&rows[&format!("{uid} 20261212T100000Z")]);
     assert_eq!((of_later.len(), of_day.len()), (1, 1));
     assert_ne!(of_later, of_day);
+}
+
+/// After the split, the later part has files with the name of the old series.
+#[test]
+fn a_change_of_a_split_series_offline_makes_no_more_local_files() {
+    let h = Harness::start(MockServer::builder());
+    let id = seed_series(&h);
+    h.backend.refresh();
+    h.go_offline();
+    let series = h.backend.cached_component_ical(id.as_str());
+    let rule = "RRULE:FREQ=DAILY;COUNT=6\r\nEND:VEVENT";
+    let later = retitled_occurrence(&series).replace("END:VEVENT", rule);
+    h.modify(&later, E_CAL_OBJ_MOD_THIS_AND_FUTURE).unwrap();
+    let files = files_beside_the_cache(&h);
+    let rows = h.backend.cached_components();
+    let later = rows.iter().find(|(key, _)| !key.starts_with(id.as_str()));
+
+    let edited = later
+        .unwrap()
+        .1
+        .replace("SUMMARY:Longer", "SUMMARY:Longest");
+    h.modify_object(&edited).unwrap();
+
+    assert_eq!(files_beside_the_cache(&h), files);
+}
+
+#[test]
+fn a_new_offline_event_names_a_file_of_the_user_at_its_place() {
+    let h = Harness::start(MockServer::builder());
+    h.go_offline();
+    let (path, uri) = h.write_local_file("report.pdf", b"report");
+    let event = format!(
+        "BEGIN:VEVENT\r\nUID:local-1\r\nDTSTART:20261210T100000Z\r\nDURATION:PT1H\r\n\
+         SUMMARY:Meeting\r\nATTACH:{uri}\r\nEND:VEVENT\r\n"
+    );
+
+    let (_, row) = h.create_object(&event).unwrap();
+
+    let uris = extract_file_uris(&row);
+    assert_eq!(uris.len(), 1);
+    assert!(uris[0].ends_with(path.to_str().unwrap()), "{uris:?}");
 }

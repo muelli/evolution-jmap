@@ -3335,7 +3335,7 @@ unsafe fn deleted_row(
 /// # Safety
 ///
 /// `calobj` must be null or a valid string.
-pub(crate) unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
+unsafe fn parsed_event(calobj: *const gchar) -> Option<Owned<ICalComponent>> {
     // SAFETY: `calobj` is valid by contract; `Owned` takes the new object.
     unsafe {
         if calobj.is_null() {
@@ -3997,7 +3997,7 @@ unsafe fn save_object(
             return false;
         };
         let own = guard("own_copies", None, || {
-            OwnCopies::of(backend.cast(), text, scope?)
+            OwnCopies::of(backend.cast(), text, scope)
         });
         let text = own.as_ref().map_or(text, |own| own.text.as_ptr());
         let edition = generated_uid();
@@ -4052,7 +4052,10 @@ unsafe fn save_object(
         let row = objects_in(uids).last().and_then(|uid| read_string(uid));
         if let Some(own) = own {
             guard("drop_unused", (), || {
-                own.drop_unused(backend.cast(), row.as_deref())
+                let saved = objects_in(new).map(|one| one.cast_mut().cast::<ECalComponent>());
+                let uid = |one| read_string(e_cal_component_get_uid(one));
+                let uids: Vec<_> = saved.filter(|one| !one.is_null()).filter_map(uid).collect();
+                own.drop_unused(backend.cast(), &uids)
             });
         }
         if let Some(row) = row {

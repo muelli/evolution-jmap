@@ -32,6 +32,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then you deleted that occurrence. The file of the whole series went away on
   this computer, and no later change of the event reached the server. Now the
   file stays, and the changes go to the server.
+- You copied an event with a file offline, and then you deleted the original. The
+  copy lost its file and never reached the server, so the event was only on this
+  computer. After an offline move to another calendar, no later change of the
+  event reached the server. Now the event and its file go to the server.
 - You can attach a file to one occurrence of a repeating event, for example the
   minutes of one meeting. Before, the file did not reach the server, and it was
   gone after the save with no message. You also see the files that another client
