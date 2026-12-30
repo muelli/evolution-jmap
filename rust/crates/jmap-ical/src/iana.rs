@@ -51,6 +51,10 @@ pub(crate) fn is_known(name: &str) -> bool {
 /// start alone is sufficient. For a series that did not end before today, the same number of
 /// years from today must also be equal, because the rules of a country can change. The time zone
 /// `preferred` comes before all others.
+///
+/// A document often has only the rules of today, also for an old series. If no time zone is equal
+/// at the start, one that is equal from today is sufficient. In the five years after the start,
+/// up to one eighth of its weeks can then be different.
 pub(crate) fn equivalent(
     offset: impl Fn(&str) -> Option<i64>,
     start: &str,
@@ -83,23 +87,40 @@ pub(crate) fn equivalent(
         let local = first.checked_add(day.days()).ok()?;
         Some((local, offset(&local.to_string())?))
     };
-    periods.into_iter().find_map(|days| {
-        let mut offsets = Vec::new();
-        for first in &firsts {
-            offsets.push(sample(*first, 0)?);
-            for day in (7..=days).step_by(7) {
-                let next = sample(*first, day)?;
-                // The calculation of an offset is slow, so look at each day only near a change.
-                if offsets.last().is_none_or(|(_, last)| *last != next.1) {
-                    for between in day - 6..day {
-                        offsets.push(sample(*first, between)?);
-                    }
+    let sample_period = |first: DateTime, days: i32| {
+        let mut offsets = vec![sample(first, 0)?];
+        for day in (7..=days).step_by(7) {
+            let next = sample(first, day)?;
+            // The calculation of an offset is slow, so look at each day only near a change.
+            if offsets.last().is_none_or(|(_, last)| *last != next.1) {
+                for between in day - 6..day {
+                    offsets.push(sample(first, between)?);
                 }
-                offsets.push(next);
             }
+            offsets.push(next);
         }
-        let mut names = names.iter();
-        names.find(|name| has_offsets(name, &offsets)).cloned()
+        Some(offsets)
+    };
+    let find = |firsts: &[DateTime], is_permitted: &dyn Fn(&str) -> bool| {
+        periods.into_iter().find_map(|days| {
+            let offsets: Option<Vec<_>> = firsts.iter().map(|f| sample_period(*f, days)).collect();
+            let offsets = offsets?.concat();
+            let mut names = names.iter();
+            names
+                .find(|name| has_offsets(name, &offsets) && is_permitted(name))
+                .cloned()
+        })
+    };
+    find(&firsts, &|_| true).or_else(|| {
+        if !repeats || start >= today {
+            return None;
+        }
+        let weeks = (0..=5 * YEAR).step_by(7);
+        let past: Vec<_> = weeks.map(|day| sample(start, day)).collect::<Option<_>>()?;
+        find(&[today], &|name| {
+            let different = past.iter().filter(|one| !has_offsets(name, &[**one]));
+            different.count() * 8 <= past.len()
+        })
     })
 }
 

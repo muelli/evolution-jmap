@@ -803,6 +803,10 @@ has the same UTC offsets at the time of day of the event:
 - For a series (`RRULE` or `RDATE`), the offsets must be equal for five years, or
   else for one year. If the series did not end before today, they must also be
   equal for the same number of years from today.
+- A document often has only the clock rules of today, also for a series that began
+  before the rules changed (USA, 2007). If no zone is equal at the start, a zone
+  that is equal from today is sufficient. In the five years after the start, up to
+  one eighth of the weeks can be different.
 - For one event or one occurrence, they must be equal for one year, or else at
   the start.
 - If no IANA zone is equal, the zone stays as described above.

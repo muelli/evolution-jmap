@@ -220,3 +220,54 @@ fn a_series_of_dates_with_no_equal_time_zone_stays() {
     let text = event(&zones, "Office", "RDATE;TZID=Office:20270501T090000\r\n");
     assert_eq!(named(&text), (Some("Office".to_owned()), false));
 }
+
+/// The USA changed the days of its clock changes in 2007, but a document often has only the new days.
+#[test]
+fn an_old_series_with_the_rules_of_today_gets_the_zone_of_today() {
+    let york = zone(
+        "Office",
+        ["-0400", "-0500", "BYDAY=1SU;BYMONTH=11"],
+        Some(["-0500", "-0400", "BYDAY=2SU;BYMONTH=3"]),
+    );
+    for start in ["20050115T", "20050320T", "19950601T"] {
+        for rule in ["", ";COUNT=9", ";UNTIL=20060601T000000Z"] {
+            let rule = format!("RRULE:FREQ=WEEKLY{rule}\r\n");
+            let text = event(&york, "Office", &rule).replace("20270115T", start);
+            let expected = (Some("America/New_York".to_owned()), false);
+            assert_eq!(named(&text), expected, "{start} {rule}");
+        }
+    }
+}
+
+/// The time zone has an offset that no other has until 2010, and the offset of Moscow later.
+#[test]
+fn an_old_series_with_many_other_offsets_stays() {
+    let mut zones = zone("Office", ["+0300", "+0300", ""], None);
+    zones = zones.replace(
+        "END:VTIMEZONE",
+        "BEGIN:STANDARD\r\nDTSTART:19000101T000000\r\nTZOFFSETFROM:+0123\r\n\
+         TZOFFSETTO:+0123\r\nEND:STANDARD\r\nEND:VTIMEZONE",
+    );
+    zones = zones.replace("DTSTART:16010101T020000", "DTSTART:20100101T000000");
+    let text = event(&zones, "Office", DAILY).replace("20270115T", "20050115T");
+    assert_eq!(named(&text), (Some("Office".to_owned()), false));
+}
+
+/// Only the week of the event has an offset that no other time zone has.
+#[test]
+fn one_event_does_not_get_a_zone_that_is_wrong_at_its_start() {
+    let part = |from: &str, offsets: [&str; 2]| {
+        let [before, after] = offsets;
+        format!(
+            "BEGIN:STANDARD\r\nDTSTART:{from}T000000\r\nTZOFFSETFROM:{before}\r\n\
+             TZOFFSETTO:{after}\r\nEND:STANDARD\r\n"
+        )
+    };
+    let zones = format!(
+        "BEGIN:VTIMEZONE\r\nTZID:Office\r\n{}{}END:VTIMEZONE\r\n",
+        part("20200112", ["+0300", "+0123"]),
+        part("20200119", ["+0123", "+0300"]),
+    );
+    let text = event(&zones, "Office", "").replace("20270115T", "20200115T");
+    assert_eq!(named(&text), (Some("Office".to_owned()), false));
+}
