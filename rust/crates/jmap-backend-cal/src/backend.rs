@@ -1046,12 +1046,14 @@ unsafe fn note_sent_update(
         let is_moved = edit_base::without_property(&text, ops::GIVEN_UID)
             .1
             .is_some();
-        let text = ops::without_private(&text);
         e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
         let extra = component_extra(cache, row);
         let extra = extra
             .as_ref()
             .map_or("".into(), |extra| extra.to_string_lossy());
+        let sent = jmap_cal_sync::in_zone_of_series(&saved.icalendar, &extra);
+        let text = sent.map_or(text, |sent| edit_base::unstamp(&sent).0);
+        let text = ops::without_private(&text);
         if base.is_none() && !is_moved {
             base = jmap_cal_sync::base_of_rows(&saved.icalendar, &extra);
         }

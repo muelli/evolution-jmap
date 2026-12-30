@@ -4541,6 +4541,85 @@ fn an_older_occurrence_does_not_change_the_version_of_another_edit() {
     }
 }
 
+/// Another client changes the time zone of the series while the editor is open.
+#[test]
+fn an_older_occurrence_stays_the_same_one_in_a_new_time_zone() {
+    let (chess, run) = ("2026-12-29T10:00:00", "2026-12-31T10:00:00");
+    let zone = json!("Europe/Berlin");
+    for online in [true, false] {
+        for new_start in [None, Some("120000Z")] {
+            for second_edit in [false, true] {
+                let calendars = Calendars::with_event(series());
+                let from = &calendars.from;
+                let mut open = retitled(from, "Sauna", "Chess");
+                if let Some(start) = new_start {
+                    open = open.replace(
+                        "DTSTART:20261229T100000Z",
+                        &format!("DTSTART:20261229T{start}"),
+                    );
+                    assert!(open.contains(start), "{open}");
+                }
+                calendars.change_on_the_server(json!({"timeZone": zone}));
+                from.upload_and_refresh();
+                let mut expected = calendars.events().remove(0);
+                calendars.set_online(online);
+                from.save(&open, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+                if second_edit {
+                    let text = retitled(from, "Run", "Golf");
+                    from.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+                }
+                calendars.go_online(true);
+
+                let overrides = &mut expected["recurrenceOverrides"];
+                overrides[chess]["title"] = json!("Chess");
+                if new_start.is_some() {
+                    overrides[chess]["start"] = json!("2026-12-29T12:00:00");
+                    overrides[chess]["timeZone"] = json!("Etc/UTC");
+                }
+                if second_edit {
+                    overrides[run]["title"] = json!("Golf");
+                }
+                let after = calendars.events().remove(0);
+                let case = format!("{online}, {new_start:?}, {second_edit}");
+                assert_eq!(after["timeZone"], zone, "{case}");
+                assert_eq!(after["recurrenceOverrides"], *overrides, "{case}");
+                let rows = texts_of(from);
+                let has = |title: &str| rows.iter().filter(|row| row.contains(title)).count();
+                assert_eq!(
+                    (has("SUMMARY:Chess"), has("SUMMARY:Sauna")),
+                    (1, 0),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// The next edit compares with the text of the update, which has the new time zone too.
+#[test]
+fn an_older_occurrence_in_a_new_time_zone_takes_an_edit_after_a_lost_answer() {
+    for back in [false, true] {
+        let calendars = Calendars::with_event(series());
+        let from = &calendars.from;
+        let open = retitled(from, "Sauna", "Chess");
+        calendars.change_on_the_server(json!({"timeZone": "Europe/Berlin"}));
+        from.upload_and_refresh();
+        let mut expected = calendars.events().remove(0);
+        let this = Some(E_CAL_OBJ_MOD_THIS);
+        calendars.set_online(false);
+        from.save(&open, this).unwrap();
+        calendars.lose_the_update(false);
+        let title = if back { "Sauna" } else { "Golf" };
+        from.save(&retitled(from, "Chess", title), this).unwrap();
+        calendars.go_online(true);
+
+        let after = calendars.events().remove(0);
+        let overrides = &mut expected["recurrenceOverrides"];
+        overrides["2026-12-29T10:00:00"]["title"] = json!(title);
+        assert_eq!(after["recurrenceOverrides"], *overrides, "{back}");
+    }
+}
+
 /// The occurrence of the day before can still run at the start of this one.
 #[test]
 fn an_unchanged_occurrence_in_an_open_editor_can_move_to_the_day_before() {

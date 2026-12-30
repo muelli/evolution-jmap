@@ -538,7 +538,7 @@ pub(crate) unsafe fn save_component_with_retry(
     let is_overwrite = overwrite_existing != GFALSE;
 
     // SAFETY: Caller guarantees valid GSList shape.
-    let Some(saved) = (unsafe { marshal::icalendar_with_zones(instances, zones) }) else {
+    let Some(mut saved) = (unsafe { marshal::icalendar_with_zones(instances, zones) }) else {
         tracing::debug!(
             account_id,
             calendar_id,
@@ -550,14 +550,18 @@ pub(crate) unsafe fn save_component_with_retry(
         return unsafe { fail_invalid(error, reason) };
     };
 
+    // SAFETY: the caller guarantees a valid string or NULL.
+    let mut extra = unsafe { read_string(extra) };
+    let kept = extra.as_deref().unwrap_or_default();
+    if let Some(text) = jmap_cal_sync::in_zone_of_series(&saved.icalendar, kept) {
+        saved.icalendar = text;
+    }
     // The stamp never goes to the server.
     let (icalendar, _) = edit_base::unstamp(&saved.icalendar);
     let (icalendar, _) = edit_base::without_property(&icalendar, EDITION);
     let (icalendar, given_base) = edit_base::without_property(&icalendar, GIVEN_BASE);
     let here = origin::of_client(sync.client(), sync.account_id());
     let given_base = given_base.and_then(|value| moved_base::decoded(&value, &here));
-    // SAFETY: the caller guarantees a valid string or NULL.
-    let mut extra = unsafe { read_string(extra) };
     let kept = extra.as_deref().unwrap_or_default();
     let stamp = edit_base::oldest_stamp(&saved.icalendar, kept);
     let given_sent = moved_base::sent_for(&icalendar, &here).and_then(|(given, uid)| {

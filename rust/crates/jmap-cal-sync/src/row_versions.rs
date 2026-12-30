@@ -104,55 +104,160 @@ fn is_line_of(line: &str, name: &str) -> bool {
     rest.is_some_and(|rest| rest.starts_with([':', ';']))
 }
 
+/// The parameters of a date with a time, and `Z` for UTC.
+type Zone = (String, &'static str);
+
+/// The zone in the line of a date with a time, and its digits.
+fn zone_of(line: &str) -> Option<(Zone, &str)> {
+    let (name, value) = line.trim_end().rsplit_once(':')?;
+    let parameters = name.trim_start_matches(|c: char| c != ';').to_owned();
+    let digits = value.strip_suffix('Z');
+    let utc = if digits.is_some() { "Z" } else { "" };
+    let digits = digits.unwrap_or(value);
+    digits.contains('T').then_some(((parameters, utc), digits))
+}
+
+/// `event` with the lines `names` in the zone `to`, if they are in the zone `from`.
+fn with_zone(event: &str, names: &[&str], from: &Zone, to: &Zone) -> String {
+    let lines = event.split_inclusive('\n').map(|line| {
+        let name = names.iter().find(|name| is_line_of(line, name));
+        match name.zip(zone_of(line)) {
+            Some((name, (zone, digits))) if zone == *from => {
+                format!("{name}{}:{digits}{}\r\n", to.0, to.1)
+            }
+            _ => line.to_owned(),
+        }
+    });
+    lines.collect()
+}
+
+/// An edited text, with its occurrences in the zone that the series has now.
+struct Mixed {
+    edited: Rows,
+    /// The version of the series.
+    base: Rows,
+    /// What the editor of each older occurrence showed, by the id of the occurrence.
+    shown: BTreeMap<String, String>,
+    has_new_zone: bool,
+}
+
+impl Mixed {
+    /// `None` means that one version is sufficient, or that the texts do not give the versions.
+    fn of(edited: &str, extra: &str) -> Option<Self> {
+        let edited = Rows::of(edited)?;
+        // The name of an edition can follow the revision.
+        let stamp_of = |event: &str| {
+            let stamp = without_property(event, STAMP).1?;
+            stamp.split('.').next().map(str::to_owned)
+        };
+        let of_series = stamp_of(&edited.series)?;
+        let versions: BTreeMap<String, String> = versions_of(extra)
+            .into_iter()
+            .map(|version| (revision_of(&version), version))
+            .collect();
+        let base = Rows::of(versions.get(&of_series)?)?;
+        let mut mixed = Self {
+            edited,
+            base,
+            shown: BTreeMap::new(),
+            has_new_zone: false,
+        };
+        for index in 0..mixed.edited.occurrences.len() {
+            let stamp = stamp_of(&mixed.edited.occurrences[index]);
+            let stamp = stamp.filter(|stamp| *stamp != of_series);
+            // An occurrence from another calendar has a stamp that `extra` does not know.
+            if let Some(version) = stamp.and_then(|stamp| versions.get(&stamp)) {
+                mixed.add(index, Rows::of(version)?)?;
+            }
+        }
+        // The version of the series can have a row for the same occurrence in the new zone.
+        if mixed.has_new_zone {
+            let Self {
+                edited,
+                base,
+                shown,
+                ..
+            } = &mut mixed;
+            edited.occurrences.retain(|row| {
+                let is_old = stamp_of(row).is_some_and(|stamp| stamp != of_series);
+                let id = base.id_of(row).filter(|_| !is_old);
+                id.is_none_or(|id| !shown.contains_key(&id))
+            });
+        }
+        (!mixed.shown.is_empty()).then_some(mixed)
+    }
+
+    /// Adds what `version` shows for the edited occurrence `index`.
+    fn add(&mut self, index: usize, mut version: Rows) -> Option<()> {
+        let Self { edited, base, .. } = self;
+        let row = &mut edited.occurrences[index];
+        let start = |rows: &Rows| line_of(&rows.series, "DTSTART").map(str::to_owned);
+        let (was, now) = (start(&version)?, start(base)?);
+        if version.around != base.around {
+            return None;
+        }
+        let zones = zone_of(&was).zip(zone_of(&now));
+        let zones = zones.map(|((was, _), (now, _))| (was, now));
+        let mut in_new_zone = None;
+        match &zones {
+            Some((was, now)) if was != now => {
+                // The id is the local time of the series (RFC 8984 section 4.3.5).
+                let names = ["RECURRENCE-ID", "DTSTART", "DTEND"];
+                in_new_zone = Some(with_zone(row, &names, was, now));
+                *row = with_zone(row, &names[..1], was, now);
+                version.series = with_zone(&version.series, &names, was, now);
+                for own in &mut version.occurrences {
+                    *own = with_zone(own, &names, was, now);
+                }
+            }
+            Some(_) => {}
+            // A day has no time zone.
+            None if was.rsplit_once(':')?.0 == now.rsplit_once(':')?.0 => {}
+            None => return None,
+        }
+        let id = base.id_of(row)?;
+        let mut own = version.occurrences.iter();
+        let own = own.find(|own| base.id_of(own).as_ref() == Some(&id));
+        let shown = own.cloned().or_else(|| version.shown(&id))?;
+        if let Some(moved) = in_new_zone {
+            self.has_new_zone = true;
+            // A time that the user changed stays the time that the editor showed.
+            if line_of(&moved, "DTSTART") == line_of(&shown, "DTSTART") {
+                *row = moved;
+            }
+        }
+        self.shown.insert(id, shown);
+        Some(())
+    }
+}
+
+/// `edited` with each older occurrence in the time zone that the series has now.
+///
+/// Another client can change the time zone of a series while the editor of an occurrence is
+/// open. `edited` must still have its stamps. `None` means "no change".
+pub fn in_zone_of_series(edited: &str, extra: &str) -> Option<String> {
+    let mixed = Mixed::of(edited, extra)?;
+    let Rows {
+        around: [before, after],
+        series,
+        occurrences,
+    } = &mixed.edited;
+    let text = format!("{before}{series}{}{after}", occurrences.concat());
+    mixed.has_new_zone.then_some(text)
+}
+
 /// The base of `edited` if an occurrence has the stamp of a different version than its series.
 ///
 /// It is the version of the series, but such an occurrence is as its own version shows it.
 /// `edited` must still have its stamps, and `extra` keeps the versions. `None` means that one
 /// version is sufficient, or that the texts do not give the base.
 pub fn base_of_rows(edited: &str, extra: &str) -> Option<String> {
-    let edited = Rows::of(edited)?;
-    // The name of an edition can follow the revision.
-    let stamp_of = |event: &str| {
-        let stamp = without_property(event, STAMP).1?;
-        stamp.split('.').next().map(str::to_owned)
-    };
-    let of_series = stamp_of(&edited.series)?;
-    let mut others: Vec<(&String, String)> = Vec::new();
-    for row in &edited.occurrences {
-        let stamp = stamp_of(row).filter(|stamp| *stamp != of_series);
-        others.extend(stamp.map(|stamp| (row, stamp)));
-    }
-    if others.is_empty() {
-        return None;
-    }
-    let versions: BTreeMap<String, String> = versions_of(extra)
-        .into_iter()
-        .map(|version| (revision_of(&version), version))
-        .collect();
-    // An occurrence from another calendar has a stamp that `extra` does not know.
-    others.retain(|(_, stamp)| versions.contains_key(stamp));
-    let base = Rows::of(versions.get(&of_series)?).filter(|_| !others.is_empty())?;
+    let Mixed { base, shown, .. } = Mixed::of(edited, extra)?;
     let mut rows = BTreeMap::new();
     for row in &base.occurrences {
         rows.insert(base.id_of(row)?, row.clone());
     }
-    for (row, stamp) in others {
-        let version = Rows::of(&versions[&stamp])?;
-        // The id and the times have a meaning only together with the zone of the series.
-        let zone = |rows: &Rows| {
-            let start = line_of(&rows.series, "DTSTART")?.trim_end();
-            let (name, value) = start.rsplit_once(':')?;
-            Some((name.to_owned(), value.len()))
-        };
-        if version.around != base.around || zone(&version) != zone(&base) {
-            return None;
-        }
-        let id = base.id_of(row)?;
-        let mut own = version.occurrences.iter();
-        let own = own.find(|own| base.id_of(own).as_ref() == Some(&id));
-        let shown = own.cloned().or_else(|| version.shown(&id))?;
-        rows.insert(id, shown);
-    }
+    rows.extend(shown);
     let [before, after] = &base.around;
     let rows: String = rows.into_values().collect();
     Some(format!("{before}{}{rows}{after}", base.series))
@@ -241,11 +346,52 @@ mod tests {
     }
 
     #[test]
-    fn a_series_with_a_new_time_has_no_such_base() {
-        let old = text(&series(";TZID=Europe/Berlin:20260115T090000", "A"), &[]);
-        let new = text(&series(START, "A"), &[]);
+    fn an_occurrence_goes_to_the_new_time_zone_of_its_series() {
+        let berlin = |text: &str| {
+            let zone = |name: &str| (format!("{name}:"), format!("{name};TZID=Europe/Berlin:"));
+            ["RECURRENCE-ID", "DTSTART"].iter().fold(
+                text.replace("090000Z", "090000"),
+                |text, name| {
+                    let (utc, berlin) = zone(name);
+                    text.replace(&utc, &berlin)
+                },
+            )
+        };
+        let old = text(&series(START, "A"), &[row(17, "Run")]);
+        let new = berlin(&old).replace("SUMMARY:A", "SUMMARY:B");
+        let extra = extra(&new, Some(&old));
+        let edited = |mine: &str, others: &str| {
+            let series = edited_from(&new, &berlin(&series(START, "B")));
+            text(&series, &[others.to_owned(), edited_from(&old, mine)])
+        };
+        let in_zone = |mine: &str, others: &str| in_zone_of_series(&edited(mine, others), &extra);
+        let mine = row(17, "Mine");
+        // The cache also has the row of the new version.
+        let shown = edited_from(&new, &berlin(&row(17, "Run")));
+        let expected = edited(&berlin(&mine), "");
+        assert_eq!(in_zone(&mine, &shown), Some(expected));
+        assert_eq!(
+            base_of_rows(&edited(&mine, &shown), &extra),
+            Some(new.clone())
+        );
+
+        // The user gave the occurrence a new time in the zone that the editor showed.
+        let later = mine.replace("DTSTART:20260117T09", "DTSTART:20260117T12");
+        let moved = later.replace(
+            "RECURRENCE-ID:20260117T090000Z",
+            "RECURRENCE-ID;TZID=Europe/Berlin:20260117T090000",
+        );
+        assert_eq!(in_zone(&later, ""), Some(edited(&moved, "")));
+        assert_eq!(in_zone_of_series(&edited(&berlin(&mine), ""), ""), None);
+    }
+
+    #[test]
+    fn a_series_with_a_new_kind_of_time_has_no_such_base() {
+        let old = text(&series(START, "A"), &[]);
+        let new = text(&series(";VALUE=DATE:20260115", "A"), &[]);
         let mine = edited_from(&old, &row(17, "Mine"));
-        let edited = text(&edited_from(&new, &series(START, "A")), &[mine]);
+        let stamped = edited_from(&new, &series(";VALUE=DATE:20260115", "A"));
+        let edited = text(&stamped, &[mine]);
         assert_eq!(base_of_rows(&edited, &extra(&new, Some(&old))), None);
         assert_eq!(base_of_rows("", &extra(&new, Some(&old))), None);
 
