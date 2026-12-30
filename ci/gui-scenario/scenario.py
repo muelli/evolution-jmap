@@ -1432,6 +1432,31 @@ def confirm(button, label=None):
     click_button(dialog, button)
 
 
+def open_attachments_page(editor):
+    """Show the attachments page of the event editor `editor`."""
+    tab = wait_find("page tab", "Attachments", root=editor)
+    tab.parent.querySelection().selectChild(tab.getIndexInParent())
+
+
+def attach_file(editor, path):
+    """Attach the file `path` in the attachments page of the event editor `editor`.
+
+    A real click opens the dialog: key events deadlock with a file dialog that
+    runs inside an AT-SPI action call.
+    """
+    click_at(wait_find("button", "Add", root=editor, showing=True))
+    dialog = wait_for(lambda: window("Add Attachment"), "the file dialog")
+    time.sleep(1)
+    # A "/" opens the location field of the dialog.
+    pyatspi.Registry.generateKeyboardEvent(0, "/", pyatspi.KEY_STRING)
+    location = wait_find("text", root=dialog, showing=True)
+    location.queryEditableText().setTextContents(path)
+    wait_for(lambda: text_of(location) == path, "the path in the file dialog")
+    screenshot("file-dialog")
+    click_button(dialog, "Attach")
+    wait_for(lambda: window("Add Attachment") is None, "the file dialog closed")
+
+
 def authentication_request(title="Mail authentication request"):
     """Return Evolution's showing password dialog `title`, or None."""
     app = evolution()

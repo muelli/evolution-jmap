@@ -496,6 +496,17 @@ The scenario does these steps and checks:
 5. Open the occurrence of tomorrow. The editor must show only the file of
    the series.
 
+### `event-second-file-same-name`
+
+The account has one event with the file `numbers.txt`. The scenario does
+these steps and checks:
+
+1. Open the event and attach a different file with the name `numbers.txt`.
+   Save.
+2. The server must have both files, each with its own content.
+3. Start Evolution again and open the event. The editor must show two files.
+4. Change the summary and save. The server must still have both files.
+
 ### `send-later`
 
 Two standalone mail accounts use the same mock account. The server has an

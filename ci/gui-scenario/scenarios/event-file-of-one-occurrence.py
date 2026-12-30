@@ -17,19 +17,18 @@ from scenario import (
     ARTIFACTS,
     Jmap,
     ScenarioFailure,
+    attach_file,
     click_at,
-    click_button,
     confirm,
     descendants,
     double_click,
     expect_no_errors,
     main,
     menu_item,
-    pyatspi,
+    open_attachments_page,
     restart_evolution,
     say,
     screenshot,
-    text_of,
     wait_find,
     wait_for,
     window,
@@ -98,36 +97,12 @@ def open_occurrence(name=f"Summary is {TITLE}."):
     return wait_for(lambda: window(EDITOR), f"the editor {EDITOR!r}")
 
 
-def open_attachments_page(editor):
-    tab = wait_find("page tab", "Attachments", root=editor)
-    tab.parent.querySelection().selectChild(tab.getIndexInParent())
-
-
 def shown_files(editor):
     """Return the names of the attachments that the editor shows."""
     names = {(node.name or "").split("\n")[0] for node in descendants(editor)}
     return sorted(
         file for file in (SERIES_FILE, OWN_FILE) if any(name.startswith(file) for name in names)
     )
-
-
-def attach(editor, path):
-    """Attach the file `path` in the attachments page of `editor`.
-
-    A real click opens the dialog: key events deadlock with a file dialog that
-    runs inside an AT-SPI action call.
-    """
-    click_at(wait_find("button", "Add", root=editor, showing=True))
-    dialog = wait_for(lambda: window("Add Attachment"), "the file dialog")
-    time.sleep(1)
-    # A "/" opens the location field of the dialog.
-    pyatspi.Registry.generateKeyboardEvent(0, "/", pyatspi.KEY_STRING)
-    location = wait_find("text", root=dialog, showing=True)
-    location.queryEditableText().setTextContents(path)
-    wait_for(lambda: text_of(location) == path, "the path in the file dialog")
-    screenshot("file-dialog")
-    click_button(dialog, "Attach")
-    wait_for(lambda: window("Add Attachment") is None, "the file dialog closed")
 
 
 def save_this_instance(editor, label):
@@ -142,7 +117,7 @@ def run():
     editor = open_occurrence()
     open_attachments_page(editor)
     wait_for(lambda: shown_files(editor) == [SERIES_FILE], "the file of the series in the editor")
-    attach(editor, OWN_PATH)
+    attach_file(editor, OWN_PATH)
     wait_for(lambda: len(shown_files(editor)) == 2, "both files in the editor")
     screenshot("both-files")
     save_this_instance(editor, "which-instances")
