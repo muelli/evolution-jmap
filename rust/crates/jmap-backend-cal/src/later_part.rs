@@ -87,6 +87,7 @@ impl Shown {
 ///
 /// `before` is what the editor showed, if this computer had it only. If it is `None`, the stamp
 /// of `event` names the version in `extra`, the extra of the series. `now` has the rows of today.
+/// `opened` is the edit with the id from its editor, if the series has a new time zone now.
 /// `None` as the result means "no change".
 ///
 /// # Safety
@@ -96,6 +97,7 @@ pub(crate) unsafe fn joined(
     cache: *mut ECalCache,
     event: &Owned<ICalComponent>,
     before: Option<&Owned<ICalComponent>>,
+    opened: Option<&Owned<ICalComponent>>,
     now: &Rows,
     extra: &CStr,
 ) -> Option<CString> {
@@ -125,7 +127,7 @@ pub(crate) unsafe fn joined(
                 return None;
             }
             let version = edit_base::base_for(Some(&extra.to_string_lossy()), Some(&stamp));
-            Rows::of_version(&version.ok()??)?.shown(cache, event)?
+            Rows::of_version(&version.ok()??)?.shown(cache, opened.unwrap_or(event))?
         };
         CString::new(joined_part(&edited, was.as_ref(), now.as_ref())?).ok()
     }

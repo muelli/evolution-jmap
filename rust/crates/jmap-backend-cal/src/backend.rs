@@ -58,7 +58,7 @@ use eds_sys::{
     i_cal_component_new_from_string, i_cal_component_new_vcalendar,
     i_cal_component_remove_property, i_cal_component_set_uid, i_cal_component_take_component,
     i_cal_component_take_property, i_cal_property_clone, i_cal_property_get_x_name,
-    i_cal_time_is_utc, time_t,
+    i_cal_time_convert_to_zone, i_cal_time_is_utc, time_t,
 };
 use gio_sys::{
     GCancellable, g_settings_get_boolean, g_settings_new_full, g_settings_schema_has_key,
@@ -2998,13 +2998,15 @@ unsafe fn text_that_returns(
 /// EDS creates one part of the series from this text with a new `UID`. With `X-JMAP-UID`,
 /// the save finds the old series and replaces it. That new event has no base, so the text also
 /// gets what another client changed after the editor opened. `None` means "no change".
+/// `opened` is the text before [`text_in_new_zone`] changed it.
 ///
 /// # Safety
 ///
-/// As for [`with_own_uids`].
+/// As for [`with_own_uids`]. `opened` must be a valid string.
 unsafe fn text_for_split(
     backend: *mut ECalMetaBackend,
     calobj: *const gchar,
+    opened: *const gchar,
     scope: ECalObjModType,
 ) -> Option<CString> {
     if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE && scope != E_CAL_OBJ_MOD_THIS_AND_PRIOR {
@@ -3022,7 +3024,8 @@ unsafe fn text_for_split(
         if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE && is_first_occurrence(cache.as_ptr(), &event)? {
             return None;
         }
-        let event = match joined_part(backend, &cache, &event, None) {
+        let event = match joined_part(backend, &cache, &event, None, parsed_event(opened).as_ref())
+        {
             Some(joined) => parsed_event(joined.as_ptr())?,
             None => {
                 remove_x_properties(event.as_ptr(), X_JMAP_UID);
@@ -3043,6 +3046,7 @@ unsafe fn joined_part(
     cache: &Owned<ECalCache>,
     event: &Owned<ICalComponent>,
     before: Option<&Owned<ICalComponent>>,
+    opened: Option<&Owned<ICalComponent>>,
 ) -> Option<CString> {
     // SAFETY: the contract of this function. `Owned` has live objects.
     unsafe {
@@ -3053,6 +3057,7 @@ unsafe fn joined_part(
             cache.as_ptr(),
             event,
             before,
+            opened,
             &later_part::Rows::of(&rows),
             &extra,
         )
@@ -3123,6 +3128,8 @@ unsafe fn text_in_new_zone(
         let series = rows
             .iter()
             .find(|text| is_occurrence(text.as_ptr()) == Some(false))?;
+        let named = text_with_shown_time(backend, &cache, row, &rows, calobj);
+        let calobj = named.as_ref().map_or(calobj, |text| text.as_ptr());
         let text = jmap_cal_sync::occurrence_in_zone_of_series(
             &CStr::from_ptr(calobj).to_string_lossy(),
             &series.to_string_lossy(),
@@ -3130,6 +3137,60 @@ unsafe fn text_in_new_zone(
         )?;
         tracing::debug!(row, "an editor was open during a change of the time zone");
         CString::new(text).ok()
+    }
+}
+
+/// The occurrence `calobj` with its id in the time zone that the series had in the editor.
+///
+/// A client can name an occurrence by its time in UTC. That time names a different occurrence
+/// after a change of the time zone. `rows` has the texts of the event `row` in the cache.
+/// `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`text_in_new_zone`], and `cache` must be the cache of `backend`.
+unsafe fn text_with_shown_time(
+    backend: *mut ECalMetaBackend,
+    cache: &Owned<ECalCache>,
+    row: &str,
+    rows: &[CString],
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees each object.
+    unsafe {
+        let event = parsed_event(calobj)?;
+        let time = occurrence::time_of(cache.as_ptr(), event.as_ptr())?;
+        if i_cal_time_is_utc(time.as_ptr()) == GFALSE {
+            return None;
+        }
+        let revision_of = |text: &CStr| {
+            let stamp = edit_base::unstamp(&text.to_string_lossy()).1?;
+            stamp.split('.').next().map(str::to_owned)
+        };
+        let stamp = revision_of(CStr::from_ptr(calobj))?;
+        // An earlier save wrote the new time zone into its row, but kept the stamp.
+        let id = files::occurrence_of(event.as_ptr());
+        let is_same_row = |text: &CString| {
+            let id_of = |event: Owned<_>| files::occurrence_of(event.as_ptr());
+            revision_of(text).as_ref() == Some(&stamp)
+                && parsed_event(text.as_ptr()).and_then(id_of) == id
+        };
+        if rows.iter().any(is_same_row) {
+            return None;
+        }
+        let version = shown_version(backend, row, Some(&stamp))?;
+        let version = Owned::from_raw(marshal::component_from_ical(&version))?;
+        let events = files::events_of(version.as_ptr());
+        let mut events = events.iter().map(Owned::as_ptr);
+        let series = events.find(|event| files::occurrence_of(*event).is_none())?;
+        let zone = occurrence::zone_of_start(cache.as_ptr(), series)?;
+        // The row of an earlier save can also be from before one more change of the time zone.
+        if !occurrence::has_occurrence(cache.as_ptr(), series, &time) {
+            return None;
+        }
+        let local = Owned::from_raw(i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()))?;
+        occurrence::write_local_time(series, event.as_ptr(), &local);
+        take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }
 
@@ -4225,7 +4286,7 @@ unsafe fn text_after_upload(
         // EDS makes a new event from this text, so it needs no base. With no stamp, nothing
         // compares it with an older version.
         let for_split = || {
-            if let Some(joined) = joined_part(backend, &cache, &event, Some(&before)) {
+            if let Some(joined) = joined_part(backend, &cache, &event, Some(&before), None) {
                 return Some(joined);
             }
             let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
@@ -4568,8 +4629,16 @@ unsafe extern "C" fn modify_objects_sync(
                             scope.and_then(|_| text_of_moved_row(backend.cast(), text))
                         });
                         let text = of_row.as_ref().map_or(text, |text| text.as_ptr());
-                        let for_split =
-                            scope.and_then(|scope| text_for_split(backend.cast(), text, scope));
+                        let of_day = guard("text_in_new_zone", None, || {
+                            let is_split = scope == Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+                            let event = parsed_event(text).filter(|_| is_split)?;
+                            let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+                            text_in_new_zone(backend.cast(), &row, text)
+                        });
+                        let opened = text;
+                        let text = of_day.as_ref().map_or(text, |text| text.as_ptr());
+                        let for_split = scope
+                            .and_then(|scope| text_for_split(backend.cast(), text, opened, scope));
                         let text = for_split.as_ref().map_or(text, |text| text.as_ptr());
                         let split = for_split
                             .as_ref()

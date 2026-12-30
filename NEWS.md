@@ -91,6 +91,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   change of its own, for example from another client or from your last save. In
   each time zone but UTC, your change could be lost with no message. Now it goes
   to the server.
+- Another client changed the time zone of a repeating event while you had the
+  editor of one day open. Your change then went to a different time, so the day
+  showed two times or kept its old values. Now it goes to the day that you edited.
+  The same is true if you changed that day and all future ones.
 - You made an event a repeating one, clicked "Save", and then selected a different
   calendar in the same editor. The event moved, but Evolution said that it had
   changed on the server, and you could not save and close the editor. Now you can.

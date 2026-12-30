@@ -7958,3 +7958,89 @@ fn an_event_that_becomes_a_series_can_change_its_calendar_in_the_same_editor() {
         }
     }
 }
+
+/// Evolution names a day in UTC, by the time zone that the series had when the editor opened.
+fn check_an_older_day_in_a_new_time_zone(new_zone: &str, frequency: &str) {
+    let own = format!("recurrenceOverrides/{DAY}");
+    for (zone, id) in DAY_IN_ZONES {
+        for (online, has_row) in [(true, true), (true, false), (false, true), (false, false)] {
+            let context = format!("{zone}, {new_zone}, online: {online}, row: {has_row}");
+            let mut series = daily_in(zone);
+            series["recurrenceRule"]["frequency"] = json!(frequency);
+            series["recurrenceRule"]["count"] = json!(72);
+            let calendars = Calendars::with_event(series);
+            let from = &calendars.from;
+            if has_row {
+                calendars.change_on_the_server(json!({own.clone(): {"title": "Own"}}));
+                from.upload_and_refresh();
+            }
+            let editor = if has_row {
+                with_id(&retitled(from, "Own", "Chess"), id)
+            } else {
+                let utc = if zone == "Etc/UTC" { "Z" } else { "" };
+                from_time(from, id, &format!("20261230T100000{utc}"))
+            };
+            calendars.change_on_the_server(json!({"timeZone": new_zone}));
+            from.upload_and_refresh();
+
+            calendars.set_online(online);
+            from.save(&editor, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            assert_eq!(texts_of(from).len(), 2, "{context}");
+            // The user opens the row again.
+            let again = retitled(from, "Chess", "Golf");
+            from.save(&again, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            calendars.go_online(true);
+
+            let after = calendars.events().remove(0);
+            assert_eq!(after["timeZone"], new_zone, "{context}");
+            let expected = json!({DAY: {"title": "Golf"}});
+            assert_eq!(after["recurrenceOverrides"], expected, "{context}");
+            assert_eq!(from.notices(), [""; 0], "{context}");
+        }
+    }
+}
+
+#[test]
+fn an_older_day_that_a_client_names_in_utc_stays_the_same_one_in_a_new_time_zone() {
+    check_an_older_day_in_a_new_time_zone("Asia/Kolkata", "daily");
+}
+
+/// The time in UTC is then the local time of a different occurrence.
+#[test]
+fn an_older_hour_that_a_client_names_in_utc_stays_the_same_one_in_a_new_time_zone() {
+    check_an_older_day_in_a_new_time_zone("Etc/UTC", "hourly");
+}
+
+/// The day is the first one of the new series, and it gets the new time zone.
+#[test]
+fn an_older_day_and_all_later_ones_stay_the_same_ones_in_a_new_time_zone() {
+    for (zone, id) in DAY_IN_ZONES {
+        for new_zone in ["Asia/Kolkata", "America/Los_Angeles", "Etc/UTC"] {
+            let online = new_zone != "America/Los_Angeles";
+            let context = format!("{zone}, {new_zone}");
+            let calendars = Calendars::with_event(daily_in(zone));
+            let from = &calendars.from;
+            let utc = if zone == "Etc/UTC" { "Z" } else { "" };
+            let editor = from_time(from, id, &format!("20261230T100000{utc}"));
+            let patch = json!({"timeZone": new_zone, "description": "New"});
+            calendars.change_on_the_server(patch);
+            from.upload_and_refresh();
+
+            calendars.set_online(online);
+            let later = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+            from.save(&editor, later).unwrap();
+            calendars.go_online(true);
+
+            let events = calendars.events();
+            assert_eq!(events.len(), 2, "{context}");
+            let parts = [("Team", "2026-12-28T10:00:00", 2), ("Chess", DAY, 4)];
+            for (event, (title, start, count)) in events.iter().zip(parts) {
+                assert_eq!(event["title"], title, "{context}");
+                assert_eq!(event["start"], start, "{context}");
+                assert_eq!(event["timeZone"], new_zone, "{context}");
+                assert_eq!(event["description"], "New", "{context}");
+                assert_eq!(event["recurrenceRule"]["count"], count, "{context}");
+            }
+        }
+    }
+}
