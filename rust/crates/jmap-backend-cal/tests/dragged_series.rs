@@ -943,3 +943,77 @@ fn an_excluded_time_that_is_no_day_of_the_series_deletes_no_day() {
         }
     }
 }
+
+/// The user selects another day for the start in the same save. The other days keep their date.
+#[test]
+fn the_days_of_a_series_keep_their_date_if_the_user_selects_another_first_day() {
+    let cases = [
+        ("Europe/London", "20261227", 10),
+        ("Europe/London", "20261229", 10),
+        ("America/New_York", "20261229", 10),
+        ("Pacific/Auckland", "20261227", 10),
+    ];
+    for (to, start, hour) in cases {
+        for loses_answer in [false, true] {
+            let name = format!("{to} {start} lost={loses_answer}");
+            let overrides = json!({
+                "2026-12-30T10:00:00": {"excluded": true},
+                "2026-12-31T10:00:00": {"title": "Own"},
+            });
+            let until = json!({"until": "2027-01-02T10:00:00"});
+            let (fixture, _) = with_series(ZONES[0], until, overrides);
+            fixture.set_online(!loses_answer);
+            move_to_kind(&fixture, to, start, hour);
+            if loses_answer {
+                fixture.refusal.0.store(true, Ordering::SeqCst);
+                fixture.set_online(true);
+                fixture.refusal.0.store(false, Ordering::SeqCst);
+            }
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "Daily");
+            let wanted = json!({
+                "2026-12-30T10:00:00": {"excluded": true},
+                "2026-12-31T10:00:00": {"title": "Own"},
+            });
+            assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+            let until = &event["recurrenceRule"]["until"];
+            assert_eq!(until, "2027-01-02T10:00:00", "{name}: {event}");
+        }
+    }
+}
+
+/// The new zone has the same instant on Tuesday. Evolution changes the day of the week in the rule
+/// only if the user does it.
+#[test]
+fn the_days_of_a_weekly_series_follow_the_day_of_the_week_in_its_rule() {
+    for (selects_tuesday, first, second) in [
+        (false, "2027-01-04", "2027-01-11"),
+        (true, "2027-01-05", "2027-01-12"),
+    ] {
+        let overrides = json!({
+            "2027-01-04T10:00:00": {"excluded": true},
+            "2027-01-11T10:00:00": {"title": "Own"},
+        });
+        let monday = json!([{"@type": "NDay", "day": "mo"}]);
+        let rule = json!({"frequency": "weekly", "byDay": monday, "count": 6});
+        let (fixture, _) = with_series(ZONES[0], rule, overrides);
+        let edited: String = row(&fixture)
+            .lines()
+            .map(|line| match line {
+                _ if line.starts_with("DTSTART") => {
+                    time_line("DTSTART", "Pacific/Auckland", "20261229", 1)
+                }
+                _ if is_end(line) => time_line("DTEND", "Pacific/Auckland", "20261229", 2),
+                _ if selects_tuesday => format!("{}\r\n", line.replace("BYDAY=MO", "BYDAY=TU")),
+                _ => format!("{line}\r\n"),
+            })
+            .collect();
+        fixture.modify_all(&edited).unwrap();
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let mut wanted = serde_json::Map::new();
+        wanted.insert(format!("{first}T01:00:00"), json!({"excluded": true}));
+        wanted.insert(format!("{second}T01:00:00"), json!({"title": "Own"}));
+        assert_eq!(event["recurrenceOverrides"], json!(wanted), "{event}");
+    }
+}

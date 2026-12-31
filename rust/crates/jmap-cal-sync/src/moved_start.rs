@@ -116,7 +116,7 @@ pub(crate) fn move_days_with_start(
         && kind == Kind::of(edited)
     {
         let named = named.unwrap_or_default();
-        move_days_to_other_kind(patch, held, shown, was, texts, &named);
+        move_days_to_other_kind(patch, held, shown, [was, edited], texts, &named);
         return;
     }
     let start = patch.get(START).and_then(Value::as_str);
@@ -314,7 +314,7 @@ fn move_days_to_other_kind(
     patch: &mut Map<String, Value>,
     held: &CalendarEvent,
     shown: Option<&CalendarEvent>,
-    was: &CalendarEvent,
+    [was, now]: [&CalendarEvent; 2],
     [before, edited]: [&str; 2],
     named: &BTreeSet<String>,
 ) {
@@ -329,7 +329,8 @@ fn move_days_to_other_kind(
     if patch.get(RULE).is_some_and(Value::is_null) {
         return;
     }
-    let new_id = |id: &str| new_id(id, was, &old, &start, &new);
+    let later = later_days(was, &start, &new, now);
+    let new_id = |id: &str| new_id(id, &start, later);
     if rule_lines(before) == rule_lines(edited) {
         patch.remove(RULE);
         let has_landed = Kind::of(held) == new;
@@ -376,21 +377,45 @@ fn move_days_to_other_kind(
     set_overrides(patch, held, left);
 }
 
-/// The id of the old day `id` of `was` in a series with the start `start` and another kind.
-fn new_id(id: &str, was: &CalendarEvent, old: &Kind, start: &str, new: &Kind) -> String {
+/// The id of the old day `id` in a series with the start `start`, `later` days after it.
+fn new_id(id: &str, start: &str, later: i32) -> String {
     let id = at_time(id, time_of(start).unwrap_or_default());
-    // The same instant can be the day before or the day after in the new zone.
+    let later = id
+        .parse()
+        .and_then(|id: DateTime| id.checked_add(later.days()));
+    later.map_or(id, |later| later.to_string())
+}
+
+/// How many days later each day of `was` is in a series with the start `start` in another zone.
+///
+/// The same instant can be the day before or the day after in the new zone. A start that is far
+/// from its old instant is a new first day, and the other days keep their date. They also keep it
+/// if the rule names them, for example "each Monday", and is equal in the new series `now`.
+fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &CalendarEvent) -> i32 {
+    let old = Kind::of(was);
     let days = was
         .start
         .as_deref()
         .and_then(|was| days_between(was, start));
-    let is_zone_only = !old.is_all_day && !new.is_all_day;
-    let days = days.filter(|days| is_zone_only && days.abs() == 1);
-    let later = days.and_then(|days| {
-        let id: DateTime = id.parse().ok()?;
-        id.checked_add(days.days()).ok()
-    });
-    later.map_or(id, |later| later.to_string())
+    let Some(days) = days.filter(|days| days.abs() == 1) else {
+        return 0;
+    };
+    let is_near = || {
+        let old_start: DateTime = was.start.as_deref()?.parse().ok()?;
+        let start = in_zone(start, new.zone.as_deref(), old.zone.as_deref())?;
+        let start: DateTime = start.parse().ok()?;
+        Some(start.duration_since(old_start).as_hours().abs() < 12)
+    };
+    let named_days = |event: &CalendarEvent| {
+        let rule = event.recurrence_rule.clone()?;
+        let days = (rule.by_day, rule.by_month_day, rule.by_year_day);
+        Some(days).filter(|days| *days != (None, None, None))
+    };
+    let is_named = named_days(was).is_some() && named_days(was) == named_days(now);
+    if old.is_all_day || new.is_all_day || is_named || is_near() == Some(false) {
+        return 0;
+    }
+    days
 }
 
 /// `current` with the start, the kind and the ids of the days of `old`.
@@ -406,6 +431,7 @@ fn with_old_kind(
     let sent = sent.iter().find(has_landed).filter(|_| was != now)?;
     let start = current.start.as_deref()?;
     one_time_of(old)?;
+    let later = later_days(old, start, &now, sent);
     let mut shown = current.clone();
     shown.start.clone_from(&old.start);
     shown.time_zone.clone_from(&old.time_zone);
@@ -418,7 +444,7 @@ fn with_old_kind(
             .until
             .as_deref()
             .and_then(|until| last_day(until, old))
-        && rule.until == Some(new_id(&last, old, &was, start, &now))
+        && rule.until == Some(new_id(&last, start, later))
     {
         rule.until.clone_from(&before.until);
     }
@@ -430,7 +456,7 @@ fn with_old_kind(
     if let Some(held) = &mut shown.recurrence_overrides {
         let old_days = days.into_iter().filter(|id| is_regular(old, id));
         let moved: Vec<_> = old_days
-            .filter_map(|id| Some((held.remove(&new_id(&id, old, &was, start, &now))?, id)))
+            .filter_map(|id| Some((held.remove(&new_id(&id, start, later))?, id)))
             .collect();
         held.extend(moved.into_iter().map(|(own, id)| (id, own)));
     }
@@ -579,7 +605,7 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
             &mut patch,
             &was,
             None,
-            &was,
+            [&was, &now],
             [edited, edited],
             &BTreeSet::new(),
         );
