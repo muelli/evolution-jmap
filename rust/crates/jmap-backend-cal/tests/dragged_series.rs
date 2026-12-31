@@ -1416,3 +1416,50 @@ fn the_days_of_a_new_series_follow_a_move_from_its_first_occurrence_on() {
         assert_eq!(event["recurrenceOverrides"], wanted, "{name}");
     }
 }
+
+/// The editor of a changed day is open while the user moves the new series, one or two times.
+#[test]
+fn an_editor_from_before_the_move_of_a_new_series_makes_no_second_day() {
+    let berlin = "Europe/Berlin";
+    // Evolution can write the id in UTC.
+    let in_utc = "RECURRENCE-ID:20270102T090000Z";
+    for (from, moves, id) in [
+        (berlin, vec![(berlin, 14)], None),
+        (berlin, vec![(berlin, 14)], Some(in_utc)),
+        (
+            berlin,
+            vec![("Asia/Tokyo", 8), ("America/New_York", 10)],
+            None,
+        ),
+        (berlin, vec![("America/New_York", 10)], Some(in_utc)),
+        (berlin, vec![("all day", 0)], None),
+        ("", vec![("", 14), ("", 8)], None),
+    ] {
+        let name = format!("{from:?} {moves:?} {id:?}");
+        let fixture = with_new_series(from);
+        let rows = fixture.backend.cached_components().into_values();
+        let mut days = rows.filter(|row| row.contains("SUMMARY:Own\r\n"));
+        let editor = days.next().unwrap().replace("SUMMARY:Own", "SUMMARY:Newer");
+        let editor: String = editor
+            .lines()
+            .map(|line| match id {
+                Some(id) if line.starts_with("RECURRENCE-ID") => format!("{id}\r\n"),
+                _ => format!("{line}\r\n"),
+            })
+            .collect();
+        let last = moves[moves.len() - 1].1;
+        for (kind, hour) in moves {
+            let moved = from_day(&row_of(&fixture, "Later"), kind, "20261230", hour);
+            fixture.modify_all(&moved).unwrap();
+        }
+        fixture.save(&editor, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        let day = |day: &str| format!("{day}T{last:02}:00:00");
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Later");
+        let wanted = json!({
+            day("2026-12-31"): {"excluded": true},
+            day("2027-01-02"): {"title": "Newer"},
+        });
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+    }
+}

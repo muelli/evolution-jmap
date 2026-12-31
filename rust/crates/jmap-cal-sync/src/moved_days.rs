@@ -143,11 +143,7 @@ fn occurrence_at_new_time(row: &str, was: &str, series: &[Series<'_>; 2]) -> Opt
     shown.recurrence_rule = None;
     shown.recurrence_overrides = None;
     shown.start = Some(id);
-    let new_id_line = own_lines(&event_to_ical(&shown));
-    let new_id_line = new_id_line
-        .iter()
-        .find(|line| is_line_of(line, "DTSTART"))?;
-    let new_id_line = new_id_line.replacen("DTSTART", "RECURRENCE-ID", 1);
+    let new_id_line = id_line_of(&shown)?;
     let mut times = Vec::new();
     if is_regular_start || has_other_unit {
         if !is_regular_start {
@@ -173,6 +169,63 @@ fn occurrence_at_new_time(row: &str, was: &str, series: &[Series<'_>; 2]) -> Opt
     Some(as_event(&lines))
 }
 
+/// The edited occurrence `edited` at the time that its series gives it now.
+///
+/// The user can have moved the series since the editor opened. `rows` has the texts of the series
+/// and its occurrences, and `earlier` their earlier texts, the newest first. `None` means "no
+/// change".
+pub fn occurrence_after_moves<'a>(
+    edited: &str,
+    rows: &[String],
+    earlier: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let is_id = |line: &String| is_line_of(line, "RECURRENCE-ID");
+    let (id, mut lines): (Vec<_>, Vec<_>) = own_lines(edited).into_iter().partition(is_id);
+    let day = named_days(&as_event(&id)).pop()?;
+    let id_in = |event: &CalendarEvent| day_in(&day, &Kind::of(event), &RegularDays::of(event));
+    let is_day = |now: CalendarEvent| now.start == day.start && Kind::of(&now) == Kind::of(&day);
+    let now = rows.iter().find(|row| series_lines(row).is_some())?;
+    if id_in(&event_of(&series_lines(now)?)?).is_some()
+        || rows.iter().flat_map(|row| named_days(row)).any(is_day)
+    {
+        return None;
+    }
+    let (was, series) = earlier.into_iter().find_map(|text| {
+        let mut event = event_of(&series_lines(text)?)?;
+        event.start = Some(id_in(&event)?);
+        Some((text, event))
+    })?;
+    // The editor can write the id in UTC, but the start in the zone of the series.
+    lines.insert(0, id_line_of(&series)?);
+    occurrences_at_new_time(&[as_event(&lines)], now, was).pop()?
+}
+
+/// The `RECURRENCE-ID` line with the start of `event`.
+fn id_line_of(event: &CalendarEvent) -> Option<String> {
+    let lines = own_lines(&event_to_ical(event));
+    let start = lines.iter().find(|line| is_line_of(line, "DTSTART"))?;
+    Some(start.replacen("DTSTART", "RECURRENCE-ID", 1))
+}
+
+/// The id of `day` in a series of the kind `series` with the days `regular`, if it has this day.
+fn day_in(day: &CalendarEvent, series: &Kind, regular: &RegularDays<'_>) -> Option<String> {
+    let kind = Kind::of(day);
+    let is_utc = kind.zone.as_deref() == Some("Etc/UTC") && !series.is_all_day;
+    let is_known_kind = kind == *series || is_utc;
+    is_known_kind
+        .then(|| id_in(day, &kind, series))?
+        .filter(|id| regular.contains(id))
+}
+
+/// The id of `day`, which has the kind `kind`, in a series of the kind `series`.
+fn id_in(day: &CalendarEvent, kind: &Kind, series: &Kind) -> Option<String> {
+    let id = day.start.as_deref()?;
+    if kind == series || kind.zone.is_none() {
+        return Some(id.to_owned());
+    }
+    in_zone(id, kind.zone.as_deref(), series.zone.as_deref())
+}
+
 /// The id that the occurrence `day` of the series in `was` has after the move to `now`.
 fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> Option<String> {
     let [(before, regular_before), (now, regular_now)] = series;
@@ -182,30 +235,14 @@ fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> O
     if one_time_of(before).is_none() || one_time_of(now).is_none() {
         return None;
     }
-    let id_in = |kind_of_series: &Kind| {
-        let is_same = kind == *kind_of_series || kind.zone.is_none();
-        let zones = [&kind.zone, &kind_of_series.zone].map(Option::as_deref);
-        if is_same {
-            Some(id.to_owned())
-        } else {
-            in_zone(id, zones[0], zones[1])
-        }
-    };
-    let is_utc = kind.zone.as_deref() == Some("Etc/UTC");
-    let is_day_of = |regular: &RegularDays<'_>, series_kind: &Kind| {
-        let is_known_kind = kind == *series_kind || is_utc && !series_kind.is_all_day;
-        is_known_kind
-            .then(|| id_in(series_kind))?
-            .filter(|id| regular.contains(id))
-    };
-    let after = if let Some(id) = is_day_of(regular_before, &old) {
+    let after = if let Some(id) = day_in(day, &old, regular_before) {
         let later = if old == new {
             0
         } else {
             later_days(before, start, &new, now)
         };
         new_id(&id, start, later)
-    } else if is_day_of(regular_now, &new).is_some() || has_day(was, id) {
+    } else if day_in(day, &new, regular_now).is_some() || has_day(was, id) {
         return None;
     } else {
         // The user changed this day between two moves.

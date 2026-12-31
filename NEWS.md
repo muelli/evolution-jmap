@@ -28,7 +28,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You worked offline, moved a repeating event, and then changed it with "This and Future".
   A day that you had deleted could return, and a day that you had changed could show two
   times, also on the server. The same occurred when you moved the new event again. Now these
-  days move with the event.
+  days move with the event, also if the editor of such a day was open before the move.
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.

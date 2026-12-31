@@ -106,7 +106,7 @@ use crate::later_part;
 use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
-use crate::moved_rows::NewRows;
+use crate::moved_rows::{NewRows, day_after_moves};
 use crate::occurrence;
 use crate::old_zones;
 use crate::open_editor;
@@ -4727,6 +4727,11 @@ unsafe extern "C" fn modify_objects_sync(
                             scope.and_then(|_| text_of_moved_row(backend.cast(), text))
                         });
                         let text = of_row.as_ref().map_or(text, |text| text.as_ptr());
+                        let moved = guard("day_after_moves", None, || {
+                            let scope = scope.filter(|scope| *scope == E_CAL_OBJ_MOD_THIS);
+                            scope.and_then(|_| day_after_moves(backend.cast(), text))
+                        });
+                        let text = moved.as_ref().map_or(text, |text| text.as_ptr());
                         let of_day = guard("text_in_new_zone", None, || {
                             let is_split = scope == Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
                             let event = parsed_event(text).filter(|_| is_split)?;

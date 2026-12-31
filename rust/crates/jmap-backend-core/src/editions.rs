@@ -69,6 +69,12 @@ impl Editions {
         self.0.iter().filter(is_wanted).map(|saved| &*saved.text)
     }
 
+    /// All texts that the row `row` had, the newest first.
+    pub fn texts_of<'a>(&'a self, row: &'a str) -> impl Iterator<Item = &'a str> {
+        let of_row = self.0.iter().rev().filter(move |saved| saved.row == row);
+        of_row.map(|saved| &*saved.text)
+    }
+
     /// Notes that the server has the row `row` as the object `id`.
     ///
     /// `names` are the editions in the text that the upload sent. The user can save again

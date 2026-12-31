@@ -21,8 +21,9 @@ use glib_sys::gchar;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::owned::Owned;
+use jmap_backend_core::poison::lock;
 
-use crate::backend::{base_of, component_extra, parsed_event, rows_text};
+use crate::backend::{base_of, component_extra, instance, parsed_event, rows_text};
 use crate::missing_files::{self, Rows};
 use crate::split::{drop_row, series_in};
 use crate::{files, moved_base, occurrence};
@@ -114,22 +115,7 @@ impl NewRows {
             let uid = read_string(i_cal_component_get_uid(parsed_event(edited)?.as_ptr()))?;
             let uid = cstring_lossy(&uid);
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-            let none = ptr::null_mut();
-            let state = e_cal_cache_get_offline_state(
-                cache.as_ptr(),
-                uid.as_ptr(),
-                ptr::null(),
-                none,
-                ptr::null_mut(),
-            );
-            let texts = rows_text(backend, &uid.to_string_lossy())?;
-            // The upload knows the event that an answer or a different calendar has.
-            if state != E_OFFLINE_STATE_LOCALLY_CREATED
-                || base_of(backend, &uid.to_string_lossy(), &texts).is_some()
-                || moved_base::has_sent(CStr::from_ptr(edited))
-            {
-                return None;
-            }
+            is_new(backend, cache.as_ptr(), &uid, edited).then_some(())?;
             let rows = Rows::of(cache.as_ptr(), &uid);
             let was = text_of(series_in(&rows)?)?;
             let edited = CStr::from_ptr(edited).to_string_lossy();
@@ -199,6 +185,62 @@ impl NewRows {
                 }
             }
         }
+    }
+}
+
+/// The occurrence `edited` at the time that its series has now, or `None` for "no change".
+///
+/// The user can have moved the series, which no server has, since the editor opened. EDS finds
+/// the row of an occurrence by its time, so the old time makes a second row.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `edited` a valid string.
+pub(crate) unsafe fn day_after_moves(
+    backend: *mut ECalMetaBackend,
+    edited: *const gchar,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `rows` keeps its events alive.
+    unsafe {
+        let event = parsed_event(edited)?;
+        files::occurrence_of(event.as_ptr())?;
+        let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        let uid = cstring_lossy(&row);
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        is_new(backend, cache.as_ptr(), &uid, edited).then_some(())?;
+        let rows = Rows::of(cache.as_ptr(), &uid);
+        let rows: Vec<_> = rows.events().filter_map(|row| text_of(row)).collect();
+        let editions = lock(instance(backend)?.editions()?);
+        let edited = CStr::from_ptr(edited).to_string_lossy();
+        let earlier = editions.texts_of(&row);
+        let text = jmap_cal_sync::occurrence_after_moves(&edited, &rows, earlier)?;
+        tracing::debug!(row, "an editor was open during an offline move");
+        CString::new(text).ok()
+    }
+}
+
+/// Whether no server has the event `uid`, which `edited` changes.
+///
+/// If an answer got lost, or if a different calendar has the event, the upload knows it.
+///
+/// # Safety
+///
+/// `backend` and `cache` must be live, and `edited` a valid string.
+unsafe fn is_new(
+    backend: *mut ECalMetaBackend,
+    cache: *mut ECalCache,
+    uid: &CStr,
+    edited: *const gchar,
+) -> bool {
+    let none = ptr::null_mut();
+    // SAFETY: the contract of this function. NULL means "no error".
+    unsafe {
+        let state =
+            e_cal_cache_get_offline_state(cache, uid.as_ptr(), ptr::null(), none, ptr::null_mut());
+        let row = uid.to_string_lossy();
+        state == E_OFFLINE_STATE_LOCALLY_CREATED
+            && rows_text(backend, &row).is_some_and(|rows| base_of(backend, &row, &rows).is_none())
+            && !moved_base::has_sent(CStr::from_ptr(edited))
     }
 }
 
