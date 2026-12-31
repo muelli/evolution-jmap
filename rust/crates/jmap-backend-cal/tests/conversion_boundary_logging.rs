@@ -37,7 +37,8 @@ fn component_from_ical_traces_the_icalendar_text_for_eds() {
 
 #[test]
 fn ical_from_component_traces_the_icalendar_text_from_eds() {
-    let component = marshal::component_from_ical(EVENT_ICAL);
+    // Without a subscriber, this call could turn off the trace that the other test waits for.
+    let (component, _) = capture(|| marshal::component_from_ical(EVENT_ICAL));
     assert!(!component.is_null());
 
     // SAFETY: `component` is the valid `ICalComponent` constructed above.
