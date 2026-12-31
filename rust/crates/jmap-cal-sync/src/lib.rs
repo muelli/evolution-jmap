@@ -69,7 +69,7 @@ pub use moved_days::{
     series_with_later_changes, with_id_of,
 };
 pub use moved_start::part_at_new_time;
-pub use open_editor::with_later_changes;
+pub use open_editor::{with_later_changes, with_values_of_others};
 use row_versions::own_fields;
 pub use row_versions::{
     base_of_rows, in_zone_of_series, in_zone_with_number, occurrence_in_zone_of_series,

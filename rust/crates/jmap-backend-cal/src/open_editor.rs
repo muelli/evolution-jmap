@@ -31,7 +31,9 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
 use jmap_backend_core::trampoline::guard;
-use jmap_cal_sync::{edit_base, series_with_later_changes, with_later_changes};
+use jmap_cal_sync::{
+    edit_base, series_with_later_changes, with_later_changes, with_values_of_others,
+};
 
 use crate::backend::{
     X_JMAP_EDITION, cached_texts, component_extra, generated_uid, instance, objects_in,
@@ -250,17 +252,37 @@ pub(crate) unsafe fn with_offline_changes(
         let was = of_name(&id).or_else(|| of_name(&None))?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
         // The joined text has the changes of this version too, so it is an edit of this version.
-        let base = edit_base::unstamp(now).1;
+        let stamp = edit_base::unstamp(now).1;
+        let base = stamp.and_then(|stamp| {
+            let rows = version_rows(backend, &row, &stamp);
+            let of_id = |wanted: &Option<String>| {
+                let mut rows = rows.iter();
+                rows.find(|text| occurrence_in(text) == *wanted)
+            };
+            let series = as_shown(cache.as_ptr(), of_id(&None)?, &event)?;
+            Some((stamp, of_id(&id).cloned(), series))
+        });
         let [was, now] = [was, now].map(|text| as_shown(cache.as_ptr(), text, &event));
+        let (was, now) = (was?, now?);
         let join = if is_series && id.is_none() {
             series_with_later_changes
         } else {
             with_later_changes
         };
-        let mut joined = join(&edited, &was?, &now?)?;
-        if let Some(base) = base {
-            joined = edit_base::stamp(&edit_base::unstamp(&joined).0, "VEVENT", &base);
-        }
+        let joined = if let Some((stamp, base, series)) = base {
+            // An occurrence with no row, or with a value of its series, has no value of its own.
+            let edited = match &base {
+                Some(base) => {
+                    let series = id.is_some().then_some(&*series);
+                    with_values_of_others(&edited, &was, base, series, &now)
+                }
+                None => edited,
+            };
+            let joined = join(&edited, &was, &now).unwrap_or(edited);
+            edit_base::stamp(&edit_base::unstamp(&joined).0, "VEVENT", &stamp)
+        } else {
+            join(&edited, &was, &now)?
+        };
         tracing::debug!(row, "an editor was open during an offline change");
         let Some(first) = first else {
             return CString::new(joined).ok();

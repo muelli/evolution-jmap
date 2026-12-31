@@ -172,6 +172,52 @@ pub fn with_later_changes(edited: &str, was: &str, now: &str) -> Option<String> 
     is_new.then(|| format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
 }
 
+/// The text `edited` with the value of `now` for each field that another client changed too.
+///
+/// `was` is the event that the editor showed, and `base` the server version that `now` is an edit
+/// of. The upload of an edit of `was` keeps the value of the other client. If the user changed the
+/// field again after that, which `now` shows, the value from the editor stays.
+///
+/// For an occurrence, `series` is `base` with the values of its series. A new value of the series
+/// is no change of the occurrence.
+pub fn with_values_of_others(
+    edited: &str,
+    was: &str,
+    base: &str,
+    series: Option<&str>,
+    now: &str,
+) -> String {
+    let [edited, was, base, now] = [edited, was, base, now].map(Side::of);
+    let series = series.map(Side::of);
+    let mut lines = edited.lines.clone();
+    let groups: BTreeSet<_> = [&edited, &was, &base]
+        .into_iter()
+        .flat_map(|side| &side.lines)
+        .map(|line| group_of(line))
+        .collect();
+    for group in groups {
+        // The join has the entries of both sides.
+        let is_joined = group == ALARMS
+            || LISTS.contains(&group)
+            || group == START && joined_times(&edited, &was, &now).is_some();
+        let is_of_series = |series: &Side| RULES.contains(&group) || is_same(group, &base, series);
+        if is_joined
+            || NAMES.contains(&group)
+            || group.starts_with("X-JMAP-")
+            || series.as_ref().is_some_and(is_of_series)
+        {
+            continue;
+        }
+        let is_conflict = !is_same(group, &edited, &was) && !is_same(group, &base, &was);
+        if is_conflict && is_same(group, &now, &base) {
+            lines.retain(|line| group_of(line) != group);
+            lines.extend(now.lines_of(group));
+        }
+    }
+    lines.sort_by_key(|line| group_of(line) == ALARMS);
+    format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat())
+}
+
 /// The name of the property in `line`. The times of an event have one name.
 fn group_of(line: &str) -> &str {
     let name = line.split([':', ';']).next().unwrap_or_default();
@@ -321,6 +367,62 @@ mod tests {
             (&[user], &[old], &[old, place], &[place, user]),
         ] {
             assert_eq!(joined(edited, was, now), expected);
+        }
+    }
+
+    #[test]
+    fn a_field_that_another_client_changed_keeps_this_value_until_the_user_changes_it() {
+        let [old, user, other, later] =
+            ["Old", "User", "Other", "Later"].map(|text| format!("SUMMARY:{text}\r\n"));
+        let (old, user, other, later) = (&*old, &*user, &*other, &*later);
+        let place = "LOCATION:Room\r\n";
+        let tag = "CATEGORIES:Tag\r\n";
+        const LONG: &str = "DURATION:PT4H\r\n";
+        const EARLY: &str = "DTSTART;TZID=Europe/Berlin:20270101T080000\r\n";
+        const LATER: &str = "DTSTART;TZID=Europe/Berlin:20270101T120000\r\n";
+        for (edited, base, series, now, expected) in [
+            (&[user][..], &[other][..], None, &[other][..], &[other][..]),
+            (&[user], &[], None, &[], &[]),
+            (&[], &[other], None, &[other], &[other]),
+            (&[user], &[other], None, &[later], &[user]),
+            (&[user], &[old], None, &[old], &[user]),
+            (&[old, place], &[other], None, &[other], &[old, place]),
+            (
+                &[old, tag],
+                &[old, "CATEGORIES:Other\r\n"],
+                None,
+                &[old, "CATEGORIES:Other\r\n"],
+                &[old, tag],
+            ),
+            // The join gives the later start to the new length.
+            (
+                &[old, START, LONG],
+                &[old, LATER, HOUR],
+                None,
+                &[old, LATER, HOUR],
+                &[old, START, LONG],
+            ),
+            (
+                &[old, EARLY, HOUR],
+                &[old, LATER, HOUR],
+                None,
+                &[old, LATER, HOUR],
+                &[old, LATER, HOUR],
+            ),
+            // The title of an occurrence is the one of its series, or its own.
+            (&[user], &[other], Some(&[other][..]), &[other], &[user]),
+            (&[user], &[other], Some(&[old][..]), &[other], &[other]),
+        ] {
+            let has_start = edited.iter().any(|line| line.starts_with("DTSTART"));
+            let was: &[&str] = if has_start {
+                &[old, START, HOUR]
+            } else {
+                &[old]
+            };
+            let [edited, was, base, now] = [edited, was, base, now].map(event);
+            let series = series.map(event);
+            let text = with_values_of_others(&edited, &was, &base, series.as_deref(), &now);
+            assert_eq!(text, event(expected));
         }
     }
 

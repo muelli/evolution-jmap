@@ -3141,3 +3141,77 @@ fn an_editor_from_before_another_client_keeps_an_offline_change_after_that() {
         assert_eq!(fixture.notices(), Vec::<String>::new(), "{scope:?}");
     }
 }
+
+/// Another client changes the title while an editor is open. A later offline change of another
+/// property does not give the title of this editor priority over the one of the other client.
+#[test]
+fn an_offline_change_keeps_the_title_of_another_client_from_an_older_editor() {
+    for (priority, title, wanted) in [
+        ("PRIORITY:3\r\n", "Theirs", "Theirs"),
+        ("PRIORITY:3\r\n", "Mine", "Older"),
+        ("", "Mine", "Older"),
+    ] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 9}), json!({}));
+        let editor = row(&fixture);
+        let account = fixture.server.account_id();
+        let patch = json!({"title": "Theirs"});
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+
+        fixture.set_online(false);
+        let change = row(&fixture)
+            .replace("SUMMARY:Theirs", &format!("SUMMARY:{title}"))
+            .replace("END:VEVENT", &format!("{priority}END:VEVENT"));
+        fixture.modify_all(&change).unwrap();
+        let edited = editor.replace("SUMMARY:Daily", "SUMMARY:Older");
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let event = on_server(&fixture, wanted);
+        assert_eq!(event["priority"] == 3, !priority.is_empty(), "{event}");
+    }
+}
+
+/// The user changes one day from an older editor. A new title of the series is no change of this
+/// day, but a new title of the day is one.
+#[test]
+fn an_older_editor_of_a_day_keeps_only_the_title_that_another_client_gave_to_this_day() {
+    let day = "2026-12-30T10:00:00";
+    for (patch, wanted) in [
+        (json!({"title": "Theirs"}), "Older"),
+        (
+            json!({"recurrenceOverrides": {day: {"title": "Theirs"}}}),
+            "Theirs",
+        ),
+    ] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 9}), json!({}));
+        let in_editor =
+            |title: &str| occurrence_in_editor(&fixture, title, "Europe/Berlin", "20261230");
+        let editor = in_editor("Daily");
+        let account = fixture.server.account_id();
+        fixture
+            .client
+            .event_update(&account, &id, patch.clone())
+            .unwrap();
+        fixture.upload_and_refresh();
+
+        fixture.set_online(false);
+        let series = if patch["title"].is_null() {
+            "Daily"
+        } else {
+            "Theirs"
+        };
+        let shown = in_editor(series).replace(&format!("SUMMARY:{series}"), "SUMMARY:Theirs");
+        let change = shown.replace("END:VEVENT", "PRIORITY:3\r\nEND:VEVENT");
+        let scope = Some(E_CAL_OBJ_MOD_THIS);
+        fixture.save(&change, scope).unwrap();
+        let edited = editor.replace("SUMMARY:Daily", "SUMMARY:Older");
+        fixture.save(&edited, scope).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let own = &on_server(&fixture, series)["recurrenceOverrides"][day];
+        assert_eq!(*own, json!({"title": wanted, "priority": 3}), "{patch}");
+    }
+}
