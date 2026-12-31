@@ -197,6 +197,7 @@ fn name_days_after_moves(
             .as_ref()
             .is_some_and(|days| days.contains_key(id))
     };
+    let mut renamed = Vec::new();
     for day in named_days(text) {
         let Some(shown) = day.start else {
             continue;
@@ -248,10 +249,18 @@ fn name_days_after_moves(
                     own.remove("duration");
                 }
             }
-            // The user can have changed the day also after the last move.
-            days.entry(to).or_insert(own);
+            renamed.push((to, own));
         }
         named.insert(new);
+    }
+    // The new id of a day can be the old id of another one, so all days leave their old ids first.
+    let days = match patch.get_mut(OVERRIDES) {
+        Some(Value::Object(days)) => days,
+        _ => patch,
+    };
+    for (id, own) in renamed {
+        // The user can have changed the day also after the last move.
+        days.entry(id).or_insert(own);
     }
     named
 }

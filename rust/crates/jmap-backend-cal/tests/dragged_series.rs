@@ -1119,3 +1119,25 @@ fn a_day_of_another_client_stays_after_a_lost_answer_of_the_move() {
         assert_eq!(event["recurrenceOverrides"], theirs, "{zone}: {event}");
     }
 }
+
+/// Offline, the second move makes the series start 24 hours later, so each day had the id of the
+/// next one.
+#[test]
+fn a_deleted_day_does_not_get_lost_beside_a_changed_one_that_moves_too() {
+    let (fixture, id) = with_series(Some("Asia/Tokyo"), json!({"count": 5}), json!({}));
+    fixture.set_online(false);
+    move_to_kind(&fixture, "Pacific/Auckland", "20261228", 8);
+    fixture.remove_one(id.as_str(), Some("20261230T080000"));
+    let day = edited_day(&fixture, "20261231");
+    let day = day.lines().filter(|line| !line.starts_with("EXDATE"));
+    let day: String = day.map(|line| format!("{line}\r\n")).collect();
+    fixture.save(&day, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    move_to_kind(&fixture, "Europe/Berlin", "20261228", 20);
+    fixture.set_online(true);
+    let event = on_server(&fixture, "Daily");
+    let wanted = json!({
+        "2026-12-30T20:00:00": {"excluded": true},
+        "2026-12-31T20:00:00": {"title": "Own"},
+    });
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+}
