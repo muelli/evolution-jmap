@@ -449,6 +449,8 @@ impl<R: Refuse> Fixture<R> {
         let address = self.server.origin();
         let port = address.rsplit(':').next().unwrap();
         let port = if online { port.parse().unwrap() } else { 1 };
+        // The refresh that EDS starts by itself reads the port with no lock.
+        self.wait();
         // SAFETY: a live backend, which owns its source.
         unsafe {
             let source = e_backend_get_source(self.backend.raw.cast());
