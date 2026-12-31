@@ -17,6 +17,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the
   screen. Now each dismissal reaches the server.
+- Someone invited you to only one day of a repeating event, and you answered from the mail.
+  The server refused the answer, and a cancellation of that day did nothing. Now the
+  organizer gets your answer, and a cancelled day leaves the calendar.
 - You accepted two invitations whose time zones have the same name but different rules, for
   example "Customized Time Zone" from Exchange. The second event got the time zone of the
   first one, so it was at a wrong time, also on the server. The same occurred when you

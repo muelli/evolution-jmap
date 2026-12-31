@@ -223,7 +223,7 @@ pub(crate) fn status_of<'a>(event: &'a CalendarEvent, own: &[String]) -> Option<
 }
 
 /// The name of the changed day in `text`, and the day as an event.
-fn day_of(text: &str) -> Option<(CalendarEvent, CalendarEvent)> {
+pub(crate) fn day_of(text: &str) -> Option<(CalendarEvent, CalendarEvent)> {
     let mut lines = own_lines(text);
     let day = event_of(&lines)?;
     lines.retain(|line| is_line_of(line, "RECURRENCE-ID"));
@@ -231,7 +231,7 @@ fn day_of(text: &str) -> Option<(CalendarEvent, CalendarEvent)> {
 }
 
 /// Whether two names of a day, each in its own time zone, are the same day.
-fn is_same_day(one: &CalendarEvent, other: &CalendarEvent) -> bool {
+pub(crate) fn is_same_day(one: &CalendarEvent, other: &CalendarEvent) -> bool {
     let utc = |day: &CalendarEvent| in_zone(day.start.as_deref()?, day.time_zone.as_deref(), None);
     (one.start == other.start && one.time_zone == other.time_zone)
         || utc(one).is_some_and(|instant| Some(instant) == utc(other))

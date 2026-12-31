@@ -2501,6 +2501,11 @@ unsafe extern "C" fn receive_objects_sync(
                 }
                 let named = marshal::with_free_zone_names(calobj, backend.cast());
                 let calobj = named.as_ref().map_or(calobj, |text| text.as_ptr());
+                let Ok(complete) = as_complete_event(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = complete.as_ref().map_or(calobj, |text| text.as_ptr());
                 let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error)
                 else {
                     return;
@@ -2577,6 +2582,75 @@ unsafe extern "C" fn receive_objects_sync(
     }
 }
 
+/// Makes `calobj` name the complete event, if the server holds only the day that it is about.
+///
+/// The server holds one day alone if the organizer invites the user to that day only. `None`
+/// means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn as_complete_event(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<CString>, Failed> {
+    // SAFETY: all pointers are valid by contract.
+    unsafe {
+        let text = read_string(calobj).unwrap_or_default();
+        let Some(uid) = jmap_cal_sync::uid_of_days(&text) else {
+            return Ok(None);
+        };
+        let shown = shown_for(backend, &uid, cancellable, error)?;
+        let mut complete = None;
+        let done = with_connection(
+            "receive_objects_sync",
+            backend,
+            cancellable,
+            error,
+            |sync, error| match sync.as_complete_event(&text, &uid, &shown) {
+                Ok(text) => {
+                    complete = text;
+                    GTRUE
+                }
+                Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+            },
+        );
+        if done == GFALSE {
+            return Err(Failed);
+        }
+        Ok(complete.map(|text| cstring_lossy(&text)))
+    }
+}
+
+/// The rows of the event that a message names `uid`, by its id or by its uid on the server.
+///
+/// # Safety
+///
+/// As for [`cached_texts`].
+unsafe fn shown_for(
+    backend: *mut ECalMetaBackend,
+    uid: &str,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Vec<String>, Failed> {
+    // SAFETY: all pointers are valid by contract.
+    unsafe {
+        let mut shown = cached_texts(backend, uid, cancellable, error)?;
+        if shown.is_empty() {
+            let keys = BTreeSet::from([uid.to_owned()]);
+            let named = named_in_cache(backend, &keys, cancellable, error)?;
+            let ids = named.get(uid).filter(|ids| ids.len() == 1);
+            if let Some(id) = ids.and_then(|ids| ids.first()) {
+                shown = cached_texts(backend, id, cancellable, error)?;
+            }
+        }
+        let texts = shown.iter().map(|text| text.to_string_lossy().into_owned());
+        Ok(texts.collect())
+    }
+}
+
 /// Gives the changed days of a series in `calobj` the user's answer to the series.
 ///
 /// Evolution writes the answer only into the series. `None` means "no change".
@@ -2602,19 +2676,7 @@ unsafe fn with_answer_on_changed_days(
         }
         let uid = read_string(i_cal_component_get_uid(top)).unwrap_or_default();
         g_object_unref(top.cast());
-        let mut shown = cached_texts(backend, &uid, cancellable, error)?;
-        if shown.is_empty() {
-            let keys = BTreeSet::from([uid.clone()]);
-            let named = named_in_cache(backend, &keys, cancellable, error)?;
-            let ids = named.get(&uid).filter(|ids| ids.len() == 1);
-            if let Some(id) = ids.and_then(|ids| ids.first()) {
-                shown = cached_texts(backend, id, cancellable, error)?;
-            }
-        }
-        let shown: Vec<_> = shown
-            .iter()
-            .map(|text| text.to_string_lossy().into_owned())
-            .collect();
+        let shown = shown_for(backend, &uid, cancellable, error)?;
         let mut answered = None;
         let done = with_connection(
             "receive_objects_sync",

@@ -389,3 +389,99 @@ fn an_answer_to_the_series_keeps_an_unseen_answer_to_one_day() {
         }
     }
 }
+
+/// The organizer invited Alice to one day of the series only. The server holds that day alone.
+fn invitation_to_one_day() -> (MockServer, LiveCalBackend) {
+    let (server, backend) = invitation("needs-action");
+    server.with_account_mut(server.account_id(), |account| {
+        let (id, event) = account.calendar_events.iter().next().unwrap();
+        let (id, mut event) = (id.clone(), serde_json::to_value(event).unwrap());
+        let event = event.as_object_mut().unwrap();
+        event.remove("recurrenceRule");
+        event.remove("recurrenceOverrides");
+        event.insert("start".to_owned(), json!(MOVED));
+        event.insert("recurrenceId".to_owned(), json!(MOVED));
+        event.insert("recurrenceIdTimeZone".to_owned(), json!("Europe/Berlin"));
+        let event = serde_json::from_value(Value::Object(event.clone())).unwrap();
+        account.calendar_events.transaction(|events| {
+            assert!(events.update(&id, event));
+        });
+    });
+    (server, backend)
+}
+
+/// The mail about the day `id` of the series, which is now at `start`.
+fn mail_about(id: &str, start: &str, status: &str) -> String {
+    format!(
+        "BEGIN:VEVENT\r\nUID:{TEAM}\r\nRECURRENCE-ID{id}\r\n\
+         DTSTART;TZID=Europe/Berlin:{start}\r\nDURATION:PT1H\r\nSUMMARY:Meeting\r\n\
+         ORGANIZER:mailto:vera@example.com\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:vera@example.com\r\n\
+         ATTENDEE;PARTSTAT={status}:mailto:alice@example.com\r\nEND:VEVENT\r\n"
+    )
+}
+
+/// The user answers the mail about that day. The answer goes to the event itself, and the day
+/// shows one time. A server can refuse an event that has a `recurrenceId` and changed days.
+#[test]
+fn an_answer_to_a_day_without_its_series_counts_for_that_event() {
+    let in_berlin = ";TZID=Europe/Berlin:20261116T090000";
+    for (shown, id, start, answer) in [
+        ("the day", in_berlin, "20261116T090000", "ACCEPTED"),
+        ("the day", in_berlin, "20261116T090000", "DECLINED"),
+        (
+            "the day",
+            ":20261116T080000Z",
+            "20261116T140000",
+            "ACCEPTED",
+        ),
+        ("nothing", in_berlin, "20261116T090000", "ACCEPTED"),
+    ] {
+        let (server, mut backend) = invitation_to_one_day();
+        if shown == "the day" {
+            backend.refresh();
+        } else {
+            let calendar = server.with_account(server.account_id(), |account| {
+                let event = account.calendar_events.iter().next().unwrap().1;
+                let calendars = event.calendar_ids.as_ref().unwrap();
+                calendars.keys().next().unwrap().clone()
+            });
+            backend = LiveCalBackend::new(&server, &calendar);
+            enable_server_scheduling(&backend, &server, &calendar);
+            assert!(backend.cached_components().is_empty());
+        }
+        receive(&backend, "REQUEST", &mail_about(id, start, answer));
+        backend.refresh();
+        let case = format!("{shown} {id} {answer}");
+        let event = server.with_account(server.account_id(), |account| {
+            assert_eq!(account.calendar_events.iter().count(), 1, "{case}");
+            serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+        });
+        let status = &event["participants"]["a"]["participationStatus"];
+        assert_eq!(status, &json!(answer.to_lowercase()), "{case}");
+        assert_eq!(event["recurrenceOverrides"], Value::Null, "{case}");
+        assert_eq!(event["recurrenceId"], MOVED, "{case}");
+        let hour = if start.contains("T14") { "T14" } else { "T09" };
+        assert!(event["start"].to_string().contains(hour), "{case} {event}");
+        assert_eq!(replies(&server), 1, "{case}");
+        assert_eq!(backend.cached_components().len(), 1, "{case}");
+    }
+}
+
+/// The organizer cancels that day. The event leaves the calendar.
+#[test]
+fn a_cancellation_of_a_day_without_its_series_deletes_that_event() {
+    let (server, backend) = invitation_to_one_day();
+    backend.refresh();
+    let day = mail_about(
+        ";TZID=Europe/Berlin:20261116T090000",
+        "20261116T090000",
+        "NEEDS-ACTION",
+    );
+    receive(&backend, "CANCEL", &day);
+    let left = server.with_account(server.account_id(), |account| {
+        account.calendar_events.iter().count()
+    });
+    assert_eq!(left, 0);
+    assert!(backend.cached_components().is_empty());
+}

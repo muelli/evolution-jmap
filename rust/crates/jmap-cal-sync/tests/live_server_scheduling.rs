@@ -620,3 +620,88 @@ fn a_received_request_that_names_the_user_as_organizer_invites_nobody() {
     );
     assert!(mail.is_empty(), "the stranger got mail: {mail:?}");
 }
+
+/// The organizer invites the guest to one day of a series only. The guest accepts the mail
+/// about that day, and the answer goes to the event that the server delivered.
+#[test]
+#[ignore = "needs a real JMAP server and two accounts; see docs/manual-test-live-server.md"]
+fn a_guest_accepting_one_day_without_its_series_tells_the_organizer() {
+    let Some((organizer, organizer_user)) = connect_owner() else {
+        eprintln!("the live accounts are not set; skipping");
+        return;
+    };
+    let Some((guest, guest_user)) = connect_recipient_with_user() else {
+        eprintln!("the live accounts are not set; skipping");
+        return;
+    };
+    let account = organizer.primary_account(CAPABILITY_CALENDARS).unwrap();
+    let calendar = default_calendar(&organizer, &account);
+    let guest_account = guest.primary_account(CAPABILITY_CALENDARS).unwrap();
+    let guest_calendar = default_calendar(&guest, &guest_account);
+    let organizer = CalSync::new(organizer, account, calendar).with_server_scheduling(true);
+    let guest_sync =
+        CalSync::new(guest, guest_account.clone(), guest_calendar).with_server_scheduling(true);
+
+    let uid = format!("agent-one-day-{}@localhost", unique_suffix());
+    let text = meeting(&uid, &organizer_user, &guest_user);
+    let start = future_dtstart();
+    let day = text.replace(
+        "DTSTART;",
+        &format!("RECURRENCE-ID;TZID=Europe/Berlin:{start}\r\nDTSTART;"),
+    );
+    let of_guest = |line: &&str| !line.starts_with("ATTENDEE;CN=Guest");
+    let series: String = text
+        .split_inclusive("\r\n")
+        .filter(of_guest)
+        .collect::<String>()
+        .replace("DURATION:", "RRULE:FREQ=WEEKLY;COUNT=3\r\nDURATION:");
+    let event = &day[day.find("BEGIN:VEVENT").unwrap()..];
+    let both = series.replace("END:VCALENDAR\r\n", event);
+    let meeting_id = organizer
+        .save_component(&both, None)
+        .expect("the real server stores and schedules the meeting")
+        .uid;
+    let wait = Duration::from_secs(30);
+    let delivered = wait_for(guest_sync.client(), &guest_account, &uid, wait, |copies| {
+        !copies.is_empty()
+    });
+
+    let accepted = day.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    let named = jmap_cal_sync::uid_of_days(&accepted);
+    let complete = guest_sync.as_complete_event(&accepted, &uid, &[]);
+    let saved = complete
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|text| guest_sync.save_component_with(text, None, Itip::Received { reply: true }));
+    let deadline = Instant::now() + wait;
+    let has_answer = || {
+        let held = guest_copies(organizer.client(), organizer.account_id(), &uid);
+        let days = held
+            .first()
+            .and_then(|event| event.recurrence_overrides.clone());
+        serde_json::to_string(&days)
+            .unwrap()
+            .contains("\"accepted\",\"roles\":{\"attendee\":true}")
+    };
+    while !has_answer() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let is_told = has_answer();
+    let copies = guest_copies(guest_sync.client(), &guest_account, &uid);
+    let _ = organizer.remove_component_with(&meeting_id, Itip::Suppress);
+    for id in copies.iter().filter_map(|copy| copy.id.as_ref()) {
+        let _ = guest_sync.client().event_destroy(&guest_account, id);
+    }
+    assert_eq!(delivered.len(), 1, "the invitation arrives: {delivered:?}");
+    assert!(
+        delivered[0].extra.contains_key("recurrenceId"),
+        "{delivered:?}"
+    );
+    assert_eq!(named.as_deref(), Some(uid.as_str()));
+    saved
+        .expect("the message names the complete event")
+        .expect("the server stores the answer");
+    assert_eq!(copies.len(), 1, "the guest still has one copy: {copies:?}");
+    assert!(is_told, "the organizer sees the answer");
+}

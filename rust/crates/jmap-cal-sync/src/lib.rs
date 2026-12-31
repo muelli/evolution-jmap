@@ -36,6 +36,7 @@ mod open_editor;
 pub mod patch;
 mod row_versions;
 mod shown_end;
+mod single_day;
 mod transfer;
 mod unstored;
 
@@ -80,6 +81,7 @@ pub use row_versions::{
     unknown_stamp_of_series,
 };
 pub use shown_end::with_shown_end;
+pub use single_day::uid_of_days;
 pub use transfer::{Transfer, is_generated_uid};
 
 pub use attachments::{occurrence_path_uid, with_links_of};
