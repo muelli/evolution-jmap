@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::answer::{day_of, is_same_day, uid_of};
 use crate::later_part::is_line_of;
+use crate::moved_start::in_zone;
 use crate::{CalSync, SyncError, read_occurrences};
 
 const EVENT: &str = "BEGIN:VEVENT\n";
@@ -82,7 +83,7 @@ fn day_held(held: &CalendarEvent) -> Option<CalendarEvent> {
 /// `message` without the `RECURRENCE-ID` of the event that names `held`.
 fn without_id(message: &str, held: &CalendarEvent) -> Option<String> {
     let message = unfolded(message);
-    let is_held = |event: &&str| day_of(event).is_some_and(|(day, _)| is_same_day(&day, held));
+    let is_held = |event: &&str| day_of(event).is_some_and(|(day, _)| is_named(held, &day));
     let event = events_in(&message).find(is_held)?;
     let end = event.find("\nEND:VEVENT").unwrap_or(event.len());
     let lines = event[..end].split_inclusive('\n');
@@ -91,6 +92,20 @@ fn without_id(message: &str, held: &CalendarEvent) -> Option<String> {
         .collect();
     let text = message.replacen(&event[..end], &kept, 1);
     Some(text.replace('\n', "\r\n"))
+}
+
+/// Whether `name` is the day `held`.
+///
+/// A name without a time zone, for example a date, is a local time of the series. So is a name
+/// in a zone that only the message defines, for example a Windows zone from Exchange.
+fn is_named(held: &CalendarEvent, name: &CalendarEvent) -> bool {
+    let zone = name.time_zone.as_deref();
+    let start = name.start.as_deref().unwrap_or_default();
+    if zone.is_some() && in_zone(start, zone, None).is_some() {
+        is_same_day(name, held)
+    } else {
+        name.start == held.start
+    }
 }
 
 fn unfolded(text: &str) -> String {
@@ -143,16 +158,38 @@ mod tests {
         for id in [
             IN_BERLIN,
             "RECURRENCE-ID:20270210T090000Z\r\n",
+            "RECURRENCE-ID;TZID=W. Europe Standard Time:20270210T100000\r\n",
             "RECURRENCE-ID;TZID=Asia/Tokyo:\r\n 20270210T180000\r\n",
         ] {
             let text = without_id(&day("a", id), &berlin);
             assert_eq!(text, Some(day("a", "")), "{id}");
         }
+        let windows = "RECURRENCE-ID;TZID=W. Europe Standard Time:20270210T110000\r\n";
+        assert_eq!(without_id(&day("a", windows), &berlin), None);
         let other = day("a", "RECURRENCE-ID:20270210T100000Z\r\n");
         assert_eq!(without_id(&other, &berlin), None);
+        // A name without a time zone counts in that of the series, also if the digits are the
+        // same instant in UTC.
+        let digits = |time| day("a", &format!("RECURRENCE-ID:20270210T{time}\r\n"));
+        assert_eq!(without_id(&digits("100000"), &berlin), Some(day("a", "")));
+        assert_eq!(without_id(&digits("090000"), &berlin), None);
         let whole = day("a", "RECURRENCE-ID;VALUE=DATE:20270210\r\n");
         let name = held("2027-02-10T00:00:00", None);
         assert_eq!(without_id(&whole, &name), Some(day("a", "")));
+    }
+
+    /// The organizer gives one day of an all-day series a time.
+    #[test]
+    fn a_whole_day_that_got_a_time_keeps_its_name() {
+        let event = json!({
+            "recurrenceId": "2027-02-10T00:00:00",
+            "start": "2027-02-10T14:00:00",
+            "timeZone": "Europe/Berlin",
+        });
+        let held = day_held(&serde_json::from_value(event).unwrap()).unwrap();
+        let named = |date| day("a", &format!("RECURRENCE-ID;VALUE=DATE:{date}\r\n"));
+        assert_eq!(without_id(&named("20270210"), &held), Some(day("a", "")));
+        assert_eq!(without_id(&named("20270211"), &held), None);
     }
 
     #[test]

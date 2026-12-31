@@ -485,3 +485,44 @@ fn a_cancellation_of_a_day_without_its_series_deletes_that_event() {
     assert_eq!(left, 0);
     assert!(backend.cached_components().is_empty());
 }
+
+/// The organizer cancels another hour, and names it without a time zone. In UTC, its digits
+/// are the hour of the invitation. The event stays.
+#[test]
+fn a_cancellation_of_another_hour_keeps_a_day_without_its_series() {
+    let (server, backend) = invitation_to_one_day();
+    backend.refresh();
+    let hour = mail_about(":20261116T080000", "20261116T080000", "NEEDS-ACTION");
+    receive(&backend, "CANCEL", &hour);
+    let left = server.with_account(server.account_id(), |account| {
+        account.calendar_events.iter().count()
+    });
+    assert_eq!(left, 1);
+}
+
+/// Exchange writes the Windows name of a time zone, and the server stores the usual name.
+#[test]
+fn an_answer_to_a_day_with_a_windows_time_zone_counts_for_that_event() {
+    let (server, backend) = invitation_to_one_day();
+    backend.refresh();
+    let id = ";TZID=Europe/Berlin:20261116T090000";
+    let day = mail_about(id, "20261116T090000", "ACCEPTED");
+    let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
+        BEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\n\
+        TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\n\
+        BEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\n\
+        TZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\n\
+        END:VTIMEZONE\r\n";
+    let text = format!("{zone}{day}").replace("Europe/Berlin", "W. Europe Standard Time");
+    receive(&backend, "REQUEST", &text);
+    let event = server.with_account(server.account_id(), |account| {
+        serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+    });
+    assert_eq!(
+        event["participants"]["a"]["participationStatus"],
+        "accepted"
+    );
+    assert_eq!(event["recurrenceOverrides"], Value::Null);
+    assert_eq!(event["start"], MOVED);
+    assert_eq!(event["timeZone"], "Europe/Berlin");
+}
