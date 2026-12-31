@@ -4,6 +4,7 @@
 //! A rule with too many occurrences stops EDS, so the text for EDS leaves it out.
 
 use jmap_ical::event::maps_recurrence;
+use jmap_ical::rule_cost::has_large_rule;
 use jmap_ical::{defines_time_zone, event_to_ical};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
@@ -304,4 +305,32 @@ fn a_time_zone_with_too_many_changes_is_left_out() {
                 .unwrap();
         assert_eq!(defines_time_zone(&event, "/Own"), is_shown, "{frequency}");
     }
+}
+
+/// The lines are as libical writes them, also with a folded one.
+#[test]
+fn a_text_of_an_older_version_shows_that_its_rule_is_too_large() {
+    let folded = "FREQ=DAILY;COUNT=2000000000;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,1\r\n 5,16";
+    for (start, rule, is_large) in [
+        (";TZID=Europe/Berlin:20260102T090000", "FREQ=SECONDLY", true),
+        (";VALUE=DATE:20260102", "FREQ=DAILY;COUNT=2000000000", true),
+        (":20260102T090000Z", folded, true),
+        (
+            ":20260102T090000Z",
+            "FREQ=MINUTELY;UNTIL=20260102T180000Z",
+            false,
+        ),
+        (
+            ":20260102T090000Z",
+            "FREQ=MINUTELY;UNTIL=20360102T180000Z",
+            true,
+        ),
+        (";VALUE=DATE:20260102", "FREQ=YEARLY", false),
+    ] {
+        let text =
+            format!("BEGIN:VEVENT\r\nUID:A\r\nDTSTART{start}\r\nRRULE:{rule}\r\nEND:VEVENT\r\n");
+        assert_eq!(has_large_rule(&text), is_large, "{text}");
+    }
+    let text = "BEGIN:VEVENT\r\nDTSTART:20260102T090000Z\r\nSUMMARY:RRULE:FREQ=SECONDLY\r\n";
+    assert!(!has_large_rule(text));
 }

@@ -142,6 +142,37 @@ fn a_new_end_across_a_clock_change_still_reaches_the_server() {
     assert_eq!(fixture.event(&id).duration.as_deref(), Some("PT25H"));
 }
 
+/// An older version kept the rule in the base. The rule is not in the row of the calendar now.
+#[test]
+fn a_rename_since_an_old_base_with_too_many_occurrences_keeps_the_rule_of_the_server() {
+    let secondly = json!({"@type": "RecurrenceRule", "frequency": "secondly"});
+    let weekly = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    for (rule, frequency) in [(secondly, "secondly"), (weekly, "weekly")] {
+        let fixture = Fixture::start();
+        let id = fixture.seed(&fixture.ours, "Retreat", "2026-03-28T12:00:00");
+        let sync = fixture.sync();
+        let row = sync.load_component(id.as_str()).unwrap().icalendar;
+        let base = row.replace("SUMMARY:", "RRULE:FREQ=SECONDLY\r\nSUMMARY:");
+        fixture.patch(&id, json!({"recurrenceRule": rule}));
+
+        sync.save_component_since(
+            Some(Base {
+                icalendar: &base,
+                on_conflict: OnConflict::KeepLocal,
+            }),
+            &row.replace("SUMMARY:Retreat", "SUMMARY:Holiday"),
+            Some(id.as_str()),
+            Itip::Send,
+        )
+        .unwrap();
+
+        let stored = fixture.event(&id);
+        assert_eq!(stored.title.as_deref(), Some("Holiday"));
+        let rule = stored.recurrence_rule.expect("the rule stays");
+        assert_eq!(rule.frequency, frequency);
+    }
+}
+
 #[test]
 fn a_rename_since_a_base_keeps_a_length_that_a_different_client_changed() {
     let fixture = Fixture::start();

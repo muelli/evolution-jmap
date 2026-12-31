@@ -65,7 +65,8 @@ pub mod event;
 #[doc(hidden)]
 pub mod freebusy;
 mod iana;
-mod rule_cost;
+#[doc(hidden)]
+pub mod rule_cost;
 mod zone;
 
 pub use attachments::{

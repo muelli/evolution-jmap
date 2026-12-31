@@ -3818,7 +3818,7 @@ fn check_depth(components: &[ICalendarComponent]) -> Result<(), ICalError> {
     Ok(())
 }
 
-fn unfold(text: &str) -> Vec<String> {
+pub(crate) fn unfold(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for raw in text.replace("\r\n", "\n").split('\n') {
         match raw.strip_prefix([' ', '\t']) {

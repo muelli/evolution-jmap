@@ -101,6 +101,7 @@ use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
 use crate::files::{self, OwnCopies};
+use crate::large_rules;
 use crate::later_part;
 use crate::marshal;
 use crate::missing_files;
@@ -472,6 +473,7 @@ unsafe extern "C" fn constructed(object: *mut GObject) {
             // No refresh holds the cache yet.
             backend.settle(origin_of_rows(object.cast()));
             if let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(object.cast())) {
+                large_rules::remove(cache.as_ptr());
                 old_zones::add_missing(cache.as_ptr());
             }
             moved_base::register(object);

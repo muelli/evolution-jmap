@@ -10,6 +10,7 @@ use jmap_proto::calendars::RecurrenceRule;
 
 use crate::event::{
     Ends, WEEKDAYS, Zoned, instant, rrule_to_rule, rule_to_rrule, to_ical_date_time,
+    to_local_date_time, unfold,
 };
 
 /// The number of occurrences that a reader makes at most. EDS needs about 1 s for them.
@@ -31,6 +32,29 @@ const WINDOW: u64 = 3_653 * DAY;
 
 /// 2036-01-01. A view makes each occurrence from the start of the series to the present.
 const HORIZON: i64 = 24_106 * DAY as i64;
+
+/// Tells whether the `VEVENT` in `text` has a rule that [`crate::event_to_ical`] leaves out now.
+///
+/// An older version can have written `text`. It must have no `VTIMEZONE`.
+pub fn has_large_rule(text: &str) -> bool {
+    if !text.contains("RRULE") {
+        return false;
+    }
+    let lines = unfold(text);
+    let values = |name: &'static str| {
+        let lines = lines.iter().filter_map(|line| line.rsplit_once(':'));
+        lines.filter_map(move |(property, value)| {
+            let stated = property.split(';').next()?;
+            stated.eq_ignore_ascii_case(name).then_some(value)
+        })
+    };
+    let Some(start) = values("DTSTART").next().and_then(to_local_date_time) else {
+        return false;
+    };
+    let local = Ends::In(Zoned::named(None));
+    let mut rules = values("RRULE").filter_map(|rule| rrule_to_rule(rule, local));
+    rules.any(|rule| is_too_large(&start, &rule))
+}
 
 /// Tells whether `rule`, as an `RRULE`, has too many occurrences after `start`.
 ///

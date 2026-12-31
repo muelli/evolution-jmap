@@ -42,23 +42,35 @@ pub(crate) unsafe fn add_missing(cache: *mut ECalCache) {
         if names.is_empty() {
             return;
         }
-        // All or nothing, so that the next start can do it again.
-        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
-        let is_done = guard("add_missing", false, || {
+        let is_done = all_or_nothing(cache, || {
             names.retain(|name| add(cache, name));
             store_again(cache, &names)
         });
+        tracing::info!(
+            ?names,
+            is_done,
+            "gave the calendar time zones with old names"
+        );
+    }
+}
+
+/// Runs `change` in one transaction. After a failure, the next start can do it again.
+///
+/// # Safety
+///
+/// `cache` must be live, and this thread must not hold its lock.
+pub(crate) unsafe fn all_or_nothing(cache: *mut ECalCache, change: impl FnOnce() -> bool) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe {
+        e_cache_lock(cache.cast(), E_CACHE_LOCK_WRITE);
+        let is_done = guard("all_or_nothing", false, change);
         let action = if is_done {
             E_CACHE_UNLOCK_COMMIT
         } else {
             E_CACHE_UNLOCK_ROLLBACK
         };
         e_cache_unlock(cache.cast(), action);
-        tracing::info!(
-            ?names,
-            is_done,
-            "gave the calendar time zones with old names"
-        );
+        is_done
     }
 }
 
@@ -109,13 +121,31 @@ unsafe fn add(cache: *mut ECalCache, name: &str) -> bool {
 ///
 /// `cache` must be live.
 unsafe fn store_again(cache: *mut ECalCache, names: &BTreeSet<String>) -> bool {
+    // SAFETY: the contract of this function.
+    unsafe {
+        store_changed(cache, |text| {
+            let is_old = old_names(text).any(|name| names.contains(name));
+            is_old.then(|| text.to_owned())
+        })
+    }
+}
+
+/// Stores the text that `change` gives for a row. The other parts of the row stay.
+///
+/// # Safety
+///
+/// `cache` must be live, and `change` must not use it.
+pub(crate) unsafe fn store_changed(
+    cache: *mut ECalCache,
+    change: impl Fn(&str) -> Option<String>,
+) -> bool {
     let mut rows = Vec::new();
     // SAFETY: the contract of this function, valid strings, and a component that `Owned` releases.
     unsafe {
         let is_complete = for_each_row(cache, &mut |row| {
-            if old_names(row.text).any(|name| names.contains(name)) {
+            if let Some(text) = change(row.text) {
                 let extra = (!row.extra.is_null()).then(|| CStr::from_ptr(row.extra).to_owned());
-                rows.push((cstring_lossy(row.text), extra, row.flags, row.state));
+                rows.push((cstring_lossy(&text), extra, row.flags, row.state));
             }
         });
         is_complete
@@ -146,8 +176,8 @@ unsafe fn store_again(cache: *mut ECalCache, names: &BTreeSet<String>) -> bool {
 }
 
 /// A row of the cache during a search.
-struct Row<'a> {
-    text: &'a str,
+pub(crate) struct Row<'a> {
+    pub(crate) text: &'a str,
     extra: *const gchar,
     flags: u32,
     state: EOfflineState,
@@ -158,7 +188,10 @@ struct Row<'a> {
 /// # Safety
 ///
 /// `cache` must be live, and `each` must not use it.
-unsafe fn for_each_row(cache: *mut ECalCache, mut each: &mut dyn FnMut(&Row<'_>)) -> bool {
+pub(crate) unsafe fn for_each_row(
+    cache: *mut ECalCache,
+    mut each: &mut dyn FnMut(&Row<'_>),
+) -> bool {
     // SAFETY: the contract of this function; `each` outlives the search.
     unsafe {
         let ok = e_cal_cache_search_with_callback(
