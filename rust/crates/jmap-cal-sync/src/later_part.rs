@@ -14,7 +14,7 @@ use jmap_object_sync::with_edits_since;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::Value;
 
-use crate::moved_start::{Kind, last_day, later_days, new_id, one_time_of};
+use crate::moved_start::{Kind, last_day, new_id, one_time_of, shift_of_days};
 use crate::{Events, ICALENDAR_MEMBER};
 
 /// The properties with the rules of a series.
@@ -142,8 +142,8 @@ fn end_at_new_time(edited: &CalendarEvent, joined: &CalendarEvent) -> Option<Str
     // Other rules have more than one time in a day.
     one_time_of(edited).and(one_time_of(joined))?;
     let last = last_day(edited.recurrence_rule.as_ref()?.until.as_deref()?, edited)?;
-    let later = later_days(edited, start, &kind, joined);
-    Some(new_id(&last, start, later))
+    let shift = shift_of_days(edited, start, &kind, joined);
+    Some(new_id(&last, start, shift))
 }
 
 /// Whether two versions of a series have the same start and the same rule.

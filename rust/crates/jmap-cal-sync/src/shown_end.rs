@@ -14,7 +14,8 @@ use serde_json::{Map, Value, json};
 use crate::later_part::{event_of, own_lines};
 use crate::moved_days::{series_lines, with_rules_of};
 use crate::moved_start::{
-    Kind, RULE, START, at_time, last_day, later_days, new_id, one_time_of, rule_lines, time_of,
+    Kind, NO_SHIFT, RULE, START, at_time, last_day, new_id, one_time_of, rule_lines, shift_of_days,
+    time_of,
 };
 use crate::patch::sorted_parts;
 
@@ -37,12 +38,12 @@ pub fn with_shown_end(edited: &str, row: &str, base: Option<&str>) -> Option<Str
         return None;
     }
     let start = now.start.as_deref()?;
-    let later = if has_same_rule {
-        later_days(&was, start, &Kind::of(&now), &now)
+    let shift = if has_same_rule {
+        shift_of_days(&was, start, &Kind::of(&now), &now)
     } else {
-        0
+        NO_SHIFT
     };
-    let last = Some(new_id(&last_day(old, &was)?, start, later));
+    let last = Some(new_id(&last_day(old, &was)?, start, shift));
     if last_day(new, &now) == last {
         return None;
     }
@@ -69,8 +70,8 @@ pub(crate) fn with_rule_of(joined: &str, source: &str) -> Option<String> {
     let (source, event) = (event_of(&own_lines(source))?, event_of(&lines)?);
     one_time_of(&source).and(one_time_of(&event))?;
     let start = event.start.as_deref()?;
-    let later = later_days(&source, start, &Kind::of(&event), &event);
-    let last = new_id(&last_day(local_end(&source)?, &source)?, start, later);
+    let shift = shift_of_days(&source, start, &Kind::of(&event), &event);
+    let last = new_id(&last_day(local_end(&source)?, &source)?, start, shift);
     let mut new = event.clone();
     new.recurrence_rule = source.recurrence_rule.clone();
     new.recurrence_rule.as_mut()?.until = Some(last);

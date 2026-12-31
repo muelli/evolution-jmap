@@ -13,11 +13,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::ToSpan;
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::TimeZone;
 use jmap_ical::event::RuleOccurrences;
 use jmap_ical::new_zone_name;
-use jmap_proto::calendars::{CalendarEvent, NDay};
+use jmap_proto::calendars::{CalendarEvent, NDay, RecurrenceRule};
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
@@ -51,16 +51,16 @@ pub(crate) fn with_shown_days(
         let id = ids.find(|id| held(id).is_none() && held(&at_time(id, now)).is_some());
         time_of(id?)
     };
-    let is_other_day = is_other_weekday(was, current);
+    let is_other_day = is_on_other_days(was, current);
     let shown = time_of_days(was).filter(|shown| *shown != now || is_other_day);
     with_days_at(current, was, shown.or_else(landed)?)
 }
 
 /// `current` with its days at `time`, or `None` if it has no such days.
 fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Option<CalendarEvent> {
-    let later = weekday_shift(was, current.start.as_deref()?, current).unwrap_or(0);
-    let now = time_of_days(current).filter(|now| *now != time || later != 0)?;
-    let old_id = |id: &str| new_id(id, &at_time(id, time), -later);
+    let shift = shift_of_rule(was, current.start.as_deref()?, current).unwrap_or(NO_SHIFT);
+    let now = time_of_days(current).filter(|now| *now != time || shift.is_some())?;
+    let old_id = |id: &str| new_id(id, &at_time(id, time), shift.back());
     let held = current.recurrence_overrides.as_ref();
     let regular_current = RegularDays::of(current);
     let is_moved = |id: &str| time_of(id) == Some(now) && regular_current.contains(id);
@@ -121,20 +121,20 @@ pub(crate) fn move_days_with_start(
     let kind = Kind::after(patch, held);
     let start = patch.get(START).and_then(Value::as_str);
     let start = start.or(held.start.as_deref());
-    let has_other_weekday = start == edited.start.as_deref() && is_other_weekday(was, edited);
+    let has_other_days = start == edited.start.as_deref() && is_on_other_days(was, edited);
     if let Some(texts) = texts
-        && (kind != Kind::of(was) || has_other_weekday)
+        && (kind != Kind::of(was) || has_other_days)
         && kind == Kind::of(edited)
     {
         let named = named.unwrap_or_default();
         move_days_to_other_kind(patch, held, shown, [was, edited], texts, &named);
         return;
     }
-    // Another client can have moved a weekly series to a different day of the week.
-    let later = start
+    // Another client can have moved the series to other days.
+    let shift = start
         .filter(|start| shown.is_some() && held.start.as_deref() == Some(*start))
-        .and_then(|start| weekday_shift(was, start, held))
-        .unwrap_or(0);
+        .and_then(|start| shift_of_rule(was, start, held))
+        .unwrap_or(NO_SHIFT);
     let start = start.and_then(time_of);
     let (Some(new), Some(old)) = (start.map(str::to_owned), time_of_days(held)) else {
         return;
@@ -160,12 +160,12 @@ pub(crate) fn move_days_with_start(
     let Some(mut days) = overrides_after(patch, shown.unwrap_or(held)) else {
         return;
     };
-    let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new || later != 0);
+    let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new || shift.is_some());
     let [regular_held, regular_was] = [held, was].map(RegularDays::of);
     let is_moved = |id: &String| {
         let is_shown =
-            shown.is_some() && regular_held.contains(&new_id(id, &at_time(id, old), later));
-        let is_of_held = later == 0 && regular_held.contains(id);
+            shown.is_some() && regular_held.contains(&new_id(id, &at_time(id, old), shift));
+        let is_of_held = !shift.is_some() && regular_held.contains(id);
         is_shown || has_moved && (is_of_held || regular_was.contains(id))
     };
     let moved = days.keys().filter(is_other).filter(|id| is_moved(id));
@@ -184,7 +184,7 @@ pub(crate) fn move_days_with_start(
             own.remove(START);
         }
         // The user can have changed the day also after the move, for example offline.
-        let id = new_id(&id, &at_time(&id, &new), later);
+        let id = new_id(&id, &at_time(&id, &new), shift);
         days.entry(id).or_insert(own);
     }
     set_overrides(patch, held, days);
@@ -336,7 +336,7 @@ impl Kind {
 }
 
 /// [`move_days_with_start`] for a series with another time zone, to or from "all day", or on
-/// another day of the week.
+/// other days.
 ///
 /// Evolution writes the old days in the old time zone. In `patch`, they are thus at the same
 /// instant as before, which is not a day of the series any more. The ids in `named` stay.
@@ -359,8 +359,8 @@ fn move_days_to_other_kind(
     if patch.get(RULE).is_some_and(Value::is_null) {
         return;
     }
-    let later = later_days(was, &start, &new, now);
-    let new_id = |id: &str| new_id(id, &start, later);
+    let shift = shift_of_days(was, &start, &new, now);
+    let new_id = |id: &str| new_id(id, &start, shift);
     if rule_lines(before) == rule_lines(edited) || !patch.contains_key(RULE) {
         patch.remove(RULE);
         let has_landed =
@@ -435,23 +435,139 @@ fn move_days_to_other_kind(
     set_overrides(patch, held, left);
 }
 
-/// The id of the old day `id` in a series with the start `start`, `later` days after it.
-pub(crate) fn new_id(id: &str, start: &str, later: i32) -> String {
-    let id = at_time(id, time_of(start).unwrap_or_default());
-    let later = id
-        .parse()
-        .and_then(|id: DateTime| id.checked_add(later.days()));
-    later.map_or(id, |later| later.to_string())
+/// How the days of a series follow its start.
+///
+/// If a month does not have the new day, for example the 31st, its last day takes the place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DayShift {
+    /// Each day is this number of days later.
+    Days(i32),
+    /// Each day is this number of months later, and the first day of a month is now the second one.
+    Months(i32, [MonthDay; 2]),
 }
 
-/// How many days later each day of `was` is in a series with the start `start` in another zone.
+pub(crate) const NO_SHIFT: DayShift = DayShift::Days(0);
+
+impl DayShift {
+    fn is_some(self) -> bool {
+        match self {
+            Self::Days(days) => days != 0,
+            Self::Months(months, [old, new]) => months != 0 || old != new,
+        }
+    }
+
+    /// The shift from the new days to the old ones.
+    fn back(self) -> Self {
+        match self {
+            Self::Days(days) => Self::Days(-days),
+            Self::Months(months, [old, new]) => Self::Months(-months, [new, old]),
+        }
+    }
+
+    /// The new date of the day `date`, or of the last day before it if the series is not on `date`.
+    fn new_date(self, date: Date) -> Option<Date> {
+        let (months, [old, new]) = match self {
+            Self::Days(days) => return date.checked_add(days.days()).ok(),
+            Self::Months(months, days) => (months, days),
+        };
+        let is_before = old.in_month(date)? > date;
+        let month = date.first_of_month();
+        let month = month.checked_add((months - i32::from(is_before)).months());
+        new.in_month(month.ok()?)
+    }
+}
+
+/// The one day in a month on which a series is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MonthDay {
+    /// A day of the month. A negative number counts from the end of the month.
+    Day(i8),
+    /// For example the third Tuesday.
+    Nth(i8, Weekday),
+}
+
+impl MonthDay {
+    /// This day in the month of `date`, or the last one if the month does not have this day.
+    fn in_month(self, date: Date) -> Option<Date> {
+        let last = date.last_of_month();
+        match self {
+            Self::Day(day) if day > 0 => {
+                let first = date.first_of_month();
+                Some(first.checked_add((day - 1).days()).ok()?.min(last))
+            }
+            Self::Day(day) => {
+                let day = last.checked_add((day + 1).days()).ok()?;
+                Some(day.max(date.first_of_month()))
+            }
+            Self::Nth(nth, day) => Some(date.nth_weekday_of_month(nth, day).unwrap_or(last)),
+        }
+    }
+
+    /// The day of a series with `rule` and `start`. `None` if it has other days in a month too.
+    fn of(rule: &RecurrenceRule, start: Date) -> Option<Self> {
+        let is_yearly = rule.frequency == "yearly";
+        let has_month = match &rule.by_month {
+            None => false,
+            Some(months) if is_yearly && *months == [start.month().to_string()] => true,
+            Some(_) => return None,
+        };
+        let is_named = rule.by_day.is_some() || rule.by_month_day.is_some();
+        if rule.by_year_day.is_some()
+            || rule.by_week_no.is_some()
+            || is_yearly && is_named && !has_month
+        {
+            return None;
+        }
+        let day = match (rule.by_month_day.as_deref(), rule.by_day.as_deref()) {
+            (None, None) => Self::Day(start.day()),
+            (Some([day]), None) => Self::Day(i8::try_from(*day).ok()?),
+            (None, Some([day])) => {
+                let nth = match (day.nth_of_period, rule.by_set_position.as_deref()) {
+                    (Some(nth), None) => nth,
+                    (None, Some([nth])) => *nth,
+                    _ => return None,
+                };
+                Self::Nth(i8::try_from(nth).ok()?, weekday(&day.day)?)
+            }
+            _ => return None,
+        };
+        (day.in_month(start)? == start).then_some(day)
+    }
+}
+
+/// The day of the week that a rule names `name`.
+fn weekday(name: &str) -> Option<Weekday> {
+    let day = WEEKDAYS.iter().position(|day| *day == name)?;
+    Weekday::from_monday_zero_offset(i8::try_from(day).ok()?).ok()
+}
+
+/// The id of the old day `id` in a series with the start `start`, if its days follow `shift`.
+pub(crate) fn new_id(id: &str, start: &str, shift: DayShift) -> String {
+    let id = at_time(id, time_of(start).unwrap_or_default());
+    let new = |id: DateTime| {
+        Some(
+            shift
+                .new_date(id.date())?
+                .to_datetime(id.time())
+                .to_string(),
+        )
+    };
+    id.parse().ok().and_then(new).unwrap_or(id)
+}
+
+/// How the days of `was` move to a series with the start `start` in another zone.
 ///
 /// The same instant can be the day before or the day after in the new zone. A start that is far
 /// from its old instant is a new first day, and the other days keep their date. They also keep it
 /// if the rule names them, for example "each Monday", and is equal in the new series `now`.
-pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &CalendarEvent) -> i32 {
-    if let Some(days) = weekday_shift(was, start, now) {
-        return days;
+pub(crate) fn shift_of_days(
+    was: &CalendarEvent,
+    start: &str,
+    new: &Kind,
+    now: &CalendarEvent,
+) -> DayShift {
+    if let Some(shift) = shift_of_rule(was, start, now) {
+        return shift;
     }
     let old = Kind::of(was);
     let days = was
@@ -459,7 +575,7 @@ pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &Cal
         .as_deref()
         .and_then(|was| days_between(was, start));
     let Some(days) = days.filter(|days| days.abs() == 1) else {
-        return 0;
+        return NO_SHIFT;
     };
     let is_near = || {
         let old_start: DateTime = was.start.as_deref()?.parse().ok()?;
@@ -474,9 +590,9 @@ pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &Cal
     };
     let is_named = named_days(was).is_some() && named_days(was) == named_days(now);
     if old.is_all_day || new.is_all_day || is_named || is_near() == Some(false) {
-        return 0;
+        return NO_SHIFT;
     }
-    days
+    DayShift::Days(days)
 }
 
 /// How many days later each day of the series `was` is, if `now` has the start `start`.
@@ -484,7 +600,7 @@ pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &Cal
 /// A weekly series is always on the day of the week of its start. A series with an interval, for
 /// example each second week or day, is only in the weeks or on the days that its start selects.
 /// `None` for each other rule, for example if it names more days than this one.
-pub(crate) fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Option<i32> {
+fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Option<i32> {
     let period = |event: &CalendarEvent, start: &str| {
         let rule = event.recurrence_rule.as_ref()?;
         one_time_of(event)?;
@@ -512,11 +628,75 @@ pub(crate) fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEven
     Some(days_between(old, start)? % period)
 }
 
-/// Whether the series `now` is on other days than `was`, see [`weekday_shift`].
-pub(crate) fn is_other_weekday(was: &CalendarEvent, now: &CalendarEvent) -> bool {
+/// How the days of `was` follow its start, if `now` has the start `start`.
+///
+/// `None` if the rule does not follow the start, for example if it names a day that is not the one
+/// of the start. A series that repeats each day has a day on each date, so it is `None` too.
+pub(crate) fn shift_of_rule(
+    was: &CalendarEvent,
+    start: &str,
+    now: &CalendarEvent,
+) -> Option<DayShift> {
+    if let Some(days) = weekday_shift(was, start, now) {
+        return Some(DayShift::Days(days));
+    }
+    one_time_of(was).and(one_time_of(now))?;
+    let old = was.start.as_deref()?;
+    let (old_rule, rule) = (was.recurrence_rule.as_ref()?, now.recurrence_rule.as_ref()?);
+    let date = |start: &str| Some(start.parse::<DateTime>().ok()?.date());
+    let (from, to) = (date(old)?, date(start)?);
+    let interval = i32::try_from(rule.interval.unwrap_or(1)).ok()?;
+    let is_same_interval = old_rule.interval.unwrap_or(1) == rule.interval.unwrap_or(1);
+    if old_rule.frequency != rule.frequency {
+        return None;
+    }
+    let unit = match rule.frequency.as_str() {
+        // A day that both rules name can be the same day, or the one that was before it.
+        "weekly" if is_same_interval && interval == 1 => {
+            let days = days_between(old, start)?;
+            let [before, after] = [week_of(old_rule, from)?, week_of(rule, to)?];
+            let new_days: BTreeSet<_> = before
+                .iter()
+                .map(|day| (day + days).rem_euclid(7))
+                .collect();
+            return (new_days == after && before.is_disjoint(&after))
+                .then_some(DayShift::Days(days % 7));
+        }
+        "monthly" => 1,
+        "yearly" => 12,
+        _ => return None,
+    };
+    let days = [MonthDay::of(old_rule, from)?, MonthDay::of(rule, to)?];
+    let month = |date: Date| i32::from(date.year()) * 12 + i32::from(date.month());
+    // A start that is one or more whole intervals later moves no other day.
+    let period = if is_same_interval {
+        interval.checked_mul(unit)?
+    } else {
+        unit
+    };
+    let later = month(to) - month(from);
+    let months = match later.checked_rem(period)? {
+        0 if later > 0 && to.day() < from.day() => period,
+        0 if later < 0 && to.day() > from.day() => -period,
+        months => months,
+    };
+    Some(DayShift::Months(months, days))
+}
+
+/// The days of the week of a weekly series with `rule` and `start`, from 0 for Monday. `None` if
+/// the day of the start is not one of them.
+fn week_of(rule: &RecurrenceRule, start: Date) -> Option<BTreeSet<i32>> {
+    let index = |day: Weekday| i32::from(day.to_monday_zero_offset());
+    let days = rule.by_day.as_ref()?.iter();
+    let days: Option<BTreeSet<_>> = days.map(|day| weekday(&day.day).map(index)).collect();
+    days.filter(|days| days.contains(&index(start.weekday())))
+}
+
+/// Whether the series `now` is on other days than `was`, because its days follow its start.
+pub(crate) fn is_on_other_days(was: &CalendarEvent, now: &CalendarEvent) -> bool {
     let start = now.start.as_deref();
-    let days = start.and_then(|start| weekday_shift(was, start, now));
-    days.is_some_and(|days| days != 0)
+    let shift = start.and_then(|start| shift_of_rule(was, start, now));
+    shift.is_some_and(DayShift::is_some)
 }
 
 /// `current` with the start, the kind and the ids of the days of `old`.
@@ -532,7 +712,7 @@ fn with_old_kind(
     let sent = sent.iter().find(has_landed).filter(|_| was != now)?;
     let start = current.start.as_deref()?;
     one_time_of(old)?;
-    let later = later_days(old, start, &now, sent);
+    let shift = shift_of_days(old, start, &now, sent);
     let mut shown = current.clone();
     shown.start.clone_from(&old.start);
     shown.time_zone.clone_from(&old.time_zone);
@@ -545,7 +725,7 @@ fn with_old_kind(
             .until
             .as_deref()
             .and_then(|until| last_day(until, old))
-        && rule.until == Some(new_id(&last, start, later))
+        && rule.until == Some(new_id(&last, start, shift))
     {
         rule.until.clone_from(&before.until);
     }
@@ -558,7 +738,7 @@ fn with_old_kind(
         let regular_old = RegularDays::of(old);
         let old_days = days.into_iter().filter(|id| regular_old.contains(id));
         let moved: Vec<_> = old_days
-            .filter_map(|id| Some((held.remove(&new_id(&id, start, later))?, id)))
+            .filter_map(|id| Some((held.remove(&new_id(&id, start, shift))?, id)))
             .collect();
         held.extend(moved.into_iter().map(|(own, id)| (id, own)));
     }
@@ -730,7 +910,7 @@ fn part_at_time_of_start<'a>(
     let series = series.unwrap_or_default();
     shown[at("DTSTART")?] = start_in_old_zone(id, &series).unwrap_or_else(old_start);
     let (mut was, mut now) = (event_of(&shown)?, event_of(&lines)?);
-    // The rule of the editor can name the new day of the week.
+    // The rule of the editor can name the new day.
     let series = event_of(&series);
     let has_same_rule = series.as_ref().is_some_and(|series| {
         series.recurrence_rule == now.recurrence_rule || has_same_rule_and_last_day(series, &now)
@@ -740,9 +920,11 @@ fn part_at_time_of_start<'a>(
         series.and_then(|series| series.recurrence_rule),
     ) && rule.frequency == old.frequency
     {
-        rule.by_day = old.by_day;
+        let end = (rule.count, rule.until.take());
+        *rule = old;
+        (rule.count, rule.until) = end;
     }
-    let is_other_day = is_other_weekday(&was, &now);
+    let is_other_day = is_on_other_days(&was, &now);
     let mut patch = Map::from_iter([(START.to_owned(), json!(now.start))]);
     if Kind::of(&was) == Kind::of(&now) && !is_other_day {
         move_days_with_start(&mut patch, &was, None, [&was, &now], None);
@@ -994,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_weekly_series_on_the_day_of_its_start_goes_to_another_one() {
+    fn a_weekly_series_goes_to_another_day_with_its_start() {
         // 2026-12-28 is a Monday.
         let series = |start: &str, rule: &str| {
             let start = format!("DTSTART:202612{start}T100000\r\n");
@@ -1007,7 +1189,20 @@ mod tests {
             (weekly, "14", weekly, Some(0)),
             ("WEEKLY;BYDAY=MO", "29", "WEEKLY;BYDAY=TU", Some(1)),
             ("WEEKLY;BYDAY=MO", "29", "WEEKLY;BYDAY=MO", None),
-            ("WEEKLY;BYDAY=MO,WE", "29", "WEEKLY;BYDAY=TU,TH", None),
+            ("WEEKLY;BYDAY=MO,WE", "29", "WEEKLY;BYDAY=TU,TH", Some(1)),
+            ("WEEKLY;BYDAY=MO,WE", "27", "WEEKLY;BYDAY=TU,SU", Some(-1)),
+            // Wednesday can be the same day as before, or the one that was Monday.
+            ("WEEKLY;BYDAY=MO,WE", "30", "WEEKLY;BYDAY=WE,FR", None),
+            ("WEEKLY;BYDAY=MO,WE", "29", "WEEKLY;BYDAY=TU,FR", None),
+            ("WEEKLY;BYDAY=MO,WE", "15", "WEEKLY;BYDAY=TU,TH", Some(-6)),
+            // The rule does not name the day of the start.
+            ("WEEKLY;BYDAY=TU,TH", "29", "WEEKLY;BYDAY=WE,FR", None),
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                "29",
+                "WEEKLY;INTERVAL=2;BYDAY=TU,TH",
+                None,
+            ),
             ("DAILY", "29", "DAILY", None),
             (weekly, "29", "DAILY", None),
             ("WEEKLY;INTERVAL=2", "14", "WEEKLY;INTERVAL=2", Some(0)),
@@ -1027,7 +1222,178 @@ mod tests {
         ] {
             let (was, now) = (series("28", was), series(now, new_rule));
             let start = now.start.clone().unwrap();
-            assert_eq!(weekday_shift(&was, &start, &now), days, "{now:?}");
+            assert_eq!(
+                shift_of_rule(&was, &start, &now),
+                days.map(DayShift::Days),
+                "{now:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_monthly_or_yearly_series_goes_to_another_day_with_its_start() {
+        let series = |start: &str, rule: &str| {
+            let start = format!("DTSTART;VALUE=DATE:{start}\r\n");
+            event_of(&[start, format!("RRULE:FREQ={rule}\r\n")]).unwrap()
+        };
+        type Days = &'static [[&'static str; 2]];
+        // The rule, the start, the new rule and the new start. Then some old and new days.
+        let cases: [(&str, u32, &str, u32, Days); 19] = [
+            (
+                "MONTHLY",
+                20261228,
+                "MONTHLY",
+                20261229,
+                &[["2027-01-28", "2027-01-29"]],
+            ),
+            (
+                "MONTHLY",
+                20261228,
+                "MONTHLY",
+                20270102,
+                &[["2027-01-28", "2027-02-02"]],
+            ),
+            (
+                "MONTHLY",
+                20270102,
+                "MONTHLY",
+                20261228,
+                &[["2027-03-02", "2027-02-28"]],
+            ),
+            // The first day is also one month later.
+            (
+                "MONTHLY",
+                20261228,
+                "MONTHLY",
+                20270129,
+                &[["2027-03-28", "2027-03-29"]],
+            ),
+            (
+                "MONTHLY",
+                20261228,
+                "MONTHLY",
+                20270128,
+                &[["2027-03-28", "2027-03-28"]],
+            ),
+            // February has no day 30. A last day between two occurrences stays between them.
+            (
+                "MONTHLY",
+                20261228,
+                "MONTHLY",
+                20261230,
+                &[
+                    ["2027-02-28", "2027-02-28"],
+                    ["2027-03-27", "2027-02-28"],
+                    ["2027-03-29", "2027-03-30"],
+                ],
+            ),
+            (
+                "MONTHLY;BYMONTHDAY=-1",
+                20261231,
+                "MONTHLY;BYMONTHDAY=-2",
+                20261230,
+                &[["2027-02-28", "2027-02-27"]],
+            ),
+            (
+                "MONTHLY;BYDAY=3TU",
+                20261215,
+                "MONTHLY;BYDAY=WE;BYSETPOS=2",
+                20261209,
+                &[["2027-01-19", "2027-01-13"], ["2027-06-15", "2027-06-09"]],
+            ),
+            // Every three months, one month later.
+            (
+                "MONTHLY;INTERVAL=3",
+                20261228,
+                "MONTHLY;INTERVAL=3",
+                20270128,
+                &[["2027-03-28", "2027-04-28"]],
+            ),
+            (
+                "YEARLY",
+                20261228,
+                "YEARLY",
+                20270102,
+                &[["2028-12-28", "2029-01-02"]],
+            ),
+            (
+                "YEARLY",
+                20261228,
+                "YEARLY",
+                20271229,
+                &[["2028-12-28", "2028-12-29"]],
+            ),
+            (
+                "YEARLY;BYMONTH=12;BYDAY=-1MO",
+                20261228,
+                "YEARLY;BYMONTH=11;BYMONTHDAY=5",
+                20261105,
+                &[["2027-12-27", "2027-11-05"]],
+            ),
+            // February has no 31st day from its end.
+            (
+                "MONTHLY;BYMONTHDAY=2",
+                20261202,
+                "MONTHLY;BYMONTHDAY=-31",
+                20261201,
+                &[["2027-02-02", "2027-02-01"]],
+            ),
+            ("MONTHLY", 20261228, "YEARLY", 20261229, &[]),
+            (
+                "YEARLY;BYMONTH=2;BYMONTHDAY=28",
+                20261228,
+                "YEARLY;BYMONTH=2;BYMONTHDAY=27",
+                20261227,
+                &[],
+            ),
+            // The rule names the old day, or more days than the one of the start.
+            (
+                "MONTHLY;BYMONTHDAY=28",
+                20261228,
+                "MONTHLY;BYMONTHDAY=28",
+                20261229,
+                &[],
+            ),
+            (
+                "MONTHLY;BYMONTHDAY=5,28",
+                20261228,
+                "MONTHLY;BYMONTHDAY=6,29",
+                20261229,
+                &[],
+            ),
+            (
+                "MONTHLY;BYDAY=MO",
+                20261228,
+                "MONTHLY;BYDAY=TU",
+                20261229,
+                &[],
+            ),
+            (
+                "YEARLY;BYMONTHDAY=28",
+                20261228,
+                "YEARLY;BYMONTHDAY=29",
+                20261229,
+                &[],
+            ),
+        ];
+        for (old_rule, old, new_rule, new, days) in cases {
+            let name = format!("{old_rule} {old} {new_rule} {new}");
+            let (was, now) = (
+                series(&old.to_string(), old_rule),
+                series(&new.to_string(), new_rule),
+            );
+            let start = now.start.clone().unwrap();
+            let shift = shift_of_rule(&was, &start, &now);
+            assert_eq!(shift.is_some(), !days.is_empty(), "{name}: {shift:?}");
+            let has_moved = days.iter().any(|[old, new]| old != new);
+            assert_eq!(is_on_other_days(&was, &now), has_moved, "{name}");
+            for [old, new] in days {
+                let moved = new_id(&format!("{old}T00:00:00"), &start, shift.unwrap());
+                assert_eq!(moved, format!("{new}T00:00:00"), "{name}: {old}");
+                let before = new_id(&moved, &start, shift.unwrap().back());
+                let is_day = |day: &str| RegularDays::of(&was).contains(&format!("{day}T00:00:00"));
+                assert_eq!(before.starts_with(old), is_day(old), "{name}: {before}");
+            }
         }
     }
 }

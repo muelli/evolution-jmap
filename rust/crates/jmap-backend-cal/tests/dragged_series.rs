@@ -2908,3 +2908,149 @@ fn the_days_of_a_new_weekly_series_go_to_its_new_day_of_the_week() {
         "{event}"
     );
 }
+
+/// The deleted and the changed day of a series go with its start to other days of its rule.
+#[test]
+fn the_days_of_a_monthly_or_yearly_series_go_with_its_start() {
+    // The start, a deleted day and a changed day, before and after the move.
+    for (name, rules, [old, new]) in [
+        (
+            "monthly",
+            ["FREQ=MONTHLY"; 2],
+            [
+                ["20261228", "20270128", "20270328"],
+                ["20261229", "20270129", "20270329"],
+            ],
+        ),
+        (
+            "day of the month",
+            ["FREQ=MONTHLY;BYMONTHDAY=28", "FREQ=MONTHLY;BYMONTHDAY=2"],
+            [
+                ["20261228", "20270128", "20270328"],
+                ["20270102", "20270202", "20270402"],
+            ],
+        ),
+        (
+            "third Tuesday",
+            ["FREQ=MONTHLY;BYDAY=3TU", "FREQ=MONTHLY;BYDAY=2WE"],
+            [
+                ["20261215", "20270119", "20270316"],
+                ["20261209", "20270113", "20270310"],
+            ],
+        ),
+        (
+            "yearly",
+            ["FREQ=YEARLY"; 2],
+            [
+                ["20261228", "20271228", "20281228"],
+                ["20261230", "20271230", "20281230"],
+            ],
+        ),
+        (
+            "two days of the week",
+            ["FREQ=WEEKLY;BYDAY=MO,WE", "FREQ=WEEKLY;BYDAY=TU,TH"],
+            [
+                ["20261228", "20261230", "20270111"],
+                ["20261229", "20261231", "20270112"],
+            ],
+        ),
+    ] {
+        for (hour, is_online, is_new) in [
+            (10, true, false),
+            (14, false, false),
+            (10, false, true),
+            (14, false, true),
+        ] {
+            let name = format!("{name} {hour} online={is_online} new={is_new}");
+            let berlin = "Europe/Berlin";
+            let fixture = Fixture::start();
+            fixture.set_online(!is_new);
+            let text = format!(
+                "BEGIN:VEVENT\r\nUID:series-1\r\nDTSTAMP:20261201T000000Z\r\n{}{}\
+                 SUMMARY:Daily\r\nRRULE:{};COUNT=8\r\n{}END:VEVENT\r\n",
+                time_line("DTSTART", berlin, old[0], 10),
+                time_line("DTEND", berlin, old[0], 11),
+                rules[0],
+                time_line("EXDATE", berlin, old[1], 10),
+            );
+            fixture.save(&text, None).unwrap();
+            rename_day(&fixture, "Daily", [berlin, old[2]], 10);
+            if !is_new {
+                fixture.upload_and_refresh();
+            }
+            fixture.set_online(is_online);
+            let shown = row(&fixture).replace("\r\n ", "");
+            let rule = shown
+                .lines()
+                .find(|line| line.starts_with("RRULE"))
+                .unwrap();
+            let edited = shown.replace(rule, &format!("RRULE:{};COUNT=8", rules[1]));
+            let edited = from_day(&edited, berlin, new[0], hour);
+            fixture.modify_all(&edited).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            assert_rows(&fixture, &[&format!("{}T{hour}0000", new[2])], &name);
+
+            let event = on_server(&fixture, "Daily");
+            let id = |day: &str| format!("{}-{}-{}T{hour}:00:00", &day[..4], &day[4..6], &day[6..]);
+            let wanted = json!({id(new[1]): {"excluded": true}, id(new[2]): {"title": "Own"}});
+            assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+            assert_eq!(event["start"], id(new[0]), "{name}");
+        }
+    }
+}
+
+/// Another client moves a monthly series while the editor of one day is open, or "This and
+/// Future" moves the later days.
+#[test]
+fn an_edit_of_a_monthly_series_finds_its_days_after_a_move() {
+    let berlin = "Europe/Berlin";
+    let days = |day: u32, title: &str| {
+        json!({
+            format!("2027-02-{day}T10:00:00"): {"excluded": true},
+            format!("2027-03-{day}T10:00:00"): {"title": title},
+        })
+    };
+    let rule = |day: u32| json!({"@type": "RecurrenceRule", "frequency": "monthly", "until": format!("2027-06-{day}T10:00:00")});
+    let (fixture, id) = with_series(ZONES[0], rule(20), json!({}));
+    let account = fixture.server.account_id();
+    let update = |patch| {
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+    };
+    let at = |day: u32| json!({"start": format!("2026-12-{day}T10:00:00"), "recurrenceRule": rule(day), "recurrenceOverrides": days(day, "Own")});
+    update(at(20));
+    let editor = occurrence_in_editor(&fixture, "Daily", berlin, "20270320");
+    let later = occurrence_in_editor(&fixture, "Daily", berlin, "20270120");
+    update(at(22));
+    let edited = editor.replace("SUMMARY:Daily", "SUMMARY:Mine");
+    fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    fixture.upload_and_refresh();
+    let event = on_server(&fixture, "Daily");
+    assert_eq!(event["recurrenceOverrides"], days(22, "Mine"), "{event}");
+
+    for names_day in [false, true] {
+        let mut series = at(20);
+        let mut editor = later.replace("SUMMARY:Daily", "SUMMARY:Later");
+        if names_day {
+            series["recurrenceRule"]["byMonthDay"] = json!([20]);
+            editor = editor.replace("FREQ=MONTHLY", "FREQ=MONTHLY;BYMONTHDAY=21");
+        }
+        update(series);
+        let edited = from_day(&editor, berlin, "20270121", 10);
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&edited, scope).unwrap();
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Later");
+        let wanted = json!({"2027-02-21T10:00:00": {"excluded": true}});
+        assert_eq!(event["recurrenceOverrides"], wanted, "{names_day}: {event}");
+        // With a new rule, the end is the one that the editor showed.
+        let last = if names_day { 20 } else { 21 };
+        let until = format!("2027-06-{last}T10:00:00");
+        assert_eq!(event["recurrenceRule"]["until"], until, "{event}");
+        let account = fixture.server.account_id();
+        let id: Id = serde_json::from_value(event["id"].clone()).unwrap();
+        fixture.client.event_destroy(&account, &id).unwrap();
+        fixture.upload_and_refresh();
+    }
+}
