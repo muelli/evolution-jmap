@@ -4744,3 +4744,36 @@ fn an_editor_open_during_the_upload_can_change_a_field_two_times_offline() {
         assert!(!sent.contains("jmap-base") && !sent.contains("JMAP-BASE"));
     }
 }
+
+/// The cache keeps 4 versions of a contact as the base of an edit.
+#[test]
+fn an_editor_from_before_the_kept_versions_keeps_an_earlier_offline_change() {
+    let fixture = Fixture::start();
+    let alice = fixture.add_contact("Alice Adams");
+    fixture.upload_and_refresh();
+    let cached = || fixture.backend.cached_contact_vcard(alice.as_str());
+    let open = cached();
+    let account = fixture.server.account_id();
+    for name in ["A", "B", "C", "D", "Al"] {
+        let patch = json!({"nicknames": {"n": {"name": name}}});
+        let updated = fixture.client.contact_update(&account, &alice, patch);
+        updated.expect("the server takes the change");
+        fixture.upload_and_refresh();
+    }
+
+    fixture.set_online(false);
+    let mine = fixture.with_line(alice.as_str(), "NOTE:Mine");
+    let first = fixture.backend.modify_contact(&mine);
+    first.map(drop).expect("the save succeeds");
+    let edited = open.replace("END:VCARD", "ORG:Old\r\nEND:VCARD");
+    let saved = fixture.backend.modify_contact(&edited);
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+
+    let extra = fixture.backend.cached_extra(alice.as_str()).unwrap();
+    let shown = edit_base::versions_of(&extra).swap_remove(0);
+    assert!(shown.contains(":Mine\r\n"), "{shown}");
+    assert!(shown.contains(":Al\r\n"), "{shown}");
+    assert!(saved.is_err(), "{shown}");
+    assert_eq!(fixture.notices(), Vec::<String>::new());
+}

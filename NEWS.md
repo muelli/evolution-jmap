@@ -55,6 +55,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   when you were online again, the server refused this save, and your earlier offline changes
   of the event were lost too, or the changes of the other device went away with no message.
   Now Evolution tells you at once that it cannot save this old version, and all changes stay.
+- You worked offline and saved a contact from an editor that was older than many changes of
+  another device. When you were online again, your earlier offline changes of the contact were
+  lost. Now Evolution tells you at once that it cannot save this old version.
 - The editor of one day of a repeating event was open, and another device or you moved the
   event. When you then saved with "This and Future", the new event had the old time, that day
   could show two times, and a day that you had deleted could return, also on the server. Now

@@ -1719,6 +1719,12 @@ unsafe extern "C" fn modify_contacts_sync(
                 };
                 let save = |named: &Option<marshal::VcardArray>| {
                     let vcards = named.as_ref().map_or(vcards, marshal::VcardArray::as_ptr);
+                    if let Some(uid) = base_that_is_gone(backend.cast(), vcards) {
+                        tracing::debug!(uid, "the cache does not keep the version of the edit");
+                        let failure = SyncError::OutOfSync(uid);
+                        set_raw_gerror(error, ops::to_gerror(&failure));
+                        return GFALSE;
+                    }
                     let mut editions = Vec::new();
                     let with_editions = marshal::with_changes(vcards, |vcard| {
                         let edition = take_string(e_util_generate_uid())?;
@@ -1755,6 +1761,41 @@ unsafe extern "C" fn modify_contacts_sync(
             },
         )
     }
+}
+
+/// The id of a contact in `vcards`, if the cache does not keep the version that its editor showed.
+///
+/// The server save refuses such an edit. Offline, EDS would first put it in place of the row, and
+/// the refused upload would then drop the earlier offline changes of the contact too.
+///
+/// # Safety
+///
+/// `meta_backend` must be a live instance, and `vcards` NULL or a NULL-terminated array of valid
+/// strings.
+unsafe fn base_that_is_gone(
+    meta_backend: *mut EBookMetaBackend,
+    vcards: *const *const gchar,
+) -> Option<String> {
+    let mut gone = None;
+    // SAFETY: the contract of this function. `Owned` frees `cache` and `contact`.
+    unsafe {
+        let cache = Owned::from_raw(e_book_meta_backend_ref_cache(meta_backend))?;
+        let is_gone = |vcard: &str| {
+            let stamp = edit_base::unstamp(vcard).1?;
+            let contact = Owned::from_raw(marshal::contact_from_vcard(vcard))?;
+            let uid = marshal::contact_uid(contact.as_ptr())?;
+            let Row::Waits { uploaded } = create_attempts::row(cache.as_ptr(), &uid) else {
+                return None;
+            };
+            let base = edit_base::base_for(uploaded.as_deref(), Some(&stamp));
+            base.is_err().then_some(uid)
+        };
+        marshal::with_changes(vcards, |vcard| {
+            gone = gone.take().or_else(|| is_gone(vcard));
+            None
+        });
+    }
+    gone
 }
 
 /// Keeps the vCard with the name `edition` that EDS stored in the row `uid`.
