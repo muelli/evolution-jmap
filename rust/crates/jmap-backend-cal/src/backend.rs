@@ -3593,8 +3593,9 @@ pub(crate) unsafe fn rows_text(calendar: *mut ECalMetaBackend, row: &str) -> Opt
 
 /// The text of the edit `event` with the time of its occurrence in the zone of the series.
 ///
-/// `None` means "no change": EDS shows the zone correctly, and the occurrence has no row. `row`
-/// is the uid of the series in the cache.
+/// If the row of the occurrence has its time in UTC, the text gets that time, because EDS finds a
+/// row by the text of its time. `None` means "no change". `row` is the uid of the series in the
+/// cache.
 ///
 /// # Safety
 ///
@@ -3609,10 +3610,14 @@ unsafe fn text_with_correct_time(
         files::occurrence_of(event.as_ptr())?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
         let time = occurrence::time_of(cache.as_ptr(), event.as_ptr())?;
-        if i_cal_time_is_utc(time.as_ptr()) == GFALSE {
-            return None;
-        }
         let rows = missing_files::Rows::of(cache.as_ptr(), &cstring_lossy(row));
+        if i_cal_time_is_utc(time.as_ptr()) == GFALSE {
+            let own = occurrence::row_in_utc(cache.as_ptr(), &rows, &time)?;
+            let own = Owned::from_raw(i_cal_component_get_recurrenceid(own))?;
+            occurrence::write_time(event.as_ptr(), &own, None);
+            let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+            return Some(cstring_lossy(&text));
+        }
         let series = rows
             .events()
             .find(|row| files::occurrence_of(*row).is_none())?;
@@ -3623,7 +3628,7 @@ unsafe fn text_with_correct_time(
     }
 }
 
-/// The id of the row for the occurrence `rid` of `uid`, if a client names it by its time in UTC.
+/// The id of the row for the occurrence `rid` of `uid`, if the row has a different id.
 ///
 /// # Safety
 ///
@@ -5291,7 +5296,7 @@ unsafe extern "C" fn remove_objects_sync(
             if let Some(id) = deletion.as_ref().and_then(Split::text) {
                 rename(rows, id);
             }
-            // EDS finds a row by the text of its time. A time in UTC would delete no row.
+            // EDS finds a row by the text of its time. A different text would delete no row.
             let mut link = rows;
             while mod_type == E_CAL_OBJ_MOD_THIS && !link.is_null() {
                 let old = (*link).data.cast::<ECalComponentId>();

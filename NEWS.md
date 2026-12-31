@@ -33,6 +33,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   A day that you had deleted could return, and a day that you had changed could show two
   times, also on the server. The same occurred when you moved the new event again. Now these
   days move with the event, also if the editor of such a day was open before the move.
+- You worked offline, and two programs changed the same day of a repeating event. The day
+  could then show two times, the second change could be lost, and a deleted day could
+  stay. Now the day has one entry, and each change stays.
 - You ended a repeating event with "This and Future" or "Delete this and all future", and
   then changed something else in it, for example its title. The first day that you had
   removed returned, also on the server. The same occurred with an end from another program.

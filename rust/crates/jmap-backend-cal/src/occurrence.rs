@@ -214,22 +214,28 @@ pub(crate) unsafe fn correct_time(
     }
 }
 
-/// The id of the row for the occurrence of `uid` that a client names by its time in UTC.
+/// The id of the row for the occurrence `id` of `uid`, if the row has a different id.
 ///
+/// A client can name an occurrence by its time in UTC, or by its time in the zone of the series.
 /// The result is `None` if the client gave the id of a row, or if no row has this time.
 ///
 /// # Safety
 ///
 /// `cache` must be live.
 pub(crate) unsafe fn row_at(cache: *mut ECalCache, uid: &CString, id: &CStr) -> Option<CString> {
-    if !id.to_bytes().ends_with(b"Z") {
-        return None;
-    }
     // SAFETY: the contract of this function. `Owned` frees each time, and `rows` its events.
     unsafe {
         let wanted = Owned::from_raw(i_cal_time_new_from_string(id.as_ptr()))?;
         let rows = Rows::of(cache, uid);
-        let found = cstring_lossy(&occurrence_of(row_with_time(cache, &rows, &wanted)?)?);
+        let found = if i_cal_time_is_utc(wanted.as_ptr()) != GFALSE {
+            row_with_time(cache, &rows, &wanted)?
+        } else {
+            let series = rows.events().find(|row| occurrence_of(*row).is_none())?;
+            let zone = zone_of_start(cache, series)?;
+            i_cal_time_set_timezone(wanted.as_ptr(), zone.as_ptr());
+            row_in_utc(cache, &rows, &wanted)?
+        };
+        let found = cstring_lossy(&occurrence_of(found)?);
         (*found != *id).then_some(found)
     }
 }
@@ -247,6 +253,33 @@ unsafe fn row_with_time(
     // SAFETY: the contract of this function, and `rows` keeps its events alive.
     rows.events()
         .find(|row| unsafe { is_at(cache, *row, time) })
+}
+
+/// The row of `rows` that has `time`, a time in a zone, as a time in UTC.
+///
+/// The result is `None` if a row has the local time.
+///
+/// # Safety
+///
+/// `cache` and `time` must be live.
+pub(crate) unsafe fn row_in_utc(
+    cache: *mut ECalCache,
+    rows: &Rows,
+    time: &Owned<ICalTime>,
+) -> Option<*mut ICalComponent> {
+    // SAFETY: the contract of this function, and `rows` keeps its events alive.
+    unsafe {
+        if i_cal_time_is_date(time.as_ptr()) != GFALSE {
+            return None;
+        }
+        let is_utc = |row: &*mut ICalComponent| {
+            Owned::from_raw(i_cal_component_get_recurrenceid(*row))
+                .is_some_and(|own| i_cal_time_is_utc(own.as_ptr()) != GFALSE)
+        };
+        let same = rows.events().filter(|row| is_at(cache, *row, time));
+        let same: Vec<_> = same.collect();
+        same.iter().all(is_utc).then(|| same.first().copied())?
+    }
 }
 
 /// Whether `event` is the changed occurrence at `time`.
@@ -296,14 +329,28 @@ pub(crate) unsafe fn write_local_time(
     event: *mut ICalComponent,
     local: &Owned<ICalTime>,
 ) {
+    // SAFETY: the contract of this function. `write_time` takes the new parameter.
+    unsafe { write_time(event, local, zone_name_of_start(series)) }
+}
+
+/// Writes `time` with the zone `name` as the only `RECURRENCE-ID` of `event`.
+///
+/// # Safety
+///
+/// `event` and `time` must be live. This function takes the reference `name`.
+pub(crate) unsafe fn write_time(
+    event: *mut ICalComponent,
+    time: &Owned<ICalTime>,
+    name: Option<*mut ICalParameter>,
+) {
     // SAFETY: the contract of this function. `event` takes the new property.
     unsafe {
         let old = i_cal_component_get_first_property(event, I_CAL_RECURRENCEID_PROPERTY);
         if let Some(old) = Owned::from_raw(old) {
             i_cal_component_remove_property(event, old.as_ptr());
         }
-        let line = i_cal_property_new_recurrenceid(local.as_ptr());
-        if let Some(name) = zone_name_of_start(series) {
+        let line = i_cal_property_new_recurrenceid(time.as_ptr());
+        if let Some(name) = name {
             i_cal_property_take_parameter(line, name);
         }
         i_cal_component_take_property(event, line);

@@ -3845,3 +3845,56 @@ fn a_day_with_the_old_digits_of_an_additional_occurrence_keeps_its_change() {
         }
     }
 }
+
+/// A calendar whose user is offline and changed 2026-12-30 in an editor that names it in UTC.
+///
+/// The result has the text of that editor, with the day in the zone of the series.
+fn with_an_offline_day_in_utc(zone: &str, utc_id: &str) -> (Fixture, Id, String) {
+    let (fixture, id) = with_series(Some(zone), json!({"count": 9}), json!({}));
+    let editor = occurrence_in_editor(&fixture, "Daily", zone, "20261230");
+    let editor = editor.replacen("SUMMARY:", "DESCRIPTION:One\r\nSUMMARY:", 1);
+    fixture.set_online(false);
+    let in_utc = with_utc_id(&editor, utc_id);
+    fixture.save(&in_utc, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    (fixture, id, editor)
+}
+
+const DAY_IN_UTC: [(&str, &str); 3] = [
+    ("Europe/Berlin", "20261230T090000Z"),
+    ("Pacific/Auckland", "20261229T210000Z"),
+    ("America/New_York", "20261230T150000Z"),
+];
+
+#[test]
+fn a_day_that_is_first_named_in_utc_stays_one_day_offline() {
+    for (zone, utc_id) in DAY_IN_UTC {
+        let (fixture, _, editor) = with_an_offline_day_in_utc(zone, utc_id);
+        let edited = editor.replacen("SUMMARY:", "PRIORITY:5\r\nSUMMARY:", 1);
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        let rows = fixture.backend.cached_components();
+        let ids = rows.values().flat_map(|row| row.lines());
+        let ids = ids.filter(|line| line.starts_with("RECURRENCE-ID"));
+        let wanted = format!("RECURRENCE-ID:{utc_id}");
+        assert_eq!(ids.collect::<Vec<_>>(), [wanted], "{zone}");
+
+        fixture.set_online(true);
+        let days = on_server(&fixture, "Daily")["recurrenceOverrides"].clone();
+        let wanted = json!({"2026-12-30T10:00:00": {"description": "One", "priority": 5}});
+        assert_eq!(days, wanted, "{zone}");
+    }
+}
+
+#[test]
+fn a_client_deletes_a_day_in_utc_by_its_local_time() {
+    for (zone, utc_id) in DAY_IN_UTC {
+        let (fixture, id, _) = with_an_offline_day_in_utc(zone, utc_id);
+        fixture.remove_one(id.as_str(), Some("20261230T100000"));
+        let rows = fixture.backend.cached_components();
+        assert_eq!(rows.len(), 1, "{zone}: {rows:?}");
+
+        fixture.set_online(true);
+        let days = on_server(&fixture, "Daily")["recurrenceOverrides"].clone();
+        let wanted = json!({"2026-12-30T10:00:00": {"excluded": true}});
+        assert_eq!(days, wanted, "{zone}");
+    }
+}
