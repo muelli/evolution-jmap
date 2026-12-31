@@ -3611,19 +3611,23 @@ unsafe fn text_with_correct_time(
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
         let time = occurrence::time_of(cache.as_ptr(), event.as_ptr())?;
         let rows = missing_files::Rows::of(cache.as_ptr(), &cstring_lossy(row));
-        if i_cal_time_is_utc(time.as_ptr()) == GFALSE {
-            let own = occurrence::row_in_utc(cache.as_ptr(), &rows, &time)?;
-            let own = Owned::from_raw(i_cal_component_get_recurrenceid(own))?;
-            occurrence::write_time(event.as_ptr(), &own, None);
-            let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
-            return Some(cstring_lossy(&text));
-        }
         let series = rows
             .events()
             .find(|row| files::occurrence_of(*row).is_none())?;
-        let local = occurrence::time_of_row(cache.as_ptr(), &rows, &time)
-            .or_else(|| occurrence::correct_time(cache.as_ptr(), series, &time))?;
-        occurrence::write_local_time(series, event.as_ptr(), &local);
+        // Without a zone, a later search in UTC compares the digits and finds a different row.
+        let has_new_zone = occurrence::add_zone(cache.as_ptr(), series, &time);
+        let is_utc = i_cal_time_is_utc(time.as_ptr()) != GFALSE;
+        if !is_utc && let Some(own) = occurrence::row_in_utc(cache.as_ptr(), &rows, &time) {
+            let own = Owned::from_raw(i_cal_component_get_recurrenceid(own))?;
+            occurrence::write_time(event.as_ptr(), &own, None);
+        } else {
+            let local = is_utc.then(|| {
+                occurrence::time_of_row(cache.as_ptr(), &rows, &time)
+                    .or_else(|| occurrence::correct_time(cache.as_ptr(), series, &time))
+            });
+            let local = local.flatten().or_else(|| has_new_zone.then_some(time))?;
+            occurrence::write_local_time(series, event.as_ptr(), &local);
+        }
         take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
     }
 }

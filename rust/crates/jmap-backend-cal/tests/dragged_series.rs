@@ -3936,3 +3936,35 @@ fn a_change_of_an_hour_with_no_zone_goes_to_that_hour() {
         assert_eq!(days, wanted, "{name}");
     }
 }
+
+/// A client names an hour with no zone, and then this or a different hour in UTC.
+#[test]
+fn an_hour_that_is_first_named_with_no_zone_keeps_its_own_changes() {
+    for (zone, offset, hour) in [
+        ("Europe/Berlin", 1, 12),
+        ("Europe/Berlin", 1, 13),
+        ("America/New_York", -5, 12),
+        ("Asia/Tokyo", 9, 21),
+        ("Etc/UTC", 0, 12),
+    ] {
+        let name = format!("{zone} {hour}");
+        let rule = json!({"frequency": "hourly", "count": 90});
+        let (fixture, _) = with_series(Some(zone), rule, json!({}));
+        let shown = row_of(&fixture, "Daily").replace("\r\n ", "");
+        let save = |hour: i32, id: &str, priority: i32| {
+            let shown = from_day(&shown, zone, "20261230", hour.unsigned_abs());
+            let own = format!("RECURRENCE-ID:{id}\r\nPRIORITY:{priority}\r\nSUMMARY:");
+            let text = shown.replacen("SUMMARY:", &own, 1);
+            fixture.save(&text, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        };
+        fixture.set_online(false);
+        save(12, "20261230T120000", 1);
+        save(hour, &format!("20261230T{:02}0000Z", hour - offset), 5);
+
+        fixture.set_online(true);
+        let days = on_server(&fixture, "Daily")["recurrenceOverrides"].clone();
+        let mut wanted = json!({"2026-12-30T12:00:00": {"priority": 1}});
+        wanted[format!("2026-12-30T{hour}:00:00")] = json!({"priority": 5});
+        assert_eq!(days, wanted, "{name}");
+    }
+}
