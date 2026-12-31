@@ -63,7 +63,10 @@ pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use later_part::{ShownOccurrence, joined_part};
-pub use moved_days::{occurrence_after_moves, occurrences_at_new_time, series_at_new_time};
+pub use moved_days::{
+    occurrence_after_moves, occurrence_in_later_version, occurrences_at_new_time,
+    series_at_new_time,
+};
 pub use moved_start::part_at_new_time;
 pub use open_editor::with_later_changes;
 use row_versions::own_fields;

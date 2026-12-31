@@ -7,6 +7,7 @@
 //! server. A series that no server has, and a split of a series that moved offline, have only
 //! the texts of the calendar.
 
+use jmap_object_sync::edit_base;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Map, json};
 
@@ -179,9 +180,7 @@ pub fn occurrence_after_moves<'a>(
     rows: &[String],
     earlier: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    let is_id = |line: &String| is_line_of(line, "RECURRENCE-ID");
-    let (id, mut lines): (Vec<_>, Vec<_>) = own_lines(edited).into_iter().partition(is_id);
-    let day = named_days(&as_event(&id)).pop()?;
+    let day = day_of(edited)?;
     let id_in = |event: &CalendarEvent| day_in(&day, &Kind::of(event), &RegularDays::of(event));
     let is_day = |now: CalendarEvent| now.start == day.start && Kind::of(&now) == Kind::of(&day);
     let now = rows.iter().find(|row| series_lines(row).is_some())?;
@@ -190,14 +189,102 @@ pub fn occurrence_after_moves<'a>(
     {
         return None;
     }
+    occurrence_from_one_of(edited, &day, now, earlier)
+}
+
+/// The occurrence `edited` of the first series in `earlier` that has `day`, at its time in `now`.
+fn occurrence_from_one_of<'a>(
+    edited: &str,
+    day: &CalendarEvent,
+    now: &str,
+    earlier: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let mut lines = own_lines(edited);
+    lines.retain(|line| !is_line_of(line, "RECURRENCE-ID"));
     let (was, series) = earlier.into_iter().find_map(|text| {
         let mut event = event_of(&series_lines(text)?)?;
-        event.start = Some(id_in(&event)?);
+        event.start = Some(day_in(day, &Kind::of(&event), &RegularDays::of(&event))?);
         Some((text, event))
     })?;
+    // For a series with no time zone, the editor writes the same digits in UTC.
+    if series.time_zone.is_none() && day.time_zone.is_some() {
+        for line in lines.iter_mut().filter(|line| {
+            ["DTSTART", "DTEND"]
+                .iter()
+                .any(|name| is_line_of(line, name))
+        }) {
+            *line = line.replace("Z\r\n", "\r\n");
+        }
+    }
     // The editor can write the id in UTC, but the start in the zone of the series.
     lines.insert(0, id_line_of(&series)?);
     occurrences_at_new_time(&[as_event(&lines)], now, was).pop()?
+}
+
+/// The edited occurrence `edited` at the time that its series has in the version `now`.
+///
+/// Another client can have moved the series since the editor opened. `was` is the version that
+/// the editor showed, and `rows` has the texts in the calendar. `None` means "no change", also if
+/// only the time zone is different.
+pub fn occurrence_in_later_version(
+    edited: &str,
+    rows: &[String],
+    [was, now]: [&str; 2],
+) -> Option<String> {
+    let now = as_event(&series_lines(now)?);
+    if !has_other_time(was, &now) {
+        return None;
+    }
+    let day = day_of(edited)?;
+    // An earlier save gave its row the new time, but the row kept the stamp.
+    let stamp = revision_of_stamp(edited);
+    let is_saved = |row: &&String| {
+        let is_day = |own: CalendarEvent| {
+            let id = id_in(&day, &Kind::of(&day), &Kind::of(&own));
+            id.is_some() && id == own.start
+        };
+        revision_of_stamp(row) == stamp && day_of(row).is_some_and(is_day)
+    };
+    if let Some(row) = rows.iter().find(is_saved) {
+        return with_id_of(edited, row);
+    }
+    occurrence_from_one_of(edited, &day, &now, [was])
+}
+
+/// The occurrence `edited` with the `RECURRENCE-ID` of `row`, or `None` for "no change".
+fn with_id_of(edited: &str, row: &str) -> Option<String> {
+    let is_id = |line: &String| is_line_of(line, "RECURRENCE-ID");
+    let mut lines = own_lines(edited);
+    let id = lines.iter_mut().find(|line| is_id(line))?;
+    let of_row = own_lines(row).into_iter().find(is_id)?;
+    if *id == of_row {
+        return None;
+    }
+    *id = of_row;
+    Some(as_event(&lines))
+}
+
+/// The day that the occurrence `text` names.
+fn day_of(text: &str) -> Option<CalendarEvent> {
+    let mut id = own_lines(text);
+    id.retain(|line| is_line_of(line, "RECURRENCE-ID"));
+    named_days(&as_event(&id)).pop()
+}
+
+/// The version that the stamp in `text` names.
+fn revision_of_stamp(text: &str) -> Option<String> {
+    let stamp = edit_base::unstamp(text).1?;
+    stamp.split('.').next().map(str::to_owned)
+}
+
+/// Whether the series in the two texts start at a different time of the day.
+pub(crate) fn has_other_time(was: &str, now: &str) -> bool {
+    let start = |text| event_of(&series_lines(text)?)?.start;
+    let starts = [start(was), start(now)];
+    let [was, now] = starts
+        .each_ref()
+        .map(|start| start.as_deref().and_then(time_of));
+    was != now
 }
 
 /// The `RECURRENCE-ID` line with the start of `event`.

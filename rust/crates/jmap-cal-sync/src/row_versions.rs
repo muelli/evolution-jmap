@@ -14,6 +14,7 @@ use jmap_ical::ical_to_event;
 use jmap_object_sync::edit_base::{STAMP, revision_of, versions_of, without_property};
 
 use crate::SHOWN_OCCURRENCE;
+use crate::moved_days::{has_other_time, occurrences_at_new_time};
 use crate::patch::{PARTICIPANTS, own_guest_units};
 
 const BEGIN: &str = "BEGIN:VEVENT";
@@ -75,6 +76,15 @@ impl Rows {
         event.recurrence_overrides?.into_keys().next()
     }
 
+    /// The occurrences of this event that have a different time in the later version `now`.
+    fn at_time_of(&self, now: &Self) -> Vec<String> {
+        if !has_other_time(&self.series, &now.series) {
+            return Vec::new();
+        }
+        let moved = occurrences_at_new_time(&self.occurrences, &now.series, &self.series);
+        moved.into_iter().flatten().collect()
+    }
+
     /// `occurrence` of this event with the mark that names its own fields.
     fn with_own_fields(&self, occurrence: &str) -> String {
         let [before, after] = &self.around;
@@ -99,11 +109,13 @@ impl Rows {
     }
 
     /// The occurrence `id` as an editor shows it if it has no row, with the mark for that.
-    fn shown(&self, id: &str) -> Option<String> {
+    ///
+    /// Its time is as in the later version `now`, and its other fields are as in this one.
+    fn shown(&self, id: &str, now: &Self) -> Option<String> {
         if line_of(&self.series, "DTEND").is_some() {
             return None;
         }
-        let start = line_of(&self.series, "DTSTART")?;
+        let start = line_of(&now.series, "DTSTART")?;
         let (name, value) = start.trim_end().rsplit_once(':')?;
         let mut time: String = id.chars().filter(|c| !matches!(c, '-' | ':')).collect();
         if !value.contains('T') {
@@ -241,6 +253,8 @@ impl Mixed {
         if version.around != base.around {
             return None;
         }
+        // The row can have the time from after a move of the series.
+        let at_new_time = version.at_time_of(base);
         let zones = zone_of(&was).zip(zone_of(&now));
         let zones = zones.map(|((was, digits), (now, _))| {
             let of_row = zone_from_earlier_save(row, digits).unwrap_or_else(|| was.clone());
@@ -261,13 +275,18 @@ impl Mixed {
             Some(_) => {}
             // A day has no time zone.
             None if was.rsplit_once(':')?.0 == now.rsplit_once(':')?.0 => {}
+            // The row has its time from after a change to or from "all day".
+            None if zone_of(line_of(row, "RECURRENCE-ID")?).is_some()
+                == zone_of(&now).is_some() => {}
             None => return None,
         }
         let id = base.id_of(row)?;
         let mut own = version.occurrences.iter();
         let own = own.find(|own| base.id_of(own).as_ref() == Some(&id));
+        let mut moved = at_new_time.iter();
+        let own = own.or_else(|| moved.find(|own| base.id_of(own).as_ref() == Some(&id)));
         let own = own.map(|own| version.with_own_fields(own));
-        let shown = own.or_else(|| version.shown(&id))?;
+        let shown = own.or_else(|| version.shown(&id, base))?;
         if let Some(moved) = in_new_zone {
             self.has_new_zone = true;
             // A time that the user changed stays the time that the editor showed.

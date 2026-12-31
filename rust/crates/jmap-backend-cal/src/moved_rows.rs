@@ -190,8 +190,8 @@ impl NewRows {
 
 /// The occurrence `edited` at the time that its series has now, or `None` for "no change".
 ///
-/// The user can have moved the series, which no server has, since the editor opened. EDS finds
-/// the row of an occurrence by its time, so the old time makes a second row.
+/// The user or another client can have moved the series since the editor opened. EDS finds the
+/// row of an occurrence by its time, so the old time makes a second row.
 ///
 /// # Safety
 ///
@@ -207,14 +207,19 @@ pub(crate) unsafe fn day_after_moves(
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
         let uid = cstring_lossy(&row);
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-        is_new(backend, cache.as_ptr(), &uid, edited).then_some(())?;
         let rows = Rows::of(cache.as_ptr(), &uid);
         let rows: Vec<_> = rows.events().filter_map(|row| text_of(row)).collect();
-        let editions = lock(instance(backend)?.editions()?);
-        let edited = CStr::from_ptr(edited).to_string_lossy();
-        let earlier = editions.texts_of(&row);
-        let text = jmap_cal_sync::occurrence_after_moves(&edited, &rows, earlier)?;
-        tracing::debug!(row, "an editor was open during an offline move");
+        let text = CStr::from_ptr(edited).to_string_lossy();
+        let text = if is_new(backend, cache.as_ptr(), &uid, edited) {
+            let editions = lock(instance(backend)?.editions()?);
+            jmap_cal_sync::occurrence_after_moves(&text, &rows, editions.texts_of(&row))
+        } else {
+            // The upload moves the days of an offline move, because it knows that version.
+            let was = base_of(backend, &row, &text)?;
+            let now = base_of(backend, &row, &rows_text(backend, &row)?)?;
+            jmap_cal_sync::occurrence_in_later_version(&text, &rows, [&was, &now])
+        }?;
+        tracing::debug!(row, "an editor was open during a move of its series");
         CString::new(text).ok()
     }
 }

@@ -1608,3 +1608,184 @@ fn a_series_that_ends_and_moves_offline_to_the_day_before_has_an_earlier_last_da
         "{event}"
     );
 }
+
+/// How the editor of an occurrence names it. Evolution can write the id in UTC.
+fn with_utc_id(text: &str, id: &str) -> String {
+    let lines = text.lines().map(|line| match line {
+        _ if line.starts_with("RECURRENCE-ID") => format!("RECURRENCE-ID:{id}\r\n"),
+        _ => format!("{line}\r\n"),
+    });
+    lines.collect()
+}
+
+/// The editor of 2026-12-31, 10:00, is open while another client moves the series and changes a
+/// title. `is_changed` is for a day that already had a change.
+fn save_a_day_after_a_move(is_changed: bool, is_utc: bool, is_online: bool) {
+    let berlin = "Europe/Berlin";
+    let old_id = "2026-12-31T10:00:00";
+    for (to, hour) in [
+        (berlin, 14),
+        ("Asia/Tokyo", 8),
+        // The day has the same instant as before.
+        ("Asia/Tokyo", 18),
+        ("all day", 0),
+        ("", 14),
+    ] {
+        let of_day = |title: &str| match is_changed {
+            true => json!({"title": title}),
+            false => json!({}),
+        };
+        let days = |id: &str, title: &str| match is_changed {
+            true => json!({id: of_day(title)}),
+            false => json!({}),
+        };
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 8}), days(old_id, "Own"));
+        let rows = fixture.backend.cached_components().into_values();
+        let mut changed = rows.filter(|row| row.contains("RECURRENCE-ID"));
+        let mut editor = changed.next().unwrap_or_else(|| {
+            let shown = from_day(&row(&fixture), berlin, "20261231", 10);
+            let lines = shown.lines().filter(|line| !line.starts_with("RRULE"));
+            let shown: String = lines.map(|line| format!("{line}\r\n")).collect();
+            let id = time_line("RECURRENCE-ID", berlin, "20261231", 10);
+            shown.replacen("SUMMARY:", &format!("{id}SUMMARY:"), 1)
+        });
+        if is_utc {
+            editor = with_utc_id(&editor, "20261231T090000Z");
+        }
+
+        let is_all_day = to == "all day";
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let mut patch = json!({
+            "start": at("2026-12-28"),
+            "timeZone": Some(to).filter(|zone| !zone.is_empty() && !is_all_day),
+            "recurrenceOverrides": days(&at("2026-12-31"), "Theirs"),
+        });
+        if is_all_day {
+            patch["showWithoutTime"] = json!(true);
+            patch["duration"] = json!("P1D");
+        }
+        if !is_changed {
+            patch["title"] = json!("Theirs");
+        }
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+
+        fixture.set_online(is_online);
+        let name = format!("{to:?} {hour}, {is_changed} {is_utc} {is_online}");
+        let new_id = match is_all_day {
+            true => "20261231".to_owned(),
+            false => format!("20261231T{hour:02}0000"),
+        };
+        let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        assert_rows(&fixture, &[&new_id], &name);
+
+        // The editor stays open, and shows the row.
+        let rows = fixture.backend.cached_components().into_values();
+        let mut shown = rows.filter(|row| row.contains("RECURRENCE-ID"));
+        let shown = shown.next().unwrap().replace("\r\n ", "");
+        let lines = shown.lines().map(|line| match line {
+            _ if line.starts_with("LOCATION") => "LOCATION:Hall\r\n".to_owned(),
+            _ => format!("{line}\r\n"),
+        });
+        let edited: String = lines.collect();
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        assert_rows(&fixture, &[&new_id], &name);
+
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let state = fixture.server.state();
+        let state = state.lock().unwrap();
+        let events = &state.account(&account).unwrap().calendar_events;
+        let event = serde_json::to_value(events.get(&id).unwrap()).unwrap();
+        let mut days = event["recurrenceOverrides"].clone();
+        let day = days.get_mut(at("2026-12-31")).expect(&name);
+        let places = day.as_object_mut().unwrap().remove("locations");
+        assert!(places.unwrap().to_string().contains("Hall"), "{name}");
+        // The day keeps the title of the other client.
+        let wanted = json!({at("2026-12-31"): of_day("Theirs")});
+        assert_eq!(days, wanted, "{name}: {event}");
+    }
+}
+
+#[test]
+fn an_open_editor_of_a_day_follows_a_series_that_another_client_moved() {
+    for is_utc in [false, true] {
+        save_a_day_after_a_move(false, is_utc, true);
+        save_a_day_after_a_move(true, is_utc, true);
+    }
+}
+
+#[test]
+fn an_open_editor_of_a_day_follows_a_moved_series_offline() {
+    for is_utc in [false, true] {
+        save_a_day_after_a_move(false, is_utc, false);
+        save_a_day_after_a_move(true, is_utc, false);
+    }
+}
+
+/// After the first save, the editor names the day by its new time in UTC. Before the move, that
+/// was the time of the next day.
+#[test]
+fn a_second_save_after_a_move_changes_the_same_day() {
+    let tokyo = "Asia/Tokyo";
+    let (fixture, id) = with_series(Some(tokyo), json!({"count": 8}), json!({}));
+    let shown = from_day(&row(&fixture), tokyo, "20261231", 10);
+    let lines = shown.lines().filter(|line| !line.starts_with("RRULE"));
+    let shown: String = lines.map(|line| format!("{line}\r\n")).collect();
+    let line = time_line("RECURRENCE-ID", tokyo, "20261231", 10);
+    let edited = shown.replacen("SUMMARY:Daily", &format!("{line}SUMMARY:Own"), 1);
+
+    let patch = json!({"start": "2026-12-28T20:00:00", "timeZone": "America/New_York"});
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, patch).unwrap();
+    fixture.upload_and_refresh();
+    fixture.set_online(false);
+    fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    assert_rows(&fixture, &["20261231T200000"], "first save");
+
+    let rows = fixture.backend.cached_components().into_values();
+    let mut shown = rows.filter(|row| row.contains("SUMMARY:Own\r\n"));
+    let edited = shown
+        .next()
+        .unwrap()
+        .replace("SUMMARY:Own", "SUMMARY:Newer");
+    let edited = with_utc_id(&edited, "20270101T010000Z");
+    fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    assert_rows(&fixture, &["20261231T200000"], "second save");
+
+    fixture.set_online(true);
+    let event = on_server(&fixture, "Daily");
+    let wanted = json!({"2026-12-31T20:00:00": {"title": "Newer"}});
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+}
+
+/// Evolution writes a time with no time zone with the same digits in UTC.
+#[test]
+fn an_open_editor_of_a_day_with_no_time_zone_follows_the_series() {
+    for (is_online, to) in [(true, ""), (false, ""), (true, "Asia/Tokyo")] {
+        let (fixture, id) = with_series(None, json!({"count": 8}), json!({}));
+        let shown = from_day(&row(&fixture), "Etc/UTC", "20261231", 10);
+        let lines = shown.lines().filter(|line| !line.starts_with("RRULE"));
+        let shown: String = lines.map(|line| format!("{line}\r\n")).collect();
+        let line = time_line("RECURRENCE-ID", "Etc/UTC", "20261231", 10);
+        let edited = shown.replacen("SUMMARY:Daily", &format!("{line}SUMMARY:Own"), 1);
+
+        let zone = Some(to).filter(|to| !to.is_empty());
+        let patch = json!({"start": "2026-12-28T14:00:00", "timeZone": zone});
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+        fixture.set_online(is_online);
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        assert_rows(&fixture, &["20261231T140000"], to);
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Daily");
+        let wanted = json!({"2026-12-31T14:00:00": {"title": "Own"}});
+        assert_eq!(
+            event["recurrenceOverrides"], wanted,
+            "{is_online} {to:?}: {event}"
+        );
+    }
+}

@@ -29,11 +29,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   A day that you had deleted could return, and a day that you had changed could show two
   times, also on the server. The same occurred when you moved the new event again. Now these
   days move with the event, also if the editor of such a day was open before the move.
-  days move with the event.
 - You ended a repeating event with "This and Future" or "Delete this and all future", and
   then changed something else in it, for example its title. The first day that you had
   removed returned, also on the server. The same occurred with an end from another program.
   Now the last day stays, unless you select another end.
+- The editor of one day of a repeating event was open, and another device or you moved the
+  event to a different time. When you then saved only that day, it could show two times, or
+  lose a change of the other device, also on the server. Now the day has the new time of the
+  event.
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.
