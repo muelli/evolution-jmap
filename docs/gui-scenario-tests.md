@@ -955,6 +955,18 @@ the calendar. The scenario does these steps and checks the events on the server:
 
 The server must get exactly one request to tell the organizer for each answer.
 
+### `event-answer-from-mail`
+
+The Inbox has four mails about meetings, and the server has the event of each one. In three of
+them, the user is a guest of only one day of a series. The scenario opens each mail, clicks its
+button and checks the event on the server:
+
+1. Accept the invitation to one day. The event must have the answer and no changed day.
+2. Update from the cancellation of that day. The event must go.
+3. Update from the cancellation of a different day. The event must stay as it is.
+4. Decline a series that has a changed day with no answer. The request to the server must also
+   have the answer for that day, and must keep the title of that day.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the

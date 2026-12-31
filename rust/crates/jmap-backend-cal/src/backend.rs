@@ -96,7 +96,9 @@ use jmap_backend_core::source::{SourceConfig, backend_source, destination_addres
 use jmap_backend_core::subclass::{self, ObjectSubclass};
 use jmap_backend_core::trampoline::{guard, guard_bool, guard_value};
 use jmap_backend_core::waiting_moves;
-use jmap_cal_sync::{CalSync, Itip, LoadedComponent, SyncError, edit_base, with_links_of};
+use jmap_cal_sync::{
+    CalSync, Itip, LoadedComponent, SingleDay, SyncError, edit_base, with_links_of,
+};
 use jmap_client::Credentials;
 
 use crate::connect::{self, ACCEPTED_AUTH_RESULT, write_auth_result};
@@ -2501,9 +2503,10 @@ unsafe extern "C" fn receive_objects_sync(
                 }
                 let named = marshal::with_free_zone_names(calobj, backend.cast());
                 let calobj = named.as_ref().map_or(calobj, |text| text.as_ptr());
-                let Ok(complete) = as_complete_event(backend.cast(), calobj, cancellable, error)
-                else {
-                    return;
+                let complete = match as_complete_event(backend.cast(), calobj, cancellable, error) {
+                    Ok(SingleDay::Unchanged) => None,
+                    Ok(SingleDay::Complete(text)) => Some(cstring_lossy(&text)),
+                    Ok(SingleDay::NothingToCancel) | Err(Failed) => return,
                 };
                 let calobj = complete.as_ref().map_or(calobj, |text| text.as_ptr());
                 let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error)
@@ -2584,8 +2587,7 @@ unsafe extern "C" fn receive_objects_sync(
 
 /// Makes `calobj` name the complete event, if the server holds only the day that it is about.
 ///
-/// The server holds one day alone if the organizer invites the user to that day only. `None`
-/// means "no change".
+/// The server holds one day alone if the organizer invites the user to that day only.
 ///
 /// # Safety
 ///
@@ -2595,23 +2597,23 @@ unsafe fn as_complete_event(
     calobj: *const gchar,
     cancellable: *mut GCancellable,
     error: *mut *mut GError,
-) -> Result<Option<CString>, Failed> {
+) -> Result<SingleDay, Failed> {
     // SAFETY: all pointers are valid by contract.
     unsafe {
         let text = read_string(calobj).unwrap_or_default();
         let Some(uid) = jmap_cal_sync::uid_of_days(&text) else {
-            return Ok(None);
+            return Ok(SingleDay::Unchanged);
         };
         let shown = shown_for(backend, &uid, cancellable, error)?;
-        let mut complete = None;
+        let mut meaning = SingleDay::Unchanged;
         let done = with_connection(
             "receive_objects_sync",
             backend,
             cancellable,
             error,
             |sync, error| match sync.as_complete_event(&text, &uid, &shown) {
-                Ok(text) => {
-                    complete = text;
+                Ok(found) => {
+                    meaning = found;
                     GTRUE
                 }
                 Err(failure) => fail_bool(error, &failure, ops::to_gerror),
@@ -2620,7 +2622,7 @@ unsafe fn as_complete_event(
         if done == GFALSE {
             return Err(Failed);
         }
-        Ok(complete.map(|text| cstring_lossy(&text)))
+        Ok(meaning)
     }
 }
 

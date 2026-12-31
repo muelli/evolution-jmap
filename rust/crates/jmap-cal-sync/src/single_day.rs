@@ -14,10 +14,21 @@ use serde_json::Value;
 use crate::answer::{day_of, is_same_day, uid_of};
 use crate::later_part::is_line_of;
 use crate::moved_start::in_zone;
-use crate::{CalSync, SyncError, read_occurrences};
+use crate::{CalSync, SyncError, method, read_occurrences};
 
 const EVENT: &str = "BEGIN:VEVENT\n";
 const RECURRENCE_ID: &str = "RECURRENCE-ID";
+
+/// What a message about days of a series means for an event that is only one of these days.
+#[derive(Debug, PartialEq)]
+pub enum SingleDay {
+    /// The message stays as it is.
+    Unchanged,
+    /// The message, which now names the complete event.
+    Complete(String),
+    /// The message cancels only days that the server does not hold. No change is necessary.
+    NothingToCancel,
+}
 
 /// The uid of the event in `message`, if the message has only days of that one event.
 pub fn uid_of_days(message: &str) -> Option<String> {
@@ -45,26 +56,30 @@ impl CalSync {
     /// Makes `message` name the complete event, if the server holds only the day that it is about.
     ///
     /// `uid` is the answer of [`uid_of_days`], and `shown` has the rows of that event in the
-    /// calendar. `None` means "no change". If the calendar shows a series, the message stays as
-    /// it is, because EDS adds the shown days of that series to the save.
+    /// calendar. If the calendar shows a series, the message stays as it is, because EDS adds the
+    /// shown days of that series to the save.
     pub fn as_complete_event(
         &self,
         message: &str,
         uid: &str,
         shown: &[String],
-    ) -> Result<Option<String>, SyncError> {
+    ) -> Result<SingleDay, SyncError> {
         if !is_one_event(shown) {
-            return Ok(None);
+            return Ok(SingleDay::Unchanged);
         }
         let id = match shown.first().and_then(|row| uid_of(row)) {
             Some(id) => Some(id),
             None => self.holding(uid)?,
         };
-        let Some(id) = id else { return Ok(None) };
+        let Some(id) = id else {
+            return Ok(SingleDay::Unchanged);
+        };
         match self.fetch(&id) {
-            Ok(held) => Ok(day_held(&held).and_then(|day| without_id(message, &day))),
+            Ok(held) => {
+                Ok(day_held(&held).map_or(SingleDay::Unchanged, |day| about(message, &day)))
+            }
             // The save tells the user about it.
-            Err(SyncError::NotFound(_)) => Ok(None),
+            Err(SyncError::NotFound(_)) => Ok(SingleDay::Unchanged),
             Err(failure) => Err(failure),
         }
     }
@@ -78,6 +93,20 @@ fn day_held(held: &CalendarEvent) -> Option<CalendarEvent> {
     day.start = Some(text("recurrenceId")?.to_owned());
     day.time_zone = zone.map(str::to_owned);
     Some(day)
+}
+
+/// What `message` means for the event that is only the day `held`.
+///
+/// A server can refuse a changed day beside a `recurrenceId`, so a cancellation of another day
+/// changes nothing.
+fn about(message: &str, held: &CalendarEvent) -> SingleDay {
+    let is_cancellation =
+        || method(message).is_some_and(|method| method.eq_ignore_ascii_case("CANCEL"));
+    match without_id(message, held) {
+        Some(text) => SingleDay::Complete(text),
+        None if is_cancellation() => SingleDay::NothingToCancel,
+        None => SingleDay::Unchanged,
+    }
 }
 
 /// `message` without the `RECURRENCE-ID` of the event that names `held`.
@@ -199,5 +228,23 @@ mod tests {
         let berlin = held("2027-02-10T10:00:00", Some("Europe/Berlin"));
         let both = without_id(&(second.clone() + &first), &berlin);
         assert_eq!(both, Some(second + &day("a", "")));
+    }
+
+    #[test]
+    fn a_cancellation_of_another_day_cancels_nothing() {
+        let berlin = held("2027-02-10T10:00:00", Some("Europe/Berlin"));
+        let mail = |method: &str, events: &str| {
+            format!("BEGIN:VCALENDAR\r\nMETHOD:{method}\r\n{events}END:VCALENDAR\r\n")
+        };
+        let other = day("a", "RECURRENCE-ID:20270217T090000Z\r\n");
+        let nothing = about(&mail("cancel", &other), &berlin);
+        assert_eq!(nothing, SingleDay::NothingToCancel);
+        let request = about(&mail("REQUEST", &other), &berlin);
+        assert_eq!(request, SingleDay::Unchanged);
+        for method in ["CANCEL", "REQUEST"] {
+            let both = about(&mail(method, &(day("a", IN_BERLIN) + &other)), &berlin);
+            let expected = mail(method, &(day("a", "") + &other));
+            assert_eq!(both, SingleDay::Complete(expected));
+        }
     }
 }

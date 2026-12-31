@@ -25,7 +25,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jmap_cal_sync::{CalSync, Itip};
+use jmap_cal_sync::{CalSync, Itip, SingleDay};
 use jmap_client::Client;
 use jmap_proto::Id;
 use jmap_proto::calendars::{CalendarEvent, CalendarEventQueryFilter};
@@ -669,11 +669,19 @@ fn a_guest_accepting_one_day_without_its_series_tells_the_organizer() {
     let accepted = day.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
     let named = jmap_cal_sync::uid_of_days(&accepted);
     let complete = guest_sync.as_complete_event(&accepted, &uid, &[]);
-    let saved = complete
-        .as_ref()
-        .ok()
-        .and_then(Option::as_ref)
-        .map(|text| guest_sync.save_component_with(text, None, Itip::Received { reply: true }));
+    let saved = match &complete {
+        Ok(SingleDay::Complete(text)) => {
+            Some(guest_sync.save_component_with(text, None, Itip::Received { reply: true }))
+        }
+        _ => None,
+    };
+    let other_day = day
+        .replace("VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:CANCEL\r\n")
+        .replace(
+            &format!("RECURRENCE-ID;TZID=Europe/Berlin:{start}"),
+            "RECURRENCE-ID;TZID=Europe/Berlin:20260105T100000",
+        );
+    let cancelled = guest_sync.as_complete_event(&other_day, &uid, &[]);
     let deadline = Instant::now() + wait;
     let has_answer = || {
         let held = guest_copies(organizer.client(), organizer.account_id(), &uid);
@@ -702,6 +710,7 @@ fn a_guest_accepting_one_day_without_its_series_tells_the_organizer() {
     saved
         .expect("the message names the complete event")
         .expect("the server stores the answer");
+    assert_eq!(cancelled.unwrap(), SingleDay::NothingToCancel);
     assert_eq!(copies.len(), 1, "the guest still has one copy: {copies:?}");
     assert!(is_told, "the organizer sees the answer");
 }

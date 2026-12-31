@@ -19,7 +19,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   screen. Now each dismissal reaches the server.
 - Someone invited you to only one day of a repeating event, and you answered from the mail.
   The server refused the answer, and a cancellation of that day did nothing. Now the
-  organizer gets your answer, and a cancelled day leaves the calendar.
+  organizer gets your answer, and a cancelled day leaves the calendar. A cancellation of a
+  different day shows no error any more.
 - You declined an invitation to a repeating event. A day with a guest list of its own could
   stay without your answer. Now the organizer gets your answer for that day too. An answer
   that you gave only for one day stays.

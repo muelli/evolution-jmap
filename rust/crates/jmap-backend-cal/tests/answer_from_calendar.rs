@@ -481,6 +481,19 @@ fn invitation_to_one_day() -> (MockServer, LiveCalBackend) {
     (server, backend)
 }
 
+/// A calendar that does not show the event of the server yet.
+fn empty_calendar(server: &MockServer) -> LiveCalBackend {
+    let calendar = server.with_account(server.account_id(), |account| {
+        let event = account.calendar_events.iter().next().unwrap().1;
+        let calendars = event.calendar_ids.as_ref().unwrap();
+        calendars.keys().next().unwrap().clone()
+    });
+    let backend = LiveCalBackend::new(server, &calendar);
+    enable_server_scheduling(&backend, server, &calendar);
+    assert!(backend.cached_components().is_empty());
+    backend
+}
+
 /// The mail about the day `id` of the series, which is now at `start`.
 fn mail_about(id: &str, start: &str, status: &str) -> String {
     format!(
@@ -512,14 +525,7 @@ fn an_answer_to_a_day_without_its_series_counts_for_that_event() {
         if shown == "the day" {
             backend.refresh();
         } else {
-            let calendar = server.with_account(server.account_id(), |account| {
-                let event = account.calendar_events.iter().next().unwrap().1;
-                let calendars = event.calendar_ids.as_ref().unwrap();
-                calendars.keys().next().unwrap().clone()
-            });
-            backend = LiveCalBackend::new(&server, &calendar);
-            enable_server_scheduling(&backend, &server, &calendar);
-            assert!(backend.cached_components().is_empty());
+            backend = empty_calendar(&server);
         }
         receive(&backend, "REQUEST", &mail_about(id, start, answer));
         backend.refresh();
@@ -557,18 +563,69 @@ fn a_cancellation_of_a_day_without_its_series_deletes_that_event() {
     assert!(backend.cached_components().is_empty());
 }
 
-/// The organizer cancels another hour, and names it without a time zone. In UTC, its digits
-/// are the hour of the invitation. The event stays.
+/// The organizer cancels a different day or hour, which the server does not hold. The event stays
+/// as it is, because a server can refuse a changed day beside a `recurrenceId`.
 #[test]
-fn a_cancellation_of_another_hour_keeps_a_day_without_its_series() {
-    let (server, backend) = invitation_to_one_day();
-    backend.refresh();
-    let hour = mail_about(":20261116T080000", "20261116T080000", "NEEDS-ACTION");
-    receive(&backend, "CANCEL", &hour);
-    let left = server.with_account(server.account_id(), |account| {
-        account.calendar_events.iter().count()
-    });
-    assert_eq!(left, 1);
+fn a_cancellation_of_another_day_keeps_a_day_without_its_series() {
+    for (id, start) in [
+        (";TZID=Europe/Berlin:20261123T090000", "20261123T090000"),
+        // In UTC, these digits are the hour of the invitation.
+        (":20261116T080000", "20261116T080000"),
+    ] {
+        for shown in [true, false] {
+            let (server, mut backend) = invitation_to_one_day();
+            if shown {
+                backend.refresh();
+            } else {
+                backend = empty_calendar(&server);
+            }
+            let event = || {
+                server.with_account(server.account_id(), |account| {
+                    let event = account.calendar_events.iter().next().unwrap().1;
+                    serde_json::to_value(event).unwrap()
+                })
+            };
+            let (before, rows) = (event(), backend.cached_components());
+            receive(&backend, "CANCEL", &mail_about(id, start, "NEEDS-ACTION"));
+            assert_eq!(event(), before, "{id} {shown}");
+            assert_eq!(backend.cached_components(), rows, "{id} {shown}");
+            assert_eq!(replies(&server), 0, "{id} {shown}");
+        }
+    }
+}
+
+/// The organizer cancels several days in one mail. The event of the one day goes.
+#[test]
+fn a_cancellation_of_several_days_deletes_a_day_without_its_series() {
+    let held = mail_about(
+        ";TZID=Europe/Berlin:20261116T090000",
+        "20261116T090000",
+        "NEEDS-ACTION",
+    );
+    let other = mail_about(
+        ";TZID=Europe/Berlin:20261123T090000",
+        "20261123T090000",
+        "NEEDS-ACTION",
+    );
+    for days in [format!("{held}{other}"), format!("{other}{held}")] {
+        let (server, backend) = invitation_to_one_day();
+        backend.refresh();
+        let sets = || {
+            let calls = server.method_calls();
+            calls
+                .iter()
+                .filter(|call| *call == "CalendarEvent/set")
+                .count()
+        };
+        let before = sets();
+        receive(&backend, "CANCEL", &days);
+        assert_eq!(sets() - before, 1, "only the deletion: {days}");
+        let left = server.with_account(server.account_id(), |account| {
+            account.calendar_events.iter().count()
+        });
+        assert_eq!(left, 0, "{days}");
+        assert!(backend.cached_components().is_empty(), "{days}");
+    }
 }
 
 /// Exchange writes the Windows name of a time zone, and the server stores the usual name.
