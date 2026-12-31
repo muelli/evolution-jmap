@@ -284,7 +284,7 @@ pub(crate) unsafe fn add_zone(
 
 /// The row of `rows` that has `time`, a time in a zone, as a time in UTC.
 ///
-/// The result is `None` if a row has the local time.
+/// The result is `None` if a row has the local time, or if `time` has no zone.
 ///
 /// # Safety
 ///
@@ -296,7 +296,8 @@ pub(crate) unsafe fn row_in_utc(
 ) -> Option<*mut ICalComponent> {
     // SAFETY: the contract of this function, and `rows` keeps its events alive.
     unsafe {
-        if i_cal_time_is_date(time.as_ptr()) != GFALSE {
+        let has_zone = !i_cal_time_get_timezone(time.as_ptr()).is_null();
+        if i_cal_time_is_date(time.as_ptr()) != GFALSE || !has_zone {
             return None;
         }
         let is_utc = |row: &*mut ICalComponent| {

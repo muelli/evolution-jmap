@@ -3968,3 +3968,46 @@ fn an_hour_that_is_first_named_with_no_zone_keeps_its_own_changes() {
         assert_eq!(days, wanted, "{name}");
     }
 }
+
+/// Offline, the calendar has one day of a series that it does not have.
+#[test]
+fn a_day_without_its_series_keeps_one_row_and_is_not_a_different_day() {
+    let zone = "Europe/Berlin";
+    let text = |id: &str, priority: u32| {
+        let times = [
+            time_line("DTSTART", zone, "20261230", 12),
+            time_line("DTEND", zone, "20261230", 13),
+        ];
+        let [start, end] = times;
+        format!(
+            "BEGIN:VEVENT\r\nUID:one-day\r\nDTSTAMP:20261201T000000Z\r\n{start}{end}\
+             RECURRENCE-ID{id}\r\nPRIORITY:{priority}\r\nSUMMARY:One day\r\nEND:VEVENT\r\n"
+        )
+    };
+    let priorities = |fixture: &Fixture| {
+        let rows = fixture.backend.cached_components().into_values();
+        let lines = rows.flat_map(|row| row.lines().map(str::to_owned).collect::<Vec<_>>());
+        let own = lines.filter(|line| line.starts_with("PRIORITY:"));
+        own.collect::<Vec<_>>()
+    };
+    let with_day = || {
+        let (fixture, _) = with_series(Some(zone), json!({"count": 5}), json!({}));
+        fixture.set_online(false);
+        fixture.save(&text(":20261230T110000Z", 1), None).unwrap();
+        assert_eq!(priorities(&fixture), ["PRIORITY:1"]);
+        fixture
+    };
+
+    let fixture = with_day();
+    let same = text(&format!(";TZID={zone}:20261230T120000"), 5);
+    fixture.save(&same, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    assert_eq!(priorities(&fixture), ["PRIORITY:5"], "the same day");
+
+    // 11:00 with no zone is not 11:00 in UTC.
+    let fixture = with_day();
+    let other = text(":20261230T110000", 5);
+    fixture.save(&other, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    let mut both = priorities(&fixture);
+    both.sort();
+    assert_eq!(both, ["PRIORITY:1", "PRIORITY:5"], "a different day");
+}
