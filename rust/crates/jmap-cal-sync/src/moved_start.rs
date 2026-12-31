@@ -702,7 +702,7 @@ fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Optio
     let period = |event: &CalendarEvent, start: &str| {
         let rule = event.recurrence_rule.as_ref()?;
         one_time_of(event)?;
-        let interval = i32::try_from(rule.interval.unwrap_or(1)).ok()?;
+        let interval = interval_of(rule)?;
         if rule.frequency == "daily" {
             let is_regular = rule.by_day.is_none() && rule.by_month_day.is_none();
             return (interval > 1 && is_regular && rule.by_month.is_none()).then_some(interval);
@@ -726,6 +726,12 @@ fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Optio
     Some(days_between(old, start)? % period)
 }
 
+/// The interval of `rule`. `None` for 0, which a rule that is not valid can have.
+fn interval_of(rule: &RecurrenceRule) -> Option<i32> {
+    let interval = i32::try_from(rule.interval.unwrap_or(1)).ok()?;
+    (interval > 0).then_some(interval)
+}
+
 /// How the days of `was` follow its start, if `now` has the start `start`.
 ///
 /// `None` if the rule does not follow the start, for example if it names a day that is not the one
@@ -743,7 +749,7 @@ pub(crate) fn shift_of_rule(
     let (old_rule, rule) = (was.recurrence_rule.as_ref()?, now.recurrence_rule.as_ref()?);
     let date = |start: &str| Some(start.parse::<DateTime>().ok()?.date());
     let (from, to) = (date(old)?, date(start)?);
-    let interval = i32::try_from(rule.interval.unwrap_or(1)).ok()?;
+    let interval = interval_of(rule)?;
     let is_same_interval = old_rule.interval.unwrap_or(1) == rule.interval.unwrap_or(1);
     if old_rule.frequency != rule.frequency {
         return None;
@@ -1451,6 +1457,14 @@ mod tests {
             ("WEEKLY;INTERVAL=2", "20", "WEEKLY;INTERVAL=2", Some(-8)),
             ("WEEKLY;INTERVAL=2", "21", "WEEKLY", Some(0)),
             ("DAILY;INTERVAL=7", "31", "WEEKLY", Some(3)),
+            // This rule is not valid, but a client can send it.
+            ("WEEKLY;INTERVAL=0", "29", "WEEKLY;INTERVAL=0", None),
+            (
+                "WEEKLY;INTERVAL=0;BYDAY=MO,WE",
+                "29",
+                "WEEKLY;INTERVAL=0;BYDAY=TU,TH",
+                None,
+            ),
             ("DAILY;INTERVAL=2", "31", "WEEKLY", None),
             ("DAILY;INTERVAL=2", "31", "DAILY;INTERVAL=2", Some(1)),
             ("DAILY;INTERVAL=2", "30", "DAILY;INTERVAL=2", Some(0)),
