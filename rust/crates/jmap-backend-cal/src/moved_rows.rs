@@ -193,7 +193,8 @@ impl NewRows {
 /// The occurrence `edited` at the time that its series has now, or `None` for "no change".
 ///
 /// The user or another client can have moved the series since the editor opened. EDS finds the
-/// row of an occurrence by its time, so the old time makes a second row.
+/// row of an occurrence by its time, so the old time makes a second row. With `has_zones`, the
+/// result also has a new time zone.
 ///
 /// # Safety
 ///
@@ -201,6 +202,7 @@ impl NewRows {
 pub(crate) unsafe fn day_after_moves(
     backend: *mut ECalMetaBackend,
     edited: *const gchar,
+    has_zones: bool,
 ) -> Option<CString> {
     // SAFETY: the contract of this function. `rows` keeps its events alive.
     unsafe {
@@ -227,7 +229,7 @@ pub(crate) unsafe fn day_after_moves(
             // The upload moves the days of an offline move, because it knows that version.
             let was = base_of(backend, &row, &text)?;
             let now = base_of(backend, &row, &rows_text(backend, &row)?)?;
-            jmap_cal_sync::occurrence_in_later_version(&text, &rows, [&was, &now])
+            jmap_cal_sync::occurrence_in_later_version(&text, &rows, [&was, &now], has_zones)
         }?;
         tracing::debug!(row, "an editor was open during a move of its series");
         CString::new(text).ok()

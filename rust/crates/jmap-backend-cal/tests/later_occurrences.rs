@@ -256,7 +256,8 @@ fn the_later_occurrences_keep_the_value_of_the_user() {
 }
 
 /// Another client deletes the edited occurrence, or the series does not have it any more. The new
-/// series has the other changes of that client, at the time that the editor shows.
+/// series has the other changes of that client, at the time that the editor shows. If that client
+/// moves the series, the new one moves too.
 #[test]
 fn the_later_occurrences_keep_a_change_of_another_client_without_the_edited_one() {
     let weekly = json!({"@type": "RecurrenceRule", "frequency": "weekly", "count": 8});
@@ -300,7 +301,8 @@ fn the_later_occurrences_keep_a_change_of_another_client_without_the_edited_one(
             assert_eq!(later["description"], "New", "{which}");
             assert_eq!(later["locations"][0]["name"], "Room 2", "{which}");
             let start = later["start"].as_str().unwrap().replace('-', "");
-            assert_eq!(start, format!("{day}T10:00:00"), "{which}");
+            let hour = if patch.get("start").is_some() { 14 } else { 10 };
+            assert_eq!(start, format!("{day}T{hour}:00:00"), "{which}");
             let rule = &later["recurrenceRule"];
             let expected = (&json!("daily"), &json!(count));
             assert_eq!((&rule["frequency"], &rule["count"]), expected, "{which}");

@@ -240,14 +240,15 @@ fn occurrence_from_one_of<'a>(
 ///
 /// Another client can have moved the series since the editor opened. `was` is the version that
 /// the editor showed, and `rows` has the texts in the calendar. `None` means "no change", also if
-/// only the time zone is different.
+/// only the time zone is different and `has_zones` is not set.
 pub fn occurrence_in_later_version(
     edited: &str,
     rows: &[String],
     [was, now]: [&str; 2],
+    has_zones: bool,
 ) -> Option<String> {
     let now = as_event(&series_lines(now)?);
-    if !has_other_time(was, &now) {
+    if !has_zones && !has_other_time(was, &now) {
         return None;
     }
     let day = day_of(edited)?;
@@ -300,7 +301,7 @@ fn with_unchanged_rule(edited: &str, was: &str) -> Option<String> {
 }
 
 /// The occurrence `edited` with the `RECURRENCE-ID` of `row`, or `None` for "no change".
-fn with_id_of(edited: &str, row: &str) -> Option<String> {
+pub fn with_id_of(edited: &str, row: &str) -> Option<String> {
     let is_id = |line: &String| is_line_of(line, "RECURRENCE-ID");
     let mut lines = own_lines(edited);
     let id = lines.iter_mut().find(|line| is_id(line))?;

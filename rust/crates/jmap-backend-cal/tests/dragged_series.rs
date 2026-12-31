@@ -2385,3 +2385,154 @@ fn an_editor_from_before_the_kept_versions_does_not_write_its_old_values() {
         assert!(saved.is_err(), "{has_changed_day}");
     }
 }
+
+/// How the editor of the occurrence on `day` shows the series `title`, with its rule.
+fn occurrence_in_editor(fixture: &Fixture, title: &str, zone: &str, day: &str) -> String {
+    let shown = row_of(fixture, title).replace("\r\n ", "");
+    let id = time_line("RECURRENCE-ID", zone, day, 10);
+    let shown = from_day(&shown, zone, day, 10);
+    shown.replacen("SUMMARY:", &format!("{id}SUMMARY:"), 1)
+}
+
+/// The editor of an occurrence is open while another client moves the series. The user then
+/// saves with "This and Future".
+#[test]
+fn an_open_editor_makes_a_later_series_at_the_time_of_a_moved_one() {
+    let berlin = "Europe/Berlin";
+    for (to, hour, day, id_in_utc, own_hour, is_online) in [
+        (berlin, 14, "20261231", None, None, true),
+        ("Asia/Tokyo", 20, "20261231", Some("T090000Z"), None, false),
+        ("", 14, "20261231", None, None, true),
+        ("all day", 0, "20261231", None, None, true),
+        // The user selects a different time in the editor.
+        ("Asia/Tokyo", 20, "20261231", None, Some(16), true),
+        // Only the time zone is new.
+        ("Asia/Tokyo", 10, "20261228", None, Some(16), false),
+        // From the first occurrence on, the series stays one event.
+        (berlin, 14, "20261228", Some("T090000Z"), None, true),
+    ] {
+        let name = format!("{to:?} {hour} {day} {id_in_utc:?} {own_hour:?} {is_online}");
+        let days = |hour: u32| {
+            json!({
+                format!("2027-01-02T{hour:02}:00:00"): {"excluded": true},
+                format!("2027-01-03T{hour:02}:00:00"): {"title": "Own"},
+            })
+        };
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 8}), days(10));
+        let mut editor = occurrence_in_editor(&fixture, "Daily", berlin, day);
+        if let Some(time) = id_in_utc {
+            editor = with_utc_id(&editor, &format!("{day}{time}"));
+        }
+
+        let is_all_day = to == "all day";
+        let zone = Some(to).filter(|zone| !zone.is_empty() && !is_all_day);
+        let mut patch = json!({
+            "start": format!("2026-12-28T{hour:02}:00:00"),
+            "timeZone": zone,
+            "description": "Theirs",
+            "recurrenceOverrides": days(hour),
+        });
+        if is_all_day {
+            patch["showWithoutTime"] = json!(true);
+            patch["duration"] = json!("P1D");
+        }
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+
+        fixture.set_online(is_online);
+        let mut edited = editor.replace("SUMMARY:Daily", "SUMMARY:Later");
+        if let Some(own) = own_hour {
+            let time = |name: &str, hour| time_line(name, berlin, day, hour);
+            let old = [time("DTSTART", 10), time("DTEND", 11)];
+            let new = [time("DTSTART", own), time("DTEND", own + 1)];
+            for (old, new) in old.iter().zip(&new) {
+                assert!(edited.contains(old), "{name}: {edited}");
+                edited = edited.replace(old, new);
+            }
+        }
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&edited, scope).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let is_first = day == "20261228";
+        let (new_hour, zone) = match own_hour {
+            Some(own) => (own, Some(berlin)),
+            None => (hour, zone),
+        };
+        let later = on_server(&fixture, "Later");
+        let first_day = if is_first { "2026-12-28" } else { "2026-12-31" };
+        let start = format!("{first_day}T{new_hour:02}:00:00");
+        assert_eq!(later["start"], start, "{name}: {later}");
+        assert_eq!(later["timeZone"], json!(zone), "{name}: {later}");
+        assert_eq!(later["description"], "Theirs", "{name}: {later}");
+        let is_whole_day = later["showWithoutTime"] == true;
+        assert_eq!(is_whole_day, is_all_day, "{name}: {later}");
+        let mut wanted = days(new_hour);
+        let count = if is_first { 8 } else { 5 };
+        if !is_first {
+            // As the local calendar of EDS, the new series has no changed days.
+            wanted
+                .as_object_mut()
+                .unwrap()
+                .retain(|_, day| day["excluded"] == true);
+        }
+        assert_eq!(later["recurrenceRule"]["count"], count, "{name}: {later}");
+        assert_eq!(later["recurrenceOverrides"], wanted, "{name}: {later}");
+
+        let state = fixture.server.state();
+        let state = state.lock().unwrap();
+        let events = &state.account(&account).unwrap().calendar_events;
+        assert_eq!(
+            events.iter().count(),
+            if is_first { 1 } else { 2 },
+            "{name}"
+        );
+        if !is_first {
+            let event = serde_json::to_value(events.get(&id).unwrap()).unwrap();
+            assert_eq!(event["recurrenceRule"]["count"], 3, "{name}: {event}");
+            let days = &event["recurrenceOverrides"];
+            let is_empty = days.as_object().is_none_or(|days| days.is_empty());
+            assert!(is_empty, "{name}: {event}");
+        }
+    }
+}
+
+/// As above, but the user moves a new series offline, before or after its upload.
+#[test]
+fn an_open_editor_makes_a_later_series_after_an_offline_move_of_a_new_one() {
+    let berlin = "Europe/Berlin";
+    for (from, to, hour, is_uploaded) in [
+        (berlin, berlin, 14, false),
+        (berlin, "Asia/Tokyo", 20, true),
+        ("", "", 14, true),
+    ] {
+        let name = format!("{from:?} {to:?} {hour} {is_uploaded}");
+        let fixture = with_new_series(from);
+        let editor = occurrence_in_editor(&fixture, "Later", from, "20270101");
+        let moved = from_day(&row_of(&fixture, "Later"), to, "20261230", hour);
+        fixture.modify_all(&moved).unwrap();
+        if is_uploaded {
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+        }
+        let edited = editor.replace("SUMMARY:Later", "SUMMARY:Last");
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&edited, scope).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let last = on_server(&fixture, "Last");
+        assert_eq!(last["start"], at("2027-01-01"), "{name}: {last}");
+        let zone = Some(to).filter(|zone| !zone.is_empty());
+        assert_eq!(last["timeZone"], json!(zone), "{name}: {last}");
+        assert_eq!(last["recurrenceRule"]["count"], 4, "{name}: {last}");
+        let later = on_server(&fixture, "Later");
+        assert_eq!(later["start"], at("2026-12-30"), "{name}: {later}");
+        assert_eq!(later["recurrenceRule"]["count"], 2, "{name}: {later}");
+        let wanted = json!({at("2026-12-31"): {"excluded": true}});
+        assert_eq!(later["recurrenceOverrides"], wanted, "{name}: {later}");
+    }
+}

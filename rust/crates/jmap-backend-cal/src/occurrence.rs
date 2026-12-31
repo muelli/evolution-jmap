@@ -572,6 +572,17 @@ pub(crate) unsafe fn shown(
             return None;
         }
         let (start, end) = times_at(cache, series.as_ptr(), &rid, cancellable)?;
+        let first = Owned::from_raw(i_cal_component_get_dtstart(series.as_ptr()))?;
+        let has_zone = i_cal_time_is_utc(first.as_ptr()) != GFALSE
+            || zone_name_of_start(series.as_ptr())
+                .and_then(|name| Owned::from_raw(name))
+                .is_some();
+        if !has_zone {
+            // EDS gives the times of a series with no time zone in UTC.
+            for time in [&start, &end] {
+                i_cal_time_set_timezone(time.as_ptr(), ptr::null_mut());
+            }
+        }
         let copy = i_cal_component_clone(series.as_ptr());
         i_cal_component_set_recurrenceid(copy, rid.as_ptr());
         let component = Owned::from_raw(e_cal_component_new_from_icalcomponent(copy))?;

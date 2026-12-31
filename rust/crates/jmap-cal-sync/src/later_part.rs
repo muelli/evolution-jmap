@@ -7,13 +7,14 @@
 //! version of that event, so a save has no base for it. The changes that another client made to
 //! the series after the editor opened must therefore be in the text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counted_start::{event_to_ical, ical_to_event_with_iana_zones};
 use jmap_object_sync::with_edits_since;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::Value;
 
+use crate::moved_start::{Kind, last_day, later_days, new_id, one_time_of};
 use crate::{Events, ICALENDAR_MEMBER};
 
 /// The properties with the rules of a series.
@@ -99,6 +100,12 @@ pub fn joined_part(
         let member = (RELATIONS.to_owned(), Value::Object(relations));
         joined.extra.extend([member]);
     }
+    if user.recurrence_rule != was.recurrence_rule
+        && let Some(end) = end_at_new_time(&user, &joined)
+        && let Some(rule) = &mut joined.recurrence_rule
+    {
+        rule.until = Some(end);
+    }
     let lines_of = |event: &CalendarEvent| event.extra.get(ICALENDAR_MEMBER).cloned();
     if lines_of(&was) != lines_of(&user) {
         joined.extra.remove(ICALENDAR_MEMBER);
@@ -108,12 +115,35 @@ pub fn joined_part(
     let text = event_to_ical(&joined);
     let mut lines = own_lines(&text);
     lines.retain(|line| !is_line_of(line, "UID"));
+    let rules_of = |lines: &[String]| {
+        let rules = lines.iter().filter(|line| is_rule(line));
+        rules.cloned().collect::<BTreeSet<_>>()
+    };
+    if joined.time_zone != now.time_zone && rules_of(&edited_lines) == rules_of(&was_lines) {
+        // These lines have the times of the series, which are other times in the zone of the user.
+        lines.retain(|line| !is_rule(line));
+        lines.extend(now_lines.iter().filter(|line| is_rule(line)).cloned());
+    }
     // Only the edited text knows the name of the occurrence.
     let names = ["UID", "RECURRENCE-ID"];
     let is_name = |line: &&String| names.iter().any(|name| is_line_of(line, name));
     lines.extend(edited_lines.iter().filter(is_name).cloned());
     lines.extend(files.into_iter().cloned());
     Some(format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
+}
+
+/// The last day of the series `edited` at the time of `joined`, if the start has another time.
+fn end_at_new_time(edited: &CalendarEvent, joined: &CalendarEvent) -> Option<String> {
+    let start = joined.start.as_deref()?;
+    let kind = Kind::of(joined);
+    if edited.start.as_deref() == Some(start) && Kind::of(edited) == kind {
+        return None;
+    }
+    // Other rules have more than one time in a day.
+    one_time_of(edited).and(one_time_of(joined))?;
+    let last = last_day(edited.recurrence_rule.as_ref()?.until.as_deref()?, edited)?;
+    let later = later_days(edited, start, &kind, joined);
+    Some(new_id(&last, start, later))
 }
 
 /// Whether two versions of a series have the same start and the same rule.
@@ -320,6 +350,36 @@ mod tests {
             let joined = joined_part(&edited, was, now).unwrap();
             assert!(joined.contains(new), "{joined}");
             assert!(joined.contains(comment), "{joined}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_moved_series_keeps_its_last_day() {
+        let text = |start: &str, until: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:1\r\nDTSTART;TZID={start}\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=DAILY;UNTIL={until}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let (old, own) = (
+            "Europe/Berlin:20270101T100000",
+            "Europe/Berlin:20270101T160000",
+        );
+        let new = "America/New_York:20270101T200000";
+        let was = text(old, "20270106T090000Z");
+        let now = text(new, "20270107T010000Z");
+        for (edited, end) in [
+            // The user selects an earlier last day.
+            (text(old, "20270104T090000Z"), "20270105T010000Z"),
+            // The user selects only a different start.
+            (text(own, "20270106T090000Z"), "20270107T010000Z"),
+        ] {
+            let [was, now] = [&was, &now].map(|event| ShownOccurrence {
+                event: Some(event),
+                series: event,
+            });
+            let joined = joined_part(&edited, was, now).unwrap();
+            assert!(joined.contains(&format!("UNTIL={end}")), "{joined}");
         }
     }
 

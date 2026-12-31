@@ -3040,8 +3040,10 @@ unsafe fn text_for_split(
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
         // The start of the edit can have a different zone, in which a deleted day is another day.
         write_days_as_in_row(backend, &row, event.as_ptr());
-        let event = match joined_part(backend, &cache, &event, None, parsed_event(opened).as_ref())
-        {
+        let shown = open_editor::shown_rows(backend, event.as_ptr());
+        let opened = parsed_event(opened);
+        let (opened, shown) = (opened.as_ref(), shown.as_ref());
+        let event = match joined_part(backend, &cache, &event, None, opened, shown) {
             Some(joined) => parsed_event(joined.as_ptr())?,
             None => {
                 remove_x_properties(event.as_ptr(), X_JMAP_UID);
@@ -3061,6 +3063,46 @@ unsafe fn text_for_split(
     }
 }
 
+/// The edit `shown` of an occurrence and all later ones, as an editor from after the move writes it.
+///
+/// `moved` has the id that the occurrence has now, and `rows` the rows that the editor showed, if
+/// they were an offline edit. `None` means "no change".
+///
+/// # Safety
+///
+/// `backend` must be a live instance.
+unsafe fn later_part_of_today(
+    backend: *mut ECalMetaBackend,
+    shown: &Owned<ICalComponent>,
+    moved: &CStr,
+    rows: Option<&later_part::Rows>,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        let text = marshal::ical_from_component(shown.as_ptr())?;
+        let text = jmap_cal_sync::with_id_of(&text, &moved.to_string_lossy())?;
+        let event = parsed_event(cstring_lossy(&text).as_ptr())?;
+        let text = joined_part(backend, &cache, &event, None, Some(shown), rows)?;
+
+        // The text has all changes of today, so it starts from the row of today.
+        let time = occurrence::time_of(cache.as_ptr(), event.as_ptr())?;
+        let uid = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        let today = missing_files::Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
+        let is_day = |row: &*mut ICalComponent| {
+            files::occurrence_of(*row).is_some() && occurrence::is_at(cache.as_ptr(), *row, &time)
+        };
+        let series = || {
+            let mut rows = today.events();
+            rows.find(|row| files::occurrence_of(*row).is_none())
+        };
+        let row = today.events().find(is_day).or_else(series)?;
+        let row = marshal::ical_from_component(row)?;
+        let text = ops::with_private_of(&text.to_string_lossy(), &row);
+        CString::new(text).ok()
+    }
+}
+
 /// [`later_part::joined`] with the rows of `cache`, the cache of `backend`.
 ///
 /// # Safety
@@ -3072,20 +3114,20 @@ unsafe fn joined_part(
     event: &Owned<ICalComponent>,
     before: Option<&Owned<ICalComponent>>,
     opened: Option<&Owned<ICalComponent>>,
+    shown: Option<&later_part::Rows>,
 ) -> Option<CString> {
     // SAFETY: the contract of this function. `Owned` has live objects.
     unsafe {
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
         let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
         let extra = component_extra(cache.as_ptr(), &row).unwrap_or_default();
-        let shown = open_editor::shown_rows(backend, event.as_ptr());
         later_part::joined(
             cache.as_ptr(),
             event,
             before,
             opened,
             &later_part::Rows::of(&rows),
-            shown.as_ref(),
+            shown,
             &extra,
         )
     }
@@ -4435,17 +4477,32 @@ unsafe fn text_after_upload(
                 }
             }
         }
+        let is_later = scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE;
+        let moved = is_later.then(|| day_after_upload(backend, &id, &saved, &event));
+        let moved = moved.flatten().map(|moved| {
+            // The editions have the uid that the row had.
+            let shown = open_editor::shown_rows(backend, event.as_ptr());
+            (moved, shown)
+        });
         for event in [&event, &before] {
             i_cal_component_set_uid(event.as_ptr(), cstring_lossy(&id).as_ptr());
             set_jmap_uid(event.as_ptr(), &uid);
         }
         files::replace_deleted(&event, &before, &rows);
+        if let Some((moved, shown)) = moved {
+            let moved = marshal::ical_from_component(moved.as_ptr())?;
+            let moved = cstring_lossy(&moved);
+            let text = later_part_of_today(backend, &event, &moved, shown.as_ref());
+            if text.is_some() {
+                return text;
+            }
+        }
         let is_split =
             scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE || scope == E_CAL_OBJ_MOD_THIS_AND_PRIOR;
         // EDS makes a new event from this text, so it needs no base. With no stamp, nothing
         // compares it with an older version.
         let for_split = || {
-            if let Some(joined) = joined_part(backend, &cache, &event, Some(&before), None) {
+            if let Some(joined) = joined_part(backend, &cache, &event, Some(&before), None, None) {
                 return Some(joined);
             }
             let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
@@ -4797,8 +4854,17 @@ unsafe extern "C" fn modify_objects_sync(
                         let given = of_version.as_ref().map_or(given, |text| text.as_ptr());
                         let text = of_version.as_ref().map_or(text, |text| text.as_ptr());
                         let moved = guard("day_after_moves", None, || {
-                            let scope = scope.filter(|scope| *scope == E_CAL_OBJ_MOD_THIS);
-                            scope.and_then(|_| day_after_moves(backend.cast(), text))
+                            let scope = scope?;
+                            if scope == E_CAL_OBJ_MOD_THIS {
+                                return day_after_moves(backend.cast(), text, false);
+                            }
+                            if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE {
+                                return None;
+                            }
+                            let moved = day_after_moves(backend.cast(), text, true)?;
+                            let shown = parsed_event(text)?;
+                            let rows = open_editor::shown_rows(backend.cast(), shown.as_ptr());
+                            later_part_of_today(backend.cast(), &shown, &moved, rows.as_ref())
                         });
                         let text = moved.as_ref().map_or(text, |text| text.as_ptr());
                         let with_end = guard("text_with_shown_end", None, || {

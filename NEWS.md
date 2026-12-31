@@ -48,6 +48,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The editor of a repeating event with a changed day was open for a long time, and another
   device changed the event many times. When you then saved the editor, all these changes went
   away with no message. Now Evolution tells you that it cannot save this old version.
+- The editor of one day of a repeating event was open, and another device or you moved the
+  event. When you then saved with "This and Future", the new event had the old time, that day
+  could show two times, and a day that you had deleted could return, also on the server. Now
+  the new event has the new time and its correct days.
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.

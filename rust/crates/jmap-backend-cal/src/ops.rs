@@ -902,6 +902,31 @@ pub(crate) fn without_private(text: &str) -> String {
     edit_base::without_property(&text, GIVEN_UID).0
 }
 
+/// `text` with the stamp and the properties of `backend.rs` that `row` has, and no others.
+///
+/// Without them, the save does not find an event that came from another calendar.
+pub(crate) fn with_private_of(text: &str, row: &str) -> String {
+    const UID: &str = "X-JMAP-UID";
+    let text = edit_base::unstamp(&without_private(text)).0;
+    let mut text = edit_base::without_property(&text, UID).0;
+    if let Some(stamp) = edit_base::unstamp(row).1 {
+        text = edit_base::stamp(&text, "VEVENT", &stamp);
+    }
+    for name in [
+        UID,
+        EDITION,
+        GIVEN_SENT,
+        GIVEN_BASE,
+        CREATED_AGAIN,
+        GIVEN_UID,
+    ] {
+        if let Some(value) = edit_base::without_property(row, name).1 {
+            text = edit_base::with_property(&text, "VEVENT", name, &value);
+        }
+    }
+    text
+}
+
 /// How the new event `icalendar` gets into the calendar, if Evolution moved or copied it.
 ///
 /// `sent` is the uid in an earlier create of the event that got no answer.
@@ -1555,6 +1580,21 @@ pub fn on_source_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_gets_the_stamp_and_the_names_of_its_row() {
+        let text = |lines: &str| format!("BEGIN:VEVENT\r\nUID:1\r\n{lines}END:VEVENT\r\n");
+        let edited = text("X-JMAP-BASE:old\r\nX-JMAP-EDITION:e1\r\nX-JMAP-GIVEN-BASE:b\r\n");
+        let row =
+            text("X-JMAP-BASE:new\r\nX-JMAP-EDITION:e2\r\nX-JMAP-UID:u\r\nX-JMAP-GIVEN-UID:g\r\n");
+        let of_row = |text: &str| {
+            let names = ["X-JMAP-BASE", "X-JMAP-UID", EDITION, GIVEN_UID, GIVEN_BASE];
+            names.map(|name| edit_base::without_property(text, name).1)
+        };
+        let result = with_private_of(&edited, &row);
+        assert_eq!(of_row(&result), of_row(&row), "{result}");
+        assert_eq!(of_row(&result)[0].as_deref(), Some("new"));
+    }
 
     #[test]
     fn only_an_error_that_stays_is_a_refused_save() {
