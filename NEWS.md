@@ -1105,6 +1105,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You selected another time zone for a repeating event that has an additional date. A changed
   or deleted date of the event could then lose that change, if it got the same date and time
   as the additional one had before. Now the change stays.
+- The connection to the server failed, for example during a short loss of the network, and the
+  server was then available again. Sometimes a calendar or an address book did not connect
+  again. Your offline changes waited, and changes from other devices did not show, without a
+  message. Now it connects again.
 
 ## 0.8.2 (2026-12-28)
 

@@ -53,6 +53,7 @@ pub mod api_token;
 pub mod callback;
 pub mod cancel;
 pub mod connect;
+mod connection_status;
 pub mod deadline;
 pub mod deleted_creates;
 pub mod editions;

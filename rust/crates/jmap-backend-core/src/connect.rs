@@ -36,6 +36,7 @@ use jmap_proto::Id;
 
 use crate::api_token::source_uses_api_token;
 use crate::cancel::observe;
+use crate::connection_status::Attempt;
 use crate::error::{invalid_arg_gerror, message_cstring, set_raw_gerror};
 use crate::i18n::{translate, translate_with};
 use crate::marshal::password as stored_password;
@@ -540,6 +541,11 @@ where
         return None;
     }
 
+    // Each return without a connection drops this, and the drop starts the check.
+    // SAFETY: `source` is a valid ESource, checked non-NULL above. EDS holds
+    // its connect lock during `connect_sync`.
+    let attempt = unsafe { Attempt::start(source) };
+
     // SAFETY: `source` is a valid ESource, checked non-NULL above.
     let account_id = unsafe { crate::marshal::read_string(eds_sys::e_source_get_uid(source)) };
     if let Some(account_id) = account_id.as_deref() {
@@ -651,6 +657,7 @@ where
         Ok(opened) => {
             // SAFETY: as above.
             unsafe { write_auth_result(out_auth_result, ACCEPTED_AUTH_RESULT) };
+            attempt.succeed();
             Some(opened)
         }
         Err(failure) => {
