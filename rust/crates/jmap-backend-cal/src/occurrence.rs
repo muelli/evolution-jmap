@@ -230,9 +230,6 @@ pub(crate) unsafe fn row_at(cache: *mut ECalCache, uid: &CString, id: &CStr) -> 
         let found = if i_cal_time_is_utc(wanted.as_ptr()) != GFALSE {
             row_with_time(cache, &rows, &wanted)?
         } else {
-            let series = rows.events().find(|row| occurrence_of(*row).is_none())?;
-            let zone = zone_of_start(cache, series)?;
-            i_cal_time_set_timezone(wanted.as_ptr(), zone.as_ptr());
             row_in_utc(cache, &rows, &wanted)?
         };
         let found = cstring_lossy(&occurrence_of(found)?);
@@ -255,8 +252,9 @@ unsafe fn row_with_time(
         .find(|row| unsafe { is_at(cache, *row, time) })
 }
 
-/// The row of `rows` that has `time`, a time in a zone, as a time in UTC.
+/// The row of `rows` that has `time`, a local time, as a time in UTC.
 ///
+/// If `time` has no zone, it gets that of the series, because libical compares it by its digits.
 /// The result is `None` if a row has the local time.
 ///
 /// # Safety
@@ -271,6 +269,12 @@ pub(crate) unsafe fn row_in_utc(
     unsafe {
         if i_cal_time_is_date(time.as_ptr()) != GFALSE {
             return None;
+        }
+        if i_cal_time_get_timezone(time.as_ptr()).is_null() {
+            let series = rows.events().find(|row| occurrence_of(*row).is_none())?;
+            let start = start_of(cache, series)?;
+            let zone = NonNull::new(i_cal_time_get_timezone(start.as_ptr()))?;
+            i_cal_time_set_timezone(time.as_ptr(), zone.as_ptr());
         }
         let is_utc = |row: &*mut ICalComponent| {
             Owned::from_raw(i_cal_component_get_recurrenceid(*row))
