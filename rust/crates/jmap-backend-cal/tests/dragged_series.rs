@@ -2536,3 +2536,32 @@ fn an_open_editor_makes_a_later_series_after_an_offline_move_of_a_new_one() {
         assert_eq!(later["recurrenceOverrides"], wanted, "{name}: {later}");
     }
 }
+
+/// The server has no length for the event. Evolution writes an end that is equal to the start.
+#[test]
+fn an_open_editor_of_a_series_with_no_length_keeps_the_time_of_another_client() {
+    for is_online in [true, false] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), json!({}));
+        let account = fixture.server.account_id();
+        let update = |patch| {
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+        };
+        update(json!({ "duration": null }));
+        let start = time_line("DTSTART", "Europe/Berlin", "20261228", 10);
+        let edited = row(&fixture).replace("SUMMARY:Daily", "SUMMARY:New");
+        assert!(
+            edited.contains(&start) && !edited.lines().any(is_end),
+            "{edited}"
+        );
+        let end = start.replace("DTSTART", "DTEND");
+        let edited = edited.replace(&start, &format!("{start}{end}"));
+        update(json!({"start": "2026-12-28T14:00:00"}));
+        fixture.set_online(is_online);
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "New");
+        assert_eq!(event["start"], "2026-12-28T14:00:00", "online={is_online}");
+    }
+}

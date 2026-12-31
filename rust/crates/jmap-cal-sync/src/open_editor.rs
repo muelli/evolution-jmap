@@ -110,10 +110,15 @@ impl Side {
     }
 
     /// The start with its time zone, and the length.
-    fn times(&self) -> Option<(impl PartialEq + '_, &String)> {
+    fn times(&self) -> Option<(impl PartialEq + '_, &str)> {
         let event = self.event.as_ref()?;
         let start = (&event.start, &event.time_zone, event.show_without_time);
-        Some((start, event.duration.as_ref()?))
+        // RFC 5545 section 3.6.1: this is the length of an event that names none.
+        let none = match event.show_without_time {
+            Some(true) => "P1D",
+            _ => "PT0S",
+        };
+        Some((start, event.duration.as_deref().unwrap_or(none)))
     }
 }
 
@@ -316,6 +321,19 @@ mod tests {
             (&[user], &[old], &[old, place], &[place, user]),
         ] {
             assert_eq!(joined(edited, was, now), expected);
+        }
+    }
+
+    /// Evolution writes an end for an event that has none.
+    #[test]
+    fn an_event_with_no_length_has_the_later_start() {
+        let day = |day: u8| format!("DTSTART;VALUE=DATE:202701{day:02}\r\n");
+        let hour = |hour: u8| format!("DTSTART:20270101T{hour}0000\r\n");
+        for (old, end, later) in [
+            (day(1), "DTEND;VALUE=DATE:20270102\r\n", day(5)),
+            (hour(10), "DTEND:20270101T100000\r\n", hour(14)),
+        ] {
+            assert_eq!(joined(&[&old, end], &[&old], &[&later]), [later]);
         }
     }
 
