@@ -26,8 +26,11 @@ const MAX_TIMES_IN_A_DAY: u64 = 100;
 const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
 
-/// The part of a series with no `COUNT` that counts: 10 years.
+/// The part of a series with no `COUNT` that counts at least: 10 years.
 const WINDOW: u64 = 3_653 * DAY;
+
+/// 2036-01-01. A view makes each occurrence from the start of the series to the present.
+const HORIZON: i64 = 24_106 * DAY as i64;
 
 /// Tells whether `rule`, as an `RRULE`, has too many occurrences after `start`.
 ///
@@ -50,7 +53,7 @@ pub(crate) fn is_too_large(start: &str, rule: &RecurrenceRule) -> bool {
             let times = times.into_iter().fold(1, u64::saturating_mul);
             let occurrences = match rule.count {
                 Some(count) => count.into(),
-                None => times.saturating_mul(window(start, &rule) / DAY),
+                None => times.saturating_mul(days_named(&rule, window(start, &rule))),
             };
             return times > MAX_TIMES_IN_A_DAY || occurrences > MAX_OCCURRENCES;
         }
@@ -100,7 +103,12 @@ fn is_too_large_in_a_day(start: i64, unit: u64, rule: &RecurrenceRule) -> bool {
     let (occurrences, steps) = match rule.count {
         Some(count) => {
             let periods = u64::from(count) / expanded;
-            (count.into(), periods.saturating_mul(cycle) / selected)
+            let steps = periods.saturating_mul(cycle) / selected;
+            // To store it, EDS looks at each minute of each year up to the last occurrence.
+            if steps.saturating_mul(step) > 2 * WINDOW {
+                return true;
+            }
+            (count.into(), steps)
         }
         None => {
             let steps = window(start, rule) / step;
@@ -108,18 +116,50 @@ fn is_too_large_in_a_day(start: i64, unit: u64, rule: &RecurrenceRule) -> bool {
             (periods.saturating_mul(expanded), steps)
         }
     };
-    // EDS looks at each year up to the last occurrence, and at each minute of it.
-    let is_too_long = steps.saturating_mul(step) > 2 * WINDOW;
-    occurrences > MAX_OCCURRENCES || steps > MAX_STEPS || is_too_long
+    occurrences > MAX_OCCURRENCES || steps > MAX_STEPS
 }
 
-/// The seconds from `start` to the end of a rule with no `COUNT`, at most [`WINDOW`].
+/// The number of days that a rule by the day or longer names in `window` seconds, at most.
+fn days_named(rule: &RecurrenceRule, window: u64) -> u64 {
+    let size = |length: usize, all: u64| (length as u64).min(all);
+    // The days that `by_day` names in a period with `weeks` weeks.
+    let weekdays = |weeks: u64| {
+        let days = rule.by_day.as_ref()?.iter();
+        let days = days.map(|day| day.nth_of_period.map_or(weeks, |_| 1));
+        Some(days.fold(0, u64::saturating_add).min(7 * weeks))
+    };
+    let dates = rule.by_month_day.as_ref().map(|days| size(days.len(), 31));
+    let of_month = weekdays(5).or(dates).unwrap_or(1);
+    let months = match &rule.by_month {
+        Some(months) => size(months.len(), 12),
+        None if dates.is_some() => 12,
+        None => 1,
+    };
+    let (period, named) = match rule.frequency.to_ascii_lowercase().as_str() {
+        "yearly" => {
+            let weeks = rule.by_week_no.as_ref().map(|weeks| size(weeks.len(), 53));
+            let of_weeks = weeks.map(|weeks| weeks * weekdays(1).unwrap_or(1));
+            let of_year = rule.by_year_day.as_ref().map(|days| size(days.len(), 366));
+            let has_no_month = rule.by_month.is_none() && dates.is_none();
+            let any_weekday = weekdays(53).filter(|_| has_no_month);
+            let named = of_weeks.or(any_weekday).or(of_year);
+            (365, named.unwrap_or(months * of_month))
+        }
+        "monthly" => (28, of_month.min(31)),
+        "weekly" => (7, weekdays(1).unwrap_or(1)),
+        _ => (1, 1),
+    };
+    let interval = u64::from(rule.interval.unwrap_or(1).max(1));
+    let periods = window / (period * DAY).saturating_mul(interval) + 1;
+    periods.saturating_mul(named)
+}
+
+/// The seconds from `start` to the end of a rule with no `COUNT`, or to the last day that counts.
 fn window(start: i64, rule: &RecurrenceRule) -> u64 {
+    let last = start.saturating_add(WINDOW as i64).max(HORIZON);
     let until = rule.until.as_deref().and_then(to_ical_date_time);
-    let until = until.as_deref().and_then(instant);
-    until.map_or(WINDOW, |until| {
-        u64::try_from(until.saturating_sub(start)).map_or(0, |time| time.min(WINDOW))
-    })
+    let until = until.as_deref().and_then(instant).unwrap_or(last);
+    u64::try_from(until.min(last).saturating_sub(start)).unwrap_or(0)
 }
 
 /// The number of values that a list names, or 1 for no list.

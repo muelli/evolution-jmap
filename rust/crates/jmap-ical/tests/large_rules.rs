@@ -82,6 +82,107 @@ fn a_rule_with_too_many_occurrences_is_left_out() {
     );
 }
 
+fn event_from(start: &str, rule: &Value) -> CalendarEvent {
+    let mut event = event(rule);
+    event.start = Some(start.to_owned());
+    event
+}
+
+/// EDS makes each occurrence from the start on, also for a view of the present month.
+#[test]
+fn a_rule_with_many_occurrences_in_the_past_is_left_out() {
+    let day_and_hours = json!({"frequency": "daily", "byHour": all(24)});
+    let long_ago = json!({"frequency": "hourly", "until": "2027-01-01T00:00:00"});
+    for (start, rule) in [
+        ("1601-01-01T09:00:00", json!({"frequency": "hourly"})),
+        ("1970-01-01T09:00:00", json!({"frequency": "hourly"})),
+        ("1970-01-01T09:00:00", day_and_hours),
+        ("1601-01-01T09:00:00", long_ago),
+        ("0001-01-01T09:00:00", json!({"frequency": "daily"})),
+    ] {
+        assert!(
+            !maps_recurrence(&event_from(start, &rule)),
+            "{start} {rule}"
+        );
+    }
+    // These name each day, or nearly each day, of 2,035 years.
+    let days = ["mo", "tu", "we", "th", "fr", "sa", "su"].map(|day| json!({"day": day}));
+    let dates: Vec<u32> = (1..=31).collect();
+    let weeks: Vec<u32> = (1..=53).collect();
+    let year_days: Vec<u32> = (1..=366).collect();
+    for rule in [
+        json!({"frequency": "weekly", "byDay": days}),
+        json!({"frequency": "monthly", "byDay": days}),
+        json!({"frequency": "monthly", "byMonthDay": dates}),
+        json!({"frequency": "yearly", "byDay": days}),
+        json!({"frequency": "yearly", "byMonthDay": dates}),
+        json!({"frequency": "yearly", "byMonth": ["1", "2", "3", "4", "5"], "byMonthDay": dates}),
+        json!({"frequency": "yearly", "byYearDay": year_days}),
+        json!({"frequency": "yearly", "byWeekNo": weeks, "byDay": days}),
+    ] {
+        let event = event_from("0001-01-01T09:00:00", &rule);
+        assert!(!maps_recurrence(&event), "{rule}");
+    }
+}
+
+#[test]
+fn a_usual_rule_with_an_old_start_stays() {
+    let weekdays = json!([{"day": "mo"}, {"day": "we"}]);
+    for (start, rule) in [
+        ("2015-06-01T09:00:00", json!({"frequency": "hourly"})),
+        ("1970-01-01T09:00:00", json!({"frequency": "daily"})),
+        (
+            "1970-01-01T09:00:00",
+            json!({"frequency": "daily", "byHour": [8, 12, 18]}),
+        ),
+        // Some programs give a birthday with no year such a start.
+        ("0001-05-03T00:00:00", json!({"frequency": "yearly"})),
+        (
+            "0001-05-03T00:00:00",
+            json!({"frequency": "yearly", "byMonth": ["5"], "byMonthDay": [3]}),
+        ),
+        (
+            "0001-05-03T00:00:00",
+            json!({"frequency": "monthly", "byMonthDay": [3, -1]}),
+        ),
+        (
+            "0001-05-03T00:00:00",
+            json!({"frequency": "weekly", "interval": 2, "byDay": weekdays}),
+        ),
+        (
+            "1601-01-01T09:00:00",
+            json!({"frequency": "hourly", "until": "1602-01-01T00:00:00"}),
+        ),
+        (
+            "0001-05-03T00:00:00",
+            json!({"frequency": "yearly", "byYearDay": [1, 100]}),
+        ),
+    ] {
+        assert!(maps_recurrence(&event_from(start, &rule)), "{start} {rule}");
+    }
+}
+
+/// Some programs write each change of the clock from the year 1 on.
+#[test]
+fn a_change_of_the_clock_with_an_old_start_stays() {
+    for start in ["0001-01-01T02:00:00", "1601-10-28T03:00:00"] {
+        let last_sunday = json!({"frequency": "yearly", "byMonth": ["10"],
+            "byDay": [{"day": "su", "nthOfPeriod": -1}]});
+        let each_sunday = json!({"frequency": "yearly", "byMonth": ["10"],
+            "byDay": [{"day": "su"}], "byMonthDay": [25, 26, 27, 28, 29, 30, 31]});
+        for rule in [last_sunday, each_sunday] {
+            assert!(maps_recurrence(&event_from(start, &rule)), "{start} {rule}");
+            let observance = json!({"start": start, "offsetFrom": "+0200", "offsetTo": "+0100",
+                "recurrenceRules": [rule]});
+            let mut event = event(&json!({"frequency": "daily"}));
+            event.time_zones =
+                serde_json::from_value(json!({"/Own": {"tzId": "Own", "standard": [observance]}}))
+                    .unwrap();
+            assert!(defines_time_zone(&event, "/Own"), "{start} {rule}");
+        }
+    }
+}
+
 /// The reader looks at each hour, minute or second until it finds the next occurrence.
 #[test]
 fn a_rule_with_a_long_search_for_the_next_occurrence_is_left_out() {
