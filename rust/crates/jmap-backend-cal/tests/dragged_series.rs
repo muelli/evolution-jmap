@@ -81,12 +81,18 @@ fn row(fixture: &Fixture) -> String {
     rows.find(|row| !row.contains("RECURRENCE-ID")).unwrap()
 }
 
-/// Drags the series from 10:00 to `hour`. Evolution keeps each other line.
+/// Drags the series from 10:00 to `hour`.
 fn drag(fixture: &Fixture, hour: u32) {
+    drag_from(fixture, 10, hour);
+}
+
+/// Drags the series to `hour`. Evolution keeps each other line.
+fn drag_from(fixture: &Fixture, from: u32, hour: u32) {
+    let (start, end) = (format!("T{from:02}0000"), format!("T{:02}0000", from + 1));
     let lines = row(fixture);
     let lines = lines.lines().map(|line| match line {
-        _ if line.starts_with("DTSTART") => line.replace("T100000", &format!("T{hour:02}0000")),
-        _ if line.starts_with("DTEND") => line.replace("T110000", &format!("T{:02}0000", hour + 1)),
+        _ if line.starts_with("DTSTART") => line.replace(&start, &format!("T{hour:02}0000")),
+        _ if line.starts_with("DTEND") => line.replace(&end, &format!("T{:02}0000", hour + 1)),
         _ => line.to_owned(),
     });
     let edited = lines.collect::<Vec<_>>().join("\r\n") + "\r\n";
@@ -294,6 +300,65 @@ fn edited_day(fixture: &Fixture, day: &str) -> String {
     let lines = shown.lines().filter(|line| !line.starts_with("RRULE"));
     let text = lines.collect::<Vec<_>>().join("\r\n") + "\r\n";
     text.replacen("SUMMARY:Daily", &format!("{id}\r\nSUMMARY:Own"), 1)
+}
+
+/// Offline, the user drags the series two times, and deletes and changes days between the two.
+#[test]
+fn the_days_between_two_drags_follow_the_second_one() {
+    let gone = json!({"2026-12-31T10:00:00": {"excluded": true}});
+    for (hour, is_online) in [(16, true), (16, false), (10, true), (10, false)] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), gone.clone());
+        fixture.set_online(is_online);
+        drag(&fixture, 14);
+        fixture.remove_one(id.as_str(), Some("20261229T140000"));
+        let day = edited_day(&fixture, "20261230");
+        let day = day.lines().filter(|line| !line.starts_with("EXDATE"));
+        let day = day.collect::<Vec<_>>().join("\r\n") + "\r\n";
+        fixture.save(&day, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        drag_from(&fixture, 14, hour);
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Daily");
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let wanted = json!({
+            at("2026-12-29"): {"excluded": true},
+            at("2026-12-30"): {"title": "Own"},
+            at("2026-12-31"): {"excluded": true},
+        });
+        assert_eq!(
+            event["recurrenceOverrides"], wanted,
+            "{hour} online={is_online}"
+        );
+    }
+}
+
+/// An additional occurrence on a day of the series stays at its own time.
+#[test]
+fn an_added_occurrence_does_not_follow_the_series() {
+    for (hour, is_online) in [(10, true), (10, false), (16, true), (16, false)] {
+        let (fixture, _) = with_series(ZONES[0], json!({"count": 5}), json!(null));
+        fixture.set_online(is_online);
+        let shown = row(&fixture);
+        let start = shown.lines().find(|line| line.starts_with("DTSTART"));
+        let added = start.unwrap().replacen("DTSTART", "RDATE", 1);
+        let added = added.replace("20261228T100000", "20261229T150000");
+        let with_added = shown.replacen("RRULE", &format!("{added}\r\nRRULE"), 1);
+        fixture.modify_all(&with_added).unwrap();
+        let day = edited_day(&fixture, "20261229");
+        let day = day.lines().filter(|line| !line.starts_with("RDATE"));
+        let day = day.collect::<Vec<_>>().join("\r\n") + "\r\n";
+        let day = day.replace("20261229T100000", "20261229T150000");
+        let day = day.replace("20261229T110000", "20261229T160000");
+        fixture.save(&day, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        if hour != 10 {
+            drag(&fixture, hour);
+        }
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Daily");
+        let days = event["recurrenceOverrides"].as_object().unwrap();
+        let ids: Vec<_> = days.keys().collect();
+        assert_eq!(ids, ["2026-12-29T15:00:00"], "{hour} online={is_online}");
+        assert_eq!(days["2026-12-29T15:00:00"]["title"], "Own", "{days:?}");
+    }
 }
 
 /// The user changes a day, deletes one and drags the series offline. The second upload finds the

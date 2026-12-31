@@ -1477,7 +1477,8 @@ impl CalSync {
         };
         let lost_occurrences = kept_occurrences.titles_of_lost(&patch);
         if let Some(was) = edited_from {
-            moved_start::move_days_with_start(&mut patch, &held, shown_days.as_ref(), was);
+            let edited = (!matches!(itip, Itip::Received { .. })).then_some(icalendar);
+            moved_start::move_days_with_start(&mut patch, &held, shown_days.as_ref(), was, edited);
         }
         let current = held;
         let with_lost = |loaded| LoadedComponent {

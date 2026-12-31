@@ -7,7 +7,7 @@
 //! the changed days, and the end of the rule, still have the old time. A deleted day would then
 //! return, a changed day would show two times, and the last day could get lost.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::ToSpan;
 use jiff::civil::DateTime;
@@ -88,12 +88,14 @@ pub(crate) fn with_days_before(
 /// Gives the days of the series the time that the start has after `patch`.
 ///
 /// `held` is the event on the server. `patch` is a change of `shown`, which is `held` or the
-/// result of [`with_shown_days`]. The new `patch` is a change of `held`.
+/// result of [`with_shown_days`]. The new `patch` is a change of `held`. `edited` is the text that
+/// the user saved, or `None` for a text from another person.
 pub(crate) fn move_days_with_start(
     patch: &mut Map<String, Value>,
     held: &CalendarEvent,
     shown: Option<&CalendarEvent>,
     was: &CalendarEvent,
+    edited: Option<&str>,
 ) {
     let start = patch.get(START).and_then(Value::as_str);
     let start = start.or(held.start.as_deref()).and_then(time_of);
@@ -104,10 +106,12 @@ pub(crate) fn move_days_with_start(
     let is_other_kind = ["timeZone", "showWithoutTime"]
         .iter()
         .any(|property| patch.contains_key(*property));
-    if shown.is_none() && (is_single || is_other_kind || old == new) {
+    if shown.is_none() && (is_single || is_other_kind) {
         return;
     }
-    if !patch.contains_key(RULE)
+    let has_moved = old != new || shown.is_some();
+    if has_moved
+        && !patch.contains_key(RULE)
         && let Some(rule) = &held.recurrence_rule
         && let Some(until) = &rule.until
         && let Some(until) = moved_end(until, old, &new)
@@ -119,12 +123,30 @@ pub(crate) fn move_days_with_start(
     let Some(mut days) = overrides_after(patch, shown.unwrap_or(held)) else {
         return;
     };
-    let is_moved = |id: &String| {
-        let is_other = time_of(id).is_some_and(|time| time != new);
-        let is_shown = shown.is_some() && is_regular(held, &at_time(id, old));
-        is_other && (is_shown || is_regular(held, id) || is_regular(was, id))
+    let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new);
+    let is_new = |id: &String| {
+        let mut events = [held, was]
+            .into_iter()
+            .flat_map(|event| &event.recurrence_overrides);
+        !events.any(|days| days.contains_key(id))
     };
-    let moved: Vec<String> = days.keys().filter(|id| is_moved(id)).cloned().collect();
+    let mut new_days = days.keys().filter(is_other).filter(|id| is_new(id));
+    let can_be_between = held.time_zone == was.time_zone && new_days.next().is_some();
+    let added = edited.filter(|_| can_be_between).map(added_days);
+    // Offline, the user moved the series, changed this day and moved the series again. An
+    // additional occurrence at another time has an RDATE.
+    let is_between = |id: &String| {
+        let is_added = added.as_ref().is_none_or(|added| added.contains(id));
+        !is_added && is_new(id) && is_regular(held, &at_time(id, old))
+    };
+    let is_moved = |id: &String| {
+        let is_shown = shown.is_some() && is_regular(held, &at_time(id, old));
+        is_shown || has_moved && (is_regular(held, id) || is_regular(was, id))
+    };
+    // The change of a day between two moves is newer than one from before them.
+    let (mut moved, before): (Vec<String>, Vec<String>) =
+        days.keys().filter(is_other).cloned().partition(is_between);
+    moved.extend(before.into_iter().filter(is_moved));
     if shown.is_none() && moved.is_empty() {
         return;
     }
@@ -185,7 +207,7 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
         return None;
     }
     let mut patch = Map::from_iter([(START.to_owned(), json!(now.start))]);
-    move_days_with_start(&mut patch, &was, None, &was);
+    move_days_with_start(&mut patch, &was, None, &was, None);
     let is_moved = |property: &str| patch.keys().any(|path| path.starts_with(property));
     let (has_new_end, has_new_days) = (is_moved(RULE), is_moved(OVERRIDES));
     if !has_new_end && !has_new_days {
@@ -228,6 +250,19 @@ fn time_of(start: &str) -> Option<&str> {
 /// The day of `id` at `time`.
 fn at_time(id: &str, time: &str) -> String {
     format!("{}T{time}", id.split('T').next().unwrap_or(id))
+}
+
+/// The ids of the additional occurrences that the series in `text` names.
+fn added_days(text: &str) -> BTreeSet<String> {
+    let parts = text.match_indices("BEGIN:VEVENT");
+    let mut parts = parts.map(|(at, _)| own_lines(&text[at..]));
+    let is_series = |lines: &Vec<String>| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID"));
+    let series = parts.find(is_series).and_then(|mut lines| {
+        lines.retain(|line| !is_line_of(line, "EXDATE"));
+        event_of(&lines)
+    });
+    let days = series.and_then(|series| series.recurrence_overrides);
+    days.into_iter().flat_map(BTreeMap::into_keys).collect()
 }
 
 /// Whether `id` is the start of `event` or a time that its rule gives.
