@@ -1256,7 +1256,7 @@ pub(crate) fn at_time(id: &str, time: &str) -> String {
 }
 
 /// The ids of the additional occurrences that the series in `text` names.
-fn added_days(text: &str) -> BTreeSet<String> {
+pub(crate) fn added_days(text: &str) -> BTreeSet<String> {
     let series = series_lines(text).and_then(|mut lines| {
         lines.retain(|line| !is_line_of(line, "EXDATE"));
         event_of(&lines)

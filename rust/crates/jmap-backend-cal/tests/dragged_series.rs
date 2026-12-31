@@ -1203,7 +1203,7 @@ fn from_day(shown: &str, kind: &str, day: &str, hour: u32) -> String {
 /// Changes the title of the occurrence on `day` at `hour` in the series `title`.
 fn rename_day(fixture: &Fixture, title: &str, [kind, day]: [&str; 2], hour: u32) {
     let shown = from_day(&row_of(fixture, title), kind, day, hour);
-    let names = ["RRULE", "EXDATE"];
+    let names = ["RRULE", "EXDATE", "RDATE"];
     let is_rule = |line: &&str| names.iter().any(|name| line.starts_with(name));
     let lines = shown.lines().filter(|line| !is_rule(line));
     let text: String = lines.map(|line| format!("{line}\r\n")).collect();
@@ -1361,6 +1361,30 @@ fn a_changed_day_stays_if_the_cache_cannot_store_its_new_time() {
         "2026-12-31T14:00:00": {"excluded": true},
         "2027-01-02T14:00:00": {"title": "Own"},
         "2027-01-04T14:00:00": {"title": "Own"},
+    });
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+}
+
+/// An additional occurrence of a new series has its own time, also if the user changed it.
+#[test]
+fn a_changed_additional_occurrence_of_a_new_series_does_not_follow_it() {
+    let berlin = "Europe/Berlin";
+    let fixture = with_new_series(berlin);
+    let later = row_of(&fixture, "Later");
+    let more = "RDATE;TZID=Europe/Berlin:20270104T160000\r\nEND:VEVENT";
+    let later = later.replacen("END:VEVENT", more, 1);
+    fixture.modify_all(&later).unwrap();
+    rename_day(&fixture, "Later", [berlin, "20270104"], 16);
+    let moved = from_day(&row_of(&fixture, "Later"), berlin, "20261230", 14);
+    fixture.modify_all(&moved).unwrap();
+    let rows = ["20270102T140000", "20270104T160000"];
+    assert_rows(&fixture, &rows, "after the move");
+    fixture.set_online(true);
+    let event = on_server(&fixture, "Later");
+    let wanted = json!({
+        "2026-12-31T14:00:00": {"excluded": true},
+        "2027-01-02T14:00:00": {"title": "Own"},
+        "2027-01-04T16:00:00": {"title": "Own"},
     });
     assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
 }
@@ -1926,7 +1950,7 @@ fn save_a_day_after_the_upload(is_changed: bool) {
             changed.next().unwrap()
         } else {
             let shown = from_day(&row_of(&fixture, "Later"), from, day, 10);
-            let names = ["RRULE", "EXDATE"];
+            let names = ["RRULE", "EXDATE", "RDATE"];
             let is_rule = |line: &&str| names.iter().any(|name| line.starts_with(name));
             let lines = shown.lines().filter(|line| !is_rule(line));
             let shown: String = lines.map(|line| format!("{line}\r\n")).collect();

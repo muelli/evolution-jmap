@@ -7,6 +7,10 @@
 //! server. A series that no server has, and a split of a series that moved offline, have only
 //! the texts of the calendar.
 
+use std::cell::LazyCell;
+use std::collections::BTreeSet;
+use std::ops::Deref;
+
 use jmap_object_sync::edit_base;
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Map, json};
@@ -14,9 +18,9 @@ use serde_json::{Map, json};
 use crate::counted_start::event_to_ical;
 use crate::later_part::{RULES, TIMES, event_of, is_line_of, own_lines};
 use crate::moved_start::{
-    ALL_DAY, Kind, NO_SHIFT, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, at_time, in_zone,
-    is_on_other_days, move_days_with_start, named_days, new_id, one_time_of, overrides_after,
-    rule_lines, shift_of_days, shift_of_rule, time_of,
+    ALL_DAY, Kind, NO_SHIFT, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, added_days, at_time,
+    in_zone, is_on_other_days, move_days_with_start, named_days, new_id, one_time_of,
+    overrides_after, rule_lines, shift_of_days, shift_of_rule, time_of,
 };
 use crate::open_editor::with_later_changes;
 use crate::shown_end::{keeps_rule, with_rule_of, with_shown_end};
@@ -124,19 +128,24 @@ pub fn occurrences_at_new_time(rows: &[String], now: &str, was: &str) -> Vec<Opt
         return vec![None; rows.len()];
     };
     let series = [&before, &now].map(|event| (event, RegularDays::of(event)));
+    let known = LazyCell::new(|| ids_in(was));
     let rows = rows.iter();
-    rows.map(|row| occurrence_at_new_time(row, was, &series))
+    rows.map(|row| occurrence_at_new_time(row, &known, &series))
         .collect()
 }
 
-fn occurrence_at_new_time(row: &str, was: &str, series: &[Series<'_>; 2]) -> Option<String> {
+fn occurrence_at_new_time(
+    row: &str,
+    known: &impl Deref<Target = BTreeSet<String>>,
+    series: &[Series<'_>; 2],
+) -> Option<String> {
     let [(before, _), (now, _)] = *series;
     let mut lines = own_lines(row);
     let id_line = lines
         .iter()
         .find(|line| is_line_of(line, "RECURRENCE-ID"))?;
     let day = named_days(&as_event(std::slice::from_ref(id_line))).pop()?;
-    let id = day_after_move(&day, was, series)?;
+    let id = day_after_move(&day, known, series)?;
     let own = event_of(&lines)?;
     let day_of = |start: &Option<String>| start.as_deref()?.split('T').next().map(str::to_owned);
     let has_other_unit = Kind::of(&day).is_all_day != Kind::of(now).is_all_day;
@@ -393,8 +402,14 @@ fn id_in(day: &CalendarEvent, kind: &Kind, series: &Kind) -> Option<String> {
     in_zone(id, kind.zone.as_deref(), series.zone.as_deref())
 }
 
-/// The id that the occurrence `day` of the series in `was` has after the move to `now`.
-fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> Option<String> {
+/// The id that the occurrence `day` has after the move of its `series`.
+///
+/// `known` has the ids that the text from before the move names.
+fn day_after_move(
+    day: &CalendarEvent,
+    known: &impl Deref<Target = BTreeSet<String>>,
+    series: &[Series<'_>; 2],
+) -> Option<String> {
     let [(before, regular_before), (now, regular_now)] = series;
     let start = now.start.as_deref()?;
     let id = day.start.as_deref()?;
@@ -409,7 +424,7 @@ fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> O
             shift_of_days(before, start, &new, now)
         };
         new_id(&id, start, shift)
-    } else if day_in(day, &new, regular_now).is_some() || has_day(was, id) {
+    } else if day_in(day, &new, regular_now).is_some() || known.contains(id) {
         return None;
     } else {
         // The user changed this day between two moves.
@@ -419,10 +434,11 @@ fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> O
     (!is_same && regular_now.contains(&after)).then_some(after)
 }
 
-/// Whether `text` names the day `id`.
-fn has_day(text: &str, id: &str) -> bool {
-    let mut days = named_days(text).into_iter();
-    days.any(|day| day.start.as_deref() == Some(id))
+/// The ids of the days that `text` names, with the additional occurrences.
+fn ids_in(text: &str) -> BTreeSet<String> {
+    let days = named_days(text).into_iter();
+    let days = days.filter_map(|day| day.start);
+    days.chain(added_days(text)).collect()
 }
 
 /// The lines of the event in `text` that is not a changed occurrence.
@@ -435,4 +451,46 @@ pub(crate) fn series_lines(text: &str) -> Option<Vec<String>> {
 /// The text of the event with the properties `lines`.
 pub(crate) fn as_event(lines: &[String]) -> String {
     format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use jiff::ToSpan;
+    use jiff::civil::DateTime;
+
+    use super::*;
+
+    /// The changed days of a daily series at `hour`, and the time that their move takes.
+    fn move_days(hour: u32) -> (usize, Duration) {
+        let days = (0..100).map(|day| {
+            let day = DateTime::constant(2026, 2, 1, 0, 0, 0, 0).checked_add((2 * day).days());
+            format!(":{}T{hour}0000\r\n", day.unwrap().strftime("%Y%m%d"))
+        });
+        let days: Vec<String> = days.collect();
+        let added: String = days.iter().map(|day| format!("RDATE{day}")).collect();
+        let deleted = days.iter().map(|day| day.replace("T17", "T10"));
+        let deleted: String = deleted.map(|day| format!("EXDATE{day}")).collect();
+        let series = |hour: u32| {
+            let start = format!("DTSTART:20260131T{hour}0000\r\n");
+            format!("BEGIN:VEVENT\r\n{start}RRULE:FREQ=DAILY\r\n{added}{deleted}END:VEVENT\r\n")
+        };
+        let row = |day: &String| as_event(&[format!("RECURRENCE-ID{day}DTSTART{day}")]);
+        let rows: Vec<String> = days.iter().map(row).collect();
+        let now = Instant::now();
+        let moved = occurrences_at_new_time(&rows, &series(14), &series(10));
+        (moved.iter().flatten().count(), now.elapsed())
+    }
+
+    #[test]
+    fn additional_occurrences_do_not_make_a_move_slow() {
+        let (_, of_rule) = move_days(10);
+        let (moved, added) = move_days(17);
+        assert_eq!(moved, 0);
+        assert!(
+            added < 5 * of_rule,
+            "{added:?}, days of the rule: {of_rule:?}"
+        );
+    }
 }
