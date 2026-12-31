@@ -2928,8 +2928,7 @@ fn the_days_of_a_new_weekly_series_go_to_its_new_day_of_the_week() {
 /// The deleted and the changed day of a series go with its start to other days of its rule.
 #[test]
 fn the_days_of_a_monthly_or_yearly_series_go_with_its_start() {
-    // The start, a deleted day and a changed day, before and after the move.
-    for (name, rules, [old, new]) in [
+    days_go_with_start(&[
         (
             "monthly",
             ["FREQ=MONTHLY"; 2],
@@ -2970,7 +2969,42 @@ fn the_days_of_a_monthly_or_yearly_series_go_with_its_start() {
                 ["20261229", "20261231", "20270112"],
             ],
         ),
-    ] {
+    ]);
+}
+
+/// As above, for a series that repeats each second week on two days.
+#[test]
+fn the_days_of_each_second_week_go_with_the_start() {
+    days_go_with_start(&[
+        (
+            "two days of each second week",
+            [
+                "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH",
+            ],
+            [
+                ["20261228", "20261230", "20270111"],
+                ["20261229", "20261231", "20270112"],
+            ],
+        ),
+        (
+            "the weeks between",
+            ["FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE"; 2],
+            [
+                ["20261228", "20261230", "20270111"],
+                ["20270104", "20270106", "20270118"],
+            ],
+        ),
+    ]);
+}
+
+/// The name of a series, its rule before and after a move, and its days: the start, a deleted day
+/// and a changed day, before and after the move.
+type Move = (&'static str, [&'static str; 2], [[&'static str; 3]; 2]);
+
+/// Moves each series, and expects its deleted and its changed day on the new days.
+fn days_go_with_start(series: &[Move]) {
+    for (name, rules, [old, new]) in series {
         for (hour, is_online, is_new) in [
             (10, true, false),
             (14, false, false),

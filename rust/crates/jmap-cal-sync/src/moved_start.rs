@@ -652,15 +652,23 @@ pub(crate) fn shift_of_rule(
     }
     let unit = match rule.frequency.as_str() {
         // A day that both rules name can be the same day, or the one that was before it.
-        "weekly" if is_same_interval && interval == 1 => {
+        "weekly" if is_same_interval => {
             let days = days_between(old, start)?;
             let [before, after] = [week_of(old_rule, from)?, week_of(rule, to)?];
             let new_days: BTreeSet<_> = before
                 .iter()
                 .map(|day| (day + days).rem_euclid(7))
                 .collect();
-            return (new_days == after && before.is_disjoint(&after))
-                .then_some(DayShift::Days(days % 7));
+            // With an interval, the days of one week must also be in one week after the move.
+            let first = rule
+                .first_day_of_week
+                .as_deref()
+                .map_or(Some(0), day_index)?;
+            let week = |day: &i32| ((day - first).rem_euclid(7) + days).div_euclid(7);
+            let weeks: BTreeSet<_> = before.iter().map(week).collect();
+            let is_moved = before.is_disjoint(&after) || days % 7 == 0;
+            return (new_days == after && is_moved && (interval == 1 || weeks.len() == 1))
+                .then_some(DayShift::Days(days % interval.checked_mul(7)?));
         }
         "monthly" => 1,
         "yearly" => 12,
@@ -683,13 +691,18 @@ pub(crate) fn shift_of_rule(
     Some(DayShift::Months(months, days))
 }
 
+/// The day of the week `name`, from 0 for Monday.
+fn day_index(name: &str) -> Option<i32> {
+    weekday(name).map(|day| i32::from(day.to_monday_zero_offset()))
+}
+
 /// The days of the week of a weekly series with `rule` and `start`, from 0 for Monday. `None` if
 /// the day of the start is not one of them.
 fn week_of(rule: &RecurrenceRule, start: Date) -> Option<BTreeSet<i32>> {
-    let index = |day: Weekday| i32::from(day.to_monday_zero_offset());
     let days = rule.by_day.as_ref()?.iter();
-    let days: Option<BTreeSet<_>> = days.map(|day| weekday(&day.day).map(index)).collect();
-    days.filter(|days| days.contains(&index(start.weekday())))
+    let days: Option<BTreeSet<_>> = days.map(|day| day_index(&day.day)).collect();
+    let start = i32::from(start.weekday().to_monday_zero_offset());
+    days.filter(|days| days.contains(&start))
 }
 
 /// Whether the series `now` is on other days than `was`, because its days follow its start.
@@ -1201,7 +1214,7 @@ mod tests {
                 "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
                 "29",
                 "WEEKLY;INTERVAL=2;BYDAY=TU,TH",
-                None,
+                Some(1),
             ),
             ("DAILY", "29", "DAILY", None),
             (weekly, "29", "DAILY", None),
@@ -1238,7 +1251,7 @@ mod tests {
         };
         type Days = &'static [[&'static str; 2]];
         // The rule, the start, the new rule and the new start. Then some old and new days.
-        let cases: [(&str, u32, &str, u32, Days); 19] = [
+        let cases: [(&str, u32, &str, u32, Days); 25] = [
             (
                 "MONTHLY",
                 20261228,
@@ -1274,6 +1287,49 @@ mod tests {
                 "MONTHLY",
                 20270128,
                 &[["2027-03-28", "2027-03-28"]],
+            ),
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=2;BYDAY=TU,TH",
+                20261229,
+                &[["2026-12-30", "2026-12-31"], ["2027-01-11", "2027-01-12"]],
+            ),
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261221,
+                &[["2027-01-11", "2027-01-04"]],
+            ),
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261214,
+                &[["2027-01-11", "2027-01-11"]],
+            ),
+            // Sunday is in the week before, or in the same week if a week starts on Sunday.
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=2;BYDAY=TU,SU",
+                20261227,
+                &[],
+            ),
+            (
+                "WEEKLY;INTERVAL=2;WKST=SU;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,SU",
+                20261227,
+                &[["2026-12-30", "2026-12-29"]],
+            ),
+            (
+                "WEEKLY;INTERVAL=2;BYDAY=MO,WE",
+                20261228,
+                "WEEKLY;INTERVAL=3;BYDAY=TU,TH",
+                20261229,
+                &[],
             ),
             // February has no day 30. A last day between two occurrences stays between them.
             (
