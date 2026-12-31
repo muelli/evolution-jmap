@@ -629,7 +629,11 @@ fn reconnect_with_no_identity_clears_persisted_cal_email_address() {
 fn transient_participant_identity_failure_preserves_persisted_cal_email_address() {
     let dir = TempDir::new("cal-email-transient-failure");
     let db_path = dir.0.join("cache.db");
-    let server = MockServer::builder().bearer_token("tok123").start();
+    // A late push request of the first connection would use one of the counted requests.
+    let server = MockServer::builder()
+        .bearer_token("tok123")
+        .without_event_source()
+        .start();
     server.with_account_mut(server.account_id(), |account| {
         account.name = "plain-login".to_owned();
         account.seed_calendar("Personal", true);
