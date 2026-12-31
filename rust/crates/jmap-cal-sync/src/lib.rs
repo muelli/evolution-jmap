@@ -65,7 +65,8 @@ pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use later_part::{ShownOccurrence, joined_part};
 pub use moved_days::{
     occurrence_after_moves, occurrence_at_time_of, occurrence_in_later_version,
-    occurrences_at_new_time, series_at_new_time, series_in_later_version, with_id_of,
+    occurrences_at_new_time, series_at_new_time, series_in_later_version,
+    series_with_later_changes, with_id_of,
 };
 pub use moved_start::part_at_new_time;
 pub use open_editor::with_later_changes;

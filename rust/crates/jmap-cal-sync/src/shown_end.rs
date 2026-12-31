@@ -61,27 +61,23 @@ fn local_end(event: &CalendarEvent) -> Option<&str> {
     until.parse::<DateTime>().is_ok().then_some(until)
 }
 
-/// The series `joined` with the last day that the user selected in `edited`, at the time of its
-/// start.
+/// The series `joined` with the rule and the last day of `source`, at the time of its own start.
 ///
-/// The start of `joined` can be from another client. `None` means "no change", for example if the
-/// end is the one of `was`.
-pub(crate) fn with_end_at_start(joined: &str, edited: &str, was: &str) -> Option<String> {
+/// The start and the rule of `joined` can be from different texts. `None` means "no change".
+pub(crate) fn with_rule_of(joined: &str, source: &str) -> Option<String> {
     let lines = own_lines(joined);
-    let (user, mut event) = (event_of(&own_lines(edited))?, event_of(&lines)?);
-    one_time_of(&user).and(one_time_of(&event))?;
-    let is_from_user = rule_lines(edited) == rule_lines(joined)
-        && user.recurrence_rule != event_of(&own_lines(was))?.recurrence_rule;
-    let has_same_start = user.start == event.start && Kind::of(&user) == Kind::of(&event);
-    if has_same_start || !is_from_user {
+    let (source, event) = (event_of(&own_lines(source))?, event_of(&lines)?);
+    one_time_of(&source).and(one_time_of(&event))?;
+    let start = event.start.as_deref()?;
+    let later = later_days(&source, start, &Kind::of(&event), &event);
+    let last = new_id(&last_day(local_end(&source)?, &source)?, start, later);
+    let mut new = event.clone();
+    new.recurrence_rule = source.recurrence_rule.clone();
+    new.recurrence_rule.as_mut()?.until = Some(last);
+    if has_same_rule_and_last_day(&event, &new) {
         return None;
     }
-    let last = last_day(local_end(&user)?, &user)?;
-    let start = event.start.as_deref()?;
-    let later = later_days(&user, start, &Kind::of(&event), &event);
-    let last = new_id(&last, start, later);
-    event.recurrence_rule.as_mut()?.until = Some(last);
-    Some(with_rules_of(lines, &event, true, false))
+    Some(with_rules_of(lines, &new, true, false))
 }
 
 /// Whether the rules of the series `was` and `now` are equal, with the same last day.
@@ -121,5 +117,27 @@ pub(crate) fn move_end_with_start(
         && let Some(rule) = patch.get_mut(RULE).and_then(Value::as_object_mut)
     {
         rule.insert("until".to_owned(), json!(last));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 02:00 in Berlin is 20:00 of the day before in New York.
+    #[test]
+    fn the_last_day_follows_a_start_on_the_day_before() {
+        let event = |start: &str, until: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:1\r\nDTSTART;TZID={start}\r\nDURATION:PT1H\r\n\
+                 RRULE:FREQ=DAILY;UNTIL={until}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let berlin = event("Europe/Berlin:20261228T020000", "20261230T010000Z");
+        let new_york = |until| event("America/New_York:20261227T200000", until);
+        let joined = with_rule_of(&new_york("20270106T010000Z"), &berlin);
+        let joined = joined.unwrap();
+        assert!(joined.contains("UNTIL=20261230T010000Z"), "{joined}");
+        assert_eq!(with_rule_of(&new_york("20261230T010000Z"), &berlin), None);
     }
 }

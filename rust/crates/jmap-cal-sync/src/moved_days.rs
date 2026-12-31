@@ -18,7 +18,7 @@ use crate::moved_start::{
     move_days_with_start, named_days, new_id, one_time_of, overrides_after, rule_lines, time_of,
 };
 use crate::open_editor::with_later_changes;
-use crate::shown_end::{has_same_rule_and_last_day, with_end_at_start, with_shown_end};
+use crate::shown_end::{has_same_rule_and_last_day, with_rule_of, with_shown_end};
 
 /// The series `edited` with its deleted days and its end at its new time.
 ///
@@ -278,12 +278,40 @@ pub fn series_in_later_version(edited: &str, [was, now]: [&str; 2], stamp: &str)
     if !has_other_time(&was, &now) && kind(&was) == kind(&now) {
         return None;
     }
-    let edited = with_unchanged_rule(edited, &was).unwrap_or_else(|| edited.to_owned());
-    let joined = with_later_changes(&edited, &was, &now);
-    let joined = joined.map(|text| with_end_at_start(&text, &edited, &was).unwrap_or(text));
-    let joined = joined.unwrap_or(edited);
-    let joined = edit_base::unstamp(&joined).0;
+    let joined = series_with_later_changes(edited, &was, &now);
+    let joined = edit_base::unstamp(joined.as_deref().unwrap_or(edited)).0;
     Some(edit_base::stamp(&joined, "VEVENT", stamp))
+}
+
+/// The series `edited` with the changes from `was` to `now`, and with the correct last day.
+///
+/// This is [`with_later_changes`] for a series. The last day is the one that the user selected in
+/// `edited`, or else the one of `now`. `None` means "no change".
+pub fn series_with_later_changes(edited: &str, was: &str, now: &str) -> Option<String> {
+    let with_rule = with_unchanged_rule(edited, was);
+    let user = with_rule.as_deref().unwrap_or(edited);
+    let joined = with_later_changes(user, was, now);
+    // At another start, the end in `user` can name another day.
+    let with_end = with_shown_end(edited, was, None);
+    let shown = with_end.as_deref().unwrap_or(edited);
+    let source = if has_same_rule(shown, was) {
+        now
+    } else {
+        shown
+    };
+    let with_end = with_rule_of(joined.as_deref().unwrap_or(user), source);
+    with_end.or(joined).or(with_rule)
+}
+
+/// Whether the user did not change the rule of `was` in `edited`.
+///
+/// The end of a series has another notation in another time zone, or if the series is "all day".
+fn has_same_rule(edited: &str, was: &str) -> bool {
+    let [edited, was] = [edited, was].map(|text| event_of(&own_lines(text)));
+    let (Some(edited), Some(was)) = (edited, was) else {
+        return false;
+    };
+    edited.recurrence_rule == was.recurrence_rule || has_same_rule_and_last_day(&was, &edited)
 }
 
 /// The series `edited` with the rule of `was`, if the user did not change it.

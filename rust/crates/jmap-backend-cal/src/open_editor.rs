@@ -31,7 +31,7 @@ use jmap_backend_core::marshal::read_string;
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
 use jmap_backend_core::trampoline::guard;
-use jmap_cal_sync::{edit_base, with_later_changes};
+use jmap_cal_sync::{edit_base, series_with_later_changes, with_later_changes};
 
 use crate::backend::{
     X_JMAP_EDITION, cached_texts, component_extra, generated_uid, instance, objects_in,
@@ -250,7 +250,12 @@ pub(crate) unsafe fn with_offline_changes(
         let was = of_name(&id).or_else(|| of_name(&None))?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
         let [was, now] = [was, now].map(|text| as_shown(cache.as_ptr(), text, &event));
-        let joined = with_later_changes(&edited, &was?, &now?)?;
+        let join = if is_series && id.is_none() {
+            series_with_later_changes
+        } else {
+            with_later_changes
+        };
+        let joined = join(&edited, &was?, &now?)?;
         tracing::debug!(row, "an editor was open during an offline change");
         let Some(first) = first else {
             return CString::new(joined).ok();

@@ -45,6 +45,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The editor of a repeating event was open, and another device or you moved the event to a
   different time. When you then saved the editor, a day that you had changed lost its change,
   or a day that you had deleted returned, also on the server. Now these days stay.
+- You changed a repeating event two times offline, and the editor of the second change was
+  already open before the first one. The last day that you had selected could be lost, or be
+  one day too early. Now the event ends on the day that you selected.
 - The editor of a repeating event with a changed day was open for a long time, and another
   device changed the event many times. When you then saved the editor, all these changes went
   away with no message. Now Evolution tells you that it cannot save this old version.

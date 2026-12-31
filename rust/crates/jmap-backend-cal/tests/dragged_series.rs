@@ -2537,6 +2537,77 @@ fn an_open_editor_makes_a_later_series_after_an_offline_move_of_a_new_one() {
     }
 }
 
+/// The user makes two changes offline. The editor of the second one is older than the first one.
+#[test]
+fn an_end_from_an_open_editor_stays_after_an_offline_change() {
+    // The last day before, the first change with its end, the second one with its end.
+    for (until, first, second, wanted) in [
+        // The new end is from the older editor.
+        ("31T10:00:00", (14, "1231T130000Z"), (10, "1230T090000Z"), 3),
+        ("31T09:59:59", (14, "1231T130000Z"), (10, "1230T090000Z"), 3),
+        ("31T10:00:00", (8, "1231T070000Z"), (10, "1230T090000Z"), 3),
+        // The new end is from the first change.
+        ("31T10:00:00", (10, "1230T090000Z"), (8, "1231T070000Z"), 3),
+        ("31T10:00:00", (10, "1230T090000Z"), (14, "1231T130000Z"), 3),
+        ("31T09:59:59", (14, "1229T130000Z"), (10, "1231T090000Z"), 2),
+        // Only the start changes.
+        ("31T09:59:59", (14, "1231T130000Z"), (10, "1231T090000Z"), 3),
+    ] {
+        let name = format!("{until} {first:?} {second:?}");
+        let until = json!({"until": format!("2026-12-{until}")});
+        let (fixture, _) = with_series(ZONES[0], until, json!({}));
+        let [(hour, end), (later_hour, later_end)] = [first, second];
+        let of_year = |end: &str| format!("2026{end}");
+        let older = saved_in_editor(&fixture, later_hour, &of_year(later_end), "New");
+        fixture.set_online(false);
+        let text = saved_in_editor(&fixture, hour, &of_year(end), "Daily");
+        fixture.modify_all(&text).unwrap();
+        fixture.modify_all(&older).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let event = on_server(&fixture, "New");
+        let hour = if later_hour == 10 { hour } else { later_hour };
+        assert_eq!(
+            event["start"],
+            format!("2026-12-28T{hour:02}:00:00"),
+            "{name}"
+        );
+        let event: CalendarEvent = serde_json::from_value(event).unwrap();
+        let of_rule = jmap_ical::event::RuleOccurrences::of(&event);
+        let is_day = |day: &u32| of_rule.contains(&format!("2026-12-{day}T{hour:02}:00:00"));
+        assert_eq!((28..=31).filter(is_day).count(), wanted, "{name}");
+    }
+}
+
+/// The user selects an end offline, and then "all day" in an editor from before that.
+#[test]
+fn an_end_from_an_offline_change_stays_if_an_open_editor_selects_all_day() {
+    for until in ["2026-12-31T10:00:00", "2026-12-31T09:59:59"] {
+        let (fixture, _) = with_series(ZONES[0], json!({ "until": until }), json!({}));
+        let older = saved_in_editor(&fixture, 10, "20261231", "New");
+        let times = |line: &str| match line {
+            _ if line.starts_with("DTSTART") => time_line("DTSTART", "all day", "20261228", 0),
+            _ if is_end(line) => time_line("DTEND", "all day", "20261229", 0),
+            _ => format!("{line}\r\n"),
+        };
+        let older: String = older.lines().map(times).collect();
+        fixture.set_online(false);
+        let text = saved_in_editor(&fixture, 10, "20261230T090000Z", "Daily");
+        let text = text.replace("RRULE:FREQ=DAILY", "RRULE:FREQ=DAILY;INTERVAL=2");
+        fixture.modify_all(&text).unwrap();
+        fixture.modify_all(&older).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "New");
+        assert_eq!(event["showWithoutTime"], true, "{until}");
+        let rule = &event["recurrenceRule"];
+        assert_eq!(rule["interval"], 2, "{until}: {rule}");
+        let last = rule["until"].as_str().unwrap();
+        assert_eq!(&last[..10], "2026-12-30", "{until}: {rule}");
+    }
+}
+
 /// The server has no length for the event. Evolution writes an end that is equal to the start.
 #[test]
 fn an_open_editor_of_a_series_with_no_length_keeps_the_time_of_another_client() {
