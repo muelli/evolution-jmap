@@ -4410,6 +4410,46 @@ unsafe fn text_with_base(
     })
 }
 
+/// The id of the event in `text`, if the cache does not keep the version that its editor showed.
+///
+/// The server save refuses such an edit. Offline, EDS would first put it in place of the row, and
+/// the refused upload would then drop the earlier offline changes in this row too.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, `text` a valid string or NULL, and `cancellable` valid or
+/// NULL.
+unsafe fn base_that_is_gone(
+    backend: *mut ECalMetaBackend,
+    text: *const gchar,
+    cancellable: *mut GCancellable,
+) -> Option<String> {
+    // SAFETY: the contract of this function. `Owned` keeps the event alive.
+    unsafe {
+        let edited = read_string(text)?;
+        // An event that moves here has its base in the text.
+        let is_moved = |name| edit_base::without_property(&edited, name).1.is_some();
+        if [ops::GIVEN_BASE, ops::GIVEN_SENT, ops::GIVEN_UID]
+            .into_iter()
+            .any(is_moved)
+        {
+            return None;
+        }
+        let stamp = edit_base::unstamp(&edited).1?;
+        let event = parsed_event(text)?;
+        let uid = i_cal_component_get_uid(event.as_ptr());
+        let row = read_string(uid)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        // A copy that no server has can have the stamp of its original.
+        if refused_uploads::pending(cache.as_ptr().cast(), &row) == Some(Pending::Created) {
+            return None;
+        }
+        let extra = with_cached_extra(backend, cancellable, None, |cached| cached(uid))?;
+        let base = edit_base::base_for(Some(&extra), Some(&stamp));
+        base.is_err().then_some(row)
+    }
+}
+
 /// The text `calobj` of a client as an edit of the event on the server, if its editor was
 /// open during the upload.
 ///
@@ -4940,16 +4980,26 @@ unsafe extern "C" fn modify_objects_sync(
                             old: old_components,
                             new: new_components,
                         };
-                        let saved = save_object(
-                            backend,
-                            cal,
-                            cancellable,
-                            text,
-                            scope,
-                            opflags,
-                            lists,
-                            error,
-                        );
+                        let gone = guard("base_that_is_gone", None, || {
+                            is_series.filter(|is_series| *is_series)?;
+                            base_that_is_gone(backend.cast(), text, cancellable)
+                        });
+                        let saved = if let Some(uid) = gone {
+                            tracing::debug!(uid, "the cache does not keep the version of the edit");
+                            set_raw_gerror(error, ops::to_gerror(&SyncError::OutOfSync(uid)));
+                            false
+                        } else {
+                            save_object(
+                                backend,
+                                cal,
+                                cancellable,
+                                text,
+                                scope,
+                                opflags,
+                                lists,
+                                error,
+                            )
+                        };
                         if let Some(new_rows) = new_rows.filter(|_| !saved) {
                             guard("put_back", (), || new_rows.put_back(backend.cast()));
                         }

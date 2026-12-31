@@ -2636,3 +2636,42 @@ fn an_open_editor_of_a_series_with_no_length_keeps_the_time_of_another_client() 
         assert_eq!(event["start"], "2026-12-28T14:00:00", "online={is_online}");
     }
 }
+
+/// Offline, the save of such an editor is refused at once, so the earlier offline change stays.
+#[test]
+fn an_editor_from_before_the_kept_versions_keeps_an_earlier_offline_change() {
+    for is_day in [false, true] {
+        let (fixture, id) = with_series(Some("Europe/Berlin"), json!({"count": 9}), json!({}));
+        let editor = row(&fixture);
+        let account = fixture.server.account_id();
+        for priority in 1..=5 {
+            let patch = json!({"priority": priority});
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+        }
+        fixture.set_online(false);
+        if is_day {
+            let edited = edited_day(&fixture, "20261229");
+            fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        } else {
+            let edited = row(&fixture).replace("END:VEVENT", "DESCRIPTION:Mine\r\nEND:VEVENT");
+            fixture.modify_all(&edited).unwrap();
+        }
+        let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        let saved = fixture.modify_all(&edited);
+
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let title = &event["recurrenceOverrides"]["2026-12-29T10:00:00"]["title"];
+        let is_kept = if is_day {
+            title == "Own"
+        } else {
+            event["description"] == "Mine"
+        };
+        assert!(is_kept, "{is_day}: {event}");
+        assert_eq!(event["priority"], 5, "{is_day}: {event}");
+        assert!(saved.is_err(), "{is_day}: {event}");
+        assert_eq!(fixture.notices(), Vec::<String>::new(), "{is_day}");
+    }
+}
