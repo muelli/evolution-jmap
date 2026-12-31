@@ -156,6 +156,8 @@ pub struct JmapCalBackend {
     settled_origin: Slot<Mutex<Option<String>>>,
     /// The texts of the offline saves of this process.
     editions: Slot<Mutex<Editions>>,
+    /// The free name of each time zone that a client gave last with other rules than EDS has.
+    given_zones: Slot<Mutex<BTreeMap<String, CString>>>,
 }
 
 /// The server copy of a new event.
@@ -197,6 +199,7 @@ impl JmapCalBackend {
         backend.uploaded.init(Mutex::default());
         backend.settled_origin.init(Mutex::default());
         backend.editions.init(Mutex::default());
+        backend.given_zones.init(Mutex::default());
         backend
             .pending_decline_removals
             .init(Mutex::new(BTreeSet::new()));
@@ -366,6 +369,9 @@ unsafe impl ObjectSubclass for JmapCalBackend {
         // Overrides parent receive_objects_sync to mark received changes.
         vfuncs.parent_class.receive_objects_sync = Some(receive_objects_sync);
 
+        // Keeps apart the time zones that clients give with one name and different rules.
+        vfuncs.parent_class.add_timezone_sync = Some(add_timezone_sync);
+
         // Finds the row of an occurrence that a client names by its time in UTC.
         vfuncs.parent_class.get_object_sync = Some(get_object_sync);
 
@@ -401,6 +407,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).unanswered.init(Mutex::default());
             (*instance).settled_origin.init(Mutex::default());
             (*instance).editions.init(Mutex::default());
+            (*instance).given_zones.init(Mutex::default());
             // GObject removes the handler when it finalizes the instance.
             g_signal_connect_data(
                 instance.cast(),
@@ -4318,6 +4325,88 @@ fn list_of(texts: impl IntoIterator<Item = *const gchar>) -> *mut GSList {
     unsafe { g_slist_reverse(list) }
 }
 
+/// Gives a time zone a free name if EDS has its name with other rules.
+///
+/// EDS keeps the first definition of a name. Evolution gives the time zones of an event before
+/// it copies the event to this calendar, and the event then uses the old name.
+unsafe extern "C" fn add_timezone_sync(
+    backend: *mut ECalBackendSync,
+    cal: *mut EDataCal,
+    cancellable: *mut GCancellable,
+    tzobject: *const gchar,
+    error: *mut *mut GError,
+) {
+    // SAFETY: a live backend and the arguments of the EDS vfunc.
+    unsafe {
+        guard_value("add_timezone_sync", error, (), || {
+            let Some(parent) =
+                parent_class().and_then(|class| class.parent_class.add_timezone_sync)
+            else {
+                return;
+            };
+            let given = guard("given_zone", None, || {
+                marshal::given_zone(tzobject, backend.cast())
+            });
+            let mut text = None;
+            if let Some(given) = given
+                && let Some(names) = (*backend.cast::<JmapCalBackend>()).given_zones.get()
+            {
+                let mut names = lock(names);
+                if let Some((new_name, renamed)) = given.renamed {
+                    names.insert(given.name, new_name);
+                    text = Some(renamed);
+                } else {
+                    names.remove(&given.name);
+                }
+            }
+            let tzobject = text.as_ref().map_or(tzobject, |text| text.as_ptr());
+            parent(backend, cal, cancellable, tzobject, error);
+        })
+    }
+}
+
+/// `calobj` with the free names of the time zones that a client gave for it.
+///
+/// A row that uses the old name keeps it. `None` means "no change".
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `calobj` a valid string or NULL.
+unsafe fn text_with_given_zones(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+) -> Option<CString> {
+    // SAFETY: the contract of this function. `Owned` keeps the event alive.
+    unsafe {
+        let names = (*backend.cast::<JmapCalBackend>()).given_zones.get()?;
+        let mut names = lock(names).clone();
+        if names.is_empty() {
+            return None;
+        }
+        let event = parsed_event(calobj)?;
+        let used = marshal::referenced_tzids(&[event.as_ptr()]);
+        names.retain(|name, _| used.contains(name));
+        if names.is_empty() {
+            return None;
+        }
+        if let Some(uid) = read_string(i_cal_component_get_uid(event.as_ptr())) {
+            let rows = cached_texts(backend, &uid, cancellable, ptr::null_mut());
+            for row in rows.unwrap_or_default() {
+                let row = parsed_event(row.as_ptr())?;
+                for name in marshal::referenced_tzids(&[row.as_ptr()]) {
+                    names.remove(&name);
+                }
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        marshal::use_zone_names(event.as_ptr(), &names);
+        take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+    }
+}
+
 /// Wraps `ECalMetaBackend::create_objects_sync` to reconcile if a refresh ran
 /// concurrently with the create's unlocked save and load round trips.
 #[allow(clippy::too_many_arguments)] // Matches the EDS vfunc signature.
@@ -4343,6 +4432,10 @@ unsafe extern "C" fn create_objects_sync(
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut old = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
+                    let in_given = guard("text_with_given_zones", None, || {
+                        text_with_given_zones(backend.cast(), calobj, cancellable)
+                    });
+                    let calobj = in_given.as_ref().map_or(calobj, |text| text.as_ptr());
                     let Ok(target) = target_of_new(backend.cast(), calobj, cancellable, error)
                     else {
                         break;
@@ -4862,6 +4955,10 @@ unsafe extern "C" fn modify_objects_sync(
             with_reconcile(backend.cast(), new_components, cancellable, || {
                 let mut uids = ptr::null_mut();
                 for calobj in objects_in(calobjs) {
+                    let in_given = guard("text_with_given_zones", None, || {
+                        text_with_given_zones(backend.cast(), calobj, cancellable)
+                    });
+                    let calobj = in_given.as_ref().map_or(calobj, |text| text.as_ptr());
                     let given = calobj;
                     let edit = guard("text_after_upload", None, || {
                         text_after_upload(backend.cast(), calobj, mod_type, cancellable)

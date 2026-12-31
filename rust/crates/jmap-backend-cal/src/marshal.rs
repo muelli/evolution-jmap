@@ -514,13 +514,77 @@ pub(crate) unsafe fn with_free_zone_names(
             return None;
         }
         for event in child_components(calendar.as_ptr(), I_CAL_VEVENT_COMPONENT) {
-            for_each_tzid(event.as_ptr(), |parameter, name| {
-                if let Some(new_name) = names.get(name) {
-                    i_cal_parameter_set_tzid(parameter, new_name.as_ptr());
-                }
-            });
+            use_zone_names(event.as_ptr(), &names);
         }
         CString::new(ical_from_component(calendar.as_ptr())?).ok()
+    }
+}
+
+/// Gives each time zone that `event` names its new name in `names`.
+///
+/// # Safety
+///
+/// `event` must be a valid `ICalComponent`.
+pub(crate) unsafe fn use_zone_names(event: *mut ICalComponent, names: &BTreeMap<String, CString>) {
+    // SAFETY: the contract of this function. `for_each_tzid` gives a live parameter.
+    unsafe {
+        for_each_tzid(event, |parameter, name| {
+            if let Some(new_name) = names.get(name) {
+                i_cal_parameter_set_tzid(parameter, new_name.as_ptr());
+            }
+        });
+    }
+}
+
+/// A time zone that a client gives before it saves an event.
+pub(crate) struct GivenZone {
+    /// The name that the event uses.
+    pub(crate) name: String,
+    /// A free name and the definition with it, if EDS has `name` with other rules.
+    pub(crate) renamed: Option<(CString, CString)>,
+}
+
+/// Reads the `VTIMEZONE` text `definition`.
+///
+/// # Safety
+///
+/// `definition` must be NULL or a valid string, and `zones` a valid `ETimezoneCache`.
+pub(crate) unsafe fn given_zone(
+    definition: *const gchar,
+    zones: *mut ETimezoneCache,
+) -> Option<GivenZone> {
+    if definition.is_null() {
+        return None;
+    }
+    // SAFETY: the contract of this function; `Owned` releases each new object.
+    unsafe {
+        let zone = Owned::from_raw(i_cal_component_new_from_string(definition))?;
+        if i_cal_component_isa(zone.as_ptr()) != I_CAL_VTIMEZONE_COMPONENT {
+            return None;
+        }
+        let name = zone_name(zone.as_ptr())?;
+        let renamed = free_zone_name(zone.as_ptr(), zones).and_then(|(_, new_name)| {
+            rename_time_zone(zone.as_ptr(), new_name.as_ptr());
+            let text = ical_from_component(zone.as_ptr())?;
+            Some((new_name, CString::new(text).ok()?))
+        });
+        Some(GivenZone { name, renamed })
+    }
+}
+
+/// The `TZID` of the `VTIMEZONE` `definition`.
+///
+/// # Safety
+///
+/// `definition` must be a valid `ICalComponent`.
+unsafe fn zone_name(definition: *mut ICalComponent) -> Option<String> {
+    // SAFETY: the contract of this function; `Owned` releases the property.
+    unsafe {
+        let property = Owned::from_raw(i_cal_component_get_first_property(
+            definition,
+            I_CAL_TZID_PROPERTY,
+        ))?;
+        read_string(i_cal_property_get_tzid(property.as_ptr()))
     }
 }
 
@@ -535,11 +599,7 @@ unsafe fn free_zone_name(
 ) -> Option<(String, CString)> {
     // SAFETY: the contract of this function; `Owned` releases each new object.
     unsafe {
-        let property = Owned::from_raw(i_cal_component_get_first_property(
-            definition,
-            I_CAL_TZID_PROPERTY,
-        ))?;
-        let name = read_string(i_cal_property_get_tzid(property.as_ptr()))?;
+        let name = zone_name(definition)?;
         let c_name = c_string(&name);
         let is_builtin = || {
             let _table = BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -678,7 +738,7 @@ unsafe fn rename_time_zone(definition: *mut ICalComponent, tzid: *const gchar) -
 /// # Safety
 ///
 /// Each item in `components` must be a valid `ICalComponent`.
-unsafe fn referenced_tzids(components: &[*mut ICalComponent]) -> Vec<String> {
+pub(crate) unsafe fn referenced_tzids(components: &[*mut ICalComponent]) -> Vec<String> {
     let mut tzids: Vec<String> = Vec::new();
     for component in components {
         // SAFETY: the contract of this function.

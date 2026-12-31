@@ -6,16 +6,20 @@
 //! Runs on a real `ECalMetaBackend` with a SQLite `ECalCache` and the mock JMAP server.
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::ptr;
 
 use eds_sys::{
-    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OPERATION_FLAG_NONE,
-    E_CLIENT_ERROR_PERMISSION_DENIED, E_CLIENT_ERROR_REPOSITORY_OFFLINE, ECalBackendSync,
-    ECalBackendSyncClass, e_cal_client_error_quark, e_client_error_quark,
+    E_CAL_CLIENT_ERROR_OBJECT_NOT_FOUND, E_CAL_OBJ_MOD_THIS, E_CAL_OPERATION_FLAG_NONE,
+    E_CLIENT_ERROR_PERMISSION_DENIED, E_CLIENT_ERROR_REPOSITORY_OFFLINE,
+    E_SOURCE_EXTENSION_AUTHENTICATION, ECalBackendSync, ECalBackendSyncClass, e_backend_get_source,
+    e_backend_set_online, e_cal_client_error_quark, e_client_error_quark,
+    e_source_authentication_set_port, e_source_get_extension,
 };
-use glib_sys::{GError, g_error_free};
-use gobject_sys::g_type_class_peek;
+use glib_sys::{
+    GError, GFALSE, g_error_free, g_free, g_slist_free, g_slist_free_full, g_slist_prepend,
+};
+use gobject_sys::{g_object_unref, g_type_class_peek};
 use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
 use jmap_backend_core::subclass::register_static;
 use jmap_client::{Client, Credentials};
@@ -754,4 +758,167 @@ fn a_moved_day_keeps_its_time_in_a_time_zone_with_a_known_name() {
         overrides["2026-11-09T09:00:00"],
         json!({"start": "2026-11-09T14:00:00", "timeZone": "America/Cancun"})
     );
+}
+
+/// Gives `backend` the time zone `name`, as Evolution does before it copies an event.
+fn give_time_zone(backend: &LiveCalBackend, name: &str, offset: &str) {
+    let text = invitation("none", name, offset);
+    let (_, zone) = text.split_once("METHOD:REQUEST\r\n").unwrap();
+    let (zone, _) = zone.split_once("BEGIN:VEVENT").unwrap();
+    let zone = CString::new(zone).unwrap();
+    let mut error = ptr::null_mut();
+    // SAFETY: the backend is live, the text is valid and `error` is writable.
+    unsafe {
+        vfuncs().add_timezone_sync.unwrap()(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            zone.as_ptr(),
+            &mut error,
+        );
+    }
+    assert_no_gerror(error, "add_timezone");
+}
+
+/// Releases an object of a list.
+unsafe extern "C" fn unref(object: glib_sys::gpointer) {
+    // SAFETY: the list owns one reference to each object.
+    unsafe { g_object_unref(object.cast()) };
+}
+
+/// Creates the event `text`, and returns the uid of its row.
+fn create(backend: &LiveCalBackend, text: &str) -> String {
+    let text = CString::new(text).unwrap();
+    let (mut uids, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the backend is live, and each list and its entries are freed one time.
+    unsafe {
+        let one = g_slist_prepend(ptr::null_mut(), text.as_ptr().cast_mut().cast());
+        vfuncs().create_objects_sync.unwrap()(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            one,
+            E_CAL_OPERATION_FLAG_NONE,
+            &mut uids,
+            &mut new,
+            &mut error,
+        );
+        g_slist_free(one);
+        assert_no_gerror(error, "create_objects");
+        let uid = CStr::from_ptr((*uids).data.cast()).to_str().unwrap();
+        let uid = uid.to_owned();
+        g_slist_free_full(uids, Some(g_free));
+        g_slist_free_full(new, Some(unref));
+        uid
+    }
+}
+
+/// Changes only the occurrence `text`.
+fn modify_one(backend: &LiveCalBackend, text: &str) {
+    let text = CString::new(text).unwrap();
+    let (mut old, mut new, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: as in `create`.
+    unsafe {
+        let one = g_slist_prepend(ptr::null_mut(), text.as_ptr().cast_mut().cast());
+        vfuncs().modify_objects_sync.unwrap()(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            one,
+            E_CAL_OBJ_MOD_THIS,
+            E_CAL_OPERATION_FLAG_NONE,
+            &mut old,
+            &mut new,
+            &mut error,
+        );
+        g_slist_free(one);
+        assert_no_gerror(error, "modify_objects");
+        g_slist_free_full(old, Some(unref));
+        g_slist_free_full(new, Some(unref));
+    }
+}
+
+/// `text` with its local times in the time zone `name`.
+fn in_zone(text: &str, name: &str) -> String {
+    text.replace("DTSTART:", &format!("DTSTART;TZID={name}:"))
+        .replace("RECURRENCE-ID:", &format!("RECURRENCE-ID;TZID={name}:"))
+}
+
+#[test]
+fn two_copied_events_can_define_the_same_time_zone_name_in_different_ways() {
+    let name = "Customized Time Zone";
+    let (server, backend) = series(&[]);
+    for (uid, offset, expected) in [
+        ("a", "+0300", "Asia/Riyadh"),
+        ("b", "-0500", "America/Cancun"),
+        ("c", "+0300", "Asia/Riyadh"),
+        ("d", "-0500", "America/Cancun"),
+    ] {
+        give_time_zone(&backend, name, offset);
+        let local = event(uid).replace("20261110T130000Z", "20261110T130000");
+        create(&backend, &in_zone(&local, name));
+        assert_eq!(time_zone(&server, uid), expected, "{uid}");
+    }
+}
+
+#[test]
+fn a_copied_series_and_its_moved_day_keep_their_own_time_zone() {
+    let name = "Customized Time Zone";
+    let (server, backend) = series(&[]);
+    give_time_zone(&backend, name, "+0300");
+    give_time_zone(&backend, name, "-0500");
+    let row = create(&backend, &in_zone(&new_series("new"), name));
+    let moved = occurrence(&row, "20261109T090000", "20261109T140000");
+    modify_one(&backend, &in_zone(&moved, name));
+
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let events = &state.account(&server.account_id()).unwrap().calendar_events;
+    let (_, series) = events.iter().next().expect("the series is on the server");
+    assert_eq!(series.time_zone.as_deref(), Some("America/Cancun"));
+    let overrides = series.recurrence_overrides.as_ref().unwrap();
+    let moved = &overrides["2026-11-09T09:00:00"];
+    assert_eq!(moved["start"], "2026-11-09T14:00:00", "{overrides:?}");
+    let zone = moved.get("timeZone");
+    assert!(zone.is_none_or(|zone| zone == "America/Cancun"), "{moved}");
+}
+
+/// Takes the server away. EDS goes online again by itself if it can reach the port.
+fn go_offline(backend: &LiveCalBackend) {
+    // SAFETY: a live backend, which owns its source, and the source owns the extension.
+    unsafe {
+        let source = e_backend_get_source(backend.raw.cast());
+        let name = E_SOURCE_EXTENSION_AUTHENTICATION.as_ptr();
+        let address = e_source_get_extension(source, name);
+        e_source_authentication_set_port(address.cast(), 1);
+        e_backend_set_online(backend.raw.cast(), GFALSE);
+    }
+}
+
+#[test]
+fn offline_a_change_of_an_older_event_keeps_its_time_zone() {
+    let name = "Customized Time Zone";
+    let (server, backend) = series(&[]);
+    go_offline(&backend);
+    give_time_zone(&backend, name, "+0300");
+    let old = create(&backend, &in_zone(&new_series("old"), name));
+    give_time_zone(&backend, name, "-0500");
+    let new = create(&backend, &in_zone(&new_series("new"), name));
+    for row in [&old, &new] {
+        let moved = occurrence(row, "20261109T090000", "20261109T140000");
+        modify_one(&backend, &in_zone(&moved, name));
+    }
+
+    assert!(on_server(&server).is_empty(), "the test ran online");
+    let rows = backend.cached_components();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (id, text) in &rows {
+        let is_old = id.starts_with(&old);
+        let zones: Vec<_> = text.split("TZID=").skip(1).collect();
+        assert!(!zones.is_empty(), "{text}");
+        for zone in zones {
+            let has_old_name = zone.starts_with("Customized Time Zone:");
+            assert_eq!(has_old_name, is_old, "{id}: {text}");
+        }
+    }
 }
