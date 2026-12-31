@@ -192,6 +192,19 @@ pub fn occurrence_after_moves<'a>(
     occurrence_from_one_of(edited, &day, now, earlier)
 }
 
+/// The edited occurrence `edited` at the time that its series has in the text `now`.
+///
+/// `earlier` has the texts that the editor can have shown, the most probable first. `None` means
+/// "no change".
+pub fn occurrence_at_time_of<'a>(
+    edited: &str,
+    now: &str,
+    earlier: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let now = as_event(&series_lines(now)?);
+    occurrence_from_one_of(edited, &day_of(edited)?, &now, earlier)
+}
+
 /// The occurrence `edited` of the first series in `earlier` that has `day`, at its time in `now`.
 fn occurrence_from_one_of<'a>(
     edited: &str,

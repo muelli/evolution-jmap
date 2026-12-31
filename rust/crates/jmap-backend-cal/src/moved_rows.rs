@@ -18,15 +18,17 @@ use eds_sys::{
     i_cal_time_clone,
 };
 use glib_sys::gchar;
+use jmap_backend_core::editions::Saved;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::poison::lock;
+use jmap_cal_sync::edit_base;
 
 use crate::backend::{base_of, component_extra, instance, parsed_event, rows_text};
 use crate::missing_files::{self, Rows};
 use crate::split::{drop_row, series_in};
-use crate::{files, moved_base, occurrence};
+use crate::{files, moved_base, occurrence, ops};
 
 /// The time that each changed occurrence of a series has after the offline moves of the series.
 pub(crate) struct MovedDays(HashMap<String, Owned<ICalTime>>);
@@ -212,7 +214,15 @@ pub(crate) unsafe fn day_after_moves(
         let text = CStr::from_ptr(edited).to_string_lossy();
         let text = if is_new(backend, cache.as_ptr(), &uid, edited) {
             let editions = lock(instance(backend)?.editions()?);
-            jmap_cal_sync::occurrence_after_moves(&text, &rows, editions.texts_of(&row))
+            let name = edit_base::without_property(&text, ops::EDITION).1;
+            let earlier = editions.texts_near(name.as_deref(), &row);
+            match name {
+                Some(_) => {
+                    let now = rows.concat();
+                    jmap_cal_sync::occurrence_at_time_of(&text, &now, earlier)
+                }
+                None => jmap_cal_sync::occurrence_after_moves(&text, &rows, earlier),
+            }
         } else {
             // The upload moves the days of an offline move, because it knows that version.
             let was = base_of(backend, &row, &text)?;
@@ -221,6 +231,35 @@ pub(crate) unsafe fn day_after_moves(
         }?;
         tracing::debug!(row, "an editor was open during a move of its series");
         CString::new(text).ok()
+    }
+}
+
+/// The occurrence `event` at the time that the event `id` has on the server, or `None` for "no
+/// change".
+///
+/// The user can have moved the series between the opening of the editor and the upload.
+/// The text `shown` of the editor is an occurrence or its series.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `event` live.
+pub(crate) unsafe fn day_after_upload(
+    backend: *mut ECalMetaBackend,
+    id: &str,
+    shown: &Saved,
+    event: &Owned<ICalComponent>,
+) -> Option<Owned<ICalComponent>> {
+    // SAFETY: the contract of this function.
+    unsafe {
+        files::occurrence_of(event.as_ptr())?;
+        let now = base_of(backend, id, &rows_text(backend, id)?)?;
+        let text = text_of(event.as_ptr())?;
+        let text = {
+            let editions = lock(instance(backend)?.editions()?);
+            let earlier = editions.texts_near(Some(shown.name()), shown.row());
+            jmap_cal_sync::occurrence_at_time_of(&text, &now, earlier)
+        }?;
+        parsed_event(cstring_lossy(&text).as_ptr())
     }
 }
 

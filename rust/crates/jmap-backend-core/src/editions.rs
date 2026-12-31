@@ -32,6 +32,18 @@ pub struct Saved {
     id: Option<String>,
 }
 
+impl Saved {
+    /// The name of the text.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The `UID` that the row had before the upload.
+    pub fn row(&self) -> &str {
+        &self.row
+    }
+}
+
 /// The texts of one calendar or address book, the oldest first.
 #[derive(Default)]
 pub struct Editions(VecDeque<Saved>);
@@ -69,9 +81,19 @@ impl Editions {
         self.0.iter().filter(is_wanted).map(|saved| &*saved.text)
     }
 
-    /// All texts that the row `row` had, the newest first.
-    pub fn texts_of<'a>(&'a self, row: &'a str) -> impl Iterator<Item = &'a str> {
-        let of_row = self.0.iter().rev().filter(move |saved| saved.row == row);
+    /// All texts that the row `row` had, first those near the edition `name`.
+    ///
+    /// The text of an occurrence does not have its series. The series that an editor showed is
+    /// the last one before that edition, or else the first one after it.
+    pub fn texts_near<'a>(
+        &'a self,
+        name: Option<&str>,
+        row: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        let place = self.0.iter().rposition(|saved| Some(&*saved.name) == name);
+        let after = place.map_or(self.0.len(), |place| place + 1);
+        let texts = self.0.range(..after).rev().chain(self.0.range(after..));
+        let of_row = texts.filter(move |saved| saved.row == row);
         of_row.map(|saved| &*saved.text)
     }
 
@@ -141,6 +163,18 @@ mod tests {
         assert!(editions.shown("stamp", "1").eq(["a", "b"]));
         assert!(editions.shown("stamp", "2").eq(["c"]));
         assert_eq!(editions.shown("other", "1").count(), 0);
+    }
+
+    #[test]
+    fn the_texts_near_an_edition_come_first() {
+        let mut editions = Editions::default();
+        for (name, row) in [("a", "1"), ("b", "1"), ("c", "2"), ("d", "1"), ("e", "1")] {
+            add(&mut editions, name, row);
+        }
+        let near = |name| editions.texts_near(name, "1").collect::<Vec<_>>();
+        assert_eq!(near(Some("b")), ["text b", "text a", "text d", "text e"]);
+        assert_eq!(near(None), ["text e", "text d", "text b", "text a"]);
+        assert_eq!(near(Some("other")), near(None));
     }
 
     #[test]

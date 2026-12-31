@@ -106,7 +106,7 @@ use crate::later_part;
 use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
-use crate::moved_rows::{NewRows, day_after_moves};
+use crate::moved_rows::{NewRows, day_after_moves, day_after_upload};
 use crate::occurrence;
 use crate::old_zones;
 use crate::open_editor;
@@ -4390,6 +4390,10 @@ unsafe fn text_after_upload(
         };
         if scope == E_CAL_OBJ_MOD_THIS {
             for event in [&mut event, &mut before] {
+                if let Some(moved) = day_after_upload(backend, &id, &saved, event) {
+                    *event = moved;
+                    continue;
+                }
                 let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
                 let text = text_in_new_zone(backend, &id, cstring_lossy(&text).as_ptr());
                 if let Some(in_zone) = text.and_then(|text| parsed_event(text.as_ptr())) {

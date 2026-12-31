@@ -1433,6 +1433,12 @@ fn an_editor_from_before_the_move_of_a_new_series_makes_no_second_day() {
         ),
         (berlin, vec![("America/New_York", 10)], Some(in_utc)),
         (berlin, vec![("all day", 0)], None),
+        // After the move, the next day has the instant that this one had before.
+        (
+            "Asia/Tokyo",
+            vec![("America/New_York", 20)],
+            Some("RECURRENCE-ID:20270102T010000Z"),
+        ),
         ("", vec![("", 14), ("", 8)], None),
     ] {
         let name = format!("{from:?} {moves:?} {id:?}");
@@ -1857,4 +1863,69 @@ fn an_open_editor_gives_no_old_title_back_after_a_move() {
             assert_eq!(days, wanted["recurrenceOverrides"], "{name}");
         }
     }
+}
+
+/// The editor of a day is open while the user moves the new series, and during the upload.
+/// `is_changed` is for a day that already had a change.
+fn save_a_day_after_the_upload(is_changed: bool) {
+    let (berlin, new_york) = ("Europe/Berlin", "America/New_York");
+    for (from, to, hour, id_in_utc, is_online) in [
+        (berlin, berlin, 14, None, true),
+        ("", "", 14, None, false),
+        (berlin, new_york, 10, Some("T090000Z"), false),
+        // After the move, the next day has the instant that this one had before.
+        ("Asia/Tokyo", new_york, 20, Some("T010000Z"), true),
+    ] {
+        let name = format!("{from:?} {to:?} {hour} {id_in_utc:?} {is_changed} {is_online}");
+        let fixture = with_new_series(from);
+        let day = if is_changed { "20270102" } else { "20270103" };
+        let rows = fixture.backend.cached_components().into_values();
+        let mut changed = rows.filter(|row| row.contains("SUMMARY:Own\r\n"));
+        let mut editor = if is_changed {
+            changed.next().unwrap()
+        } else {
+            let shown = from_day(&row_of(&fixture, "Later"), from, day, 10);
+            let is_rule = |line: &&str| line.starts_with("RRULE") || line.starts_with("EXDATE");
+            let lines = shown.lines().filter(|line| !is_rule(line));
+            let shown: String = lines.map(|line| format!("{line}\r\n")).collect();
+            let id = time_line("RECURRENCE-ID", from, day, 10);
+            shown.replacen("SUMMARY:Later", &format!("{id}SUMMARY:Own"), 1)
+        };
+        editor = editor.replace("SUMMARY:Own", "SUMMARY:Newer");
+        if let Some(time) = id_in_utc {
+            editor = with_utc_id(&editor, &format!("{day}{time}"));
+        }
+
+        let moved = from_day(&row_of(&fixture, "Later"), to, "20261230", hour);
+        fixture.modify_all(&moved).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        fixture.set_online(is_online);
+        fixture.save(&editor, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        fixture.set_online(true);
+
+        let event = on_server(&fixture, "Later");
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let mut wanted = json!({
+            at("2026-12-31"): {"excluded": true},
+            at("2027-01-02"): {"title": "Own"},
+        });
+        let day = if is_changed {
+            "2027-01-02"
+        } else {
+            "2027-01-03"
+        };
+        wanted[at(day)] = json!({"title": "Newer"});
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+    }
+}
+
+#[test]
+fn an_editor_of_a_changed_day_follows_a_new_series_that_moved_before_its_upload() {
+    save_a_day_after_the_upload(true);
+}
+
+#[test]
+fn an_editor_of_a_day_follows_a_new_series_that_moved_before_its_upload() {
+    save_a_day_after_the_upload(false);
 }
