@@ -3679,3 +3679,40 @@ fn an_editor_from_before_a_move_keeps_the_offline_change_of_the_day() {
         }
     }
 }
+
+/// Changes the description of 2026-12-30 in an editor that names the day in UTC as `utc_id`.
+///
+/// The editor opens before another client changes the series by `theirs`. The result is the
+/// occurrences on the server.
+fn save_a_day_named_in_utc(zone: &str, utc_id: &str, theirs: &Value, is_online: bool) -> Value {
+    let (fixture, id) = with_series(Some(zone), json!({"count": 9}), json!({}));
+    let editor = occurrence_in_editor(&fixture, "Daily", zone, "20261230");
+    let editor = with_utc_id(&editor, utc_id);
+    let account = fixture.server.account_id();
+    fixture
+        .client
+        .event_update(&account, &id, theirs.clone())
+        .unwrap();
+    fixture.upload_and_refresh();
+    fixture.set_online(is_online);
+    let edited = editor.replacen("SUMMARY:", "DESCRIPTION:Mine\r\nSUMMARY:", 1);
+    fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+    fixture.set_online(true);
+    let title = theirs["title"].as_str().unwrap_or("Daily");
+    on_server(&fixture, title)["recurrenceOverrides"].clone()
+}
+
+#[test]
+fn a_day_named_in_utc_gets_no_old_value_of_its_series() {
+    for (zone, utc_id) in [
+        ("Europe/Berlin", "20261230T090000Z"),
+        ("Pacific/Auckland", "20261229T210000Z"),
+    ] {
+        for is_online in [true, false] {
+            let theirs = json!({"title": "Theirs", "color": "blue", "priority": 7});
+            let days = save_a_day_named_in_utc(zone, utc_id, &theirs, is_online);
+            let wanted = json!({"2026-12-30T10:00:00": {"description": "Mine"}});
+            assert_eq!(days, wanted, "{zone} {is_online}");
+        }
+    }
+}

@@ -62,10 +62,18 @@ impl Rows {
 
     /// The key of `occurrence` in the overrides of this event.
     fn id_of(&self, occurrence: &str) -> Option<String> {
+        self.id_beside(occurrence, &self.around)
+    }
+
+    /// As [`Rows::id_of`], for an occurrence of a text with the lines `around` its events.
+    ///
+    /// A client can name an occurrence by its time in UTC. Only a text with the definition of the
+    /// time zone then gives the local time, and EDS adds that definition to an edited text.
+    fn id_beside(&self, occurrence: &str, around: &[String; 2]) -> Option<String> {
         let start = line_of(&self.series, "DTSTART")?;
         let id = line_of(occurrence, "RECURRENCE-ID")?;
         let own = id.replacen("RECURRENCE-ID", "DTSTART", 1);
-        let [before, after] = &self.around;
+        let [before, after] = around;
         // The title makes the occurrence different from its series.
         let text = format!(
             "{before}{BEGIN}\r\nUID:1\r\n{start}{END}\r\n\
@@ -284,7 +292,7 @@ impl Mixed {
                 == zone_of(&now).is_some() => {}
             None => return None,
         }
-        let id = base.id_of(row)?;
+        let id = base.id_beside(row, &edited.around)?;
         let mut own = version.occurrences.iter();
         let own = own.find(|own| base.id_of(own).as_ref() == Some(&id));
         let mut moved = at_new_time.iter();
@@ -466,6 +474,29 @@ mod tests {
         assert_eq!(base(&edited_from(&new, &row(20, "Mine"))), None);
         assert_eq!(base(&edited_from("other calendar", &row(20, "Mine"))), None);
         assert_eq!(base(&row(20, "Mine")), None);
+    }
+
+    /// EDS adds the definition of the time zone to the edited text, but a version has none.
+    #[test]
+    fn an_occurrence_named_in_utc_has_a_base() {
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Pacific/Auckland\r\nBEGIN:STANDARD\r\n\
+            DTSTART:19700101T000000\r\nTZOFFSETFROM:+1300\r\nTZOFFSETTO:+1300\r\n\
+            END:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let at = |day: u32| format!(";TZID=Pacific/Auckland:202601{day}T090000");
+        let [old, new] = ["A", "B"].map(|title| text(&series(&at(15), title), &[]));
+        let lines = format!(
+            "RECURRENCE-ID:20260116T200000Z\r\nDTSTART{}\r\nSUMMARY:Mine\r\n",
+            at(17)
+        );
+        let mine = edited_from(&old, &event(&lines));
+        let edited = text(&edited_from(&new, &series(&at(15), "B")), &[mine]);
+        let edited = edited.replacen(BEGIN, &format!("{zone}{BEGIN}"), 1);
+        let base = base_of_rows(&edited, &extra(&new, Some(&old))).unwrap();
+        let start = at(17);
+        let lines = format!(
+            "RECURRENCE-ID{start}\r\nDTSTART{start}\r\n{SHOWN_OCCURRENCE}:1\r\nUID:CE1\r\nSUMMARY:A"
+        );
+        assert!(base.contains(&lines), "{base}");
     }
 
     #[test]

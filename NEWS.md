@@ -112,6 +112,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   while offline. For example, you deleted one of its occurrences or moved it to a
   different time. When you then saved the editor, that change was lost, with no
   message. Now it stays, unless you changed the same field in the editor.
+- You changed one occurrence of a repeating event while its editor was older than a
+  change of another client to the whole event. The occurrence could keep the old title,
+  color, place and other values of the event, also on the server, with no message. Now
+  the server gets only your change.
 - You changed only the reminders or the categories of one occurrence of a repeating
   event. With a Stalwart server, this change was lost, with no message, and you could
   not take back such a change. The same occurred when you dismissed a reminder of
