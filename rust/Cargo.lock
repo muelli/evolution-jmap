@@ -492,6 +492,7 @@ dependencies = [
  "evolution-jmap-object-sync",
  "evolution-jmap-test-support",
  "evolution-jmap-tracing-capture",
+ "jiff",
  "jmap-blocking",
  "jmap-ical",
  "jmap-mock",

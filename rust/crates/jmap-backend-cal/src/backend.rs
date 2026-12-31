@@ -3006,7 +3006,8 @@ unsafe fn text_that_returns(
 ///
 /// EDS creates one part of the series from this text with a new `UID`. With `X-JMAP-UID`,
 /// the save finds the old series and replaces it. That new event has no base, so the text also
-/// gets what another client changed after the editor opened. `None` means "no change".
+/// gets what another client changed after the editor opened. If the user moved the occurrence to
+/// another time of the day, the later days follow. `None` means "no change".
 /// `opened` is the text before [`text_in_new_zone`] changed it.
 ///
 /// # Safety
@@ -3041,7 +3042,10 @@ unsafe fn text_for_split(
                 event
             }
         };
-        take_string(i_cal_component_as_ical_string(event.as_ptr())).map(|text| cstring_lossy(&text))
+        let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
+        let at_new_time = (scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE).then_some(&text);
+        let at_new_time = at_new_time.and_then(|text| jmap_cal_sync::part_at_new_time(text));
+        Some(cstring_lossy(&at_new_time.unwrap_or(text)))
     }
 }
 

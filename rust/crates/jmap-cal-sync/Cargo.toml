@@ -17,6 +17,7 @@ workspace = true
 name = "jmap_cal_sync"
 
 [dependencies]
+jiff = { workspace = true }
 jmap-client = { workspace = true }
 jmap-ical = { workspace = true }
 evolution-jmap-object-sync = { workspace = true }

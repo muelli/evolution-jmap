@@ -27,6 +27,7 @@ pub mod error;
 mod file_merge;
 pub mod freebusy;
 mod later_part;
+mod moved_start;
 mod new_alerts;
 mod occurrence_files;
 mod open_editor;
@@ -59,6 +60,7 @@ pub use error::{SyncError, Unscheduled, Unsendable};
 pub use freebusy::FreeBusy;
 pub use jmap_object_sync::{OnConflict, edit_base, retry_in_sync_tag};
 pub use later_part::{ShownOccurrence, joined_part};
+pub use moved_start::part_at_new_time;
 pub use open_editor::with_later_changes;
 use row_versions::own_fields;
 pub use row_versions::{
@@ -936,6 +938,8 @@ impl CalSync {
         // The save reads the event again, and reports an error.
         let (current, _) = self.fetch_with_state(uid).ok()?;
         let old = ical_to_event_with_iana_zones(base).ok()?;
+        let texts = sent.iter().map(|text| ical_to_event_with_iana_zones(text));
+        let current = moved_start::with_days_before(current, &old, texts.flatten());
         let now = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
         let none = EventFiles::default();
         let shown = sent.iter().find_map(|text| {
@@ -1280,42 +1284,48 @@ impl CalSync {
         how: Update,
         tries: u32,
     ) -> Result<LoadedComponent, SyncError> {
-        let (current, state) = self.fetch_with_state(uid)?;
-        if how == Update::EditHere && !transfer::is_in(&current, &self.calendar_id) {
+        let (held, state) = self.fetch_with_state(uid)?;
+        if how == Update::EditHere && !transfer::is_in(&held, &self.calendar_id) {
             tracing::debug!(uid, "the event is not in this calendar any more");
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
         // A zone that the text defines itself gets the name on the server, if that zone is equal.
-        let read = |text| ical_to_event_preferring_zones(text, Some(&current));
+        let read = |text| ical_to_event_preferring_zones(text, Some(&held));
         let mut event = match itip {
             Itip::Received { .. } => {
-                jmap_ical::ical_to_event_preferring_zones(icalendar, Some(&current))?
+                jmap_ical::ical_to_event_preferring_zones(icalendar, Some(&held))?
             }
             Itip::Send | Itip::Suppress => read(icalendar)?,
         };
         // With no base, the lines on the server are unknown.
         let kept_from = base.and_then(|base| read(base.icalendar).ok());
+        // Until the patch is complete, the ids name the days as the user saw them.
+        let edited_from = kept_from
+            .as_ref()
+            .filter(|_| !matches!(itip, Itip::Received { .. }));
+        let shown_days = edited_from.and_then(|was| moved_start::with_shown_days(&held, was));
+        let current = shown_days.as_ref().unwrap_or(&held);
         if let Some(earlier) = &kept_from
             && !matches!(itip, Itip::Received { .. })
         {
-            new_alerts::name_new_alerts(&mut event, earlier, &current);
+            new_alerts::name_new_alerts(&mut event, earlier, current);
         }
         let event = &event;
         let whole = match (how, &kept_from) {
             (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
             (Update::Join, Some(moved_from)) => transfer::with_occurrences_of(moved_from, event),
-            (Update::Join, None) => ical_to_event_with_iana_zones(&event_to_ical(&current))
+            (Update::Join, None) => ical_to_event_with_iana_zones(&event_to_ical(current))
                 .ok()
                 .and_then(|shown| transfer::with_occurrences_of(&shown, event)),
         };
         let event = whole.as_ref().unwrap_or(event);
         let mut restated =
-            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(&current)])
+            patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(current)])
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
         let kept_occurrences =
             if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-                let shown = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
+                let shown = ical_to_event_with_iana_zones(&event_to_ical(current)).ok();
                 if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
                     patch::keep_unedited_occurrences(
                         &mut restated,
@@ -1339,7 +1349,7 @@ impl CalSync {
         if let Some(earlier) = &kept_from
             && !matches!(itip, Itip::Received { .. })
         {
-            patch::keep_deleted_occurrences(&mut restated, earlier, &current);
+            patch::keep_deleted_occurrences(&mut restated, earlier, current);
         }
         let event = &restated;
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
@@ -1352,36 +1362,36 @@ impl CalSync {
             Some(base) => jmap_object_sync::patch_since::<Events>(
                 read(base.icalendar),
                 base.on_conflict,
-                &current,
+                current,
                 event,
                 &kept_occurrences.joined,
                 uid,
             )
             .map_err(|_| SyncError::OutOfSync(uid.to_owned()))?,
-            None => patch::diff(&current, event),
+            None => patch::diff(current, event),
         };
         let shown = kept_from
             .clone()
-            .or_else(|| ical_to_event_with_iana_zones(&event_to_ical(&current)).ok());
+            .or_else(|| ical_to_event_with_iana_zones(&event_to_ical(current)).ok());
         if let (Some(base), Some(was)) = (&base, &kept_from)
             && !matches!(itip, Itip::Received { .. })
         {
-            let on_server = ical_to_event_with_iana_zones(&event_to_ical(&current)).ok();
-            patch::drop_unseen_deletions_of_single_event(&mut patch, &current, was, event);
-            let events = [was, event, on_server.as_ref().unwrap_or(&current)];
+            let on_server = ical_to_event_with_iana_zones(&event_to_ical(current)).ok();
+            patch::drop_unseen_deletions_of_single_event(&mut patch, current, was, event);
+            let events = [was, event, on_server.as_ref().unwrap_or(current)];
             let last = last_counted_start(icalendar);
             let (last, how) = (last.as_deref(), base.on_conflict);
-            if !patch::drop_unseen_after_end(&mut patch, &current, events, last, how) {
+            if !patch::drop_unseen_after_end(&mut patch, current, events, last, how) {
                 return Err(SyncError::OutOfSync(uid.to_owned()));
             }
         }
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
-            patch::apply_received_occurrences(&mut patch, &current, shown.as_ref(), event);
+            patch::apply_received_occurrences(&mut patch, current, shown.as_ref(), event);
         } else {
             patch::propagate_new_series_guests(
                 &mut patch,
-                &current,
+                current,
                 &kept_occurrences.edited_guests,
             );
             if base.is_none() {
@@ -1390,9 +1400,9 @@ impl CalSync {
             }
         }
         if let Some(base) = &kept_from {
-            patch::keep_length_with_all_day_flag(&mut patch, &current, base, event);
+            patch::keep_length_with_all_day_flag(&mut patch, current, base, event);
         }
-        patch::name_zones_of_starts(&mut patch, &current, shown.as_ref(), event);
+        patch::name_zones_of_starts(&mut patch, current, shown.as_ref(), event);
         if let Some((_, Some(member))) = &lines_now {
             patch.insert(ICALENDAR_MEMBER.to_owned(), member.clone());
         }
@@ -1400,7 +1410,7 @@ impl CalSync {
             &self.client,
             &self.account_id,
             uid,
-            &current,
+            current,
             base,
             icalendar,
             matches!(itip, Itip::Received { .. }),
@@ -1409,12 +1419,12 @@ impl CalSync {
         )?;
         let shown_contents = self
             .shown_files
-            .contents(&current, base.map(|base| base.icalendar));
+            .contents(current, base.map(|base| base.icalendar));
         let of_occurrences = occurrence_files::patch_files(
             &self.client,
             &self.account_id,
             uid,
-            &current,
+            current,
             base,
             icalendar,
             matches!(itip, Itip::Received { .. }),
@@ -1427,7 +1437,7 @@ impl CalSync {
         if patch::changes_a_participation_status(&patch) {
             let (own, acting) = identities.get()?;
             if let Some(acting) = acting {
-                patch::mark_delegated_answers(&mut patch, &current, own, acting);
+                patch::mark_delegated_answers(&mut patch, current, own, acting);
             }
         }
         let calendars = current.calendar_ids.iter().flatten();
@@ -1437,17 +1447,17 @@ impl CalSync {
             Update::Move => calendars.filter(|(_, held)| **held).count() < 2,
         };
         if joins {
-            self.join_calendar(&mut patch, &current);
+            self.join_calendar(&mut patch, current);
         }
         let schedule = match itip {
             Itip::Received { reply } => {
                 let organised = match current.is_origin {
                     Some(origin) => origin,
-                    None => organised_here(&current, &identities.get()?.0),
+                    None => organised_here(current, &identities.get()?.0),
                 };
                 if organised {
                     // A removed date is also a change for each guest.
-                    if excludes_occurrences(&current, event)
+                    if excludes_occurrences(current, event)
                         || patch.iter().any(|(key, value)| names_guests(key, value))
                     {
                         return Err(SyncError::OwnMeeting);
@@ -1461,12 +1471,16 @@ impl CalSync {
             }
             // Evolution deletes one occurrence as an edit with the flag, also
             // after "Delete and Send Notice". RFC 5546 3.2.5 requires the CANCEL.
-            Itip::Suppress if self.server_schedules && excludes_occurrences(&current, event) => {
-                self.organises_event(&current)?
+            Itip::Suppress if self.server_schedules && excludes_occurrences(current, event) => {
+                self.organises_event(current)?
             }
             Itip::Send | Itip::Suppress => default_schedule,
         };
         let lost_occurrences = kept_occurrences.titles_of_lost(&patch);
+        if let Some(was) = edited_from {
+            moved_start::move_days_with_start(&mut patch, &held, shown_days.as_ref(), was);
+        }
+        let current = held;
         let with_lost = |loaded| LoadedComponent {
             lost_occurrences,
             ..loaded
