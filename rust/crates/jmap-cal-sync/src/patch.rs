@@ -90,10 +90,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_ical::event::{
-    AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, UsableOverride, alarm_lines,
-    calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
-    geo_uri_position, known_privacy, maps_recurrence, normalize_keyword, rule_has_occurrence,
-    safe_param_name, usable_override, uses_default_alerts,
+    AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, RuleOccurrences, UsableOverride,
+    alarm_lines, calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
+    geo_uri_position, known_privacy, maps_recurrence, normalize_keyword, safe_param_name,
+    usable_override, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, maps_keyword, maps_locations,
@@ -1979,7 +1979,8 @@ pub(crate) fn drop_unseen_after_end(
         return true;
     };
     // No other series has an additional occurrence, so its day would be lost.
-    let is_cut_off = |id: &str| id > end && rule_has_occurrence(base, id);
+    let of_rule = RuleOccurrences::of(base);
+    let is_cut_off = |id: &str| id > end && of_rule.contains(id);
     let own = |event: &CalendarEvent, id: &str| own_value(event, id).cloned();
     let unseen: Vec<&String> = overrides_left(patch, current)
         .filter(|(id, held)| !excluded(held) && is_cut_off(id))

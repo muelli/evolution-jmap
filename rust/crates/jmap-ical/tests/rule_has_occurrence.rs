@@ -3,7 +3,7 @@
 
 //! An override at a time that the rule does not give is an additional occurrence.
 
-use jmap_ical::event::{last_start_off_rule, rule_has_occurrence, starts_off_rule};
+use jmap_ical::event::{RuleOccurrences, last_start_off_rule, starts_off_rule};
 use jmap_proto::calendars::CalendarEvent;
 use serde_json::{Value, json};
 
@@ -11,6 +11,10 @@ fn series(rule: &Value) -> CalendarEvent {
     let event = json!({"start": "2026-03-02T09:00:00", "timeZone": "Europe/Berlin",
         "duration": "PT1H", "recurrenceRule": rule});
     serde_json::from_value(event).unwrap()
+}
+
+fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
+    RuleOccurrences::of(event).contains(id)
 }
 
 #[test]

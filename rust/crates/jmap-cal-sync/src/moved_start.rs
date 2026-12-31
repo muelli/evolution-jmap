@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::ToSpan;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use jmap_ical::event::rule_has_occurrence;
+use jmap_ical::event::RuleOccurrences;
 use jmap_ical::new_zone_name;
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
@@ -55,7 +55,8 @@ pub(crate) fn with_shown_days(
 fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Option<CalendarEvent> {
     let now = time_of_days(current).filter(|now| *now != time)?;
     let held = current.recurrence_overrides.as_ref();
-    let is_moved = |id: &str| time_of(id) == Some(now) && is_regular(current, id);
+    let regular_current = RegularDays::of(current);
+    let is_moved = |id: &str| time_of(id) == Some(now) && regular_current.contains(id);
     let is_taken = |id: &String| held.is_some_and(|held| held.contains_key(&at_time(id, time)));
     let mut ids = held.into_iter().flat_map(BTreeMap::keys);
     if current.time_zone != was.time_zone || ids.any(|id| is_moved(id) && is_taken(id)) {
@@ -146,9 +147,10 @@ pub(crate) fn move_days_with_start(
         return;
     };
     let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new);
+    let [regular_held, regular_was] = [held, was].map(RegularDays::of);
     let is_moved = |id: &String| {
-        let is_shown = shown.is_some() && is_regular(held, &at_time(id, old));
-        is_shown || has_moved && (is_regular(held, id) || is_regular(was, id))
+        let is_shown = shown.is_some() && regular_held.contains(&at_time(id, old));
+        is_shown || has_moved && (regular_held.contains(id) || regular_was.contains(id))
     };
     let moved = days.keys().filter(is_other).filter(|id| is_moved(id));
     let moved: Vec<String> = moved.cloned().collect();
@@ -198,6 +200,7 @@ fn name_days_after_moves(
             .is_some_and(|days| days.contains_key(id))
     };
     let mut renamed = Vec::new();
+    let [regular_was, regular_edited] = [was, edited].map(RegularDays::of);
     for day in named_days(text) {
         let Some(shown) = day.start else {
             continue;
@@ -212,7 +215,7 @@ fn name_days_after_moves(
             _ => None,
         };
         let id = id.unwrap_or_else(|| shown.clone());
-        if kind == before && is_regular(was, &shown) {
+        if kind == before && regular_was.contains(&shown) {
             continue;
         }
         // The rule does not give this time, so it does not move with the series.
@@ -222,14 +225,14 @@ fn name_days_after_moves(
         }
         // EDS writes a deleted day in UTC, and the next move gives it the zone of the series.
         let is_utc = kind.zone.as_deref().is_some_and(|zone| zone == "Etc/UTC");
-        if (kind == after || is_utc) && is_regular(edited, &id) {
+        if (kind == after || is_utc) && regular_edited.contains(&id) {
             named.insert(id);
             continue;
         }
         let in_old_zone = || in_zone(&shown, kind.zone.as_deref(), before.zone.as_deref());
         let new = at_time(&shown, time);
-        if is_utc && in_old_zone().is_some_and(|id| is_regular(was, &id))
-            || !is_regular(edited, &new)
+        if is_utc && in_old_zone().is_some_and(|id| regular_was.contains(&id))
+            || !regular_edited.contains(&new)
         {
             continue;
         }
@@ -360,6 +363,7 @@ fn move_days_to_other_kind(
     };
     // The patch has the days of the edited text at the
     // same instant in the new zone, and the days that the user did not see at the old time.
+    let regular_was = RegularDays::of(was);
     let (mut edited_days, mut other_days, mut left) = (Vec::new(), Vec::new(), BTreeMap::new());
     for (id, own) in days {
         if named.contains(&id) {
@@ -367,9 +371,9 @@ fn move_days_to_other_kind(
             continue;
         }
         let same_instant = in_zone(&id, new.zone.as_deref(), old.zone.as_deref());
-        if let Some(old_id) = same_instant.filter(|id| is_regular(was, id)) {
+        if let Some(old_id) = same_instant.filter(|id| regular_was.contains(id)) {
             edited_days.push((id, old_id, own));
-        } else if is_regular(was, &id) {
+        } else if regular_was.contains(&id) {
             other_days.push((id.clone(), id, own));
         } else {
             left.insert(id, own);
@@ -489,7 +493,8 @@ fn with_old_kind(
         sent_days.filter_map(|id| in_zone(id, now.zone.as_deref(), was.zone.as_deref()));
     let days: BTreeSet<String> = days.cloned().chain(sent_days).collect();
     if let Some(held) = &mut shown.recurrence_overrides {
-        let old_days = days.into_iter().filter(|id| is_regular(old, id));
+        let regular_old = RegularDays::of(old);
+        let old_days = days.into_iter().filter(|id| regular_old.contains(id));
         let moved: Vec<_> = old_days
             .filter_map(|id| Some((held.remove(&new_id(&id, start, later))?, id)))
             .collect();
@@ -738,9 +743,23 @@ fn added_days(text: &str) -> BTreeSet<String> {
     days.into_iter().flat_map(BTreeMap::into_keys).collect()
 }
 
-/// Whether `id` is the start of `event` or a time that its rule gives.
-fn is_regular(event: &CalendarEvent, id: &str) -> bool {
-    event.start.as_deref() == Some(id) || rule_has_occurrence(event, id)
+/// The start of an event and the times that its rule gives.
+struct RegularDays<'a> {
+    start: Option<&'a str>,
+    of_rule: RuleOccurrences<'a>,
+}
+
+impl<'a> RegularDays<'a> {
+    fn of(event: &'a CalendarEvent) -> Self {
+        Self {
+            start: event.start.as_deref(),
+            of_rule: RuleOccurrences::of(event),
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.start == Some(id) || self.of_rule.contains(id)
+    }
 }
 
 /// The end of a series that has the same last day at the time `new` as it had at `old`.
@@ -799,6 +818,8 @@ fn overrides_after(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -810,6 +831,34 @@ mod tests {
         let start = start_in_old_zone("RECURRENCE-ID:20270405T080000Z\r\n", [day, series]);
         let wanted = "DTSTART;TZID=Europe/Berlin:20270405T100000\r\n";
         assert_eq!(start.as_deref(), Some(wanted));
+    }
+
+    #[test]
+    fn a_save_does_not_read_the_rule_again_for_each_day() {
+        let lines = [
+            "DTSTART;TZID=Europe/Berlin:20080107T100000\r\n",
+            "RRULE:FREQ=DAILY\r\n",
+        ];
+        let days = (0..60).map(|day| {
+            let start = DateTime::constant(2026, 2, 1, 10, 0, 0, 0);
+            let day = start.checked_add(day.days()).unwrap();
+            let day = day.strftime("%Y%m%dT%H%M%S");
+            format!("EXDATE;TZID=Europe/Berlin:{day}\r\n")
+        });
+        let days: String = days.collect();
+        let text = format!("BEGIN:VEVENT\r\n{}{days}END:VEVENT\r\n", lines.concat());
+        let event = event_of(&own_lines(&text)).unwrap();
+        assert_eq!(event.recurrence_overrides.as_ref().unwrap().len(), 60);
+
+        let now = Instant::now();
+        assert!(RuleOccurrences::of(&event).contains("2026-02-01T10:00:00"));
+        let one_time = now.elapsed();
+        let mut patch = Map::from_iter([("title".to_owned(), json!("new"))]);
+        let now = Instant::now();
+        move_days_with_start(&mut patch, &event, None, [&event; 2], Some([&text; 2]));
+        let save = now.elapsed();
+        assert_eq!(patch.len(), 1);
+        assert!(save < 20 * one_time, "{save:?}, one time: {one_time:?}");
     }
 
     /// The deleted days after a move from `before` to `after`, with `day` as the deleted day.

@@ -205,8 +205,10 @@ fn file_name(line: &str) -> &str {
 
 /// The unfolded lines of the first event in `text`, with those of its alarms.
 pub(crate) fn own_lines(text: &str) -> Vec<String> {
+    // The next events can be long, and a caller can ask for each of them.
+    let end = text.find("\nEND:VEVENT").map_or(text.len(), |at| at + 1);
     // A folded line continues the line before it (RFC 5545 section 3.1).
-    let text = text.replace("\r\n", "\n");
+    let text = text[..end].replace("\r\n", "\n");
     let text = text.replace("\n ", "").replace("\n\t", "");
     let lines = text.lines().skip_while(|line| *line != "BEGIN:VEVENT");
     let lines = lines.skip(1).take_while(|line| *line != "END:VEVENT");

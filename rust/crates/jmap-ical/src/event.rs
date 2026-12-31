@@ -9,7 +9,8 @@
 //! and recurrence exceptions (EXDATE, RDATE, RECURRENCE-ID).
 //! Preserves unmodeled properties without data loss.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
 use calcard::common::{IanaParse, IanaString, PartialDateTime, timezone::Tz};
@@ -6012,26 +6013,65 @@ const MAX_OCCURRENCES: usize = 100_000;
 /// The number of set positions that a function reads at most.
 const MAX_POSITIONS: usize = 100;
 
-/// Tells whether the rule of `event` gives an occurrence at `id`, a key of `recurrenceOverrides`.
+/// The occurrences that the rule of an event gives.
 ///
-/// The answer is also `false` for a rule that iCalendar does not have, for one with too many
-/// occurrences before `id`, and for one with too many times in a day.
-pub fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
-    let has_occurrence = || {
-        let mut rule = event.recurrence_rule.clone()?;
+/// It keeps the times that it made, so that a question for each day of a long series is fast.
+pub struct RuleOccurrences<'a> {
+    event: &'a CalendarEvent,
+    /// The occurrences up to a local time.
+    known: RefCell<Option<(String, HashSet<String>)>>,
+}
+
+impl<'a> RuleOccurrences<'a> {
+    pub fn of(event: &'a CalendarEvent) -> Self {
+        Self {
+            event,
+            known: RefCell::default(),
+        }
+    }
+
+    /// Tells whether the rule gives an occurrence at `id`, a key of `recurrenceOverrides`.
+    ///
+    /// The answer is also `false` for a rule that iCalendar does not have, for one with too many
+    /// occurrences before `id`, and for one with too many times in a day.
+    pub fn contains(&self, id: &str) -> bool {
+        let Some(rule) = &self.event.recurrence_rule else {
+            return false;
+        };
         if rule.until.as_deref().is_some_and(|until| until < id) {
-            return None;
+            return false;
         }
+        let Some(year) = id.split('-').next().and_then(|year| year.parse().ok()) else {
+            return false;
+        };
+        let mut known = self.known.borrow_mut();
+        let known = match known.take() {
+            Some((end, starts)) if id <= end.as_str() => known.insert((end, starts)),
+            _ => {
+                // The next questions are usually about days that are a little later.
+                let end = format!("{:04}-12-31T23:59:59", u16::min(year, 9_996) + 3);
+                let starts = self.starts_until(rule, &end).unwrap_or_default();
+                known.insert((end, starts.into_iter().collect()))
+            }
+        };
+        known.1.contains(id)
+    }
+
+    fn starts_until(&self, rule: &RecurrenceRule, end: &str) -> Option<Vec<String>> {
+        let mut rule = rule.clone();
         match rule.count {
-            Some(1) if starts_off_rule(event) => return None,
-            Some(count) if starts_off_rule(event) => rule.count = Some(count - 1),
+            Some(1) if starts_off_rule(self.event) => return None,
+            Some(count) if starts_off_rule(self.event) => rule.count = Some(count - 1),
             Some(_) => {}
-            None => rule.until = Some(id.to_owned()),
+            None => {
+                rule.until = rule
+                    .until
+                    .filter(|until| until.as_str() < end)
+                    .or(Some(end.to_owned()))
+            }
         }
-        let starts = starts_of(event.start.as_deref()?, &rule)?;
-        Some(starts.iter().rev().any(|start| start == id))
-    };
-    has_occurrence().unwrap_or(false)
+        starts_of(self.event.start.as_deref()?, &rule)
+    }
 }
 
 /// Tells whether `event` starts at a time that its rule does not give.
