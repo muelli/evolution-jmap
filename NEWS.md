@@ -54,6 +54,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   or deletion of the other device. It also kept a copy of the new values of the event, so
   later changes of the event did not reach that day. Now both changes stay. If both
   sides select a different time zone, deleted days also stay deleted.
+- You selected another time zone for a repeating event while offline, and another device added
+  an extra day to it. That day moved by some hours, also on the server. An extra day that the
+  other device deleted returned. Now both stay as the other device left them.
 - The editor of an event was open, and another device changed the event. You then changed the
   same property offline, and saved the older editor. Your first offline change was lost with
   no message. Now it stays.

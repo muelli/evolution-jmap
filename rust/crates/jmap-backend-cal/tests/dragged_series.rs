@@ -3396,3 +3396,71 @@ fn a_new_zone_keeps_the_day_that_the_user_changed_before() {
         assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
     }
 }
+
+/// The days on the server after a new zone, without the changed regular one. The event has an
+/// additional day with no change of its own.
+///
+/// The user opens the editor, another client makes the change `theirs`, and the user saves
+/// offline, before the calendar shows that change.
+fn added_days_in_tokyo(theirs: Value) -> Value {
+    let days = json!({"2026-12-29T10:00:00": {"title": "Two"}, "2027-01-20T12:00:00": {}});
+    let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), days);
+    let edited = in_zone_of_editor(&fixture, "Asia/Tokyo");
+    fixture.set_online(false);
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, theirs).unwrap();
+    fixture.modify_all(&edited).unwrap();
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    let mut event = on_server(&fixture, "New");
+    assert_eq!(event["timeZone"], "Asia/Tokyo");
+    let days = event["recurrenceOverrides"].as_object_mut().unwrap();
+    let changed = days.remove("2026-12-29T10:00:00");
+    assert_eq!(changed, Some(json!({"title": "Two"})));
+    event["recurrenceOverrides"].take()
+}
+
+/// An additional day of another client stays at the same instant, and a deleted one stays deleted.
+#[test]
+fn a_new_zone_keeps_the_additional_days_of_another_client() {
+    let day = |day: &str| format!("recurrenceOverrides/2027-01-{day}:00:00");
+    let at = |title: &str, start: &str| json!({"title": title, "start": start, "timeZone": "Europe/Berlin"});
+    let in_tokyo = json!({
+        "2026-12-29T10:00:00": {"title": "Two"},
+        "2027-01-20T20:00:00": {},
+        "2027-01-21T03:00:00": {"title": "Theirs"},
+    });
+    for (theirs, wanted) in [
+        (
+            json!({day("21T03"): {"title": "Theirs"}}),
+            json!({"2027-01-20T20:00:00": {}, "2027-01-21T11:00:00": at("Theirs", "2027-01-21T03:00:00")}),
+        ),
+        (
+            json!({day("21T03"): {}}),
+            json!({"2027-01-20T20:00:00": {}, "2027-01-21T11:00:00": {}}),
+        ),
+        // This id is the new id of the day of the user.
+        (
+            json!({day("20T20"): {"title": "Theirs"}}),
+            json!({"2027-01-20T20:00:00": {}, "2027-01-21T04:00:00": at("Theirs", "2027-01-20T20:00:00")}),
+        ),
+        (json!({day("20T12"): null}), json!({})),
+        (
+            json!({day("20T12"): {"title": "Theirs"}}),
+            json!({"2027-01-20T20:00:00": at("Theirs", "2027-01-20T12:00:00")}),
+        ),
+        // The rule gives this day, so it follows the series.
+        (
+            json!({"recurrenceOverrides/2026-12-30T10:00:00": {"title": "Theirs"}}),
+            json!({"2026-12-30T10:00:00": {"title": "Theirs"}, "2027-01-20T20:00:00": {}}),
+        ),
+        // The other client selected the same zone.
+        (
+            json!({"timeZone": "Asia/Tokyo", "recurrenceOverrides": in_tokyo}),
+            json!({"2027-01-20T20:00:00": {}, "2027-01-21T03:00:00": {"title": "Theirs"}}),
+        ),
+    ] {
+        let days = added_days_in_tokyo(theirs.clone());
+        assert_eq!(days, wanted, "{theirs}");
+    }
+}

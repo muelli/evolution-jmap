@@ -119,6 +119,7 @@ pub(crate) fn move_days_with_start(
     let days = DaysInNewZone::of(was, edited);
     keep_days_in_zone_of_server(patch, held, [was, edited], &days.regular);
     drop_old_ids(patch, held, edited, &days.added);
+    move_unseen_added_days(patch, held, [was, edited], &days);
     let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
     let kind = Kind::after(patch, held);
@@ -244,6 +245,45 @@ fn drop_old_ids(
         if days.contains_key(id) && !new_ids.values().any(|id| id == old_id) {
             days.remove(old_id);
         }
+    }
+    set_overrides(patch, held, days);
+}
+
+/// Gives each additional occurrence that only the server has its id in the zone of `edited`.
+///
+/// The user did not see it, so the edited event does not name it. It stays at the same instant.
+fn move_unseen_added_days(
+    patch: &mut Map<String, Value>,
+    held: &CalendarEvent,
+    [was, edited]: [&CalendarEvent; 2],
+    in_new_zone: &DaysInNewZone,
+) {
+    // If another client changed the zone too, the ids are not in the old zone.
+    let old_zone = in_new_zone.old_zone.as_deref();
+    if old_zone.is_none() || old_zone != held.time_zone.as_deref() {
+        return;
+    }
+    let of_rule = RegularDays::of(held);
+    let unseen = held.recurrence_overrides.iter().flatten();
+    let unseen = unseen.filter(|(id, _)| !of_rule.contains(id) && day_in(was, id).is_none());
+    let unseen: Vec<_> = unseen
+        .filter_map(|(id, own)| {
+            Some((id, in_zone(id, old_zone, edited.time_zone.as_deref())?, own))
+        })
+        .collect();
+    let Some(mut days) = overrides_after(patch, held).filter(|_| !unseen.is_empty()) else {
+        return;
+    };
+    // The new id of a day can be the old id of another one, so all days leave their old ids first.
+    for (id, _, _) in &unseen {
+        if day_in(edited, id).is_none() {
+            days.remove(*id);
+        }
+    }
+    for (id, new_id, own) in unseen {
+        let mut own = own.clone();
+        in_new_zone.keep_instant(id, &mut own, true);
+        days.entry(new_id).or_insert(own);
     }
     set_overrides(patch, held, days);
 }
@@ -883,22 +923,26 @@ impl DaysInNewZone {
             return Some(event);
         };
         for (id, own) in &mut days {
-            let Some(own) = own
-                .as_object_mut()
-                .filter(|own| !own.contains_key("excluded"))
-            else {
-                continue;
-            };
-            if self.added.contains_key(id) && !own.contains_key(START) {
-                own.insert(START.to_owned(), json!(id));
-            }
-            // A start with no zone is in the zone of the series.
-            if own.contains_key(START) && !own.contains_key(TIME_ZONE) {
-                own.insert(TIME_ZONE.to_owned(), json!(self.old_zone));
-            }
+            self.keep_instant(id, own, self.added.contains_key(id));
         }
         event.recurrence_overrides = Some(self.rename(days));
         Some(event)
+    }
+
+    /// Writes the start of the day `id` in full, because its id and the zone of the series change.
+    fn keep_instant(&self, id: &str, own: &mut Value, is_added: bool) {
+        let own = own.as_object_mut();
+        let Some(own) = own.filter(|own| !own.contains_key("excluded")) else {
+            return;
+        };
+        // An additional occurrence with no change of its own starts at its id.
+        if is_added && !own.is_empty() && !own.contains_key(START) {
+            own.insert(START.to_owned(), json!(id));
+        }
+        // A start with no zone is in the zone of the series.
+        if own.contains_key(START) && !own.contains_key(TIME_ZONE) {
+            own.insert(TIME_ZONE.to_owned(), json!(self.old_zone));
+        }
     }
 
     /// Removes the time of each regular day of `edited` that only repeats the time in `was`.
