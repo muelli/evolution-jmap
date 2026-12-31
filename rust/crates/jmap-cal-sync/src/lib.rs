@@ -72,6 +72,7 @@ pub use open_editor::with_later_changes;
 use row_versions::own_fields;
 pub use row_versions::{
     base_of_rows, in_zone_of_series, in_zone_with_number, occurrence_in_zone_of_series,
+    unknown_stamp_of_series,
 };
 pub use shown_end::with_shown_end;
 pub use transfer::{Transfer, is_generated_uid};

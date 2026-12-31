@@ -2361,3 +2361,27 @@ fn a_new_interval_reaches_the_server_if_another_client_changed_the_end() {
     let event = on_server(&fixture, "New");
     assert_eq!(event["recurrenceRule"]["interval"], 2, "{event}");
 }
+
+/// The cache keeps 4 versions of an event. An older editor must not write its old values.
+#[test]
+fn an_editor_from_before_the_kept_versions_does_not_write_its_old_values() {
+    for has_changed_day in [false, true] {
+        let overrides = match has_changed_day {
+            true => json!({"2027-01-01T10:00:00": {"title": "Own"}}),
+            false => json!({}),
+        };
+        let (fixture, id) = with_series(Some("Europe/Berlin"), json!({"count": 9}), overrides);
+        let editor = row(&fixture);
+        let account = fixture.server.account_id();
+        for priority in 1..=5 {
+            let patch = json!({"priority": priority, "description": "Newer"});
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+        }
+        let before = on_server(&fixture, "Daily");
+        let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        let saved = fixture.modify_all(&edited);
+        assert_eq!(on_server(&fixture, "Daily"), before, "{has_changed_day}");
+        assert!(saved.is_err(), "{has_changed_day}");
+    }
+}

@@ -609,6 +609,10 @@ pub(crate) unsafe fn save_component_with_retry(
     // An occurrence from an open editor can be older than the other rows of the series.
     let is_from_editor = given_base.is_none() && given_sent.is_none() && given_uid.is_none();
     let is_edit = existing_uid.is_some() || edited_row.is_some();
+    let kept = extra.as_deref().filter(|_| is_from_editor);
+    let unknown =
+        kept.and_then(|kept| jmap_cal_sync::unknown_stamp_of_series(&saved.icalendar, kept));
+    let stamp = unknown.or(stamp);
     let given_base = given_base.or_else(|| {
         let extra = extra.as_deref().filter(|_| is_from_editor && is_edit)?;
         jmap_cal_sync::base_of_rows(&saved.icalendar, extra)

@@ -303,6 +303,18 @@ impl Mixed {
     }
 }
 
+/// The stamp of the series in `edited`, if `extra` does not have the version of this stamp.
+///
+/// The occurrences can have a newer stamp that `extra` knows. The version of that stamp is not a
+/// base for the series: its old values would go to the server as changes of the user.
+pub fn unknown_stamp_of_series(edited: &str, extra: &str) -> Option<String> {
+    let stamp = without_property(&Rows::of(edited)?.series, STAMP).1?;
+    let revision = stamp.split('.').next();
+    let versions = versions_of(extra);
+    let is_known = |version: &String| Some(revision_of(version).as_str()) == revision;
+    (!versions.iter().any(is_known)).then_some(stamp)
+}
+
 /// `edited` with each older occurrence in the time zone that the series has now.
 ///
 /// Another client can change the time zone of a series while the editor of an occurrence is
