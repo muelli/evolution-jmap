@@ -3531,6 +3531,54 @@ fn a_new_zone_keeps_the_additional_days_of_another_client() {
     }
 }
 
+/// The editor of a day is open while another client gives the series the zone UTC. In UTC, the new
+/// id of the day is then at the same instant as the old one.
+#[test]
+fn an_open_editor_of_a_day_follows_a_series_that_goes_to_utc() {
+    let berlin = "Europe/Berlin";
+    for (is_online, in_utc, is_changed) in [
+        (true, false, false),
+        (true, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let name = format!("online={is_online} {in_utc} {is_changed}");
+        let own = |hour: u32| match is_changed {
+            true => json!({format!("2026-12-30T{hour:02}:00:00"): {"priority": 3}}),
+            false => json!({}),
+        };
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 9}), own(10));
+        let mut rows = fixture.backend.cached_components().into_values();
+        let day = rows.find(|row| row.contains("RECURRENCE-ID"));
+        let editor =
+            day.unwrap_or_else(|| occurrence_in_editor(&fixture, "Daily", berlin, "20261230"));
+        let mut edited = editor.replace("SUMMARY:Daily", "SUMMARY:Mine");
+        if in_utc {
+            let id = time_line("RECURRENCE-ID", berlin, "20261230", 10);
+            assert!(edited.contains(&id), "{edited}");
+            edited = edited.replace(&id, "RECURRENCE-ID:20261230T090000Z\r\n");
+        }
+        let mut theirs = json!({"start": "2026-12-28T09:00:00", "timeZone": "Etc/UTC"});
+        if is_changed {
+            theirs["recurrenceOverrides"] = own(9);
+        }
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, theirs).unwrap();
+        fixture.upload_and_refresh();
+        fixture.set_online(is_online);
+        fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let mut wanted = json!({"title": "Mine"});
+        if is_changed {
+            wanted["priority"] = json!(3);
+        }
+        let wanted = json!({"2026-12-30T09:00:00": wanted});
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+    }
+}
+
 /// The editor of a day is open while another client moves the series. Offline, the user changes
 /// that day in a second window, and then saves the first editor.
 #[test]

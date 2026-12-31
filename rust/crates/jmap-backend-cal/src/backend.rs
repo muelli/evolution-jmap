@@ -5030,7 +5030,12 @@ unsafe extern "C" fn modify_objects_sync(
                         let in_zone = guard("text_in_new_zone", None, || {
                             let event = parsed_event(text)?;
                             let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
-                            text_in_new_zone(backend.cast(), &row, text)
+                            // A day that moved with its series has its new id already.
+                            let is_old = moved.is_none();
+                            let in_new_zone = || text_in_new_zone(backend.cast(), &row, text);
+                            is_old
+                                .then(in_new_zone)
+                                .flatten()
                                 .or_else(|| text_with_correct_time(backend.cast(), &row, &event))
                                 .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
                         });

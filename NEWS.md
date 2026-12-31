@@ -42,7 +42,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   last day could disappear, or the later end was lost, also on the server. A new end that you
   selected in this editor could also be lost, or be one day too early. Now both changes stay.
 - The editor of one day of a repeating event was open, and another device or you moved the
-  event to a different time. When you then saved only that day, it could show two times, or
+  event to a different time, or to the time zone UTC. When you then saved only that day, it could show two times, or
   lose a change of the other device, also on the server. Now the day has the new time of the
   event. This also applies to an event that you made and moved offline, if the editor stayed
   open until you were online again.
