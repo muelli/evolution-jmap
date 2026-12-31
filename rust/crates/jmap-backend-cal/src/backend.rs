@@ -3036,6 +3036,7 @@ unsafe fn text_for_split(
         if scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE && is_first_occurrence(cache.as_ptr(), &event)? {
             return None;
         }
+        let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
         let event = match joined_part(backend, &cache, &event, None, parsed_event(opened).as_ref())
         {
             Some(joined) => parsed_event(joined.as_ptr())?,
@@ -3045,8 +3046,13 @@ unsafe fn text_for_split(
             }
         };
         let text = take_string(i_cal_component_as_ical_string(event.as_ptr()))?;
-        let at_new_time = (scope == E_CAL_OBJ_MOD_THIS_AND_FUTURE).then_some(&text);
-        let at_new_time = at_new_time.and_then(|text| jmap_cal_sync::part_at_new_time(text));
+        if scope != E_CAL_OBJ_MOD_THIS_AND_FUTURE {
+            return Some(cstring_lossy(&text));
+        }
+        let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut());
+        let rows = rows.unwrap_or_default();
+        let rows = rows.iter().filter_map(|row| row.to_str().ok());
+        let at_new_time = jmap_cal_sync::part_at_new_time(&text, rows);
         Some(cstring_lossy(&at_new_time.unwrap_or(text)))
     }
 }

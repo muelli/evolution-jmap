@@ -587,12 +587,18 @@ fn set_overrides(
 /// The text of the occurrence `edited` with the days of the new series at its new time.
 ///
 /// For "this and future", EDS makes a new series of this text, and copies the deleted days and the
-/// end of the rule. `None` means "no change".
-pub fn part_at_new_time(edited: &str) -> Option<String> {
+/// end of the rule. `rows` has the texts of the old series and its occurrences. `None` means "no
+/// change".
+pub fn part_at_new_time<'a>(
+    edited: &str,
+    rows: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
     let mut lines = own_lines(edited);
     let at = |name: &str| lines.iter().position(|line| is_line_of(line, name));
     let mut shown = lines.clone();
-    shown[at("DTSTART")?] = lines[at("RECURRENCE-ID")?].replacen("RECURRENCE-ID", "DTSTART", 1);
+    let id = &lines[at("RECURRENCE-ID")?];
+    let old_start = || id.replacen("RECURRENCE-ID", "DTSTART", 1);
+    shown[at("DTSTART")?] = start_in_old_zone(id, rows).unwrap_or_else(old_start);
     let (was, mut now) = (event_of(&shown)?, event_of(&lines)?);
     let mut patch = Map::from_iter([(START.to_owned(), json!(now.start))]);
     if Kind::of(&was) == Kind::of(&now) {
@@ -635,6 +641,29 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
     let new = own_lines(&event_to_ical(&now));
     lines.splice(place..place, new.into_iter().filter(is_new));
     Some(format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
+}
+
+/// The start line of the occurrence `id` in the time zone of its series in `rows`.
+///
+/// Evolution writes the line `id` in UTC. The days of the series are at one time of the day only in
+/// their own zone. `None` if `id` is not in UTC, or if the series has no known zone.
+fn start_in_old_zone<'a>(id: &str, rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let id: DateTime = id
+        .trim_end()
+        .rsplit_once(':')?
+        .1
+        .strip_suffix('Z')?
+        .parse()
+        .ok()?;
+    let mut rows = rows.into_iter().map(own_lines);
+    let series = rows.find(|lines| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID")))?;
+    let start = series.iter().find(|line| is_line_of(line, "DTSTART"))?;
+    let (name, _) = start
+        .rsplit_once(':')
+        .filter(|(name, _)| name.contains(';'))?;
+    let zone = event_of(&series)?.time_zone?;
+    let local: DateTime = in_zone(&id.to_string(), None, Some(&zone))?.parse().ok()?;
+    Some(format!("{name}:{}\r\n", local.strftime("%Y%m%dT%H%M%S")))
 }
 
 /// The time of the day of each regular occurrence, or `None` if they have no common one.

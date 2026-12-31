@@ -23,7 +23,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the event.
 - You selected another time zone for a repeating event, or changed it to or from "all day". A
   day that you had deleted returned, a day that you had changed showed two times, and the
-  last day could disappear, also on the server. Now these days move with the event.
+  last day could disappear, also on the server. Now these days move with the event. This
+  also applies to "This and Future", with days after a change to or from summer time.
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.

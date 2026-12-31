@@ -1017,3 +1017,60 @@ fn the_days_of_a_weekly_series_follow_the_day_of_the_week_in_its_rule() {
         assert_eq!(event["recurrenceOverrides"], json!(wanted), "{event}");
     }
 }
+
+/// The text of Evolution has the `RECURRENCE-ID` in UTC, its own name of the old zone in `EXDATE`,
+/// and an end that is a date for "all day". The deleted day is after the change to summer time.
+#[test]
+fn a_new_later_series_of_evolution_keeps_its_deleted_days() {
+    let gone = json!({
+        "2026-12-31T10:00:00": {"excluded": true},
+        "2027-04-05T10:00:00": {"excluded": true},
+    });
+    for (kind, hour) in [
+        ("Europe/Berlin", 14),
+        ("America/New_York", 10),
+        ("Pacific/Auckland", 10),
+        ("Etc/UTC", 10),
+        ("all day", 0),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{kind} online={is_online}");
+            let until = json!({"until": "2027-04-10T10:00:00"});
+            let (fixture, _) = with_series(ZONES[0], until, gone.clone());
+            let shown = row(&fixture);
+            let lines = shown.lines().map(|line| match line {
+                _ if line.starts_with("DTSTART") => {
+                    let start = time_line("DTSTART", kind, "20261230", hour);
+                    format!("RECURRENCE-ID:20261230T090000Z\r\n{start}")
+                }
+                _ if is_end(line) && kind == "all day" => time_line("DTEND", kind, "20261231", 0),
+                _ if is_end(line) => time_line("DTEND", kind, "20261230", hour + 1),
+                _ if line.starts_with("RRULE") && kind == "all day" => {
+                    "RRULE:FREQ=DAILY;UNTIL=20270410\r\n".to_owned()
+                }
+                _ if line.starts_with("EXDATE") => {
+                    let zone = "TZID=/freeassociation.sourceforge.net/Europe/Berlin";
+                    format!("{}\r\n", line.replacen("TZID=Europe/Berlin", zone, 1))
+                }
+                _ => format!("{line}\r\n"),
+            });
+            let edited = lines.collect::<String>();
+            let edited = edited.replacen("SUMMARY:Daily", "SUMMARY:Later", 1);
+            fixture.set_online(is_online);
+            fixture
+                .save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            fixture.set_online(true);
+            let new = on_server(&fixture, "Later");
+            let at = |day: &str| format!("{day}T{hour:02}:00:00");
+            assert_eq!(new["start"], json!(at("2026-12-30")), "{name}: {new}");
+            let until = &new["recurrenceRule"]["until"];
+            assert_eq!(until, &json!(at("2027-04-10")), "{name}: {new}");
+            let wanted = json!({
+                at("2026-12-31"): {"excluded": true},
+                at("2027-04-05"): {"excluded": true},
+            });
+            assert_eq!(new["recurrenceOverrides"], wanted, "{name}: {new}");
+        }
+    }
+}
