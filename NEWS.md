@@ -1095,6 +1095,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   organizer got no answer. Now the organizer gets it.
 - You gave a tentative answer to one day of a repeating event and accepted that day later. The
   second answer was lost without a message. Now the server and the organizer get it.
+- You selected another time zone for a repeating event that has an additional date. That date
+  could move by some hours, or show two times, also on the server. The same occurred for a new
+  event that you moved offline, if the date has another time zone than the event. Now the
+  additional date stays at its time.
 
 ## 0.8.2 (2026-12-28)
 

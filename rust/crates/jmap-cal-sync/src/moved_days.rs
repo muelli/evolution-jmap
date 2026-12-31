@@ -18,12 +18,16 @@ use serde_json::{Map, json};
 use crate::counted_start::event_to_ical;
 use crate::later_part::{RULES, TIMES, event_of, is_line_of, own_lines};
 use crate::moved_start::{
-    ALL_DAY, Kind, NO_SHIFT, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, added_days, at_time,
-    in_zone, is_on_other_days, move_days_with_start, named_days, new_id, one_time_of,
-    overrides_after, rule_lines, shift_of_days, shift_of_rule, time_of,
+    ALL_DAY, Kind, NO_SHIFT, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, at_time,
+    days_in_lines, id_in, ids_in_lines, in_zone, is_on_other_days, move_days_with_start,
+    named_days, new_id, one_time_of, overrides_after, rule_lines, shift_of_days, shift_of_rule,
+    time_of,
 };
 use crate::open_editor::with_later_changes;
 use crate::shown_end::{keeps_rule, with_rule_of, with_shown_end};
+
+/// The properties of a series that name its days.
+const DAYS: [&str; 3] = ["RECURRENCE-ID", "EXDATE", "RDATE"];
 
 /// The series `edited` with its deleted days and its end at its new time.
 ///
@@ -69,7 +73,7 @@ pub fn series_at_new_time(edited: &str, was: &str) -> Option<String> {
     Some(with_rules_of(lines, &new, rule.is_some(), has_new_days))
 }
 
-/// Gives the deleted days of `event` in a different time zone their id in its own one.
+/// Gives the days that `event` names in a different time zone their id in its own one.
 ///
 /// `text` is the text of `event`. It does not define its zones, so the mapping keeps the digits.
 fn name_days_in_zone(event: &mut CalendarEvent, text: &str) {
@@ -81,7 +85,7 @@ fn name_days_in_zone(event: &mut CalendarEvent, text: &str) {
     else {
         return;
     };
-    let days = named_days(text).into_iter();
+    let days = days_in_lines(text, &DAYS).into_iter();
     let days = days.filter(|day| day.time_zone.is_some() && day.time_zone != zone);
     let moved: Vec<_> = days
         .filter_map(|day| {
@@ -128,7 +132,7 @@ pub fn occurrences_at_new_time(rows: &[String], now: &str, was: &str) -> Vec<Opt
         return vec![None; rows.len()];
     };
     let series = [&before, &now].map(|event| (event, RegularDays::of(event)));
-    let known = LazyCell::new(|| ids_in(was));
+    let known = LazyCell::new(|| ids_in_lines(was, &DAYS, &Kind::of(&before)));
     let rows = rows.iter();
     rows.map(|row| occurrence_at_new_time(row, &known, &series))
         .collect()
@@ -396,15 +400,6 @@ fn is_in_utc(kind: &Kind) -> bool {
     kind.zone.as_deref() == Some("Etc/UTC")
 }
 
-/// The id of `day`, which has the kind `kind`, in a series of the kind `series`.
-fn id_in(day: &CalendarEvent, kind: &Kind, series: &Kind) -> Option<String> {
-    let id = day.start.as_deref()?;
-    if kind == series || kind.zone.is_none() {
-        return Some(id.to_owned());
-    }
-    in_zone(id, kind.zone.as_deref(), series.zone.as_deref())
-}
-
 /// The id that the occurrence `day` has after the move of its `series`.
 ///
 /// `known` has the ids that the text from before the move names.
@@ -427,7 +422,9 @@ fn day_after_move(
             shift_of_days(before, start, &new, now)
         };
         new_id(&id, start, shift)
-    } else if day_in(day, &new, regular_now).is_some() || known.contains(id) {
+    } else if day_in(day, &new, regular_now).is_some()
+        || known.contains(id_in(day, &kind, &old).as_deref().unwrap_or(id))
+    {
         return None;
     } else {
         // The user changed this day between two moves. A time in UTC can have another date.
@@ -436,13 +433,6 @@ fn day_after_move(
     };
     let is_same = kind == new && after == id;
     (!is_same && regular_now.contains(&after)).then_some(after)
-}
-
-/// The ids of the days that `text` names, with the additional occurrences.
-fn ids_in(text: &str) -> BTreeSet<String> {
-    let days = named_days(text).into_iter();
-    let days = days.filter_map(|day| day.start);
-    days.chain(added_days(text)).collect()
 }
 
 /// The lines of the event in `text` that is not a changed occurrence.

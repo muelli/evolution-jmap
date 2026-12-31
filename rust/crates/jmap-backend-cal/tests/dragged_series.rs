@@ -1389,6 +1389,85 @@ fn a_changed_additional_occurrence_of_a_new_series_does_not_follow_it() {
     assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
 }
 
+/// An additional occurrence can name another time zone than its series, or have a length. It stays
+/// at the same instant when a new series moves or goes to another zone.
+#[test]
+fn an_additional_occurrence_in_another_zone_stays_at_its_instant() {
+    let (berlin, new_york) = ("Europe/Berlin", "America/New_York");
+    let same_day = "RDATE;TZID=Europe/Berlin:20270104T160000";
+    for (line, id, [kind, day, own], to, hour) in [
+        (
+            "RDATE;TZID=Asia/Tokyo:20270105T000000",
+            16,
+            [berlin, "20270104", "16"],
+            berlin,
+            14,
+        ),
+        (
+            "RDATE:20270104T150000Z",
+            16,
+            ["Etc/UTC", "20270104", "15"],
+            berlin,
+            14,
+        ),
+        (
+            "RDATE;VALUE=PERIOD;TZID=Europe/Berlin:20270104T160000/PT1H",
+            10,
+            [berlin, "20270104", "16"],
+            new_york,
+            8,
+        ),
+        (same_day, 15, [berlin, "20270104", "16"], "Etc/UTC", 9),
+        // In the new zone, the day has the hour that the series had before.
+        (same_day, 10, [berlin, "20270104", "16"], new_york, 8),
+    ] {
+        let name = format!("{line} {kind} {to}");
+        let fixture = with_new_series(berlin);
+        let later = row_of(&fixture, "Later");
+        let later = later.replacen("END:VEVENT", &format!("{line}\r\nEND:VEVENT"), 1);
+        fixture.modify_all(&later).unwrap();
+        rename_day(&fixture, "Later", [kind, day], own.parse().unwrap());
+        let moved = from_day(&row_of(&fixture, "Later"), to, "20261230", hour);
+        fixture.modify_all(&moved).unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Later");
+        let days = event["recurrenceOverrides"].as_object().unwrap();
+        let ids: Vec<&String> = days.keys().collect();
+        let regular = [
+            format!("2026-12-31T{hour:02}:00:00"),
+            format!("2027-01-02T{hour:02}:00:00"),
+        ];
+        let added = format!("2027-01-04T{id}:00:00");
+        assert_eq!(ids, [&regular[0], &regular[1], &added], "{name}: {event}");
+        assert_eq!(days[&added]["title"], json!("Own"), "{name}: {event}");
+    }
+}
+
+/// The same for a series that the server has.
+#[test]
+fn an_additional_occurrence_at_the_old_hour_stays_in_a_new_zone() {
+    let zones = ["Europe/Berlin", "America/New_York"];
+    for (own, is_online) in [
+        (json!({}), true),
+        (json!({}), false),
+        (json!({"title": "Own"}), true),
+        (json!({"title": "Own"}), false),
+    ] {
+        let name = format!("{own} online={is_online}");
+        let days = json!({"2026-12-30T16:00:00": own});
+        let (fixture, _) = with_series(Some(zones[0]), json!({"count": 9}), days);
+        fixture.set_online(is_online);
+        let moved = from_day(&row(&fixture), zones[1], "20261228", 8);
+        fixture.modify_all(&moved).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let days = event["recurrenceOverrides"].as_object().unwrap();
+        let ids: Vec<&String> = days.keys().collect();
+        assert_eq!(ids, ["2026-12-30T10:00:00"], "{name}: {event}");
+    }
+}
+
 /// The start of a new series is on the next day in the new zone, so its days are too.
 #[test]
 fn the_days_of_a_new_series_go_to_the_next_day_with_its_start() {

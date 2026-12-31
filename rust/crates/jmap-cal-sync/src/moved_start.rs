@@ -307,8 +307,9 @@ fn name_days_after_moves(
     ) else {
         return named;
     };
-    let added = added_days(text);
     let [before, after] = [was, edited].map(Kind::of);
+    let added = added_days(text, &after);
+    named.extend(added.iter().cloned());
     let known = |id: &str| {
         was.recurrence_overrides
             .as_ref()
@@ -391,9 +392,13 @@ pub(crate) fn path_of(id: &str) -> String {
 
 /// The deleted and the changed days that `text` names, each with its start and its time zone.
 pub(crate) fn named_days(text: &str) -> Vec<CalendarEvent> {
+    days_in_lines(text, &["RECURRENCE-ID", "EXDATE"])
+}
+
+/// The days in the lines `names` of `text`, each with its start and its time zone.
+pub(crate) fn days_in_lines(text: &str, names: &[&str]) -> Vec<CalendarEvent> {
     let parts = text.match_indices("BEGIN:VEVENT");
     let lines = parts.flat_map(|(at, _)| own_lines(&text[at..]));
-    let names = ["RECURRENCE-ID", "EXDATE"];
     let lines = lines.filter(|line| names.iter().any(|name| is_line_of(line, name)));
     let days = lines.filter_map(|line| {
         let (parameters, days) = line.trim_end().rsplit_once(':')?;
@@ -1256,14 +1261,25 @@ pub(crate) fn at_time(id: &str, time: &str) -> String {
     format!("{}T{time}", id.split('T').next().unwrap_or(id))
 }
 
-/// The ids of the additional occurrences that the series in `text` names.
-pub(crate) fn added_days(text: &str) -> BTreeSet<String> {
-    let series = series_lines(text).and_then(|mut lines| {
-        lines.retain(|line| !is_line_of(line, "EXDATE"));
-        event_of(&lines)
-    });
-    let days = series.and_then(|series| series.recurrence_overrides);
-    days.into_iter().flat_map(BTreeMap::into_keys).collect()
+/// The id of `day`, which has the kind `kind`, in a series of the kind `series`.
+pub(crate) fn id_in(day: &CalendarEvent, kind: &Kind, series: &Kind) -> Option<String> {
+    let id = day.start.as_deref()?;
+    if kind == series || kind.zone.is_none() {
+        return Some(id.to_owned());
+    }
+    in_zone(id, kind.zone.as_deref(), series.zone.as_deref())
+}
+
+/// The ids that the additional occurrences in `text` have in a series of the kind `series`.
+fn added_days(text: &str, series: &Kind) -> BTreeSet<String> {
+    ids_in_lines(text, &["RDATE"], series)
+}
+
+/// The ids that the days in the lines `names` of `text` have in a series of the kind `series`.
+pub(crate) fn ids_in_lines(text: &str, names: &[&str], series: &Kind) -> BTreeSet<String> {
+    let days = days_in_lines(text, names).into_iter();
+    days.filter_map(|day| id_in(&day, &Kind::of(&day), series).or(day.start))
+        .collect()
 }
 
 /// The start of an event and the times that its rule gives.
