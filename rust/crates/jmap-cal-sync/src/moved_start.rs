@@ -564,7 +564,7 @@ fn has_end_at_start(event: &CalendarEvent, text: &str) -> bool {
 }
 
 /// The last possible start of `event` before its end `until`.
-fn last_day(until: &str, event: &CalendarEvent) -> Option<String> {
+pub(crate) fn last_day(until: &str, event: &CalendarEvent) -> Option<String> {
     let start = time_of(event.start.as_deref()?)?;
     let last = at_time(until, start);
     if start <= time_of(until)? {

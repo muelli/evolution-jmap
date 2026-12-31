@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The last day of a series after a save that does not change its end.
+//!
+//! The editor of Evolution shows only the day of an `UNTIL`, and writes this day at the time of
+//! the start. An end earlier on that day thus moves after one more occurrence. EDS writes such an
+//! end when it splits a series. A series of whole days that gets a time has the opposite fault.
+
+use jiff::civil::DateTime;
+use jmap_proto::calendars::CalendarEvent;
+
+use crate::later_part::{event_of, own_lines};
+use crate::moved_days::{series_lines, with_rules_of};
+use crate::moved_start::{Kind, last_day, later_days, new_id, one_time_of, rule_lines};
+
+/// The text `edited` with the last day that the series has in `row`.
+///
+/// `row` has the text of the series in the calendar, and `base` its version on the server.
+/// `None` means "no change", for example if the user selected a different end.
+pub fn with_shown_end(edited: &str, row: &str, base: Option<&str>) -> Option<String> {
+    let lines = own_lines(edited);
+    let (was, mut now) = (event_of(&series_lines(row)?)?, event_of(&lines)?);
+    // Other rules have more than one time in a day.
+    one_time_of(&was).and(one_time_of(&now))?;
+    let (old, new) = (local_end(&was)?, local_end(&now)?);
+    let has_same_rule = rule_lines(edited) == rule_lines(row);
+    // The upload then gives the end of the server its new time.
+    if has_same_rule && base.is_some_and(|base| rule_lines(base) == rule_lines(row)) {
+        return None;
+    }
+    if !has_same_rule && old.get(..10) != new.get(..10) {
+        return None;
+    }
+    let start = now.start.as_deref()?;
+    let later = if has_same_rule {
+        later_days(&was, start, &Kind::of(&now), &now)
+    } else {
+        0
+    };
+    let last = Some(new_id(&last_day(old, &was)?, start, later));
+    if last_day(new, &now) == last {
+        return None;
+    }
+    let end = if last_day(old, &now) == last {
+        Some(old.to_owned())
+    } else {
+        last
+    };
+    now.recurrence_rule.as_mut()?.until = end;
+    Some(with_rules_of(lines, &now, true, false))
+}
+
+/// The `until` of `event`. `None` if it is not in local time, because the zone is not known.
+fn local_end(event: &CalendarEvent) -> Option<&str> {
+    let until = event.recurrence_rule.as_ref()?.until.as_deref()?;
+    until.parse::<DateTime>().is_ok().then_some(until)
+}

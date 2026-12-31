@@ -1463,3 +1463,148 @@ fn an_editor_from_before_the_move_of_a_new_series_makes_no_second_day() {
         assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
     }
 }
+
+/// The text that the editor of Evolution saves for the series, with the start at `hour`.
+///
+/// The editor shows only the day of the end. It writes `end`, this day at the time of the start.
+fn saved_in_editor(fixture: &Fixture, hour: u32, end: &str, title: &str) -> String {
+    let lines = row(fixture);
+    let lines = lines.lines().map(|line| match line {
+        _ if line.starts_with("DTSTART") => line.replace("T100000", &format!("T{hour:02}0000")),
+        _ if is_end(line) => line.replace("T110000", &format!("T{:02}0000", hour + 1)),
+        _ if line.starts_with("RRULE") => format!("RRULE:FREQ=DAILY;UNTIL={end}"),
+        _ => line.replace("SUMMARY:Daily", &format!("SUMMARY:{title}")),
+    });
+    lines.collect::<Vec<_>>().join("\r\n") + "\r\n"
+}
+
+/// The end is on 31 December before 10:00, so the last day is 30 December.
+#[test]
+fn a_new_title_adds_no_day_after_the_last_one() {
+    for (zone, end) in [(ZONES[0], "20261231T090000Z"), (None, "20261231T100000")] {
+        for until in ["2026-12-31T09:59:59", "2026-12-31T00:00:00"] {
+            for is_online in [true, false] {
+                let name = format!("{zone:?} {until} online={is_online}");
+                let (fixture, _) = with_series(zone, json!({ "until": until }), json!({}));
+                fixture.set_online(is_online);
+                let edited = saved_in_editor(&fixture, 10, end, "New");
+                fixture.modify_all(&edited).unwrap();
+                fixture.set_online(true);
+                let event = on_server(&fixture, "New");
+                assert_eq!(event["recurrenceRule"]["until"], until, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_title_adds_no_day_that_the_user_deleted_with_all_later_ones() {
+    for is_online in [true, false] {
+        let (fixture, id) = with_series(ZONES[0], json!({}), json!({}));
+        fixture.set_online(is_online);
+        let from = Some("20261231T100000");
+        fixture.remove_scope(id.as_str(), from, E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        let edited = saved_in_editor(&fixture, 10, "20261231T090000Z", "New");
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "New");
+        let until = event["recurrenceRule"]["until"].as_str().unwrap();
+        assert!(until < "2026-12-31T10:00:00", "online={is_online}: {until}");
+    }
+}
+
+/// Each case is the new hour, the day and the hour of the end that the editor writes, and the end
+/// on the server after it.
+#[test]
+fn a_save_with_a_new_time_or_end_has_the_last_day_that_the_user_saw() {
+    for (hour, end, wanted) in [
+        (8, "20261231T070000Z", "2026-12-30T08:00:00"),
+        (14, "20261231T130000Z", "2026-12-31T09:59:59"),
+        // The user selects a different end.
+        (10, "20270102T090000Z", "2027-01-02T10:00:00"),
+        (10, "20261230T090000Z", "2026-12-30T10:00:00"),
+        (8, "20270102T070000Z", "2027-01-02T08:00:00"),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{hour} {end} online={is_online}");
+            let until = json!({"until": "2026-12-31T09:59:59"});
+            let (fixture, _) = with_series(ZONES[0], until, json!({}));
+            fixture.set_online(is_online);
+            let edited = saved_in_editor(&fixture, hour, end, "New");
+            fixture.modify_all(&edited).unwrap();
+            fixture.set_online(true);
+            let event = on_server(&fixture, "New");
+            assert_eq!(event["recurrenceRule"]["until"], wanted, "{name}");
+        }
+    }
+}
+
+/// The new series also ends on 30 December.
+#[test]
+fn a_new_later_series_gets_no_day_after_the_last_one() {
+    for is_online in [true, false] {
+        let until = json!({"until": "2026-12-31T09:59:59"});
+        let (fixture, _) = with_series(ZONES[0], until, json!({}));
+        fixture.set_online(is_online);
+        let edited = saved_in_editor(&fixture, 10, "20261231T090000Z", "Later");
+        let edited = edited.replace("20261228T", "20261229T");
+        let id = "BEGIN:VEVENT\r\nRECURRENCE-ID:20261229T090000Z\r\n";
+        let edited = edited.replacen("BEGIN:VEVENT\r\n", id, 1);
+        fixture
+            .save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+            .unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Later");
+        let until = event["recurrenceRule"]["until"].as_str().unwrap();
+        assert!(until < "2026-12-31T10:00:00", "online={is_online}: {until}");
+    }
+}
+
+/// The user ends a series, and moves it before the server knows the end.
+#[test]
+fn a_series_that_ends_and_moves_offline_keeps_its_last_day() {
+    for (from, to, hour) in [
+        ("all day", "Europe/Berlin", 8),
+        ("all day", "Pacific/Auckland", 8),
+        ("Europe/Berlin", "Europe/Berlin", 8),
+        ("Europe/Berlin", "America/New_York", 8),
+        ("Europe/Berlin", "all day", 0),
+    ] {
+        let (fixture, id) = with_series(ZONES[0], json!({}), json!({}));
+        if from == "all day" {
+            move_to_kind(&fixture, from, "20261228", 0);
+        }
+        fixture.set_online(false);
+        let day = match from {
+            "all day" => "20261231",
+            _ => "20261231T100000",
+        };
+        fixture.remove_scope(id.as_str(), Some(day), E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        move_to_kind(&fixture, to, "20261228", hour);
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Daily");
+        let until = event["recurrenceRule"]["until"].as_str().unwrap();
+        let days = ["2026-12-30", "2026-12-31"].map(|day| format!("{day}T{hour:02}:00:00"));
+        assert!(
+            days[0].as_str() <= until && until < days[1].as_str(),
+            "{from} to {to}: {event}"
+        );
+    }
+}
+
+/// The new start is nearly at the same instant, on the day before. Each day of the series follows.
+#[test]
+fn a_series_that_ends_and_moves_offline_to_the_day_before_has_an_earlier_last_day() {
+    let (fixture, id) = with_series(ZONES[1], json!({}), json!({}));
+    fixture.set_online(false);
+    let from = Some("20261231T100000");
+    fixture.remove_scope(id.as_str(), from, E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+    move_to_kind(&fixture, "Europe/Berlin", "20261227", 20);
+    fixture.set_online(true);
+    let event = on_server(&fixture, "Daily");
+    assert_eq!(event["start"], "2026-12-27T20:00:00", "{event}");
+    assert_eq!(
+        event["recurrenceRule"]["until"], "2026-12-29T20:00:00",
+        "{event}"
+    );
+}

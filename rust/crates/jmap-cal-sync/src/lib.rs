@@ -34,6 +34,7 @@ mod occurrence_files;
 mod open_editor;
 pub mod patch;
 mod row_versions;
+mod shown_end;
 mod transfer;
 mod unstored;
 
@@ -69,6 +70,7 @@ use row_versions::own_fields;
 pub use row_versions::{
     base_of_rows, in_zone_of_series, in_zone_with_number, occurrence_in_zone_of_series,
 };
+pub use shown_end::with_shown_end;
 pub use transfer::{Transfer, is_generated_uid};
 
 pub use attachments::{occurrence_path_uid, with_links_of};

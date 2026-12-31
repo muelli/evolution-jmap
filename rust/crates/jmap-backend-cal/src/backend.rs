@@ -3251,6 +3251,31 @@ unsafe fn text_with_local_deletions(
     }
 }
 
+/// The series `calobj` with the last day that it has in the cache, if the user did not change it.
+///
+/// `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_with_shown_end(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees the event.
+    unsafe {
+        let edited = CStr::from_ptr(calobj).to_string_lossy();
+        if !edited.contains("RRULE") {
+            return None;
+        }
+        let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
+        let rows = rows_text(backend, &row)?;
+        let base = base_of(backend, &row, &rows);
+        let text = jmap_cal_sync::with_shown_end(&edited, &rows, base.as_deref())?;
+        Some(cstring_lossy(&text))
+    }
+}
+
 /// Writes the deleted days of `event` in the time zone of the series `row` in the cache.
 ///
 /// # Safety
@@ -4732,6 +4757,11 @@ unsafe extern "C" fn modify_objects_sync(
                             scope.and_then(|_| day_after_moves(backend.cast(), text))
                         });
                         let text = moved.as_ref().map_or(text, |text| text.as_ptr());
+                        let with_end = guard("text_with_shown_end", None, || {
+                            scope.filter(|scope| *scope != E_CAL_OBJ_MOD_THIS)?;
+                            text_with_shown_end(backend.cast(), text)
+                        });
+                        let text = with_end.as_ref().map_or(text, |text| text.as_ptr());
                         let of_day = guard("text_in_new_zone", None, || {
                             let is_split = scope == Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
                             let event = parsed_event(text).filter(|_| is_split)?;
