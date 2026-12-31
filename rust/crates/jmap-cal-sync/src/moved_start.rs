@@ -118,7 +118,7 @@ pub(crate) fn move_days_with_start(
     move_end_with_start(patch, held, edited);
     let days = DaysInNewZone::of(was, edited);
     keep_days_in_zone_of_server(patch, held, [was, edited], &days.regular);
-    drop_old_ids(patch, held, edited, &days.added);
+    drop_old_ids(patch, held, edited, &days);
     move_unseen_added_days(patch, held, [was, edited], &days);
     let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
@@ -225,16 +225,17 @@ fn keep_days_in_zone_of_server(
     set_overrides(patch, held, days);
 }
 
-/// Removes the old id of each additional occurrence in `new_ids`, which has a new one after the
-/// change of the zone.
+/// Removes the old id of each additional occurrence, which has a new one after the change of the
+/// zone. The old id of one day can be the new id of another day, which stays.
 ///
 /// If another client changed the occurrence, the patch does not remove the old id.
 fn drop_old_ids(
     patch: &mut Map<String, Value>,
     held: &CalendarEvent,
     edited: &CalendarEvent,
-    new_ids: &BTreeMap<String, String>,
+    in_new_zone: &DaysInNewZone,
 ) {
+    let new_ids = &in_new_zone.added;
     if new_ids.is_empty() || Kind::after(patch, held) != Kind::of(edited) {
         return;
     }
@@ -242,7 +243,7 @@ fn drop_old_ids(
         return;
     };
     for (old_id, id) in new_ids {
-        if days.contains_key(id) && !new_ids.values().any(|id| id == old_id) {
+        if days.contains_key(id) && !in_new_zone.ids().any(|(_, id)| id == old_id) {
             days.remove(old_id);
         }
     }

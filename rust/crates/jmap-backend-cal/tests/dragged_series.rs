@@ -3808,3 +3808,40 @@ fn a_change_of_a_day_after_the_new_end_goes_to_no_other_day() {
         assert_eq!(days, wanted, "{is_online}");
     }
 }
+
+/// In the new zone, a changed or deleted day gets the digits that an additional occurrence had in
+/// the old zone. Both changes stay.
+#[test]
+fn a_day_with_the_old_digits_of_an_additional_occurrence_keeps_its_change() {
+    for (own, new) in [
+        (json!({"title": "Regular"}), 14),
+        (json!({"title": "Regular"}), 22),
+        (json!({"excluded": true}), 14),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{own} {new} online={is_online}");
+            // At 10:00 in Auckland on December 31, it is 22:00 in Berlin on December 30.
+            let days = json!({
+                "2026-12-30T22:00:00": {"title": "Own"},
+                "2026-12-31T10:00:00": own,
+            });
+            let auckland = Some("Pacific/Auckland");
+            let (fixture, _) = with_series(auckland, json!({"count": 9}), days);
+            fixture.set_online(is_online);
+            // At 22:00 the series stays at its instant, and so on the day before.
+            let [start, day] = if new == 22 { [27, 30] } else { [28, 31] };
+            let start = format!("202612{start}");
+            let moved = from_day(&row(&fixture), "Europe/Berlin", &start, new);
+            fixture.modify_all(&moved).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "Daily");
+            let days = event["recurrenceOverrides"].as_object().unwrap();
+            assert_eq!(days.len(), 2, "{name}: {event}");
+            let regular = format!("2026-12-{day}T{new}:00:00");
+            assert_eq!(days[&regular], own, "{name}: {event}");
+            let added = &days["2026-12-30T10:00:00"]["title"];
+            assert_eq!(added, "Own", "{name}: {event}");
+        }
+    }
+}

@@ -1099,6 +1099,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   could move by some hours, or show two times, also on the server. The same occurred for a new
   event that you moved offline, if the date has another time zone than the event. Now the
   additional date stays at its time.
+- You selected another time zone for a repeating event that has an additional date. A changed
+  or deleted date of the event could then lose that change, if it got the same date and time
+  as the additional one had before. Now the change stays.
 
 ## 0.8.2 (2026-12-28)
 
