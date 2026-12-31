@@ -2225,6 +2225,7 @@ pub struct UsableOverride {
     /// The override in a form that §1.4.9 accepts.
     pub patch: Map<String, Value>,
     /// The same with each pointer applied, so every key is a whole property.
+    /// If a pointer removed the last entry, the property is `null`.
     pub fields: Map<String, Value>,
 }
 
@@ -2293,6 +2294,14 @@ pub fn usable_override(
     for (name, entries) in new_maps {
         usable.insert(name.clone(), Value::Object(entries.clone()));
         fields.insert(name, Value::Object(entries));
+    }
+    for name in KEYED_PROPERTIES {
+        if let Some(value) = fields.get_mut(name)
+            && !patch.contains_key(name)
+            && value.as_object().is_some_and(Map::is_empty)
+        {
+            *value = Value::Null;
+        }
     }
     Some(UsableOverride {
         patch: usable,

@@ -50,6 +50,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   showed it. One of the two reminders was lost, with no message. For one occurrence of
   a repeating event, the same occurred with categories and with changed reminders. Now
   the changes of both sides stay.
+- Another client removed the last reminder or category of one occurrence of a repeating
+  event. With some servers, but not with Stalwart, Evolution still showed it. If you
+  then changed the reminders or the categories of this occurrence, your change was
+  lost, with no message. Now the removed one goes, and your changes stay.
 - You deleted one occurrence of a repeating event that you had changed before, or
   another client did this or undid the change. The whole event then disappeared
   from the calendar view until you opened the calendar again, and you could get no

@@ -49809,6 +49809,12 @@ fn a_usable_override_has_no_path_that_makes_it_invalid() {
             json!({"alerts": {"a/b": alert}}),
             json!({"alerts": {"a/b": alert}}),
         ),
+        // The last entry goes.
+        (
+            json!({"locations/1": null, "keywords": {}}),
+            json!({"locations/1": null, "keywords": {}}),
+            json!({"locations": null, "keywords": {}}),
+        ),
         // One path below another.
         (
             json!({"locations/2": pub_, "locations/2/name": "Bar", "title": "T", "title/x": 1}),

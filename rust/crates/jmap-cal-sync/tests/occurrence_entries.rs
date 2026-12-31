@@ -431,3 +431,37 @@ fn a_new_reminder_after_a_lost_answer_follows_the_editor() {
         }
     }
 }
+
+/// Another client removes the only category, reminder or place of the occurrence.
+#[test]
+fn an_occurrence_that_lost_its_last_entry_shows_none_and_can_get_a_new_one() {
+    let cases = [
+        ("alerts", "r1", "BEGIN:VALARM"),
+        ("keywords", "work", "CATEGORIES"),
+        ("locations", "l1", "LOCATION"),
+    ];
+    for (name, key, line) in cases {
+        for own in [json!({format!("{name}/{key}"): null}), json!({name: null})] {
+            let series = Series::start(None);
+            series.change(
+                "locations",
+                json!({"l1": {"@type": "Location", "name": "Room"}}),
+            );
+            series.change_occurrence(own.clone());
+            let sync = series.fixture.sync();
+            let shown = sync.load_component(series.id.as_str()).unwrap().icalendar;
+            let (rest, occurrence) = shown.split_at(shown.rfind("BEGIN:VEVENT").unwrap());
+            assert!(occurrence.contains("RECURRENCE-ID"), "{own}: {shown}");
+            assert!(!occurrence.contains(line), "{own}: {shown}");
+
+            let new = match name {
+                "alerts" => with_reminder(occurrence, "30"),
+                _ => occurrence.replacen("END:VEVENT", &format!("{line}:New\r\nEND:VEVENT"), 1),
+            };
+            let edited = format!("{rest}{new}");
+            series.save(&shown, &edited, OnConflict::Fail).unwrap();
+            let entries = series.occurrence()[name].as_object().map(|own| own.len());
+            assert_eq!(entries, Some(1), "{own}: {}", series.occurrence());
+        }
+    }
+}
