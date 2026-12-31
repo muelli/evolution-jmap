@@ -210,7 +210,15 @@ fn an_answer_from_the_calendar_counts_for_the_changed_days() {
 #[test]
 fn an_answer_from_the_mail_counts_for_the_changed_days() {
     let (server, backend) = invitation("needs-action");
-    let mut rows = rows(&backend).into_iter().map(|row| {
+    let mut rows = mail_of(rows(&backend));
+    rows[0] = answered(&rows[0], "ACCEPTED");
+    receive(&backend, "REQUEST", &rows.concat());
+    assert_answered(&server, "accepted");
+}
+
+/// The mail of the organizer for the events in `rows`.
+fn mail_of(rows: Vec<String>) -> Vec<String> {
+    let mail = rows.into_iter().map(|row| {
         let mail = answered(&row, "NEEDS-ACTION").replace("UID:CE1\r\n", "");
         let lines = mail.lines().filter(|line| !line.starts_with("X-JMAP-"));
         let mail: String = lines.map(|line| format!("{line}\r\n")).collect();
@@ -219,13 +227,7 @@ fn an_answer_from_the_mail_counts_for_the_changed_days() {
             &format!("BEGIN:VEVENT\r\nUID:{TEAM}\r\n"),
         )
     });
-    let series = answered(&rows.next().unwrap(), "ACCEPTED");
-    receive(
-        &backend,
-        "REQUEST",
-        &(series + &rows.collect::<Vec<_>>().concat()),
-    );
-    assert_answered(&server, "accepted");
+    mail.collect()
 }
 
 /// A moved day with a guest list of its own, in which the user has no answer. An override can
@@ -307,5 +309,83 @@ fn a_new_answer_to_one_day_replaces_the_answer_before() {
         assert!(!day.contains("declined"), "{method} {day}");
         assert_eq!(days[RENAMED], json!({ "title": "Review" }));
         assert_eq!(replies(&server), 1, "{method}");
+    }
+}
+
+/// Another client writes `status` for the series, and `renamed` for the renamed day.
+fn answer_elsewhere(server: &MockServer, status: &str, renamed: &Value) {
+    server.with_account_mut(server.account_id(), |account| {
+        let (id, event) = account.calendar_events.iter().next().unwrap();
+        let (id, mut event) = (id.clone(), serde_json::to_value(event).unwrap());
+        event["participants"]["a"]["participationStatus"] = json!(status);
+        event["recurrenceOverrides"][RENAMED] = renamed.clone();
+        let event = serde_json::from_value(event).unwrap();
+        account.calendar_events.transaction(|events| {
+            assert!(events.update(&id, event));
+        });
+    });
+}
+
+/// The calendar shows an older answer to the series than the server has. The user answers one
+/// day only. That answer stays, and no other day gets an answer.
+#[test]
+fn an_answer_to_one_day_stays_if_the_answer_to_the_series_is_old() {
+    let moved = json!({
+        "start": "2026-11-16T14:00:00",
+        "participants/a/participationStatus": "needs-action",
+    });
+    for method in ["REPLY", "REQUEST"] {
+        let (server, backend) = invitation_with("tentative", moved.clone());
+        let rows = rows(&backend);
+        answer_elsewhere(&server, "accepted", &json!({ "title": "Review" }));
+        let day = rows.iter().find(|row| row.contains("SUMMARY:Review"));
+        receive(&backend, method, &answered(day.unwrap(), "DECLINED"));
+        let event = server.with_account(server.account_id(), |account| {
+            serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+        });
+        let days = &event["recurrenceOverrides"];
+        let day = days[RENAMED].to_string();
+        assert!(day.contains("declined"), "{method} {day}");
+        assert_eq!(days[MOVED], moved, "{method}");
+        let series = &event["participants"]["a"]["participationStatus"];
+        assert_eq!(series, "accepted", "{method}");
+    }
+}
+
+/// The calendar does not show yet that the user declined a day in another client.
+#[test]
+fn an_answer_to_the_series_keeps_an_unseen_answer_to_one_day() {
+    let declined = json!({
+        "title": "Review",
+        "participants/a/participationStatus": "declined",
+    });
+    for method in ["REPLY", "REQUEST"] {
+        for (before, theirs, answer) in [
+            ("needs-action", "needs-action", "ACCEPTED"),
+            ("needs-action", "accepted", "TENTATIVE"),
+            ("tentative", "needs-action", "ACCEPTED"),
+            ("tentative", "accepted", "ACCEPTED"),
+            ("needs-action", "accepted", "ACCEPTED"),
+        ] {
+            let (server, backend) = invitation(before);
+            let mut rows = rows(&backend);
+            if method == "REQUEST" {
+                rows = mail_of(rows);
+            }
+            answer_elsewhere(&server, theirs, &declined);
+            rows[0] = answered(&rows[0], answer);
+            receive(&backend, method, &rows.concat());
+            let event = server.with_account(server.account_id(), |account| {
+                serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+            });
+            let case = format!("{method} {before} {theirs}");
+            let days = &event["recurrenceOverrides"];
+            assert_eq!(days[RENAMED], declined, "{case}");
+            assert_eq!(days[MOVED], json!({ "start": "2026-11-16T14:00:00" }));
+            let series = &event["participants"]["a"]["participationStatus"];
+            assert_eq!(series, &answer.to_lowercase(), "{case}");
+            let is_new = theirs != answer.to_lowercase();
+            assert_eq!(replies(&server), usize::from(is_new), "{case}");
+        }
     }
 }

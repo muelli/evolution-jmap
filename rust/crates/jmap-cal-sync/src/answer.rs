@@ -47,21 +47,35 @@ pub(crate) fn has_series_and_days(text: &str) -> bool {
 
 /// [`on_changed_days`] for a save of the series in `text`, if its answer is not in `held`.
 ///
-/// `held` is the event on the server. If it has the answer already, the user answered one day
-/// only, and a day with no answer keeps its status.
+/// `held` is the event on the server, and `was` is the event that the calendar showed. If one of
+/// them has the answer already, the user answered one day only, and each other day keeps its
+/// status.
 pub(crate) fn on_days_of_new_answer(
     text: &str,
+    was: Option<&CalendarEvent>,
     held: &CalendarEvent,
     own: &[String],
 ) -> Option<String> {
     let series = event_of(&series_lines(text)?)?;
-    if status_of(&series, own) == status_of(held, own) {
+    let answer = status_of(&series, own);
+    if answer == status_of(held, own) || was.is_some_and(|was| answer == status_of(was, own)) {
         return None;
     }
-    let shown = event_to_ical(held);
-    let parts = shown.match_indices("BEGIN:VEVENT");
-    let shown: Vec<_> = parts.map(|(at, _)| shown[at..].to_owned()).collect();
-    on_changed_days(text, &shown, own)
+    on_changed_days(text, &texts_of(held), own)
+}
+
+/// The texts of `event` and its changed days, as the calendar shows them.
+pub(crate) fn texts_of(event: &CalendarEvent) -> Vec<String> {
+    let text = event_to_ical(event);
+    let parts = text.match_indices("BEGIN:VEVENT");
+    parts.map(|(at, _)| text[at..].to_owned()).collect()
+}
+
+/// The `UID` of the event in `text`.
+pub(crate) fn uid_of(text: &str) -> Option<String> {
+    let lines = own_lines(text);
+    let uid = lines.iter().find_map(|line| line.strip_prefix("UID:"))?;
+    Some(uid.trim_end().to_owned())
 }
 
 /// `message` with the answer to the series also on each changed day that has no other answer.
@@ -375,10 +389,16 @@ mod tests {
         let text = message(&[event("X-A:1", "ACCEPTED"), event(ID, "NEEDS-ACTION")]);
         let held = |status| event_of(&own_lines(&event("X-A:1", status))).unwrap();
         assert_eq!(
-            on_days_of_new_answer(&text, &held("ACCEPTED"), &own()),
+            on_days_of_new_answer(&text, None, &held("ACCEPTED"), &own()),
             None
         );
-        let changed = on_days_of_new_answer(&text, &held("NEEDS-ACTION"), &own());
+        // The calendar showed this answer, and the server has another one.
+        let was = Some(held("ACCEPTED"));
+        assert_eq!(
+            on_days_of_new_answer(&text, was.as_ref(), &held("TENTATIVE"), &own()),
+            None
+        );
+        let changed = on_days_of_new_answer(&text, None, &held("NEEDS-ACTION"), &own());
         assert_eq!(changed, on_changed_days(&text, &[], &own()));
         assert!(changed.is_some());
     }

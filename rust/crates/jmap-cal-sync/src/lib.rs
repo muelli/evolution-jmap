@@ -1302,24 +1302,25 @@ impl CalSync {
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
         let identities = OwnIdentities::of(self);
+        // A zone that the text defines itself gets the name on the server, if that zone is equal.
+        let read = |text| ical_to_event_preferring_zones(text, Some(&held));
+        // With no base, the lines on the server are unknown.
+        let kept_from = base.and_then(|base| read(base.icalendar).ok());
         // EDS saves the series first, with the changed days as the cache has them.
         let answered = match itip {
             Itip::Received { .. } if answer::has_series_and_days(icalendar) => {
-                answer::on_days_of_new_answer(icalendar, &held, &identities.get()?.0)
+                let own = &identities.get()?.0;
+                answer::on_days_of_new_answer(icalendar, kept_from.as_ref(), &held, own)
             }
             _ => None,
         };
         let icalendar = answered.as_deref().unwrap_or(icalendar);
-        // A zone that the text defines itself gets the name on the server, if that zone is equal.
-        let read = |text| ical_to_event_preferring_zones(text, Some(&held));
         let mut event = match itip {
             Itip::Received { .. } => {
                 jmap_ical::ical_to_event_preferring_zones(icalendar, Some(&held))?
             }
             Itip::Send | Itip::Suppress => read(icalendar)?,
         };
-        // With no base, the lines on the server are unknown.
-        let kept_from = base.and_then(|base| read(base.icalendar).ok());
         // Until the patch is complete, the ids name the days as the user saw them.
         let edited_from = kept_from
             .as_ref()
@@ -1685,7 +1686,8 @@ impl CalSync {
     /// Gives the changed days in `message` the user's answer to their series.
     ///
     /// `shown` has the texts that the calendar shows for the series and its changed days. A day
-    /// for which the user has a different answer keeps it. `None` means "no change".
+    /// for which the user has a different answer keeps it, also if only the server has that
+    /// answer. `None` means "no change".
     pub fn answer_changed_days(
         &self,
         message: &str,
@@ -1695,7 +1697,20 @@ impl CalSync {
             return Ok(None);
         }
         let own = self.own_addresses()?;
-        Ok(answer::on_changed_days(message, shown, &own))
+        let answered = answer::on_changed_days(message, shown, &own);
+        let Some(id) = shown.first().and_then(|text| answer::uid_of(text)) else {
+            return Ok(answered);
+        };
+        match self.fetch_with_state(&id) {
+            Ok((held, _)) => Ok(answer::on_changed_days(
+                message,
+                &answer::texts_of(&held),
+                &own,
+            )),
+            // The save tells the user about it.
+            Err(SyncError::NotFound(_)) => Ok(answered),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Sends the user's answer from the calendar to the organizer of a known event.
