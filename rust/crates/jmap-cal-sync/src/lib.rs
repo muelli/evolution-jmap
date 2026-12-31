@@ -1749,13 +1749,16 @@ impl CalSync {
             ) else {
                 return Ok(None);
             };
-            if answer::status_of(&current, &own) == Some(status) {
-                return Ok(Some(id.to_owned()));
-            }
             let segment = jmap_proto::text::escape_pointer_segment(participant);
             let path = format!("participants/{segment}/participationStatus");
-            let mut patch = Map::from_iter([(path, Value::from(status))]);
+            let mut patch = Map::new();
+            if answer::status_of(&current, &own) != Some(status) {
+                patch.insert(path, Value::from(status));
+            }
             answer::pin_on_open_days(&mut patch, &current, &answer, &own);
+            if patch.is_empty() {
+                return Ok(Some(id.to_owned()));
+            }
             let schedule = self.server_schedules;
             tracing::debug!(id, schedule, status, "answering a calendar event");
             let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())

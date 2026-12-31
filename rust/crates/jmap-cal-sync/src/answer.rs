@@ -167,9 +167,10 @@ pub(crate) fn pin_new_answers(
     }
 }
 
-/// Writes the user's new answer to the series into each day of `current` that the user left open.
+/// Writes the user's answer to the series into each day of `current` that the user left open.
 ///
-/// A message with a declined series does not have its changed days. `now` has the answer.
+/// A message with a declined series does not have its changed days. `now` has the answer. The
+/// series can have it already, if the organizer asked again for one day.
 pub(crate) fn pin_on_open_days(
     patch: &mut Map<String, Value>,
     current: &CalendarEvent,
@@ -177,9 +178,7 @@ pub(crate) fn pin_on_open_days(
     own: &[String],
 ) {
     let before = status_of(current, own);
-    let Some(answer) = status_of(now, own)
-        .filter(|answer| *answer != NO_ANSWER && before.is_some_and(|before| before != *answer))
-    else {
+    let Some(answer) = status_of(now, own).filter(|answer| *answer != NO_ANSWER) else {
         return;
     };
     for (id, held) in current.recurrence_overrides.iter().flatten() {
@@ -190,7 +189,8 @@ pub(crate) fn pin_on_open_days(
         else {
             continue;
         };
-        let is_open = |status: &str| status == NO_ANSWER || Some(status) == before;
+        let is_open =
+            |status: &str| status != answer && (status == NO_ANSWER || Some(status) == before);
         if own_status(entry, participant).is_some_and(is_open) {
             let mut new = entry.clone();
             pin_status(&mut new, participant, answer.into());

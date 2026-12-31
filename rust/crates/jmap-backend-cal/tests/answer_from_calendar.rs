@@ -80,7 +80,9 @@ fn invitation_with(status: &str, moved: Value) -> (MockServer, LiveCalBackend) {
     let backend = LiveCalBackend::new(&server, &calendar);
     backend.refresh();
     enable_server_scheduling(&backend, &server, &calendar);
-    assert_eq!(backend.cached_components().len(), 4);
+    // In a declined series, the declined day is not a changed one.
+    let count = if status == "declined" { 3 } else { 4 };
+    assert_eq!(backend.cached_components().len(), count);
     (server, backend)
 }
 
@@ -290,7 +292,12 @@ fn a_declined_series_counts_for_a_day_that_states_no_answer() {
             ("needs-action", with_status("needs-action"), "declined", 2),
             ("tentative", with_status("tentative"), "declined", 2),
             ("tentative", with_status("needs-action"), "declined", 2),
+            // The organizer asks again for one day of a series that the user declined.
+            ("declined", open_day(), "declined", 1),
+            ("declined", with_status("needs-action"), "declined", 1),
+            ("declined", with_status("declined"), "declined", 0),
             // The user has an answer of its own for this day.
+            ("declined", with_status("accepted"), "accepted", 0),
             ("needs-action", with_status("accepted"), "accepted", 1),
             ("accepted", with_status("tentative"), "tentative", 1),
         ] {
