@@ -3464,3 +3464,104 @@ fn a_new_zone_keeps_the_additional_days_of_another_client() {
         assert_eq!(days, wanted, "{theirs}");
     }
 }
+
+/// The editor of a day is open while another client moves the series. Offline, the user changes
+/// that day in a second window, and then saves the first editor.
+#[test]
+fn an_editor_from_before_a_move_keeps_the_offline_change_of_the_day() {
+    let berlin = "Europe/Berlin";
+    let room = json!({"l1": {"@type": "Location", "name": "Room"}});
+    for (zone, hour, own_day) in [
+        (berlin, 12, false),
+        (berlin, 12, true),
+        ("Asia/Tokyo", 10, false),
+        ("Asia/Tokyo", 18, true),
+        ("Asia/Tokyo", 20, false),
+    ] {
+        for (own_hour, in_utc) in [
+            (None, false),
+            (None, true),
+            (Some(16), false),
+            (Some(16), true),
+        ] {
+            let name = format!("{zone} {hour} {own_day} {own_hour:?} {in_utc}");
+            let at = |day: u32, hour: u32| format!("2026-12-{day}T{hour:02}:00:00");
+            let own = json!({"locations": room, "start": at(30, 13), "timeZone": berlin});
+            let days = |hour: u32| match own_day {
+                true => json!({at(30, hour): own}),
+                false => json!({}),
+            };
+            let (fixture, id) = with_series(Some(berlin), json!({"count": 9}), days(10));
+            let mut rows = fixture.backend.cached_components().into_values();
+            let day = rows.find(|row| row.contains("RECURRENCE-ID"));
+            let editor =
+                day.unwrap_or_else(|| occurrence_in_editor(&fixture, "Daily", berlin, "20261230"));
+            let mut theirs = json!({"start": at(28, hour), "timeZone": zone});
+            if own_day {
+                theirs["recurrenceOverrides"] = days(hour);
+            }
+            let account = fixture.server.account_id();
+            fixture.client.event_update(&account, &id, theirs).unwrap();
+            fixture.upload_and_refresh();
+            fixture.set_online(false);
+            let mut rows = fixture.backend.cached_components().into_values();
+            let day = rows.find(|row| row.contains("RECURRENCE-ID"));
+            let now = day.unwrap_or_else(|| {
+                let shown = occurrence_in_editor(&fixture, "Daily", zone, "20261230");
+                let end = format!("T{:02}0000", hour + 1);
+                let shown = shown.replace("T110000", &end);
+                shown.replace("T100000", &format!("T{hour:02}0000"))
+            });
+            let end = "END:VEVENT";
+            let now = now.replace(end, "PRIORITY:3\r\nEND:VEVENT");
+            fixture.save(&now, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            let mut edited = editor.replace(end, "DESCRIPTION:Mine\r\nEND:VEVENT");
+            if let Some(hour) = own_hour {
+                let lines = edited.lines().filter(|line| !line.starts_with("DURATION"));
+                let lines = lines.map(|line| match line {
+                    _ if line.starts_with("DTSTART") => {
+                        time_line("DTSTART", berlin, "20261230", hour)
+                    }
+                    _ if line.starts_with("DTEND") => String::new(),
+                    _ => format!("{line}\r\n"),
+                });
+                let new_end = time_line("DTEND", berlin, "20261230", hour + 1);
+                edited = lines
+                    .collect::<String>()
+                    .replace(end, &format!("{new_end}{end}"));
+            }
+            // Evolution can name the day by its time in UTC.
+            let id = time_line("RECURRENCE-ID", berlin, "20261230", 10);
+            assert!(edited.contains(&id), "{edited}");
+            if in_utc {
+                edited = edited.replace(&id, "RECURRENCE-ID:20261230T090000Z\r\n");
+            }
+            // The user removes the place of this day.
+            let has_place = own_hour.is_some();
+            if !has_place {
+                edited = edited.replace("LOCATION;X-JMAP-KEY=l1:Room\r\n", "");
+            }
+            fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "Daily");
+            let mut wanted = json!({"priority": 3, "description": "Mine"});
+            if own_day && has_place {
+                wanted["locations"] = room.clone();
+            }
+            let days = event["recurrenceOverrides"].as_object().unwrap();
+            assert_eq!(days.len(), 1, "{name}: {event}");
+            let mut day = days[&at(30, hour)].clone();
+            let start = day.as_object_mut().unwrap().remove("start");
+            day.as_object_mut().unwrap().remove("timeZone");
+            let is_kept = own_day && own_hour.is_none();
+            assert_eq!(
+                start.is_some(),
+                own_day || own_hour.is_some(),
+                "{name}: {event}"
+            );
+            assert_eq!(start == Some(json!(at(30, 13))), is_kept, "{name}: {event}");
+            assert_eq!(day, wanted, "{name}: {event}");
+        }
+    }
+}

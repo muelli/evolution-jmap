@@ -41,6 +41,7 @@ use crate::backend::{
 };
 use crate::files::{events_of, occurrence_of};
 use crate::missing_files::{Rows, put_waiting_row, waits};
+use crate::moved_rows::day_after_moves;
 use crate::{later_part, marshal, occurrence, ops};
 
 /// The name of `text`: its edition, or the stamp of its server version.
@@ -237,8 +238,8 @@ pub(crate) unsafe fn with_offline_changes(
             rows.find(|row| occurrence_in(row) == *wanted)
         };
         let now = of(&id).or_else(|| of(&None))?;
-        let given = ptr::NonNull::new(given.cast_mut())?;
-        let name = name_of(&CStr::from_ptr(given.as_ptr()).to_string_lossy())?;
+        let given = ptr::NonNull::new(given.cast_mut())?.as_ptr();
+        let name = name_of(&CStr::from_ptr(given).to_string_lossy())?;
         if !has_edition(now) || name_of(now).as_ref() == Some(&name) {
             return None;
         }
@@ -262,8 +263,15 @@ pub(crate) unsafe fn with_offline_changes(
             let series = as_shown(cache.as_ptr(), of_id(&None)?, &event)?;
             Some((stamp, of_id(&id).cloned(), series))
         });
-        let [was, now] = [was, now].map(|text| as_shown(cache.as_ptr(), text, &event));
-        let (was, now) = (was?, now?);
+        // If the series moved since then, the editor showed the day at its old time.
+        let opened = parsed_event(given).filter(|event| {
+            let opened_id = occurrence_of(event.as_ptr());
+            id.is_some() && opened_id != id
+        });
+        let before_move =
+            opened.and_then(|day| day_before_move(backend, &cache, &day, &shown, &name));
+        let was = before_move.or_else(|| as_shown(cache.as_ptr(), was, &event))?;
+        let now = as_shown(cache.as_ptr(), now, &event)?;
         let join = if is_series && id.is_none() {
             series_with_later_changes
         } else {
@@ -290,6 +298,44 @@ pub(crate) unsafe fn with_offline_changes(
         let joined = parsed_event(cstring_lossy(&joined).as_ptr())?;
         i_cal_component_take_property(joined.as_ptr(), i_cal_property_clone(first.as_ptr()));
         CString::new(marshal::ical_from_component(joined.as_ptr())?).ok()
+    }
+}
+
+/// The day `opened` of an editor as it was in `shown`, but at the time that its series has now.
+///
+/// `shown` has the texts of the version `name`, from before the series moved. `None` means that
+/// the series has the same time as in that version.
+///
+/// # Safety
+///
+/// `backend`, `cache` and `opened` must be live.
+unsafe fn day_before_move(
+    backend: *mut ECalMetaBackend,
+    cache: &Owned<ECalCache>,
+    opened: &Owned<ICalComponent>,
+    shown: &[String],
+    name: &str,
+) -> Option<String> {
+    let cache = cache.as_ptr();
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        // The editor can name the day in UTC, and the row has the zone of the series.
+        let time = occurrence::time_of(cache, opened.as_ptr())?;
+        let has_time = |text: &&String| {
+            let row = parsed_event(cstring_lossy(text).as_ptr());
+            row.is_some_and(|row| occurrence::is_at(cache, row.as_ptr(), &time))
+        };
+        let was = if let Some(row) = shown.iter().find(has_time) {
+            row.clone()
+        } else {
+            let series = shown.iter().find(|text| occurrence_in(text).is_none())?;
+            as_shown(cache, series, opened)?
+        };
+        let was = edit_base::stamp(&edit_base::unstamp(&was).0, "VEVENT", name);
+        let opened = marshal::ical_from_component(opened.as_ptr())?;
+        let was = jmap_cal_sync::with_id_of(&was, &opened).unwrap_or(was);
+        let moved = day_after_moves(backend, cstring_lossy(&was).as_ptr(), false)?;
+        Some(moved.to_string_lossy().into_owned())
     }
 }
 

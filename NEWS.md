@@ -59,7 +59,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   other device deleted returned. Now both stay as the other device left them.
 - The editor of an event was open, and another device changed the event. You then changed the
   same property offline, and saved the older editor. Your first offline change was lost with
-  no message. Now it stays.
+  no message. Now it stays. The same occurred for one day of a repeating event if the other
+  device moved the event to a different time.
 - You moved an event that repeats each second week on several days to other days or to the other
   week. A day that you had deleted returned, and a changed day showed two times. Now they move
   too.
