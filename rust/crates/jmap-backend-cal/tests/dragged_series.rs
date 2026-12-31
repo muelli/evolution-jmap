@@ -2296,6 +2296,22 @@ fn an_open_editor_changes_no_end_that_the_user_did_not_change() {
     }
 }
 
+/// The editor shows the first removed day as the end. The user selects the real last day, and
+/// another client gives the series a later end.
+#[test]
+fn an_end_that_the_user_selects_stays_if_it_changes_no_day() {
+    let later = json!({"recurrenceRule/until": "2027-01-05T10:00:00"});
+    let moved = json!({
+        "start": "2026-12-28T14:00:00",
+        "recurrenceRule/until": "2027-01-05T14:00:00",
+    });
+    for (patch, is_online) in [(&later, true), (&moved, true), (&moved, false)] {
+        let save = ["10", "20261230T090000Z"];
+        let last = last_day_after_a_save("2026-12-31T09:59:59", patch.clone(), save, is_online);
+        assert_eq!(last, "2026-12-30", "{patch} online={is_online}");
+    }
+}
+
 /// Another client moved the series, and the user selects another end in an older editor.
 #[test]
 fn an_end_from_an_open_editor_stays_after_a_move() {

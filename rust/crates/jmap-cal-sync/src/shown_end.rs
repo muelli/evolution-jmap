@@ -98,6 +98,17 @@ pub(crate) fn has_same_rule_and_last_day(was: &CalendarEvent, now: &CalendarEven
     day(was).is_some() && day(was) == day(now) && endless(was) == endless(now)
 }
 
+/// Whether the user did not change the rule of `was` in the editor, which wrote `edited`.
+///
+/// An editor writes the end again on the day that it shows. A different day is thus an end that the
+/// user selected, also if the last day is the same. If the series also moves, only the last day
+/// counts.
+pub(crate) fn keeps_rule(was: &CalendarEvent, edited: &CalendarEvent) -> bool {
+    let day = |event| local_end(event).and_then(|until| until.get(..10));
+    let is_moved = was.start != edited.start || Kind::of(was) != Kind::of(edited);
+    has_same_rule_and_last_day(was, edited) && (is_moved || day(was) == day(edited))
+}
+
 /// Gives the end in `patch` the time that the start has after it.
 ///
 /// The user selected this end for `edited`. The start of `held` stays if another client also
@@ -140,5 +151,28 @@ mod tests {
         let joined = joined.unwrap();
         assert!(joined.contains("UNTIL=20261230T010000Z"), "{joined}");
         assert_eq!(with_rule_of(&new_york("20261230T010000Z"), &berlin), None);
+    }
+
+    #[test]
+    fn only_another_day_as_the_end_is_a_change_of_the_rule() {
+        let event = |start: &str, until: &str| {
+            let lines = ["DTSTART;TZID=", start, "\r\nRRULE:FREQ=DAILY;UNTIL=", until];
+            event_of(&[lines.concat() + "\r\n"]).unwrap()
+        };
+        let berlin = "Europe/Berlin:20261228T160000";
+        let was = event(berlin, "20261231T145959Z");
+        for (start, until, keeps) in [
+            (berlin, "20261231T145959Z", true),
+            (berlin, "20261230T150000Z", false),
+            (berlin, "20261231T150000Z", false),
+            ("Europe/Berlin:20261228T080000", "20261230T070000Z", true),
+        ] {
+            let edited = event(start, until);
+            assert_eq!(keeps_rule(&was, &edited), keeps, "{start} {until}");
+        }
+        // In Tokyo, this end is on the next day.
+        let was = event(berlin, "20261231T150000Z");
+        let tokyo = event("Asia/Tokyo:20261228T160000", "20261231T150000Z");
+        assert!(keeps_rule(&was, &tokyo));
     }
 }

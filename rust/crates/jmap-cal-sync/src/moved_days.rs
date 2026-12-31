@@ -19,7 +19,7 @@ use crate::moved_start::{
     rule_lines, shift_of_days, shift_of_rule, time_of,
 };
 use crate::open_editor::with_later_changes;
-use crate::shown_end::{has_same_rule_and_last_day, with_rule_of, with_shown_end};
+use crate::shown_end::{keeps_rule, with_rule_of, with_shown_end};
 
 /// The series `edited` with its deleted days and its end at its new time.
 ///
@@ -312,7 +312,7 @@ fn has_same_rule(edited: &str, was: &str) -> bool {
     let (Some(edited), Some(was)) = (edited, was) else {
         return false;
     };
-    edited.recurrence_rule == was.recurrence_rule || has_same_rule_and_last_day(&was, &edited)
+    edited.recurrence_rule == was.recurrence_rule || keeps_rule(&was, &edited)
 }
 
 /// The series `edited` with the rule of `was`, if the user did not change it.
@@ -322,7 +322,7 @@ fn with_unchanged_rule(edited: &str, was: &str) -> Option<String> {
     let with_end = with_shown_end(edited, was, None);
     let lines = own_lines(with_end.as_deref().unwrap_or(edited));
     let (was, mut event) = (event_of(&own_lines(was))?, event_of(&lines)?);
-    if !has_same_rule_and_last_day(&was, &event) {
+    if !keeps_rule(&was, &event) {
         return with_end;
     }
     event.recurrence_rule = was.recurrence_rule;

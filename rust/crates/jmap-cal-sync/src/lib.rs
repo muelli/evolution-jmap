@@ -1362,7 +1362,7 @@ impl CalSync {
         // The editor writes the end again. Another client can have changed the rule since then.
         if let Some(was) = edited_from
             && was.recurrence_rule != current.recurrence_rule
-            && shown_end::has_same_rule_and_last_day(was, &restated)
+            && shown_end::keeps_rule(was, &restated)
         {
             restated.recurrence_rule = was.recurrence_rule.clone();
         }
