@@ -310,21 +310,28 @@ pub(crate) unsafe fn write_local_time(
     }
 }
 
-/// Gives each `EXDATE` of `event` in UTC the time zone of the start.
+/// Gives each `EXDATE` of `event` in UTC the time zone of the start of `series`.
 ///
 /// EDS writes a deleted occurrence in UTC. The mapping to JMAP reads that as a local time if the
 /// text has no definition of the time zone, and a row has none.
 ///
 /// # Safety
 ///
-/// `cache` and `event` must be live.
-pub(crate) unsafe fn write_local_deletions(cache: *mut ECalCache, event: *mut ICalComponent) {
+/// `cache`, `series` and `event` must be live.
+pub(crate) unsafe fn write_local_deletions(
+    cache: *mut ECalCache,
+    series: *mut ICalComponent,
+    event: *mut ICalComponent,
+) {
     // SAFETY: the contract of this function. `Owned` frees each object, and `dates` keeps the
     // properties alive.
     unsafe {
-        let Some(zone) = zone_of_start(cache, event) else {
+        let is_utc = |time: &Owned<_>| i_cal_time_is_utc(time.as_ptr()) != GFALSE;
+        let zone = zone_of_start(cache, series);
+        let start = Owned::from_raw(i_cal_component_get_dtstart(series));
+        if zone.is_none() && start.as_ref().is_none_or(is_utc) {
             return;
-        };
+        }
         let first = i_cal_component_get_first_property(event, I_CAL_EXDATE_PROPERTY);
         let dates = std::iter::successors(Owned::from_raw(first), |_| {
             let next = i_cal_component_get_next_property(event, I_CAL_EXDATE_PROPERTY);
@@ -332,15 +339,22 @@ pub(crate) unsafe fn write_local_deletions(cache: *mut ECalCache, event: *mut IC
         });
         for date in dates.collect::<Vec<_>>() {
             let time = Owned::from_raw(i_cal_property_get_exdate(date.as_ptr()));
-            let is_utc = |time: &Owned<_>| i_cal_time_is_utc(time.as_ptr()) != GFALSE;
-            let local = time
-                .filter(is_utc)
-                .map(|time| i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()));
-            let Some(local) = local.and_then(|local| Owned::from_raw(local)) else {
+            let Some(time) = time.filter(is_utc) else {
                 continue;
             };
+            let local = match zone {
+                Some(zone) => i_cal_time_convert_to_zone(time.as_ptr(), zone.as_ptr()),
+                // For a series with no time zone, EDS writes the same digits.
+                None => i_cal_time_clone(time.as_ptr()),
+            };
+            let Some(local) = Owned::from_raw(local) else {
+                continue;
+            };
+            if zone.is_none() {
+                i_cal_time_set_timezone(local.as_ptr(), ptr::null_mut());
+            }
             i_cal_property_set_exdate(date.as_ptr(), local.as_ptr());
-            if let Some(name) = zone_name_of_start(event) {
+            if let Some(name) = zone_name_of_start(series) {
                 i_cal_property_take_parameter(date.as_ptr(), name);
             }
         }

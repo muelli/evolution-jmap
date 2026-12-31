@@ -56,7 +56,7 @@ impl Rows {
             };
             let mut rows = self.0.iter();
             let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none())?;
-            occurrence::write_local_deletions(cache, series.as_ptr());
+            occurrence::write_local_deletions(cache, series.as_ptr(), series.as_ptr());
             let text = |event: &Owned<ICalComponent>| marshal::ical_from_component(event.as_ptr());
             let own = match self.0.iter().find(is_wanted) {
                 Some(own) => Some(text(own)?),
@@ -107,7 +107,7 @@ pub(crate) unsafe fn joined(
     // SAFETY: the contract of this function. `Owned` has live objects.
     unsafe {
         for text in [Some(event), before].into_iter().flatten() {
-            occurrence::write_local_deletions(cache, text.as_ptr());
+            occurrence::write_local_deletions(cache, text.as_ptr(), text.as_ptr());
         }
         let edited = marshal::ical_from_component(event.as_ptr())?;
         let now = now.shown(cache, event)?;

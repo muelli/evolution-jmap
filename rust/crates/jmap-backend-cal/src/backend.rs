@@ -3216,6 +3216,35 @@ unsafe fn text_with_shown_time(
     }
 }
 
+/// The series `calobj` with its deleted days in the time zone that its row has now.
+///
+/// EDS writes a deleted day in UTC. After a change of the start, that time does not tell the day
+/// that the user deleted. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn text_with_local_deletions(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees each object.
+    unsafe {
+        let event = parsed_event(calobj)?;
+        let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
+        let mut rows = rows.iter().filter_map(|text| parsed_event(text.as_ptr()));
+        let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none())?;
+        let text_of =
+            |event: &Owned<_>| take_string(i_cal_component_as_ical_string(event.as_ptr()));
+        let before = text_of(&event)?;
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        occurrence::write_local_deletions(cache.as_ptr(), series.as_ptr(), event.as_ptr());
+        let after = text_of(&event).filter(|after| *after != before)?;
+        CString::new(after).ok()
+    }
+}
+
 /// The text `calobj` of a client in the time zone that its editor showed as `Etc/GMT`.
 ///
 /// `None` means "no change".
@@ -4678,28 +4707,33 @@ unsafe extern "C" fn modify_objects_sync(
                                 .filter(|_| scope == Some(E_CAL_OBJ_MOD_THIS))
                         });
                         let text = in_zone.as_ref().map_or(text, |text| text.as_ptr());
+                        let is_series = guard("is_series", None, || match scope? {
+                            E_CAL_OBJ_MOD_THIS => Some(false),
+                            E_CAL_OBJ_MOD_ALL => Some(true),
+                            E_CAL_OBJ_MOD_THIS_AND_FUTURE => {
+                                let cache = e_cal_meta_backend_ref_cache(backend.cast());
+                                let cache = Owned::from_raw(cache)?;
+                                is_first_occurrence(cache.as_ptr(), &parsed_event(text)?)?
+                                    .then_some(true)
+                            }
+                            _ => None,
+                        });
                         // If EDS splits the series, `text_for_split` has these changes.
                         let joined = guard("with_offline_changes", None, || {
-                            let is_series = match scope? {
-                                E_CAL_OBJ_MOD_THIS => false,
-                                E_CAL_OBJ_MOD_ALL => true,
-                                E_CAL_OBJ_MOD_THIS_AND_FUTURE => {
-                                    let cache = e_cal_meta_backend_ref_cache(backend.cast());
-                                    let cache = Owned::from_raw(cache)?;
-                                    is_first_occurrence(cache.as_ptr(), &parsed_event(text)?)?
-                                        .then_some(true)?
-                                }
-                                _ => return None,
-                            };
                             open_editor::with_offline_changes(
                                 backend.cast(),
                                 given,
                                 text,
-                                is_series,
+                                is_series?,
                                 cancellable,
                             )
                         });
                         let text = joined.as_ref().map_or(text, |text| text.as_ptr());
+                        let with_days = guard("text_with_local_deletions", None, || {
+                            is_series.filter(|is_series| *is_series)?;
+                            text_with_local_deletions(backend.cast(), text)
+                        });
+                        let text = with_days.as_ref().map_or(text, |text| text.as_ptr());
                         let based = text_with_base(backend.cast(), calobj, text);
                         let text = based.as_ref().map_or(text, |text| text.as_ptr());
                         let before = guard("rows_before", None, || {

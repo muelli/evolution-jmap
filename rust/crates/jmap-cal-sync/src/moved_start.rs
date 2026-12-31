@@ -108,13 +108,15 @@ pub(crate) fn move_days_with_start(
     [was, edited]: [&CalendarEvent; 2],
     texts: Option<[&str; 2]>,
 ) {
+    let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
     let kind = Kind::after(patch, held);
     if let Some(texts) = texts
         && kind != Kind::of(was)
         && kind == Kind::of(edited)
     {
-        move_days_to_other_kind(patch, held, shown, was, texts);
+        let named = named.unwrap_or_default();
+        move_days_to_other_kind(patch, held, shown, was, texts, &named);
         return;
     }
     let start = patch.get(START).and_then(Value::as_str);
@@ -144,30 +146,12 @@ pub(crate) fn move_days_with_start(
         return;
     };
     let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new);
-    let is_new = |id: &String| {
-        let mut events = [held, was]
-            .into_iter()
-            .flat_map(|event| &event.recurrence_overrides);
-        !events.any(|days| days.contains_key(id))
-    };
-    let mut new_days = days.keys().filter(is_other).filter(|id| is_new(id));
-    let can_be_between = held.time_zone == was.time_zone && new_days.next().is_some();
-    let texts = texts.filter(|_| can_be_between);
-    let added = texts.map(|[_, edited]| added_days(edited));
-    // Offline, the user moved the series, changed this day and moved the series again. An
-    // additional occurrence at another time has an RDATE.
-    let is_between = |id: &String| {
-        let is_added = added.as_ref().is_none_or(|added| added.contains(id));
-        !is_added && is_new(id) && is_regular(held, &at_time(id, old))
-    };
     let is_moved = |id: &String| {
         let is_shown = shown.is_some() && is_regular(held, &at_time(id, old));
         is_shown || has_moved && (is_regular(held, id) || is_regular(was, id))
     };
-    // The change of a day between two moves is newer than one from before them.
-    let (mut moved, before): (Vec<String>, Vec<String>) =
-        days.keys().filter(is_other).cloned().partition(is_between);
-    moved.extend(before.into_iter().filter(is_moved));
+    let moved = days.keys().filter(is_other).filter(|id| is_moved(id));
+    let moved: Vec<String> = moved.cloned().collect();
     if shown.is_none() && moved.is_empty() {
         return;
     }
@@ -185,6 +169,112 @@ pub(crate) fn move_days_with_start(
         days.entry(at_time(&id, &new)).or_insert(own);
     }
     set_overrides(patch, held, days);
+}
+
+/// Gives a day that the user changed between two moves of the series its id in `edited`.
+///
+/// Offline, the user can move the series, change a day, and move the series again. The upload
+/// sees only the last move. `text`, the text of `edited`, still names the day as the user saw it.
+///
+/// The result has the ids that stay: those of the days that the user changed after the first
+/// move, and those of the additional occurrences, which have an `RDATE`.
+fn name_days_after_moves(
+    patch: &mut Map<String, Value>,
+    [was, edited]: [&CalendarEvent; 2],
+    text: &str,
+) -> BTreeSet<String> {
+    let mut named = BTreeSet::new();
+    let (Some(time), Some(_)) = (
+        edited.start.as_deref().and_then(time_of),
+        one_time_of(edited),
+    ) else {
+        return named;
+    };
+    let added = added_days(text);
+    let [before, after] = [was, edited].map(Kind::of);
+    let known = |id: &str| {
+        was.recurrence_overrides
+            .as_ref()
+            .is_some_and(|days| days.contains_key(id))
+    };
+    for day in named_days(text) {
+        let Some(shown) = day.start else {
+            continue;
+        };
+        let kind = Kind {
+            zone: day.time_zone,
+            is_all_day: day.show_without_time == Some(true),
+        };
+        // The patch has the same instant in the new zone, or the same digits if one has no zone.
+        let id = match (&kind.zone, &after.zone) {
+            (Some(from), Some(to)) => in_zone(&shown, Some(from), Some(to)),
+            _ => None,
+        };
+        let id = id.unwrap_or_else(|| shown.clone());
+        if kind == before && is_regular(was, &shown) {
+            continue;
+        }
+        // The rule does not give this time, so it does not move with the series.
+        if kind == before && known(&shown) || added.contains(&id) {
+            named.insert(id);
+            continue;
+        }
+        // EDS writes a deleted day in UTC, and the next move gives it the zone of the series.
+        let is_utc = kind.zone.as_deref().is_some_and(|zone| zone == "Etc/UTC");
+        if (kind == after || is_utc) && is_regular(edited, &id) {
+            named.insert(id);
+            continue;
+        }
+        let in_old_zone = || in_zone(&shown, kind.zone.as_deref(), before.zone.as_deref());
+        let new = at_time(&shown, time);
+        if is_utc && in_old_zone().is_some_and(|id| is_regular(was, &id))
+            || !is_regular(edited, &new)
+        {
+            continue;
+        }
+        let whole = patch.get_mut(OVERRIDES).and_then(Value::as_object_mut);
+        let (days, [from, to]) = match whole {
+            Some(days) => (days, [id.clone(), new.clone()]),
+            None => (&mut *patch, [&id, &new].map(|id| path_of(id))),
+        };
+        if let Some(mut own) = days.remove(&from) {
+            if let Some(own) = own.as_object_mut() {
+                follow_series(own, [&id, &shown], &kind, &after, time);
+                if !own.contains_key(START) {
+                    own.remove(TIME_ZONE);
+                }
+                // The length of a whole day is no change of the user.
+                if kind.is_all_day && !after.is_all_day {
+                    own.remove("duration");
+                }
+            }
+            // The user can have changed the day also after the last move.
+            days.entry(to).or_insert(own);
+        }
+        named.insert(new);
+    }
+    named
+}
+
+/// The path of the changes of the occurrence `id` in a patch.
+fn path_of(id: &str) -> String {
+    format!("{OVERRIDES}/{}", escape_pointer_segment(id))
+}
+
+/// The deleted and the changed days that `text` names, each with its start and its time zone.
+fn named_days(text: &str) -> Vec<CalendarEvent> {
+    let parts = text.match_indices("BEGIN:VEVENT");
+    let lines = parts.flat_map(|(at, _)| own_lines(&text[at..]));
+    let names = ["RECURRENCE-ID", "EXDATE"];
+    let lines = lines.filter(|line| names.iter().any(|name| is_line_of(line, name)));
+    let days = lines.filter_map(|line| {
+        let (parameters, days) = line.trim_end().rsplit_once(':')?;
+        let parameters = parameters.find(';').map_or("", |at| &parameters[at..]);
+        let days = days.split(',');
+        let days = days.filter_map(|day| event_of(&[format!("DTSTART{parameters}:{day}\r\n")]));
+        Some(days.collect::<Vec<_>>())
+    });
+    days.flatten().collect()
 }
 
 /// The time zone of an event, and whether it takes whole days.
@@ -219,13 +309,14 @@ impl Kind {
 /// [`move_days_with_start`] for a series with another time zone, or to or from "all day".
 ///
 /// Evolution writes the old days in the old time zone. In `patch`, they are thus at the same
-/// instant as before, which is not a day of the series any more.
+/// instant as before, which is not a day of the series any more. The ids in `named` stay.
 fn move_days_to_other_kind(
     patch: &mut Map<String, Value>,
     held: &CalendarEvent,
     shown: Option<&CalendarEvent>,
     was: &CalendarEvent,
     [before, edited]: [&str; 2],
+    named: &BTreeSet<String>,
 ) {
     let (old, new) = (Kind::of(was), Kind::after(patch, held));
     let start = patch.get(START).and_then(Value::as_str);
@@ -260,6 +351,10 @@ fn move_days_to_other_kind(
     // same instant in the new zone, and the days that the user did not see at the old time.
     let (mut edited_days, mut other_days, mut left) = (Vec::new(), Vec::new(), BTreeMap::new());
     for (id, own) in days {
+        if named.contains(&id) {
+            left.insert(id, own);
+            continue;
+        }
         let same_instant = in_zone(&id, new.zone.as_deref(), old.zone.as_deref());
         if let Some(old_id) = same_instant.filter(|id| is_regular(was, id)) {
             edited_days.push((id, old_id, own));
@@ -455,13 +550,12 @@ fn set_overrides(
         patch.insert(OVERRIDES.to_owned(), json!(days));
         return;
     }
-    let path = |id: &str| format!("{OVERRIDES}/{}", escape_pointer_segment(id));
     let gone = held.keys().filter(|id| !days.contains_key(*id));
-    patch.extend(gone.map(|id| (path(id), Value::Null)));
+    patch.extend(gone.map(|id| (path_of(id), Value::Null)));
     let new = days
         .into_iter()
         .filter(|(id, own)| held.get(id) != Some(own));
-    patch.extend(new.map(|(id, own)| (path(&id), own)));
+    patch.extend(new.map(|(id, own)| (path_of(&id), own)));
 }
 
 /// The text of the occurrence `edited` with the days of the new series at its new time.
@@ -481,7 +575,14 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
         patch.insert(TIME_ZONE.to_owned(), json!(now.time_zone));
         patch.insert(ALL_DAY.to_owned(), json!(now.show_without_time));
         patch.insert(OVERRIDES.to_owned(), json!(now.recurrence_overrides));
-        move_days_to_other_kind(&mut patch, &was, None, &was, [edited, edited]);
+        move_days_to_other_kind(
+            &mut patch,
+            &was,
+            None,
+            &was,
+            [edited, edited],
+            &BTreeSet::new(),
+        );
     }
     let is_other_kind = Kind::of(&was) != Kind::of(&now);
     let is_moved = |property: &str| patch.keys().any(|path| path.starts_with(property));
@@ -604,4 +705,47 @@ fn overrides_after(
         };
     }
     Some(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The deleted days after a move from `before` to `after`, with `day` as the deleted day.
+    fn deleted([before, after, day]: [&str; 3], id: &str, rule: &str) -> Vec<String> {
+        let lines = |start: &str| [format!("DTSTART{start}\r\n"), format!("RRULE:{rule}\r\n")];
+        let [was, edited] = [before, after].map(|start| event_of(&lines(start)).unwrap());
+        let lines = lines(after).concat();
+        let text = format!("BEGIN:VEVENT\r\n{lines}EXDATE{day}\r\nEND:VEVENT\r\n");
+        let mut patch = Map::from_iter([(path_of(id), json!({"excluded": true}))]);
+        name_days_after_moves(&mut patch, [&was, &edited], &text);
+        patch.into_iter().map(|(path, _)| path).collect()
+    }
+
+    #[test]
+    fn a_day_from_before_the_moves_stays_for_the_next_step() {
+        // A row from an older version still has the day in UTC.
+        let days = [
+            ";TZID=Pacific/Auckland:20261228T100000",
+            ";TZID=Europe/Berlin:20261228T140000",
+            ":20261228T210000Z",
+        ];
+        let id = "2026-12-28T22:00:00";
+        assert_eq!(deleted(days, id, "FREQ=DAILY"), [path_of(id)]);
+    }
+
+    #[test]
+    fn a_day_that_the_new_series_does_not_have_stays() {
+        let days = [
+            ";TZID=Europe/Berlin:20261228T100000",
+            ";TZID=Europe/Berlin:20261228T140000",
+            ";TZID=Asia/Tokyo:20261229T100000",
+        ];
+        let id = "2026-12-29T02:00:00";
+        assert_eq!(deleted(days, id, "FREQ=WEEKLY"), [path_of(id)]);
+        assert_eq!(
+            deleted(days, id, "FREQ=DAILY"),
+            [path_of("2026-12-29T14:00:00")]
+        );
+    }
 }
