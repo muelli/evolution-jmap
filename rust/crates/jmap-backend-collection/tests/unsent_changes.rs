@@ -14,7 +14,12 @@ use eds_sys::{
     E_CACHE_IS_OFFLINE, E_CACHE_IS_ONLINE, ECache, ESource, ESourceRegistryServer,
     e_book_cache_new, e_book_cache_put_contact, e_cache_clear_offline_changes, e_cal_cache_new,
     e_cal_cache_put_component, e_cal_component_new_from_string, e_contact_new_from_vcard,
-    e_server_side_source_new, e_source_get_uid, e_source_registry_server_new, g_file_new_for_path,
+    e_server_side_source_new, e_source_get_uid, e_source_ref_main_context,
+    e_source_registry_server_new, g_file_new_for_path,
+};
+use glib_sys::{
+    GFALSE, g_main_context_acquire, g_main_context_iteration, g_main_context_release,
+    g_main_context_unref,
 };
 use gobject_sys::g_object_unref;
 use jmap_backend_collection::child_source::apply;
@@ -204,14 +209,33 @@ fn close(cache: *mut ECache) {
     unsafe { g_object_unref(cache.cast()) };
 }
 
+/// Whether `source` has the mark of an ended share.
+///
+/// Another test can hold the context of the source for a moment. The mark then waits in its
+/// queue, so this function first runs what waits there.
+fn is_marked(source: *mut ESource) -> bool {
+    // SAFETY: a live source of this test. The reference to its context ends after the last use,
+    // and the release belongs to the acquire before it.
+    unsafe {
+        let context = e_source_ref_main_context(source);
+        while g_main_context_acquire(context) == GFALSE {
+            std::thread::yield_now();
+        }
+        while g_main_context_iteration(context, GFALSE) != GFALSE {}
+        let marked = jmap_config::ended_share::read(source).is_some();
+        g_main_context_release(context);
+        g_main_context_unref(context);
+        marked
+    }
+}
+
 fn stays_until_the_change_is_sent(kind: ChildKind, collection: &str) {
     let child = Registered::new(kind, collection);
     // The factory has the cache open during the fan-out.
     let cache = child.cache_with_an_object(true);
 
     assert!(child.survives(), "the unsent change went away");
-    // SAFETY: a live source of this test.
-    let marked = unsafe { jmap_config::ended_share::read(child.source) }.is_some();
+    let marked = is_marked(child.source);
     assert_eq!(
         marked,
         collection.contains('/'),
