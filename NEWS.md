@@ -1109,6 +1109,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   server was then available again. Sometimes a calendar or an address book did not connect
   again. Your offline changes waited, and changes from other devices did not show, without a
   message. Now it connects again.
+- You imported one day of a repeating event, or accepted an invitation to it, and the
+  calendar did not have the repeating event. The message gave a reason that only a
+  developer understands. Now it tells you what is missing.
 
 ## 0.8.2 (2026-12-28)
 

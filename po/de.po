@@ -139,6 +139,16 @@ msgstr ""
 "Import kann weder die Teilnehmer noch den Organisator ändern oder die "
 "Besprechung löschen."
 
+#. TRANSLATORS: shown when the user imports or accepts one day of a repeating event, and the calendar does not have the repeating event.
+#: rust/crates/jmap-backend-cal/src/ops.rs:1280
+msgid ""
+"This is one day of a repeating event that is not in this calendar. One day "
+"alone cannot be saved. Add the complete repeating event instead."
+msgstr ""
+"Dies ist ein einzelner Tag eines wiederkehrenden Termins, der nicht in diesem "
+"Kalender ist. Ein Tag allein kann nicht gespeichert werden. Fügen Sie "
+"stattdessen den vollständigen wiederkehrenden Termin hinzu."
+
 #. TRANSLATORS: shown when a calendar event has more participants than the server allows. %1$s is the participant count, %2$s is the server's limit.
 #: rust/crates/jmap-backend-cal/src/ops.rs:1085
 #, c-format

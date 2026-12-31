@@ -548,10 +548,14 @@ pub(crate) unsafe fn save_component_with_retry(
             calendar_id,
             "component to save has no master instance to send"
         );
-        let reason = "the component to save has no master instance to send";
-        *refused = Some(RefusedSave::Because(reason.to_owned()));
+        let reason = if instances.is_null() {
+            "there is no event to save".to_owned()
+        } else {
+            day_without_series()
+        };
+        *refused = Some(RefusedSave::Because(reason.clone()));
         // SAFETY: `error` satisfies fail_invalid contract.
-        return unsafe { fail_invalid(error, reason) };
+        return unsafe { fail_invalid(error, &reason) };
     };
 
     // SAFETY: the caller guarantees a valid string or NULL.
@@ -1266,6 +1270,14 @@ fn own_meeting() -> String {
     translate(
         // TRANSLATORS: shown when an invitation or import tries to change a meeting that the user organizes.
         c"You organize this meeting. A received invitation or an import cannot change its guests or its organizer, or delete it.",
+    )
+}
+
+/// The message for an occurrence whose series the calendar does not have.
+fn day_without_series() -> String {
+    translate(
+        // TRANSLATORS: shown when the user imports or accepts one day of a repeating event, and the calendar does not have the repeating event.
+        c"This is one day of a repeating event that is not in this calendar. One day alone cannot be saved. Add the complete repeating event instead.",
     )
 }
 

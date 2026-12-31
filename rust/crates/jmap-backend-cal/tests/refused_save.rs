@@ -486,6 +486,10 @@ fn notice_of(title: &str, reason: &str) -> String {
     )
 }
 
+/// The reason that the user sees for one day of a series that is not in the calendar.
+const NO_SERIES: &str = "This is one day of a repeating event that is not in this calendar. \
+     One day alone cannot be saved. Add the complete repeating event instead.";
+
 fn notice_of_the_standup() -> String {
     notice_of("Standup", "the word is not permitted")
 }
@@ -703,10 +707,23 @@ fn a_change_that_the_backend_cannot_send_does_not_stop_the_other_changes() {
         for id in [&standup, &lunch, &review] {
             assert_eq!(fixture.offline_state(id), E_OFFLINE_STATE_SYNCED);
         }
-        let notices = fixture.notices();
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains("“Guest talk”"), "{notices:?}");
+        assert_eq!(fixture.notices(), [notice_of("Guest talk", NO_SERIES)]);
     }
+}
+
+#[test]
+fn an_import_of_one_day_without_its_series_tells_the_reason() {
+    let fixture = Fixture::start();
+
+    let answer = fixture.receive(
+        "BEGIN:VEVENT\r\nUID:other-series\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261230T100000Z\r\nDTSTART:20261230T120000Z\r\n\
+         DTEND:20261230T130000Z\r\nSUMMARY:Guest talk\r\nEND:VEVENT\r\n",
+    );
+
+    let error = answer.unwrap_err();
+    assert!(error.contains(NO_SERIES), "{error}");
+    assert!(!fixture.server_has(&["Guest talk"]));
 }
 
 #[test]
