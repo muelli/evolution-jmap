@@ -167,6 +167,38 @@ pub(crate) fn pin_new_answers(
     }
 }
 
+/// Writes the user's new answer to the series into each day of `current` that the user left open.
+///
+/// A message with a declined series does not have its changed days. `now` has the answer.
+pub(crate) fn pin_on_open_days(
+    patch: &mut Map<String, Value>,
+    current: &CalendarEvent,
+    now: &CalendarEvent,
+    own: &[String],
+) {
+    let before = status_of(current, own);
+    let Some(answer) = status_of(now, own)
+        .filter(|answer| *answer != NO_ANSWER && before.is_some_and(|before| before != *answer))
+    else {
+        return;
+    };
+    for (id, held) in current.recurrence_overrides.iter().flatten() {
+        let path = path_of(id);
+        let entry = patch.get(&path).unwrap_or(held).as_object();
+        let Some((entry, participant)) =
+            entry.and_then(|entry| Some((entry, participant_in(entry, current, own)?)))
+        else {
+            continue;
+        };
+        let is_open = |status: &str| status == NO_ANSWER || Some(status) == before;
+        if own_status(entry, participant).is_some_and(is_open) {
+            let mut new = entry.clone();
+            pin_status(&mut new, participant, answer.into());
+            patch.insert(path, Value::Object(new));
+        }
+    }
+}
+
 /// The id of the user among the guests of a day with the override `entry` in `series`.
 ///
 /// A guest list of the day can have other ids than that of the series.

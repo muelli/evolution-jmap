@@ -274,6 +274,70 @@ fn an_answer_counts_for_a_day_that_states_no_answer() {
     assert_eq!(replies(&server), 2);
 }
 
+/// The backend gives a declined series without its changed days to the server, because EDS
+/// deletes them with the series. The answer counts for each day that the user did not answer.
+#[test]
+fn a_declined_series_counts_for_a_day_that_states_no_answer() {
+    let with_status = |status: &str| {
+        json!({
+            "start": "2026-11-16T14:00:00",
+            "participants/a/participationStatus": status,
+        })
+    };
+    for method in ["REPLY", "REQUEST"] {
+        for (before, day, expected, count) in [
+            ("needs-action", open_day(), "declined", 2),
+            ("needs-action", with_status("needs-action"), "declined", 2),
+            ("tentative", with_status("tentative"), "declined", 2),
+            ("tentative", with_status("needs-action"), "declined", 2),
+            // The user has an answer of its own for this day.
+            ("needs-action", with_status("accepted"), "accepted", 1),
+            ("accepted", with_status("tentative"), "tentative", 1),
+        ] {
+            let (server, backend) = invitation_with(before, day);
+            let series = answered(&rows(&backend)[0], "DECLINED");
+            let text = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\n{series}END:VCALENDAR\r\n"
+            );
+            // SAFETY: a live instance of `JmapCalBackend`.
+            let result =
+                unsafe { (*backend.raw.cast::<JmapCalBackend>()).answer_declined(&text, true) };
+            assert!(result.is_ok(), "{method} {result:?}");
+            let event = server.with_account(server.account_id(), |account| {
+                serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+            });
+            let case = format!("{method} {before} {expected}");
+            let series = &event["participants"]["a"]["participationStatus"];
+            assert_eq!(series, "declined", "{case}");
+            let days = &event["recurrenceOverrides"];
+            let moved = &days[MOVED];
+            let own = match moved.get("participants") {
+                Some(guests) => &guests["p2"]["participationStatus"],
+                None => &moved["participants/a/participationStatus"],
+            };
+            assert_eq!(own, expected, "{case}: {moved}");
+            assert_eq!(moved["start"], "2026-11-16T14:00:00", "{case}");
+            assert_eq!(days[RENAMED], json!({ "title": "Review" }), "{case}");
+            assert_eq!(replies(&server), count, "{case}");
+        }
+    }
+}
+
+/// The mail arrives before the calendar shows the event that the server has already.
+#[test]
+fn a_declined_series_that_the_calendar_does_not_show_counts_for_an_open_day() {
+    let (server, backend) = invitation_with("needs-action", open_day());
+    let series = answered(&mail_of(rows(&backend))[0], "DECLINED");
+    let text =
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n{series}END:VCALENDAR\r\n");
+    // SAFETY: a live instance of `JmapCalBackend`.
+    let result = unsafe { (*backend.raw.cast::<JmapCalBackend>()).answer_declined(&text, false) };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(replies(&server), 2);
+    let events = server.with_account(server.account_id(), |account| account.calendar_events.len());
+    assert_eq!(events, 0);
+}
+
 /// The user answers one day only. The series and its other days keep their status, also a day
 /// that the user did not answer yet.
 #[test]

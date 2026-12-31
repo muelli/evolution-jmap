@@ -20,6 +20,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Someone invited you to only one day of a repeating event, and you answered from the mail.
   The server refused the answer, and a cancellation of that day did nothing. Now the
   organizer gets your answer, and a cancelled day leaves the calendar.
+- You declined an invitation to a repeating event. A day with a guest list of its own could
+  stay without your answer. Now the organizer gets your answer for that day too. An answer
+  that you gave only for one day stays.
 - You accepted two invitations whose time zones have the same name but different rules, for
   example "Customized Time Zone" from Exchange. The second event got the time zone of the
   first one, so it was at a wrong time, also on the server. The same occurred when you

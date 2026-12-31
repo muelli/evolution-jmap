@@ -749,13 +749,14 @@ fn an_answer_from_the_calendar_changes_only_the_status_of_the_user() {
     sync.save_component_with(&renamed, Some(&id), Itip::Received { reply: false })
         .expect("another client renames the meeting");
 
-    sync.answer_known(&answer).expect("the answer is sent");
+    sync.answer_known(&answer, true)
+        .expect("the answer is sent");
     let stored = sync.load_component(&id).unwrap().icalendar;
     assert!(stored.contains("SUMMARY:Planning (new)"), "{stored}");
     assert!(stored.contains("PARTSTAT=DECLINED"), "{stored}");
     assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
 
-    sync.answer_known(&answer)
+    sync.answer_known(&answer, true)
         .expect("the server has the answer");
     assert_eq!(fixture.sent().len(), 1, "the organizer got one answer");
 }
@@ -785,7 +786,7 @@ fn an_answer_from_the_calendar_goes_again_after_a_change_of_another_client() {
         .unwrap();
     fixture
         .sync_with(client, true)
-        .answer_known(&answer)
+        .answer_known(&answer, true)
         .expect("the answer goes again");
     assert!(changes.load(Ordering::SeqCst) >= 3);
     assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
@@ -800,7 +801,7 @@ fn an_answer_from_the_calendar_does_not_go_to_an_own_meeting() {
     let answer = meeting(&[VERA])
         .replace("ACCEPTED", "DECLINED")
         .replace("UID:planning@localhost", &format!("UID:{}", saved.uid));
-    let refused = sync.answer_known(&answer);
+    let refused = sync.answer_known(&answer, true);
     assert!(matches!(refused, Err(SyncError::OwnMeeting)), "{refused:?}");
     assert_eq!(fixture.sent(), sent);
 }

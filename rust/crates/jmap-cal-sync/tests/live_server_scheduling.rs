@@ -453,7 +453,7 @@ fn a_guest_declining_from_the_calendar_tells_the_organizer_before_the_removal() 
         .to_string();
     let rendered = sent.guest_sync.load_component(&copy).unwrap().icalendar;
     let declined = rendered.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED");
-    let answered = sent.guest_sync.answer_known(&declined);
+    let answered = sent.guest_sync.answer_known(&declined, true);
     let received = Itip::Received { reply: false };
     let removed = sent.guest_sync.remove_component_with(&copy, received);
 

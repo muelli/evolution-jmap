@@ -1081,6 +1081,20 @@ pub struct PendingRemoval {
     pub uid: String,
 }
 
+/// Sends the user's answer from a mail, and returns the id of its event.
+///
+/// The text does not have the changed days of a declined series, so a save of the text would
+/// remove them. Only an event that the server does not have is saved.
+fn answer_mail(sync: &CalSync, icalendar: &str, cached: bool) -> Result<String, SyncError> {
+    match sync.answer_known(icalendar, cached) {
+        Ok(Some(id)) => return Ok(id),
+        Ok(None) | Err(SyncError::NotFound(_)) => {}
+        Err(failure) => return Err(failure),
+    }
+    sync.save_component_with(icalendar, None, Itip::Received { reply: true })
+        .map(|info| info.uid)
+}
+
 /// Sends the user's answer in `icalendar` to its organizer.
 ///
 /// The server keeps the event only if `cached`. Else EDS stores nothing, so
@@ -1096,28 +1110,28 @@ pub fn answer_outcome(
     let outcome = match sync.answer_occurrences(icalendar) {
         Ok(Some(_)) => Ok(()),
         Err(failure) => Err(failure),
-        Ok(None) if jmap_cal_sync::is_reply(icalendar) => sync.answer_known(icalendar),
-        Ok(None) => sync
-            .save_component_with(icalendar, None, Itip::Received { reply: true })
-            .and_then(|info| {
-                if cached {
-                    Ok(())
-                } else {
-                    sync.remove_component_with(&info.uid, Itip::Received { reply: false })
-                        .inspect_err(|failure| {
-                            let permanent = matches!(
-                                failure,
-                                SyncError::Client(err) if refused_by_server(err).is_some()
-                            );
-                            if !permanent {
-                                *pending_removal = Some(PendingRemoval {
-                                    origin: origin::of_client(sync.client(), sync.account_id()),
-                                    uid: info.uid.clone(),
-                                });
-                            }
-                        })
-                }
-            }),
+        Ok(None) if jmap_cal_sync::is_reply(icalendar) => {
+            sync.answer_known(icalendar, true).map(|_| ())
+        }
+        Ok(None) => answer_mail(sync, icalendar, cached).and_then(|id| {
+            if cached {
+                Ok(())
+            } else {
+                sync.remove_component_with(&id, Itip::Received { reply: false })
+                    .inspect_err(|failure| {
+                        let permanent = matches!(
+                            failure,
+                            SyncError::Client(err) if refused_by_server(err).is_some()
+                        );
+                        if !permanent {
+                            *pending_removal = Some(PendingRemoval {
+                                origin: origin::of_client(sync.client(), sync.account_id()),
+                                uid: id,
+                            });
+                        }
+                    })
+            }
+        }),
     };
     tracing::debug!(
         cached,

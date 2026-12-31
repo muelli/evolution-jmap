@@ -1715,14 +1715,26 @@ impl CalSync {
         }
     }
 
-    /// Sends the user's answer from the calendar to the organizer of a known event.
+    /// Sends the user's answer in `icalendar` to the organizer of an event that the server has.
     ///
-    /// The `UID` in `icalendar` is the id of the event. Only the status of the user goes to the
-    /// server, because the other values can be older than those on the server.
-    pub fn answer_known(&self, icalendar: &str) -> Result<(), SyncError> {
+    /// The `UID` in `icalendar` is the id of the event if the event is `cached`. Only the status
+    /// of the user goes to the server, because the other values can be older than those on the
+    /// server. The answer also counts for each day that the user left open.
+    ///
+    /// Returns the id of the event. `None` means that the server does not have the event, or
+    /// that the user is not one of its guests.
+    pub fn answer_known(&self, icalendar: &str, cached: bool) -> Result<Option<String>, SyncError> {
         let event = moved_days::series_lines(icalendar).unwrap_or_default();
-        let id = event.iter().find_map(|line| line.strip_prefix("UID:"));
-        let id = id.unwrap_or_default().trim_end();
+        let uid = event.iter().find_map(|line| line.strip_prefix("UID:"));
+        let uid = uid.unwrap_or_default().trim_end();
+        let id = if cached {
+            Some(uid.to_owned())
+        } else {
+            self.holding(uid)?
+        };
+        let Some(id) = id.as_deref() else {
+            return Ok(None);
+        };
         let answer = later_part::event_of(&event).unwrap_or_default();
         let own = self.own_addresses()?;
         let mut tries = WRITE_TRIES;
@@ -1731,18 +1743,23 @@ impl CalSync {
             if organised_here(&current, &own) {
                 return Err(SyncError::OwnMeeting);
             }
-            let held = answer::status_of(&current, &own);
-            let status = answer::status_of(&answer, &own).filter(|status| Some(*status) != held);
-            let (Some(status), Some((participant, _))) = (status, own_participant(&current, &own))
-            else {
-                return Ok(());
+            let (Some(status), Some((participant, _))) = (
+                answer::status_of(&answer, &own),
+                own_participant(&current, &own),
+            ) else {
+                return Ok(None);
             };
+            if answer::status_of(&current, &own) == Some(status) {
+                return Ok(Some(id.to_owned()));
+            }
             let segment = jmap_proto::text::escape_pointer_segment(participant);
             let path = format!("participants/{segment}/participationStatus");
+            let mut patch = Map::from_iter([(path, Value::from(status))]);
+            answer::pin_on_open_days(&mut patch, &current, &answer, &own);
             let schedule = self.server_schedules;
             tracing::debug!(id, schedule, status, "answering a calendar event");
             let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
-                .update(Id::from(id), serde_json::json!({ path: status }))
+                .update(Id::from(id), Value::Object(patch))
                 .if_in_state(state);
             let mut request = CalendarEventSetRequest::new(set);
             if schedule {
@@ -1753,7 +1770,7 @@ impl CalSync {
                 .event_set_and_get(&request)
                 .and_then(|(response, _)| expect_updated(&response, &Id::from(id)));
             match outcome {
-                Ok(_) => return Ok(()),
+                Ok(_) => return Ok(Some(id.to_owned())),
                 Err(error) if tries > 1 && error.is_state_mismatch() => tries -= 1,
                 Err(error) => return Err(refused(error, schedule, None, None)),
             }
