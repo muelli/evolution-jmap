@@ -20,7 +20,7 @@ use eds_sys::{
     E_SOURCE_CONNECTION_STATUS_CONNECTING, E_SOURCE_CONNECTION_STATUS_DISCONNECTED, ESource,
     e_source_get_connection_status, e_source_set_connection_status,
 };
-use glib_sys::{G_PRIORITY_DEFAULT, G_SOURCE_REMOVE, g_timeout_add_full, gboolean, gpointer};
+use glib_sys::{G_PRIORITY_LOW, G_SOURCE_REMOVE, g_timeout_add_full, gboolean, gpointer};
 use gobject_sys::GObject;
 
 use crate::object_data::ObjectData;
@@ -77,11 +77,13 @@ impl Drop for Attempt {
             return;
         };
         let millis = u32::try_from(SETTLE.as_millis()).unwrap_or(u32::MAX);
+        // EDS copies the status from the registry in an idle callback. After a
+        // long wait of the main loop, that callback must run before the check.
         // SAFETY: GLib gives the box to `on_timer`, and then one time to
         // `free_check`. A timer can start on any thread.
         unsafe {
             g_timeout_add_full(
-                G_PRIORITY_DEFAULT,
+                G_PRIORITY_LOW,
                 millis,
                 Some(on_timer),
                 Box::into_raw(Box::new(check)).cast(),

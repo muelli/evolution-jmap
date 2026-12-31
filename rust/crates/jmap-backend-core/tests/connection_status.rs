@@ -15,7 +15,10 @@ use eds_sys::{
     e_source_get_connection_status, e_source_get_extension, e_source_new_with_uid,
     e_source_security_set_secure, e_source_set_connection_status,
 };
-use glib_sys::{GFALSE, g_clear_error, g_main_context_iteration};
+use glib_sys::{
+    G_SOURCE_REMOVE, GFALSE, g_clear_error, g_idle_add, g_main_context_iteration, gboolean,
+    gpointer,
+};
 use gobject_sys::g_object_unref;
 use jmap_backend_core::connect::{Collection, ConnectError, connect_with};
 use jmap_client::Error;
@@ -110,6 +113,26 @@ fn a_failed_connect_does_not_stay_connecting() {
     run_main_context(LONG_ENOUGH, || {
         source.status() != E_SOURCE_CONNECTION_STATUS_CONNECTING
     });
+    assert_eq!(source.status(), E_SOURCE_CONNECTION_STATUS_DISCONNECTED);
+}
+
+/// EDS copies the status from the registry in an idle callback.
+unsafe extern "C" fn copy_connecting(source: gpointer) -> gboolean {
+    // SAFETY: the test keeps the source alive while it runs the main loop.
+    unsafe { e_source_set_connection_status(source.cast(), E_SOURCE_CONNECTION_STATUS_CONNECTING) };
+    G_SOURCE_REMOVE
+}
+
+/// The main loop was busy, so the check and the late status are due together.
+#[test]
+fn a_status_that_waits_for_the_main_loop_comes_before_the_check() {
+    let _context = main_context();
+    let source = Source::new();
+    assert!(!source.connect(|| Err(ConnectError::Client(Error::Transport("refused".to_owned())))));
+    // SAFETY: `source` lives until the end of the test, after the main loop runs.
+    unsafe { g_idle_add(Some(copy_connecting), source.0.cast()) };
+    std::thread::sleep(LONG_ENOUGH);
+    run_main_context(LONG_ENOUGH, || false);
     assert_eq!(source.status(), E_SOURCE_CONNECTION_STATUS_DISCONNECTED);
 }
 
