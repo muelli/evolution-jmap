@@ -1141,3 +1141,36 @@ fn a_deleted_day_does_not_get_lost_beside_a_changed_one_that_moves_too() {
     });
     assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
 }
+
+/// Offline, the user changes or deletes a day, moves the series to another time zone, and then
+/// changes or deletes the same day again.
+#[test]
+fn the_change_of_a_day_after_the_move_wins_over_the_one_before() {
+    for deletes in [[true, false], [false, true], [false, false]] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), json!({}));
+        fixture.set_online(false);
+        let change = |title: &str, hour: u32, is_deletion: bool| {
+            if is_deletion {
+                fixture.remove_one(id.as_str(), Some(&format!("20261230T{hour}0000")));
+                return;
+            }
+            let day = edited_day(&fixture, "20261230").replace("SUMMARY:Own", title);
+            let day = day.lines().filter(|line| !line.starts_with("EXDATE"));
+            let day: String = day.map(|line| format!("{line}\r\n")).collect();
+            fixture.save(&day, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        };
+        change("SUMMARY:Own", 10, deletes[0]);
+        move_to_kind(&fixture, "America/New_York", "20261228", 14);
+        change("SUMMARY:Newer", 14, deletes[1]);
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let newer = if deletes[1] {
+            json!({"excluded": true})
+        } else {
+            json!({"title": "Newer"})
+        };
+        let wanted = json!({"2026-12-30T14:00:00": newer});
+        assert_eq!(event["recurrenceOverrides"], wanted, "{deletes:?}: {event}");
+    }
+}

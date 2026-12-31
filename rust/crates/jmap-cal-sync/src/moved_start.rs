@@ -354,7 +354,8 @@ fn move_days_to_other_kind(
             patch.insert(RULE.to_owned(), json!(rule));
         }
     }
-    let Some(days) = overrides_after(patch, shown.unwrap_or(held)) else {
+    let base = shown.unwrap_or(held);
+    let Some(days) = overrides_after(patch, base) else {
         return;
     };
     // The patch has the days of the edited text at the
@@ -378,9 +379,13 @@ fn move_days_to_other_kind(
         return;
     }
     // The server can have a day at its new time already, after a save with no answer. A day that the
-    // user changed is newer than that, and one that the user did not change is older.
+    // user changed is newer than that, and one that the user did not change is older. A day that the
+    // user changed at its new time, after the move, is the newest.
     let shown_days = was.recurrence_overrides.as_ref();
     let mut unchanged = Vec::new();
+    let server_days = base.recurrence_overrides.as_ref();
+    let is_of_server =
+        |id: &String, own: &Value| server_days.and_then(|days| days.get(id)) == Some(own);
     let follow = |id: &String, old_id: &String, own: &mut Value| {
         if let Some(own) = own.as_object_mut() {
             follow_series(own, [id, old_id], &old, &new, new_time);
@@ -391,7 +396,10 @@ fn move_days_to_other_kind(
         if shown_days.and_then(|days| days.get(&old_id)) == Some(&own) {
             unchanged.push((new_id(&old_id), own));
         } else {
-            left.insert(new_id(&old_id), own);
+            let id = new_id(&old_id);
+            if left.get(&id).is_none_or(|left| is_of_server(&id, left)) {
+                left.insert(id, own);
+            }
         }
     }
     for (id, old_id, mut own) in other_days {
