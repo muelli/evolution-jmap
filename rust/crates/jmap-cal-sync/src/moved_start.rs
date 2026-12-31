@@ -17,7 +17,7 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jmap_ical::event::RuleOccurrences;
 use jmap_ical::new_zone_name;
-use jmap_proto::calendars::CalendarEvent;
+use jmap_proto::calendars::{CalendarEvent, NDay};
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
@@ -25,6 +25,9 @@ use crate::later_part::{RULES, event_of, is_line_of, own_lines};
 use crate::moved_days::{as_event, series_at_new_time, series_lines, with_rules_of};
 use crate::patch::unescaped;
 use crate::shown_end::{has_same_rule_and_last_day, move_end_with_start};
+
+/// The days of the week as a rule names them.
+const WEEKDAYS: [&str; 7] = ["mo", "tu", "we", "th", "fr", "sa", "su"];
 
 pub(crate) const OVERRIDES: &str = "recurrenceOverrides";
 pub(crate) const RULE: &str = "recurrenceRule";
@@ -48,17 +51,20 @@ pub(crate) fn with_shown_days(
         let id = ids.find(|id| held(id).is_none() && held(&at_time(id, now)).is_some());
         time_of(id?)
     };
-    let shown = time_of_days(was).filter(|shown| *shown != now);
+    let is_other_day = is_other_weekday(was, current);
+    let shown = time_of_days(was).filter(|shown| *shown != now || is_other_day);
     with_days_at(current, was, shown.or_else(landed)?)
 }
 
 /// `current` with its days at `time`, or `None` if it has no such days.
 fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Option<CalendarEvent> {
-    let now = time_of_days(current).filter(|now| *now != time)?;
+    let later = weekday_shift(was, current.start.as_deref()?, current).unwrap_or(0);
+    let now = time_of_days(current).filter(|now| *now != time || later != 0)?;
+    let old_id = |id: &str| new_id(id, &at_time(id, time), -later);
     let held = current.recurrence_overrides.as_ref();
     let regular_current = RegularDays::of(current);
     let is_moved = |id: &str| time_of(id) == Some(now) && regular_current.contains(id);
-    let is_taken = |id: &String| held.is_some_and(|held| held.contains_key(&at_time(id, time)));
+    let is_taken = |id: &String| held.is_some_and(|held| held.contains_key(&old_id(id)));
     let mut ids = held.into_iter().flat_map(BTreeMap::keys);
     if current.time_zone != was.time_zone || ids.any(|id| is_moved(id) && is_taken(id)) {
         return None;
@@ -66,11 +72,7 @@ fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Opt
     let mut shown = current.clone();
     for days in shown.recurrence_overrides.iter_mut() {
         let moved = std::mem::take(days).into_iter().map(|(id, own)| {
-            let id = if is_moved(&id) {
-                at_time(&id, time)
-            } else {
-                id
-            };
+            let id = if is_moved(&id) { old_id(&id) } else { id };
             (id, own)
         });
         *days = moved.collect();
@@ -117,16 +119,23 @@ pub(crate) fn move_days_with_start(
     let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
     let kind = Kind::after(patch, held);
+    let start = patch.get(START).and_then(Value::as_str);
+    let start = start.or(held.start.as_deref());
+    let has_other_weekday = start == edited.start.as_deref() && is_other_weekday(was, edited);
     if let Some(texts) = texts
-        && kind != Kind::of(was)
+        && (kind != Kind::of(was) || has_other_weekday)
         && kind == Kind::of(edited)
     {
         let named = named.unwrap_or_default();
         move_days_to_other_kind(patch, held, shown, [was, edited], texts, &named);
         return;
     }
-    let start = patch.get(START).and_then(Value::as_str);
-    let start = start.or(held.start.as_deref()).and_then(time_of);
+    // Another client can have moved a weekly series to a different day of the week.
+    let later = start
+        .filter(|start| shown.is_some() && held.start.as_deref() == Some(*start))
+        .and_then(|start| weekday_shift(was, start, held))
+        .unwrap_or(0);
+    let start = start.and_then(time_of);
     let (Some(new), Some(old)) = (start.map(str::to_owned), time_of_days(held)) else {
         return;
     };
@@ -151,11 +160,13 @@ pub(crate) fn move_days_with_start(
     let Some(mut days) = overrides_after(patch, shown.unwrap_or(held)) else {
         return;
     };
-    let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new);
+    let is_other = |id: &&String| time_of(id).is_some_and(|time| time != new || later != 0);
     let [regular_held, regular_was] = [held, was].map(RegularDays::of);
     let is_moved = |id: &String| {
-        let is_shown = shown.is_some() && regular_held.contains(&at_time(id, old));
-        is_shown || has_moved && (regular_held.contains(id) || regular_was.contains(id))
+        let is_shown =
+            shown.is_some() && regular_held.contains(&new_id(id, &at_time(id, old), later));
+        let is_of_held = later == 0 && regular_held.contains(id);
+        is_shown || has_moved && (is_of_held || regular_was.contains(id))
     };
     let moved = days.keys().filter(is_other).filter(|id| is_moved(id));
     let moved: Vec<String> = moved.cloned().collect();
@@ -173,7 +184,8 @@ pub(crate) fn move_days_with_start(
             own.remove(START);
         }
         // The user can have changed the day also after the move, for example offline.
-        days.entry(at_time(&id, &new)).or_insert(own);
+        let id = new_id(&id, &at_time(&id, &new), later);
+        days.entry(id).or_insert(own);
     }
     set_overrides(patch, held, days);
 }
@@ -323,7 +335,8 @@ impl Kind {
     }
 }
 
-/// [`move_days_with_start`] for a series with another time zone, or to or from "all day".
+/// [`move_days_with_start`] for a series with another time zone, to or from "all day", or on
+/// another day of the week.
 ///
 /// Evolution writes the old days in the old time zone. In `patch`, they are thus at the same
 /// instant as before, which is not a day of the series any more. The ids in `named` stay.
@@ -350,7 +363,8 @@ fn move_days_to_other_kind(
     let new_id = |id: &str| new_id(id, &start, later);
     if rule_lines(before) == rule_lines(edited) || !patch.contains_key(RULE) {
         patch.remove(RULE);
-        let has_landed = Kind::of(held) == new;
+        let has_landed =
+            Kind::of(held) == new && (old != new || held.start.as_deref() == Some(start.as_str()));
         if let Some(rule) = held.recurrence_rule.as_ref().filter(|_| !has_landed)
             && let Some(last) = rule
                 .until
@@ -436,6 +450,9 @@ pub(crate) fn new_id(id: &str, start: &str, later: i32) -> String {
 /// from its old instant is a new first day, and the other days keep their date. They also keep it
 /// if the rule names them, for example "each Monday", and is equal in the new series `now`.
 pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &CalendarEvent) -> i32 {
+    if let Some(days) = weekday_shift(was, start, now) {
+        return days;
+    }
     let old = Kind::of(was);
     let days = was
         .start
@@ -460,6 +477,32 @@ pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &Cal
         return 0;
     }
     days
+}
+
+/// How many days later each day of the weekly series `was` is, if `now` has the start `start`.
+///
+/// Such a series is always on the day of the week of its start. `None` if one of the two rules is
+/// different, for example if it names more days than this one.
+pub(crate) fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Option<i32> {
+    let follows = |event: &CalendarEvent, start: &str| {
+        let rule = event.recurrence_rule.as_ref()?;
+        let day = start.parse::<DateTime>().ok()?.weekday();
+        let day = WEEKDAYS[usize::try_from(day.to_monday_zero_offset()).ok()?];
+        let names_other = |days: &Vec<NDay>| !matches!(&days[..], [only] if only.day == day);
+        let is_weekly = rule.frequency == "weekly" && one_time_of(event).is_some();
+        (is_weekly && !rule.by_day.as_ref().is_some_and(names_other)).then_some(())
+    };
+    let old = was.start.as_deref()?;
+    follows(was, old)?;
+    follows(now, start)?;
+    Some(days_between(old, start)? % 7)
+}
+
+/// Whether the weekly series `now` is on a different day of the week than `was`.
+pub(crate) fn is_other_weekday(was: &CalendarEvent, now: &CalendarEvent) -> bool {
+    let start = now.start.as_deref();
+    let days = start.and_then(|start| weekday_shift(was, start, now));
+    days.is_some_and(|days| days != 0)
 }
 
 /// `current` with the start, the kind and the ids of the days of `old`.
@@ -663,15 +706,31 @@ fn part_at_time_of_start<'a>(
     edited: &str,
     rows: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
+    let mut rows = rows.into_iter();
+    let series = rows.find_map(series_lines);
     let lines = own_lines(edited);
     let at = |name: &str| lines.iter().position(|line| is_line_of(line, name));
     let mut shown = lines.clone();
     let id = &lines[at("RECURRENCE-ID")?];
     let old_start = || id.replacen("RECURRENCE-ID", "DTSTART", 1);
-    shown[at("DTSTART")?] = start_in_old_zone(id, rows).unwrap_or_else(old_start);
-    let (was, mut now) = (event_of(&shown)?, event_of(&lines)?);
+    let series = series.unwrap_or_default();
+    shown[at("DTSTART")?] = start_in_old_zone(id, &series).unwrap_or_else(old_start);
+    let (mut was, mut now) = (event_of(&shown)?, event_of(&lines)?);
+    // The rule of the editor can name the new day of the week.
+    let series = event_of(&series);
+    let has_same_rule = series.as_ref().is_some_and(|series| {
+        series.recurrence_rule == now.recurrence_rule || has_same_rule_and_last_day(series, &now)
+    });
+    if let (Some(rule), Some(old)) = (
+        &mut was.recurrence_rule,
+        series.and_then(|series| series.recurrence_rule),
+    ) && rule.frequency == old.frequency
+    {
+        rule.by_day = old.by_day;
+    }
+    let is_other_day = is_other_weekday(&was, &now);
     let mut patch = Map::from_iter([(START.to_owned(), json!(now.start))]);
-    if Kind::of(&was) == Kind::of(&now) {
+    if Kind::of(&was) == Kind::of(&now) && !is_other_day {
         move_days_with_start(&mut patch, &was, None, [&was, &now], None);
     } else {
         patch.insert(TIME_ZONE.to_owned(), json!(now.time_zone));
@@ -690,7 +749,11 @@ fn part_at_time_of_start<'a>(
     let is_moved = |property: &str| patch.keys().any(|path| path.starts_with(property));
     // The lines of the days name the old kind, also if the ids stay equal.
     let has_new_days = is_moved(OVERRIDES) || is_other_kind && was.recurrence_overrides.is_some();
-    let has_new_end = is_moved(RULE) && !has_end_at_start(&now, edited);
+    let has_new_end = if is_other_day {
+        is_moved(RULE) && has_same_rule
+    } else {
+        is_moved(RULE) && !has_end_at_start(&now, edited)
+    };
     if !has_new_end && !has_new_days {
         return None;
     }
@@ -704,11 +767,11 @@ fn part_at_time_of_start<'a>(
     Some(with_rules_of(lines, &now, has_new_end, has_new_days))
 }
 
-/// The start line of the occurrence `id` in the time zone of its series in `rows`.
+/// The start line of the occurrence `id` in the time zone of its series with the lines `series`.
 ///
 /// Evolution writes the line `id` in UTC. The days of the series are at one time of the day only in
 /// their own zone. `None` if `id` is not in UTC, or if the series has no known zone.
-fn start_in_old_zone<'a>(id: &str, rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
+fn start_in_old_zone(id: &str, series: &[String]) -> Option<String> {
     let id: DateTime = id
         .trim_end()
         .rsplit_once(':')?
@@ -716,13 +779,11 @@ fn start_in_old_zone<'a>(id: &str, rows: impl IntoIterator<Item = &'a str>) -> O
         .strip_suffix('Z')?
         .parse()
         .ok()?;
-    let mut rows = rows.into_iter().map(own_lines);
-    let series = rows.find(|lines| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID")))?;
     let start = series.iter().find(|line| is_line_of(line, "DTSTART"))?;
     let (name, _) = start
         .rsplit_once(':')
         .filter(|(name, _)| name.contains(';'))?;
-    let zone = event_of(&series)?.time_zone?;
+    let zone = event_of(series)?.time_zone?;
     let local: DateTime = in_zone(&id.to_string(), None, Some(&zone))?.parse().ok()?;
     Some(format!("{name}:{}\r\n", local.strftime("%Y%m%dT%H%M%S")))
 }
@@ -846,7 +907,8 @@ mod tests {
                    DTSTART;TZID=Asia/Tokyo:20261231T100000\r\nEND:VEVENT\r\n";
         let series = "BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Berlin:20261228T100000\r\n\
                       RRULE:FREQ=DAILY\r\nEND:VEVENT\r\n";
-        let start = start_in_old_zone("RECURRENCE-ID:20270405T080000Z\r\n", [day, series]);
+        let series = [day, series].into_iter().find_map(series_lines).unwrap();
+        let start = start_in_old_zone("RECURRENCE-ID:20270405T080000Z\r\n", &series);
         let wanted = "DTSTART;TZID=Europe/Berlin:20270405T100000\r\n";
         assert_eq!(start.as_deref(), Some(wanted));
     }
@@ -915,5 +977,29 @@ mod tests {
             deleted(days, id, "FREQ=DAILY"),
             [path_of("2026-12-29T14:00:00")]
         );
+    }
+
+    #[test]
+    fn only_a_weekly_series_on_the_day_of_its_start_goes_to_another_one() {
+        // 2026-12-28 is a Monday.
+        let series = |start: &str, rule: &str| {
+            let start = format!("DTSTART:202612{start}T100000\r\n");
+            event_of(&[start, format!("RRULE:FREQ={rule}\r\n")]).unwrap()
+        };
+        let weekly = "WEEKLY;COUNT=6";
+        for (was, now, new_rule, days) in [
+            (weekly, "29", weekly, Some(1)),
+            (weekly, "27", weekly, Some(-1)),
+            (weekly, "14", weekly, Some(0)),
+            ("WEEKLY;BYDAY=MO", "29", "WEEKLY;BYDAY=TU", Some(1)),
+            ("WEEKLY;BYDAY=MO", "29", "WEEKLY;BYDAY=MO", None),
+            ("WEEKLY;BYDAY=MO,WE", "29", "WEEKLY;BYDAY=TU,TH", None),
+            ("DAILY", "29", "DAILY", None),
+            (weekly, "29", "DAILY", None),
+        ] {
+            let (was, now) = (series("28", was), series(now, new_rule));
+            let start = now.start.clone().unwrap();
+            assert_eq!(weekday_shift(&was, &start, &now), days, "{now:?}");
+        }
     }
 }

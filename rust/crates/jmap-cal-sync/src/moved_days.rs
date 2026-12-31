@@ -14,8 +14,9 @@ use serde_json::{Map, json};
 use crate::counted_start::event_to_ical;
 use crate::later_part::{RULES, TIMES, event_of, is_line_of, own_lines};
 use crate::moved_start::{
-    ALL_DAY, Kind, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, at_time, in_zone, later_days,
-    move_days_with_start, named_days, new_id, one_time_of, overrides_after, rule_lines, time_of,
+    ALL_DAY, Kind, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, at_time, in_zone,
+    is_other_weekday, later_days, move_days_with_start, named_days, new_id, one_time_of,
+    overrides_after, rule_lines, time_of, weekday_shift,
 };
 use crate::open_editor::with_later_changes;
 use crate::shown_end::{has_same_rule_and_last_day, with_rule_of, with_shown_end};
@@ -354,14 +355,16 @@ fn revision_of_stamp(text: &str) -> Option<String> {
     stamp.split('.').next().map(str::to_owned)
 }
 
-/// Whether the series in the two texts start at a different time of the day.
+/// Whether the series in the two texts start at a different time of the day, or are on a
+/// different day of the week.
 pub(crate) fn has_other_time(was: &str, now: &str) -> bool {
-    let start = |text| event_of(&series_lines(text)?)?.start;
-    let starts = [start(was), start(now)];
-    let [was, now] = starts
-        .each_ref()
-        .map(|start| start.as_deref().and_then(time_of));
-    was != now
+    let series = |text| event_of(&series_lines(text)?);
+    let (was, now) = match (series(was), series(now)) {
+        (Some(was), Some(now)) => (was, now),
+        (was, now) => return was.is_some() || now.is_some(),
+    };
+    let time = |event: &CalendarEvent| event.start.as_deref().and_then(time_of).map(str::to_owned);
+    time(&was) != time(&now) || is_other_weekday(&was, &now)
 }
 
 /// The `RECURRENCE-ID` line with the start of `event`.
@@ -401,7 +404,7 @@ fn day_after_move(day: &CalendarEvent, was: &str, series: &[Series<'_>; 2]) -> O
     }
     let after = if let Some(id) = day_in(day, &old, regular_before) {
         let later = if old == new {
-            0
+            weekday_shift(before, start, now).unwrap_or(0)
         } else {
             later_days(before, start, &new, now)
         };

@@ -2675,3 +2675,191 @@ fn an_editor_from_before_the_kept_versions_keeps_an_earlier_offline_change() {
         assert_eq!(fixture.notices(), Vec::<String>::new(), "{is_day}");
     }
 }
+
+/// A series that repeats each week goes to a different day of the week. A series of a different
+/// client can have a rule that does not name the day.
+#[test]
+fn the_days_of_a_weekly_series_go_to_its_new_day_of_the_week() {
+    for (names_day, to_start, hour, later) in [
+        (false, "20261229", 14, 1),
+        (true, "20261229", 10, 1),
+        (false, "20261231", 10, 3),
+        // The first day is also one week later.
+        (true, "20270105", 10, 1),
+        (true, "20261227", 14, -1),
+        // The rule still names Monday, so the days stay.
+        (true, "20261230", 14, 0),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{names_day} {to_start} {hour} online={is_online}");
+            let overrides = json!({
+                "2027-01-11T10:00:00": {"excluded": true},
+                "2027-01-18T10:00:00": {"title": "Own"},
+                "2027-01-25T10:00:00": {"start": "2027-01-25T16:00:00"},
+            });
+            let mut rule = json!({"frequency": "weekly", "count": 6});
+            if names_day {
+                rule["byDay"] = json!([{"@type": "NDay", "day": "mo"}]);
+            }
+            let (fixture, _) = with_series(ZONES[0], rule, overrides);
+            fixture.set_online(is_online);
+            let new_day = match later {
+                1 => "BYDAY=TU",
+                -1 => "BYDAY=SU",
+                _ => "BYDAY=MO",
+            };
+            let edited = from_day(&row(&fixture), "Europe/Berlin", to_start, hour);
+            fixture
+                .modify_all(&edited.replace("BYDAY=MO", new_day))
+                .unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+
+            let id = |day: i32| format!("2027-01-{:02}T{hour}:00:00", day + later);
+            let event = on_server(&fixture, "Daily");
+            let wanted = json!({
+                id(11): {"excluded": true},
+                id(18): {"title": "Own"},
+                id(25): {"start": "2027-01-25T16:00:00"},
+            });
+            assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+            let rows = [18, 25].map(|day| id(day).replace(['-', ':'], ""));
+            assert_rows(&fixture, &rows.each_ref().map(String::as_str), &name);
+        }
+    }
+}
+
+/// The rule of a weekly series on Monday, or on Tuesday after its move by `later`.
+fn weekly_rule(names_day: bool, later: u32) -> Value {
+    if names_day {
+        let day = ["mo", "tu"][later as usize];
+        json!({"frequency": "weekly", "count": 6, "byDay": [{"@type": "NDay", "day": day}]})
+    } else {
+        json!({"frequency": "weekly", "until": format!("2027-02-0{}T10:00:00", 1 + later)})
+    }
+}
+
+/// The deleted and the changed day of a weekly series, `later` days after Monday.
+fn weekly_days(later: u32, title: &str) -> Value {
+    json!({
+        format!("2027-01-{}T10:00:00", 11 + later): {"excluded": true},
+        format!("2027-01-{}T10:00:00", 18 + later): {"title": title},
+    })
+}
+
+/// Another client moves a weekly series to Tuesday. The user has an editor from before that, or
+/// changes a day offline.
+#[test]
+fn a_day_of_a_weekly_series_that_another_client_moved_goes_with_it() {
+    for (names_day, is_changed, is_online) in [
+        (true, false, true),
+        (true, true, false),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let name = format!("{names_day} {is_changed} online={is_online}");
+        let (fixture, id) = with_series(ZONES[0], weekly_rule(names_day, 0), weekly_days(0, "Own"));
+        let day = if is_changed { "20270118" } else { "20270125" };
+        let editor = occurrence_in_editor(&fixture, "Daily", "Europe/Berlin", day);
+        let mut rule = weekly_rule(names_day, 1);
+        rule["@type"] = json!("RecurrenceRule");
+        let patch = json!({
+            "start": "2026-12-29T10:00:00",
+            "recurrenceRule": rule,
+            "recurrenceOverrides": weekly_days(1, "Own"),
+        });
+        let move_series = || {
+            let account = fixture.server.account_id();
+            fixture.client.event_update(&account, &id, patch).unwrap();
+        };
+        fixture.set_online(is_online);
+        let edited = editor.replace("SUMMARY:Daily", "SUMMARY:Mine");
+        if is_online {
+            move_series();
+            fixture.upload_and_refresh();
+            fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        } else {
+            fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            move_series();
+            fixture.set_online(true);
+        }
+        fixture.upload_and_refresh();
+
+        let mut wanted = weekly_days(1, if is_changed { "Mine" } else { "Own" });
+        if !is_changed {
+            wanted["2027-01-26T10:00:00"] = json!({"title": "Mine"});
+        }
+        let event = on_server(&fixture, "Daily");
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+    }
+}
+
+/// The user selects Tuesday for a weekly series with "This and Future".
+#[test]
+fn a_new_later_series_on_another_day_of_the_week_keeps_its_deleted_days() {
+    for (names_day, hour, end, is_online) in [
+        (true, 10, None, true),
+        (false, 10, None, false),
+        (false, 14, None, true),
+        // The user selects an earlier end.
+        (false, 14, Some("20270126"), true),
+    ] {
+        let name = format!("{names_day} {hour} {end:?} online={is_online}");
+        let (fixture, _) = with_series(ZONES[0], weekly_rule(names_day, 0), weekly_days(0, "Own"));
+        fixture.set_online(is_online);
+        let berlin = "Europe/Berlin";
+        let editor = occurrence_in_editor(&fixture, "Daily", berlin, "20270104");
+        let edited = from_day(&editor, berlin, "20270105", hour);
+        let edited = edited.replace("BYDAY=MO", "BYDAY=TU");
+        let mut edited = edited.replace("SUMMARY:Daily", "SUMMARY:Later");
+        if let Some(end) = end {
+            assert!(edited.contains("UNTIL=20270201T090000Z"), "{edited}");
+            edited = edited.replace("20270201T090000Z", &format!("{end}T130000Z"));
+        }
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&edited, scope).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let later = on_server(&fixture, "Later");
+        let at = |day: &str| format!("{day}T{hour}:00:00");
+        let wanted = json!({at("2027-01-12"): {"excluded": true}});
+        assert_eq!(later["recurrenceOverrides"], wanted, "{name}: {later}");
+        if !names_day {
+            let until = &later["recurrenceRule"]["until"];
+            let last = end.map_or("2027-02-02", |_| "2027-01-26");
+            assert_eq!(until, &at(last), "{name}: {later}");
+        }
+    }
+}
+
+/// No server has the weekly series yet when the user moves it to Tuesday.
+#[test]
+fn the_days_of_a_new_weekly_series_go_to_its_new_day_of_the_week() {
+    let berlin = "Europe/Berlin";
+    let fixture = Fixture::start();
+    fixture.set_online(false);
+    let [start, deleted] = ["20261228", "20270111"];
+    let new = format!(
+        "BEGIN:VEVENT\r\nUID:weekly-1\r\nDTSTAMP:20261201T000000Z\r\n{}{}SUMMARY:Daily\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6;BYDAY=MO\r\n{}END:VEVENT\r\n",
+        time_line("DTSTART", berlin, start, 10),
+        time_line("DTEND", berlin, start, 11),
+        time_line("EXDATE", berlin, deleted, 10),
+    );
+    fixture.save(&new, None).unwrap();
+    rename_day(&fixture, "Daily", [berlin, "20270118"], 10);
+    let edited = from_day(&row(&fixture), berlin, "20261229", 10);
+    fixture
+        .modify_all(&edited.replace("BYDAY=MO", "BYDAY=TU"))
+        .unwrap();
+    assert_rows(&fixture, &["20270119T100000"], "offline");
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    let event = on_server(&fixture, "Daily");
+    assert_eq!(
+        event["recurrenceOverrides"],
+        weekly_days(1, "Own"),
+        "{event}"
+    );
+}
