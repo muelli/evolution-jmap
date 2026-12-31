@@ -29,7 +29,7 @@ use eds_sys::{
     i_cal_component_remove_property, i_cal_parameter_get_filename, i_cal_property_get_attach,
     i_cal_property_get_first_parameter,
 };
-use glib_sys::{GFALSE, GSList, g_slist_free_full, gchar};
+use glib_sys::{GError, GFALSE, GSList, g_slist_free_full, gchar};
 use jmap_backend_core::error::{cstring_lossy, message_cstring};
 use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::owned::Owned;
@@ -228,7 +228,7 @@ unsafe fn repair_rows(
                 i_cal_component_remove_property(event, property.as_ptr());
             }
             let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
-            if !put_waiting_row(cache, uid, component, extra) {
+            if !put_waiting_row(cache, uid, component, extra, ptr::null_mut()) {
                 return false;
             }
             let texts = lost
@@ -244,12 +244,14 @@ unsafe fn repair_rows(
 ///
 /// # Safety
 ///
-/// `cache` and `component` must be live, and `extra` a valid string or NULL.
+/// `cache` and `component` must be live, `extra` a valid string or NULL, and `error` NULL or a
+/// valid, currently-NULL `GError **`.
 pub(crate) unsafe fn put_waiting_row(
     cache: *mut ECalCache,
     uid: &CString,
     component: *mut ECalComponent,
     extra: *const gchar,
+    error: *mut *mut GError,
 ) -> bool {
     let none = ptr::null_mut();
     // SAFETY: the contract of this function.
@@ -273,7 +275,7 @@ pub(crate) unsafe fn put_waiting_row(
             flags,
             E_CACHE_IS_OFFLINE,
             none,
-            ptr::null_mut(),
+            error,
         ) != GFALSE
     }
 }

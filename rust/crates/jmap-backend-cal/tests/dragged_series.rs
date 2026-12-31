@@ -9,10 +9,13 @@ mod common;
 #[path = "common/offline_upload.rs"]
 mod offline_upload;
 
+use std::ffi::CString;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eds_sys::{E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE};
+use eds_sys::{E_CAL_OBJ_MOD_THIS, E_CAL_OBJ_MOD_THIS_AND_FUTURE, e_cache_sqlite_exec};
+use glib_sys::GTRUE;
 use jmap_proto::Id;
 use jmap_proto::calendars::CalendarEvent;
 use offline_upload::Refuse;
@@ -1200,7 +1203,8 @@ fn from_day(shown: &str, kind: &str, day: &str, hour: u32) -> String {
 /// Changes the title of the occurrence on `day` at `hour` in the series `title`.
 fn rename_day(fixture: &Fixture, title: &str, [kind, day]: [&str; 2], hour: u32) {
     let shown = from_day(&row_of(fixture, title), kind, day, hour);
-    let is_rule = |line: &&str| line.starts_with("RRULE") || line.starts_with("EXDATE");
+    let names = ["RRULE", "EXDATE"];
+    let is_rule = |line: &&str| names.iter().any(|name| line.starts_with(name));
     let lines = shown.lines().filter(|line| !is_rule(line));
     let text: String = lines.map(|line| format!("{line}\r\n")).collect();
     let id = time_line("RECURRENCE-ID", kind, day, hour);
@@ -1321,6 +1325,43 @@ fn a_changed_day_stays_if_the_move_of_a_new_series_fails() {
     fixture.set_online(true);
     let event = on_server(&fixture, "Later");
     let wanted = json!({"2027-01-02T14:00:00": {"title": "Own"}});
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+}
+
+/// The disk is full when the user moves a new series offline. The save fails, and no day is lost.
+#[test]
+fn a_changed_day_stays_if_the_cache_cannot_store_its_new_time() {
+    let fixture = with_new_series("Europe/Berlin");
+    rename_day(&fixture, "Later", ["Europe/Berlin", "20270104"], 10);
+    let run_sql = |statement: &str| {
+        let statement = CString::new(statement).unwrap();
+        let cache = fixture.backend.cache.cast();
+        let none = ptr::null_mut();
+        // SAFETY: a live cache and a NUL-terminated string.
+        let done = unsafe { e_cache_sqlite_exec(cache, statement.as_ptr(), none, ptr::null_mut()) };
+        assert_eq!(done, GTRUE, "{statement:?}");
+    };
+    // The cache stores the first of the two changed days, and not the second one.
+    run_sql(
+        "CREATE TRIGGER full BEFORE INSERT ON ECacheObjects \
+         WHEN NEW.ECacheUID LIKE '%20270104T140000%' \
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+    );
+    let before = fixture.backend.cached_components();
+    let moved = from_day(&row_of(&fixture, "Later"), "Europe/Berlin", "20261230", 14);
+    let failure = fixture.modify_all(&moved).unwrap_err();
+    assert!(failure.contains("the disk is full"), "{failure}");
+    assert_eq!(fixture.backend.cached_components(), before);
+
+    run_sql("DROP TRIGGER full");
+    fixture.modify_all(&moved).unwrap();
+    fixture.set_online(true);
+    let event = on_server(&fixture, "Later");
+    let wanted = json!({
+        "2026-12-31T14:00:00": {"excluded": true},
+        "2027-01-02T14:00:00": {"title": "Own"},
+        "2027-01-04T14:00:00": {"title": "Own"},
+    });
     assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
 }
 
@@ -1885,7 +1926,8 @@ fn save_a_day_after_the_upload(is_changed: bool) {
             changed.next().unwrap()
         } else {
             let shown = from_day(&row_of(&fixture, "Later"), from, day, 10);
-            let is_rule = |line: &&str| line.starts_with("RRULE") || line.starts_with("EXDATE");
+            let names = ["RRULE", "EXDATE"];
+            let is_rule = |line: &&str| names.iter().any(|name| line.starts_with(name));
             let lines = shown.lines().filter(|line| !is_rule(line));
             let shown: String = lines.map(|line| format!("{line}\r\n")).collect();
             let id = time_line("RECURRENCE-ID", from, day, 10);

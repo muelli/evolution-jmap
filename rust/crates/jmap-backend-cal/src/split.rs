@@ -46,7 +46,8 @@ use eds_sys::{
     i_cal_time_set_timezone, i_cal_timezone_get_utc_timezone,
 };
 use glib_sys::{
-    GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse, gchar,
+    GError, GFALSE, GSList, GTRUE, g_error_free, g_slist_free, g_slist_prepend, g_slist_reverse,
+    gchar,
 };
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::{read_string, take_string};
@@ -431,7 +432,8 @@ impl Split {
                 write_again(files);
             }
             for row in &lost {
-                if missing_files::put_waiting_row(cache, &uid, row.as_ptr(), extra) {
+                if missing_files::put_waiting_row(cache, &uid, row.as_ptr(), extra, ptr::null_mut())
+                {
                     e_cal_backend_notify_component_created(backend.cast(), row.as_ptr());
                 } else {
                     tracing::warn!("could not put back an occurrence before the end of a series");
@@ -749,7 +751,9 @@ unsafe fn correct_rows(cache: *mut ECalCache, uid: &CString) {
         let extra = component_extra(cache, &uid.to_string_lossy());
         let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
         for row in Rows::of(cache, uid).components() {
-            if correct(cache, row) && !missing_files::put_waiting_row(cache, uid, row, extra) {
+            if correct(cache, row)
+                && !missing_files::put_waiting_row(cache, uid, row, extra, ptr::null_mut())
+            {
                 tracing::warn!("could not correct the end of a series in the calendar");
             }
         }
@@ -961,33 +965,63 @@ unsafe fn rows_after(
 /// # Safety
 ///
 /// `backend`, `cache` and `row` must be live.
-pub(crate) unsafe fn drop_row(
+unsafe fn drop_row(
     backend: *mut ECalMetaBackend,
     cache: *mut ECalCache,
     uid: &CString,
     row: *mut ECalComponent,
 ) {
-    let none = ptr::null_mut();
     let mut failure = ptr::null_mut();
-    // SAFETY: the contract of this function. The id and the error are freed here.
+    // SAFETY: the contract of this function. The error is freed here.
+    unsafe {
+        if remove_row(cache, uid, row, &mut failure) {
+            notify_removed(backend, row);
+        } else {
+            tracing::warn!("could not drop the row of an occurrence after a split");
+            g_error_free(failure);
+        }
+    }
+}
+
+/// Removes the row of the occurrence `row` of the event `uid`, with no signal.
+///
+/// # Safety
+///
+/// `cache` and `row` must be live, and `error` NULL or a valid, currently-NULL `GError **`.
+pub(crate) unsafe fn remove_row(
+    cache: *mut ECalCache,
+    uid: &CString,
+    row: *mut ECalComponent,
+    error: *mut *mut GError,
+) -> bool {
+    // SAFETY: the contract of this function. The id is freed here.
     unsafe {
         let id = e_cal_component_get_id(row);
         let rid = e_cal_component_id_get_rid(id);
-        e_cal_cache_remove_component(
+        let is_removed = e_cal_cache_remove_component(
             cache,
             uid.as_ptr(),
             rid,
             0,
             E_CACHE_IS_ONLINE,
-            none,
-            &mut failure,
+            ptr::null_mut(),
+            error,
         );
-        if failure.is_null() {
-            e_cal_backend_notify_component_removed(backend.cast(), id, row, ptr::null_mut());
-        } else {
-            tracing::warn!("could not drop the row of an occurrence after a split");
-            g_error_free(failure);
-        }
+        e_cal_component_id_free(id.cast());
+        is_removed != GFALSE
+    }
+}
+
+/// Tells the open views that the occurrence `row` is gone.
+///
+/// # Safety
+///
+/// `backend` and `row` must be live.
+pub(crate) unsafe fn notify_removed(backend: *mut ECalMetaBackend, row: *mut ECalComponent) {
+    // SAFETY: the contract of this function. The id is freed here.
+    unsafe {
+        let id = e_cal_component_get_id(row);
+        e_cal_backend_notify_component_removed(backend.cast(), id, row, ptr::null_mut());
         e_cal_component_id_free(id.cast());
     }
 }

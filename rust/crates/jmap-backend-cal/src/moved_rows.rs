@@ -17,7 +17,7 @@ use eds_sys::{
     e_cal_meta_backend_ref_cache, i_cal_component_as_ical_string, i_cal_component_get_uid,
     i_cal_time_clone,
 };
-use glib_sys::gchar;
+use glib_sys::{GError, gchar};
 use jmap_backend_core::editions::Saved;
 use jmap_backend_core::error::cstring_lossy;
 use jmap_backend_core::marshal::{read_string, take_string};
@@ -27,7 +27,8 @@ use jmap_cal_sync::edit_base;
 
 use crate::backend::{base_of, component_extra, instance, parsed_event, rows_text};
 use crate::missing_files::{self, Rows};
-use crate::split::{drop_row, series_in};
+use crate::old_zones::all_or_nothing;
+use crate::split::{notify_removed, remove_row, series_in};
 use crate::{files, moved_base, occurrence, ops};
 
 /// The time that each changed occurrence of a series has after the offline moves of the series.
@@ -105,7 +106,7 @@ pub(crate) struct NewRows {
 }
 
 impl NewRows {
-    /// Moves the rows of the series `edited`. `None` if the server has the series.
+    /// The moved rows of the series `edited`. `None` if the server has the series.
     ///
     /// # Safety
     ///
@@ -136,15 +137,27 @@ impl NewRows {
             let rows: Vec<_> = moved.collect();
             let text = jmap_cal_sync::series_at_new_time(&edited, &was);
             let text = text.and_then(|text| CString::new(text).ok());
-            let this = Self { text, uid, rows };
-            this.replace(backend, |[old, new]| [old, new]);
-            Some(this)
+            Some(Self { text, uid, rows })
         }
     }
 
     /// The series with its days at the new time, or `None` for "no change".
     pub(crate) fn text(&self) -> Option<&CStr> {
         self.text.as_deref()
+    }
+
+    /// Stores the rows at the new time. `false` means that the cache keeps all rows as they were.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance, and `error` a valid, currently-NULL `GError **`.
+    pub(crate) unsafe fn store(
+        &self,
+        backend: *mut ECalMetaBackend,
+        error: *mut *mut GError,
+    ) -> bool {
+        // SAFETY: the contract of this function.
+        unsafe { self.replace(backend, |[old, new]| [old, new], error) }
     }
 
     /// Stores the rows from before the move again.
@@ -154,38 +167,51 @@ impl NewRows {
     /// `backend` must be a live instance.
     pub(crate) unsafe fn put_back(&self, backend: *mut ECalMetaBackend) {
         // SAFETY: the contract of this function.
-        unsafe { self.replace(backend, |[old, new]| [new, old]) }
+        unsafe { self.replace(backend, |[old, new]| [new, old], ptr::null_mut()) };
     }
 
-    /// Replaces the first row of each pair that `order` gives with the second one.
+    /// Replaces the first row of each pair that `order` gives with the second one, or no row.
     ///
     /// # Safety
     ///
-    /// `backend` must be a live instance.
+    /// `backend` must be a live instance, and `error` NULL or a valid, currently-NULL `GError **`.
     unsafe fn replace(
         &self,
         backend: *mut ECalMetaBackend,
         order: fn(&[Owned<ECalComponent>; 2]) -> [&Owned<ECalComponent>; 2],
-    ) {
+        error: *mut *mut GError,
+    ) -> bool {
+        if self.rows.is_empty() {
+            return true;
+        }
+        let rows = || self.rows.iter().map(order);
         // SAFETY: the contract of this function. `rows` keeps the components alive.
         unsafe {
             let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
-                return;
+                return false;
             };
             let extra = component_extra(cache.as_ptr(), &self.uid.to_string_lossy());
             let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
             // The new id of a day can be the old id of another one.
-            for [from, _] in self.rows.iter().map(order) {
-                drop_row(backend, cache.as_ptr(), &self.uid, from.as_ptr());
-            }
-            for [_, to] in self.rows.iter().map(order) {
+            let is_stored = all_or_nothing(cache.as_ptr(), || {
                 let cache = cache.as_ptr();
-                if missing_files::put_waiting_row(cache, &self.uid, to.as_ptr(), extra) {
-                    e_cal_backend_notify_component_created(backend.cast(), to.as_ptr());
-                } else {
-                    tracing::warn!("could not store an occurrence at the new time of its series");
-                }
+                rows().all(|[from, _]| remove_row(cache, &self.uid, from.as_ptr(), error))
+                    && rows().all(|[_, to]| {
+                        missing_files::put_waiting_row(cache, &self.uid, to.as_ptr(), extra, error)
+                    })
+            });
+            if !is_stored {
+                tracing::warn!("could not store the occurrences at the new time of their series");
+                return false;
             }
+            // A view can wait for the lock of the cache, so the signals come after the change.
+            for [from, _] in rows() {
+                notify_removed(backend, from.as_ptr());
+            }
+            for [_, to] in rows() {
+                e_cal_backend_notify_component_created(backend.cast(), to.as_ptr());
+            }
+            true
         }
     }
 }

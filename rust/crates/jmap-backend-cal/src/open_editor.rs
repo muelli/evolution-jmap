@@ -176,7 +176,7 @@ unsafe fn name_changed_rows(
                 }
                 let name = generated_uid();
                 set_x_property(event, X_JMAP_EDITION, &name);
-                if !put_waiting_row(cache, &row, component, extra) {
+                if !put_waiting_row(cache, &row, component, extra, ptr::null_mut()) {
                     tracing::warn!("could not name an offline change");
                     continue;
                 }

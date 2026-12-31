@@ -5066,6 +5066,11 @@ unsafe extern "C" fn modify_objects_sync(
                             is_series.filter(|is_series| *is_series)?;
                             NewRows::of(backend.cast(), text)
                         });
+                        let is_moved = new_rows.as_ref().is_none_or(|new_rows| {
+                            guard_value("store", error, false, || {
+                                new_rows.store(backend.cast(), error)
+                            })
+                        });
                         let at_new_time = new_rows.as_ref().and_then(NewRows::text);
                         let text = at_new_time.map_or(text, CStr::as_ptr);
                         let based = text_with_base(backend.cast(), calobj, text);
@@ -5087,6 +5092,8 @@ unsafe extern "C" fn modify_objects_sync(
                             tracing::debug!(uid, "the cache does not keep the version of the edit");
                             set_raw_gerror(error, ops::to_gerror(&SyncError::OutOfSync(uid)));
                             false
+                        } else if !is_moved {
+                            false
                         } else {
                             save_object(
                                 backend,
@@ -5099,7 +5106,7 @@ unsafe extern "C" fn modify_objects_sync(
                                 error,
                             )
                         };
-                        if let Some(new_rows) = new_rows.filter(|_| !saved) {
+                        if let Some(new_rows) = new_rows.filter(|_| is_moved && !saved) {
                             guard("put_back", (), || new_rows.put_back(backend.cast()));
                         }
                         if let Some(split) = split.filter(|_| saved) {
