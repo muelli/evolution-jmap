@@ -1930,6 +1930,283 @@ fn an_editor_of_a_day_follows_a_new_series_that_moved_before_its_upload() {
     save_a_day_after_the_upload(false);
 }
 
+/// Another client moves the daily series `id` to `hour` in the zone or of the kind `kind`, with a
+/// deleted and a renamed day.
+fn move_by_another_client(fixture: &Fixture, id: &Id, kind: &str, hour: u32) {
+    let is_all_day = kind == "all day";
+    let at = |day: &str| format!("{day}T{hour:02}:00:00");
+    let patch = json!({
+        "start": at("2026-12-28"),
+        "timeZone": Some(kind).filter(|kind| !kind.is_empty() && !is_all_day),
+        "showWithoutTime": is_all_day,
+        "duration": if is_all_day { "P1D" } else { "PT1H" },
+        "recurrenceOverrides": {
+            at("2026-12-30"): {"excluded": true},
+            at("2027-01-01"): {"title": "Own"},
+        },
+    });
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, id, patch).unwrap();
+}
+
+/// The editor of the series is open while it moves. The user then adds only a place.
+fn save_a_series_after_a_move(is_other: bool, has_days: bool, is_online: bool) {
+    let berlin = "Europe/Berlin";
+    let tokyo = "Asia/Tokyo";
+    for (to, hour) in [
+        (berlin, 14),
+        (tokyo, 8),
+        (tokyo, 10),
+        ("all day", 0),
+        ("", 14),
+    ] {
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 9}), json!({}));
+        let change_days = || {
+            let uid = row(&fixture);
+            let uid = uid.lines().find_map(|line| line.strip_prefix("UID:"));
+            let day = Some("20261230T100000");
+            let removed = fixture.try_remove_scope(uid.unwrap(), day, E_CAL_OBJ_MOD_THIS);
+            removed.unwrap();
+            rename_day(&fixture, "Daily", [berlin, "20270101"], 10);
+            fixture.upload_and_refresh();
+        };
+        if has_days {
+            change_days();
+        }
+        let editor = row(&fixture);
+        if !has_days {
+            change_days();
+        }
+        if is_other {
+            move_by_another_client(&fixture, &id, to, hour);
+        } else {
+            let moved = from_day(&row(&fixture), to, "20261228", hour);
+            fixture.modify_all(&moved).unwrap();
+        }
+        fixture.upload_and_refresh();
+        let mut wanted = on_server(&fixture, "Daily");
+
+        fixture.set_online(is_online);
+        let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let mut event = on_server(&fixture, "Daily");
+        let name = format!("{to:?}, {is_other} {has_days} {is_online}");
+        let place = event["locations"].take().to_string();
+        assert!(place.contains("Room"), "{name}: {place}");
+        for event in [&mut wanted, &mut event] {
+            let event = event.as_object_mut().unwrap();
+            event.retain(|name, _| {
+                ["start", "timeZone", "showWithoutTime", "duration"].contains(&name.as_str())
+                    || name.starts_with("recurrence")
+            });
+        }
+        assert_eq!(event, wanted, "{name}");
+        let days = wanted["recurrenceOverrides"].as_object().unwrap();
+        assert_eq!(days.len(), 2, "{name}: {wanted}");
+    }
+}
+
+#[test]
+fn an_open_editor_of_a_series_keeps_its_days_after_a_move() {
+    for is_other in [false, true] {
+        save_a_series_after_a_move(is_other, true, true);
+        save_a_series_after_a_move(is_other, false, true);
+    }
+}
+
+#[test]
+fn an_open_editor_of_a_series_keeps_its_days_after_a_move_offline() {
+    for is_other in [false, true] {
+        save_a_series_after_a_move(is_other, true, false);
+        save_a_series_after_a_move(is_other, false, false);
+    }
+}
+
+/// The user selects a new time in an editor that was open during a move. This time is the newest.
+#[test]
+fn a_new_time_in_an_open_editor_of_a_moved_series_moves_its_days() {
+    let berlin = "Europe/Berlin";
+    for to in [berlin, "Asia/Tokyo"] {
+        let days = json!({
+            "2026-12-30T10:00:00": {"excluded": true},
+            "2027-01-01T10:00:00": {"title": "Own"},
+        });
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 9}), days);
+        let editor = row(&fixture);
+        move_by_another_client(&fixture, &id, to, 14);
+        fixture.upload_and_refresh();
+        fixture
+            .modify_all(&from_day(&editor, berlin, "20261228", 20))
+            .unwrap();
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        assert_eq!(
+            event["start"],
+            json!("2026-12-28T20:00:00"),
+            "{to}: {event}"
+        );
+        assert_eq!(event["timeZone"], json!(berlin), "{to}: {event}");
+        let wanted = json!({
+            "2026-12-30T20:00:00": {"excluded": true},
+            "2027-01-01T20:00:00": {"title": "Own"},
+        });
+        assert_eq!(event["recurrenceOverrides"], wanted, "{to}: {event}");
+    }
+}
+
+/// The editor writes the end of a series at the time of the start, also if the user keeps it.
+#[test]
+fn an_open_editor_of_a_moved_series_keeps_its_end() {
+    let berlin = "Europe/Berlin";
+    // The other client can also leave the end as it was.
+    for end in ["2027-01-01T14:00:00", "2027-01-02T09:59:59"] {
+        let rule = json!({"until": "2027-01-02T09:59:59"});
+        let (fixture, id) = with_series(Some(berlin), rule, json!({}));
+        let editor = row(&fixture);
+        let account = fixture.server.account_id();
+        let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "until": end});
+        let patch = json!({"start": "2026-12-28T14:00:00", "recurrenceRule": rule});
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+        let lines = editor.lines().map(|line| match line {
+            _ if line.starts_with("RRULE") => {
+                "RRULE:FREQ=DAILY;UNTIL=20270102T090000Z\r\n".to_owned()
+            }
+            _ => format!("{line}\r\n"),
+        });
+        let edited: String = lines.collect();
+        let edited = edited.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        fixture.modify_all(&edited).unwrap();
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        assert_eq!(event["recurrenceRule"], rule, "{event}");
+        assert_eq!(event["start"], json!("2026-12-28T14:00:00"), "{event}");
+    }
+}
+
+/// Another client moves the series and gives it a later end. The user then selects a new time in
+/// the open editor, and also a new end if `end` is not the one that the editor shows.
+#[test]
+fn a_new_time_and_end_in_an_open_editor_of_a_moved_series_keep_its_days() {
+    let zone = ZONES[0];
+    for (hour, end, wanted_end) in [
+        (8, "20261231", "2027-01-05"),
+        (8, "20270102", "2027-01-02"),
+        // Only the end is new.
+        (10, "20270102", "2027-01-02"),
+    ] {
+        for (has_deleted_day, is_online) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let days = |hour: u32| {
+                let at = |day: &str| format!("{day}T{hour:02}:00:00");
+                let mut days = json!({at("2026-12-29"): {"title": "Two"}});
+                if has_deleted_day {
+                    days[at("2026-12-30")] = json!({"excluded": true});
+                }
+                days
+            };
+            let rule = json!({"until": "2026-12-31T10:00:00"});
+            let (fixture, id) = with_series(zone, rule, days(10));
+            let edited = saved_in_editor(
+                &fixture,
+                hour,
+                &format!("{end}T{:02}0000Z", hour - 1),
+                "New",
+            );
+            let patch = json!({
+                "start": "2026-12-28T14:00:00",
+                "recurrenceRule/until": "2027-01-05T14:00:00",
+                "recurrenceOverrides": days(14),
+            });
+            let account = fixture.server.account_id();
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+
+            fixture.set_online(is_online);
+            fixture.modify_all(&edited).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "New");
+            let new_hour = if hour == 8 { 8 } else { 14 };
+            let name = format!("{hour} {end} {has_deleted_day} {is_online}: {event}");
+            let start = format!("2026-12-28T{new_hour:02}:00:00");
+            assert_eq!(event["start"], json!(start), "{name}");
+            let until = event["recurrenceRule"]["until"].as_str().unwrap();
+            let (last, time) = until.split_once('T').unwrap();
+            assert_eq!(last, wanted_end, "{name}");
+            assert!(time >= &start[11..], "{name}");
+            assert_eq!(event["recurrenceOverrides"], days(new_hour), "{name}");
+        }
+    }
+}
+
+/// Another client changes only the time zone. The user then selects a new end in the open editor.
+#[test]
+fn a_new_end_in_an_open_editor_keeps_its_day_in_a_new_time_zone() {
+    for (end, wanted) in [("20261229", "2026-12-30"), ("20270101", "2027-01-02")] {
+        for is_online in [true, false] {
+            let rule = json!({"until": "2026-12-31T10:00:00"});
+            let (fixture, id) = with_series(Some("Pacific/Auckland"), rule, json!({}));
+            let edited = saved_in_editor(&fixture, 10, &format!("{end}T210000Z"), "New");
+            let account = fixture.server.account_id();
+            let patch = json!({"timeZone": "Asia/Tokyo"});
+            fixture.client.event_update(&account, &id, patch).unwrap();
+            fixture.upload_and_refresh();
+            fixture.set_online(is_online);
+            fixture.modify_all(&edited).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "New");
+            let until = event["recurrenceRule"]["until"].as_str().unwrap();
+            assert_eq!(until, format!("{wanted}T10:00:00"), "{is_online}: {event}");
+            assert_eq!(event["timeZone"], json!("Asia/Tokyo"), "{event}");
+        }
+    }
+}
+
+/// Another client moves the series, and then the user moves it offline. The editor of the user is
+/// open since before both moves, and adds a place.
+#[test]
+fn an_open_editor_of_a_series_keeps_an_offline_move_after_another_one() {
+    let berlin = "Europe/Berlin";
+    for (to, hour) in [(berlin, 14), ("Asia/Tokyo", 14), ("Asia/Tokyo", 10)] {
+        let days = json!({
+            "2026-12-30T10:00:00": {"excluded": true},
+            "2027-01-01T10:00:00": {"title": "Own"},
+        });
+        let (fixture, id) = with_series(Some(berlin), json!({"count": 9}), days);
+        let editor = row(&fixture);
+        move_by_another_client(&fixture, &id, to, hour);
+        fixture.upload_and_refresh();
+
+        fixture.set_online(false);
+        let moved = from_day(&row(&fixture), to, "20261228", 16);
+        fixture.modify_all(&moved).unwrap();
+        let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        assert!(
+            event["locations"].to_string().contains("Room"),
+            "{to} {hour}"
+        );
+        assert_eq!(
+            event["start"],
+            json!("2026-12-28T16:00:00"),
+            "{to} {hour}: {event}"
+        );
+        assert_eq!(event["timeZone"], json!(to), "{to} {hour}: {event}");
+        let days = event["recurrenceOverrides"].as_object().unwrap();
+        let ids: Vec<_> = days.keys().collect();
+        let wanted = ["2026-12-30T16:00:00", "2027-01-01T16:00:00"];
+        assert_eq!(ids, wanted, "{to} {hour}: {event}");
+    }
+}
+
 /// The last day after a save in an editor that is older than `patch`, the change of another client.
 ///
 /// The end before the change is `until`. The user moves the series to `hour` and gives it `end`.

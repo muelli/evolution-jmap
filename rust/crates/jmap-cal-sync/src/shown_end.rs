@@ -61,6 +61,29 @@ fn local_end(event: &CalendarEvent) -> Option<&str> {
     until.parse::<DateTime>().is_ok().then_some(until)
 }
 
+/// The series `joined` with the last day that the user selected in `edited`, at the time of its
+/// start.
+///
+/// The start of `joined` can be from another client. `None` means "no change", for example if the
+/// end is the one of `was`.
+pub(crate) fn with_end_at_start(joined: &str, edited: &str, was: &str) -> Option<String> {
+    let lines = own_lines(joined);
+    let (user, mut event) = (event_of(&own_lines(edited))?, event_of(&lines)?);
+    one_time_of(&user).and(one_time_of(&event))?;
+    let is_from_user = rule_lines(edited) == rule_lines(joined)
+        && user.recurrence_rule != event_of(&own_lines(was))?.recurrence_rule;
+    let has_same_start = user.start == event.start && Kind::of(&user) == Kind::of(&event);
+    if has_same_start || !is_from_user {
+        return None;
+    }
+    let last = last_day(local_end(&user)?, &user)?;
+    let start = event.start.as_deref()?;
+    let later = later_days(&user, start, &Kind::of(&event), &event);
+    let last = new_id(&last, start, later);
+    event.recurrence_rule.as_mut()?.until = Some(last);
+    Some(with_rules_of(lines, &event, true, false))
+}
+
 /// Whether the rules of the series `was` and `now` are equal, with the same last day.
 ///
 /// The end can have another notation, and `now` can have another time of the day.

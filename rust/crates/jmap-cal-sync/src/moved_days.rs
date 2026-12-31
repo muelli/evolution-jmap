@@ -17,6 +17,8 @@ use crate::moved_start::{
     ALL_DAY, Kind, OVERRIDES, RULE, RegularDays, START, TIME_ZONE, at_time, in_zone, later_days,
     move_days_with_start, named_days, new_id, one_time_of, overrides_after, rule_lines, time_of,
 };
+use crate::open_editor::with_later_changes;
+use crate::shown_end::{has_same_rule_and_last_day, with_end_at_start, with_shown_end};
 
 /// The series `edited` with its deleted days and its end at its new time.
 ///
@@ -262,6 +264,39 @@ pub fn occurrence_in_later_version(
         return with_id_of(edited, row);
     }
     occurrence_from_one_of(edited, &day, &now, [was])
+}
+
+/// The series `edited` as an edit of its version `now`, if the series has a different time there.
+///
+/// Another client or the user can have moved the series since the editor opened. `was` is the
+/// version that the editor showed, and `stamp` is the stamp of `now`. The ids of the days then
+/// name the same days on both sides. `None` means "no change".
+pub fn series_in_later_version(edited: &str, [was, now]: [&str; 2], stamp: &str) -> Option<String> {
+    let [was, now] = [as_event(&series_lines(was)?), as_event(&series_lines(now)?)];
+    let kind = |text: &str| event_of(&own_lines(text)).map(|event| Kind::of(&event));
+    if !has_other_time(&was, &now) && kind(&was) == kind(&now) {
+        return None;
+    }
+    let edited = with_unchanged_rule(edited, &was).unwrap_or_else(|| edited.to_owned());
+    let joined = with_later_changes(&edited, &was, &now);
+    let joined = joined.map(|text| with_end_at_start(&text, &edited, &was).unwrap_or(text));
+    let joined = joined.unwrap_or(edited);
+    let joined = edit_base::unstamp(&joined).0;
+    Some(edit_base::stamp(&joined, "VEVENT", stamp))
+}
+
+/// The series `edited` with the rule of `was`, if the user did not change it.
+///
+/// The editor writes the end of the series at the time of the start.
+fn with_unchanged_rule(edited: &str, was: &str) -> Option<String> {
+    let with_end = with_shown_end(edited, was, None);
+    let lines = own_lines(with_end.as_deref().unwrap_or(edited));
+    let (was, mut event) = (event_of(&own_lines(was))?, event_of(&lines)?);
+    if !has_same_rule_and_last_day(&was, &event) {
+        return with_end;
+    }
+    event.recurrence_rule = was.recurrence_rule;
+    Some(with_rules_of(lines, &event, true, false))
 }
 
 /// The occurrence `edited` with the `RECURRENCE-ID` of `row`, or `None` for "no change".

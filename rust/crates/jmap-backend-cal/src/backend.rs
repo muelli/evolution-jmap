@@ -3251,6 +3251,34 @@ unsafe fn text_with_local_deletions(
     }
 }
 
+/// The series `calobj` as an edit of the server version in the cache, if the series moved since
+/// the editor opened.
+///
+/// For later offline changes, see [`open_editor::with_offline_changes`]. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn series_after_moves(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+) -> Option<CString> {
+    // SAFETY: all pointers are valid by contract, and `Owned` frees the event.
+    unsafe {
+        let edited = CStr::from_ptr(calobj).to_string_lossy();
+        let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
+        let rows = rows_text(backend, &row)?;
+        // The name of an edition can follow the revision.
+        let stamp = edit_base::unstamp(&rows).1?;
+        let stamp = stamp.split('.').next()?;
+        let was = base_of(backend, &row, &edited)?;
+        let now = shown_version(backend, &row, Some(stamp))?;
+        let text = jmap_cal_sync::series_in_later_version(&edited, [&was, &now], stamp)?;
+        tracing::debug!(row, "the editor of a series was open during its move");
+        CString::new(text).ok()
+    }
+}
+
 /// The series `calobj` with the last day that it has in the cache, if the user did not change it.
 ///
 /// `None` means "no change".
@@ -4762,6 +4790,12 @@ unsafe extern "C" fn modify_objects_sync(
                             scope.and_then(|_| text_of_moved_row(backend.cast(), text))
                         });
                         let text = of_row.as_ref().map_or(text, |text| text.as_ptr());
+                        let of_version = guard("series_after_moves", None, || {
+                            let scope = scope.filter(|scope| *scope == E_CAL_OBJ_MOD_ALL);
+                            scope.and_then(|_| series_after_moves(backend.cast(), text))
+                        });
+                        let given = of_version.as_ref().map_or(given, |text| text.as_ptr());
+                        let text = of_version.as_ref().map_or(text, |text| text.as_ptr());
                         let moved = guard("day_after_moves", None, || {
                             let scope = scope.filter(|scope| *scope == E_CAL_OBJ_MOD_THIS);
                             scope.and_then(|_| day_after_moves(backend.cast(), text))

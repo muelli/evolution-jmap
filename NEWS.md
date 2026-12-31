@@ -42,6 +42,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   lose a change of the other device, also on the server. Now the day has the new time of the
   event. This also applies to an event that you made and moved offline, if the editor stayed
   open until you were online again.
+- The editor of a repeating event was open, and another device or you moved the event to a
+  different time. When you then saved the editor, a day that you had changed lost its change,
+  or a day that you had deleted returned, also on the server. Now these days stay.
 - A repeating event ended exactly at the start of its last occurrence, and you changed
   this last occurrence with "This and Future". In a time zone east of UTC, the day
   then showed two times, also on the server. Now it shows one time.
