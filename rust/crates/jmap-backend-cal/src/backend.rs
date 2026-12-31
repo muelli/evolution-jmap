@@ -2506,6 +2506,12 @@ unsafe extern "C" fn receive_objects_sync(
                     return;
                 };
                 let calobj = kept.as_ref().map_or(calobj, |text| text.as_ptr());
+                let Ok(answered) =
+                    with_answer_on_changed_days(backend.cast(), calobj, cancellable, error)
+                else {
+                    return;
+                };
+                let calobj = answered.as_ref().map_or(calobj, |text| text.as_ptr());
                 let Ok(Renamed { now, later }) =
                     with_own_uids(backend.cast(), calobj, cancellable, error)
                 else {
@@ -2571,7 +2577,68 @@ unsafe extern "C" fn receive_objects_sync(
     }
 }
 
-/// Returns the `UID` of a REQUEST in `calobj` that the user declined.
+/// Gives the changed days of a series in `calobj` the user's answer to the series.
+///
+/// Evolution writes the answer only into the series. `None` means "no change".
+///
+/// # Safety
+///
+/// As for [`with_own_uids`].
+unsafe fn with_answer_on_changed_days(
+    backend: *mut ECalMetaBackend,
+    calobj: *const gchar,
+    cancellable: *mut GCancellable,
+    error: *mut *mut GError,
+) -> Result<Option<CString>, Failed> {
+    // SAFETY: all pointers are valid by contract; each parsed component is freed once.
+    unsafe {
+        let text = read_string(calobj).unwrap_or_default();
+        if !jmap_cal_sync::has_changed_days(&text) {
+            return Ok(None);
+        }
+        let top = i_cal_component_new_from_string(calobj);
+        if top.is_null() {
+            return Ok(None);
+        }
+        let uid = read_string(i_cal_component_get_uid(top)).unwrap_or_default();
+        g_object_unref(top.cast());
+        let mut shown = cached_texts(backend, &uid, cancellable, error)?;
+        if shown.is_empty() {
+            let keys = BTreeSet::from([uid.clone()]);
+            let named = named_in_cache(backend, &keys, cancellable, error)?;
+            let ids = named.get(&uid).filter(|ids| ids.len() == 1);
+            if let Some(id) = ids.and_then(|ids| ids.first()) {
+                shown = cached_texts(backend, id, cancellable, error)?;
+            }
+        }
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|text| text.to_string_lossy().into_owned())
+            .collect();
+        let mut answered = None;
+        let done = with_connection(
+            "receive_objects_sync",
+            backend,
+            cancellable,
+            error,
+            |sync, error| match sync.answer_changed_days(&text, &shown) {
+                Ok(text) => {
+                    answered = text;
+                    GTRUE
+                }
+                Err(failure) => fail_bool(error, &failure, ops::to_gerror),
+            },
+        );
+        if done == GFALSE {
+            return Err(Failed);
+        }
+        Ok(answered.map(|text| cstring_lossy(&text)))
+    }
+}
+
+/// Returns the `UID` of an event in `calobj` that the user declined.
+///
+/// The user answers a mail (REQUEST) or uses "Send RSVP" in the calendar (REPLY).
 ///
 /// For it, `ecmb_receive_object_sync` (EDS `e-cal-meta-backend.c`) deletes
 /// the cached event or creates nothing, so no save sends the answer.
@@ -2593,7 +2660,10 @@ unsafe fn declined_invitation(backend: *mut ECalBackend, calobj: *const gchar) -
         }
         let mut uid = None;
         if i_cal_component_isa(top) == I_CAL_VCALENDAR_COMPONENT
-            && i_cal_component_get_method(top) == I_CAL_METHOD_REQUEST
+            && matches!(
+                i_cal_component_get_method(top),
+                I_CAL_METHOD_REQUEST | I_CAL_METHOD_REPLY
+            )
         {
             let event = i_cal_component_get_first_component(top, I_CAL_VEVENT_COMPONENT);
             if !event.is_null() {

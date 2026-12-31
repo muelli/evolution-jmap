@@ -941,6 +941,20 @@ steps and checks:
 3. Start the server. The event must be in the first calendar with the same id. It must
    have the title of the user and the description of the other client.
 
+### `event-answer-from-calendar`
+
+The calendar has six invitations: two single events and four series. Most of the series have a
+day with a title of its own. The user answers each one with "Send RSVP" in the context menu of
+the calendar. The scenario does these steps and checks the events on the server:
+
+1. Accept one event and decline the other. The declined event must leave the calendar.
+2. Accept a series. The changed day must get the answer too, and keep its title.
+3. Give a tentative answer to one day of a series, accept a changed day, and decline a day. The
+   other days must have no answer. The declined day must leave the series.
+4. Accept the day that has the tentative answer. The server must have the second answer.
+
+The server must get exactly one request to tell the organizer for each answer.
+
 ### `event-colour`
 
 One collection account with contacts and calendars. The server has the

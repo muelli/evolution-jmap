@@ -20,6 +20,7 @@
 //! `jmap-book-sync`, and has almost the same shape, so that the two crates show
 //! one design.
 
+mod answer;
 pub mod attachments;
 pub mod color;
 mod counted_start;
@@ -37,6 +38,8 @@ mod row_versions;
 mod shown_end;
 mod transfer;
 mod unstored;
+
+pub use answer::{has_changed_days, is_reply};
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -495,18 +498,18 @@ fn declined_here(event: &CalendarEvent, own: &[String]) -> bool {
             .recurrence_overrides
             .iter()
             .flatten()
-            .filter_map(|(_, entry)| pinned_status(entry, id))
+            .filter_map(|(_, entry)| pinned_status(entry.as_object()?, id))
             .all(|status| status == "declined")
 }
 
 /// The `participationStatus` of `participant` that the override PatchObject `entry` sets.
-fn pinned_status<'a>(entry: &'a Value, participant: &str) -> Option<&'a Value> {
+fn pinned_status<'a>(entry: &'a Map<String, Value>, participant: &str) -> Option<&'a Value> {
     let whole = format!(
         "participants/{}",
         jmap_proto::text::escape_pointer_segment(participant)
     );
     entry
-        .get(format!("{whole}/participationStatus"))
+        .get(&format!("{whole}/participationStatus"))
         .or_else(|| entry.get(&whole)?.get("participationStatus"))
         .or_else(|| {
             entry
@@ -1298,6 +1301,15 @@ impl CalSync {
             tracing::debug!(uid, "the event is not in this calendar any more");
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
+        let identities = OwnIdentities::of(self);
+        // EDS saves the series first, with the changed days as the cache has them.
+        let answered = match itip {
+            Itip::Received { .. } if answer::has_series_and_days(icalendar) => {
+                answer::on_days_of_new_answer(icalendar, &held, &identities.get()?.0)
+            }
+            _ => None,
+        };
+        let icalendar = answered.as_deref().unwrap_or(icalendar);
         // A zone that the text defines itself gets the name on the server, if that zone is equal.
         let read = |text| ical_to_event_preferring_zones(text, Some(&held));
         let mut event = match itip {
@@ -1419,6 +1431,12 @@ impl CalSync {
         if matches!(itip, Itip::Received { .. }) {
             // A received message does not replace the answers that an occurrence has.
             patch::apply_received_occurrences(&mut patch, current, shown.as_ref(), event);
+            if let Some(was) = &kept_from
+                && answer::has_days_with_guests(current)
+            {
+                let own = &identities.get()?.0;
+                answer::pin_new_answers(&mut patch, current, [was, event], own);
+            }
         } else {
             patch::propagate_new_series_guests(
                 &mut patch,
@@ -1464,7 +1482,6 @@ impl CalSync {
         )?;
         files.contents.add_blobs(of_occurrences);
         files.contents.add_blobs(shown_contents.clone());
-        let identities = OwnIdentities::of(self);
         if patch::changes_a_participation_status(&patch) {
             let (own, acting) = identities.get()?;
             if let Some(acting) = acting {
@@ -1661,14 +1678,76 @@ impl CalSync {
         let id = self
             .holding(&named)?
             .ok_or_else(|| SyncError::NotFound(named.clone()))?;
-        self.write_answers(&id, &occurrences, reply, WRITE_TRIES)
+        self.write_answers(&id, icalendar, &occurrences, reply, WRITE_TRIES)
             .map(Some)
+    }
+
+    /// Gives the changed days in `message` the user's answer to their series.
+    ///
+    /// `shown` has the texts that the calendar shows for the series and its changed days. A day
+    /// for which the user has a different answer keeps it. `None` means "no change".
+    pub fn answer_changed_days(
+        &self,
+        message: &str,
+        shown: &[String],
+    ) -> Result<Option<String>, SyncError> {
+        if !has_changed_days(message) {
+            return Ok(None);
+        }
+        let own = self.own_addresses()?;
+        Ok(answer::on_changed_days(message, shown, &own))
+    }
+
+    /// Sends the user's answer from the calendar to the organizer of a known event.
+    ///
+    /// The `UID` in `icalendar` is the id of the event. Only the status of the user goes to the
+    /// server, because the other values can be older than those on the server.
+    pub fn answer_known(&self, icalendar: &str) -> Result<(), SyncError> {
+        let event = moved_days::series_lines(icalendar).unwrap_or_default();
+        let id = event.iter().find_map(|line| line.strip_prefix("UID:"));
+        let id = id.unwrap_or_default().trim_end();
+        let answer = later_part::event_of(&event).unwrap_or_default();
+        let own = self.own_addresses()?;
+        let mut tries = WRITE_TRIES;
+        loop {
+            let (current, state) = self.fetch_with_state(id)?;
+            if organised_here(&current, &own) {
+                return Err(SyncError::OwnMeeting);
+            }
+            let held = answer::status_of(&current, &own);
+            let status = answer::status_of(&answer, &own).filter(|status| Some(*status) != held);
+            let (Some(status), Some((participant, _))) = (status, own_participant(&current, &own))
+            else {
+                return Ok(());
+            };
+            let segment = jmap_proto::text::escape_pointer_segment(participant);
+            let path = format!("participants/{segment}/participationStatus");
+            let schedule = self.server_schedules;
+            tracing::debug!(id, schedule, status, "answering a calendar event");
+            let set = SetRequest::<CalendarEvent>::new(self.account_id.clone())
+                .update(Id::from(id), serde_json::json!({ path: status }))
+                .if_in_state(state);
+            let mut request = CalendarEventSetRequest::new(set);
+            if schedule {
+                request = request.send_scheduling_messages(true);
+            }
+            let outcome = self
+                .client
+                .event_set_and_get(&request)
+                .and_then(|(response, _)| expect_updated(&response, &Id::from(id)));
+            match outcome {
+                Ok(_) => return Ok(()),
+                Err(error) if tries > 1 && error.is_state_mismatch() => tries -= 1,
+                Err(error) => return Err(refused(error, schedule, None, None)),
+            }
+        }
     }
 
     /// Pins the user's status from each of `occurrences` in the overrides of event `id`.
     fn write_answers(
         &self,
         id: &str,
+        icalendar: &str,
         occurrences: &[(String, CalendarEvent)],
         reply: bool,
         tries: u32,
@@ -1680,25 +1759,28 @@ impl CalSync {
         }
         let mut answers = Map::new();
         for (key, occurrence) in occurrences {
-            let (Some(status), Some(participant)) = (
-                own_participant(occurrence, &own)
-                    .and_then(|(_, value)| value.get("participationStatus").cloned()),
-                own_participant(&current, &own).map(|(participant, _)| participant),
-            ) else {
+            let Some(status) = own_participant(occurrence, &own)
+                .and_then(|(_, value)| value.get("participationStatus").cloned())
+            else {
                 continue;
             };
+            let key = answer::key_in_series(key, icalendar, &current);
             let stored = current
                 .recurrence_overrides
                 .as_ref()
-                .and_then(|overrides| overrides.get(key))
+                .and_then(|overrides| overrides.get(&key))
                 .and_then(Value::as_object);
             let mut entry = stored.cloned().unwrap_or_default();
-            pin_status(&mut entry, participant, status);
+            let participant = answer::participant_in(&entry, &current, &own);
+            let Some(participant) = participant.map(str::to_owned) else {
+                continue;
+            };
+            pin_status(&mut entry, &participant, status);
             // The answer is on the server: a second write could send it a second time.
             if stored == Some(&entry) {
                 continue;
             }
-            answers.insert(key.clone(), Value::Object(entry));
+            answers.insert(key, Value::Object(entry));
         }
         if answers.is_empty() {
             return self.render_keeping_status(&current, None);
@@ -1731,7 +1813,7 @@ impl CalSync {
         match outcome {
             Ok(read) => self.load_saved(id, read, Kept::Earlier(None), &[], Default::default()),
             Err(error) if tries > 1 && error.is_state_mismatch() => {
-                self.write_answers(id, occurrences, reply, tries - 1)
+                self.write_answers(id, icalendar, occurrences, reply, tries - 1)
             }
             Err(error) => Err(refused(error, schedule, None, None)),
         }

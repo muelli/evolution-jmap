@@ -720,3 +720,108 @@ fn failure_addresses(failure: &SyncError) -> Option<Vec<String>> {
         _ => None,
     }
 }
+
+/// Stores a daily meeting of Vera in Berlin, and gives its id and its text with the answer
+/// "declined" of Olga, as "Send RSVP" in the calendar sends them.
+fn series_in_berlin(sync: &CalSync) -> (String, String) {
+    let series = daily(&invitation("NEEDS-ACTION"), &[]).replace(
+        "DTSTART:20260922T110000Z",
+        "DTSTART;TZID=Europe/Berlin:20260922T130000",
+    );
+    let saved = sync
+        .save_component_with(&series, None, Itip::Received { reply: false })
+        .expect("the guest copy is stored");
+    let answer = series
+        .replace("NEEDS-ACTION", "DECLINED")
+        .replace("UID:planning@localhost", &format!("UID:{}", saved.uid))
+        .replace("VERSION:2.0", "VERSION:2.0\r\nMETHOD:REPLY");
+    (saved.uid, answer)
+}
+
+/// The rows of the calendar can be older than the event on the server.
+#[test]
+fn an_answer_from_the_calendar_changes_only_the_status_of_the_user() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, answer) = series_in_berlin(&sync);
+    let loaded = sync.load_component(&id).unwrap().icalendar;
+    let renamed = loaded.replace("SUMMARY:Planning", "SUMMARY:Planning (new)");
+    sync.save_component_with(&renamed, Some(&id), Itip::Received { reply: false })
+        .expect("another client renames the meeting");
+
+    sync.answer_known(&answer).expect("the answer is sent");
+    let stored = sync.load_component(&id).unwrap().icalendar;
+    assert!(stored.contains("SUMMARY:Planning (new)"), "{stored}");
+    assert!(stored.contains("PARTSTAT=DECLINED"), "{stored}");
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
+
+    sync.answer_known(&answer)
+        .expect("the server has the answer");
+    assert_eq!(fixture.sent().len(), 1, "the organizer got one answer");
+}
+
+/// Each change of another client refuses the answer once. The organizer gets one reply.
+#[test]
+fn an_answer_from_the_calendar_goes_again_after_a_change_of_another_client() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let (id, answer) = series_in_berlin(&sync);
+    let other = fixture.sync(true);
+    let changes = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&changes);
+    let transport = race::AfterEachTransport::new("CalendarEvent/get", move || {
+        let change = seen.fetch_add(1, Ordering::SeqCst);
+        if change < 2 {
+            let loaded = other.load_component(&id).unwrap().icalendar;
+            let renamed = loaded.replace("SUMMARY:", &format!("SUMMARY:{change}"));
+            other
+                .save_component_with(&renamed, Some(&id), Itip::Received { reply: false })
+                .expect("the other change is saved");
+        }
+    });
+    let client = Client::builder()
+        .transport(transport)
+        .connect(fixture.server.origin(), Credentials::none())
+        .unwrap();
+    fixture
+        .sync_with(client, true)
+        .answer_known(&answer)
+        .expect("the answer goes again");
+    assert!(changes.load(Ordering::SeqCst) >= 3);
+    assert_eq!(fixture.sent(), vec![("REPLY".to_owned(), VERA.to_owned())]);
+}
+
+#[test]
+fn an_answer_from_the_calendar_does_not_go_to_an_own_meeting() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    let saved = sync.save_component(&meeting(&[VERA]), None).unwrap();
+    let sent = fixture.sent();
+    let answer = meeting(&[VERA])
+        .replace("ACCEPTED", "DECLINED")
+        .replace("UID:planning@localhost", &format!("UID:{}", saved.uid));
+    let refused = sync.answer_known(&answer);
+    assert!(matches!(refused, Err(SyncError::OwnMeeting)), "{refused:?}");
+    assert_eq!(fixture.sent(), sent);
+}
+
+/// Evolution names an unchanged day of a series in UTC.
+#[test]
+fn an_answer_to_a_day_in_utc_goes_to_that_day_of_the_series() {
+    let fixture = Fixture::start();
+    let sync = fixture.sync(true);
+    series_in_berlin(&sync);
+    let day = invitation("DECLINED").replace(
+        "DTSTART:20260922T110000Z\r\n",
+        "RECURRENCE-ID:20260923T110000Z\r\nDTSTART;TZID=Europe/Berlin:20260923T130000\r\n",
+    );
+    sync.answer_occurrences(&day).expect("the answer is saved");
+    let state = fixture.server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&fixture.account_id).unwrap();
+    let mut events = account.calendar_events.iter();
+    let (_, event) = events.next().unwrap();
+    let days = event.recurrence_overrides.as_ref().unwrap();
+    let days: Vec<_> = days.keys().map(String::as_str).collect();
+    assert_eq!(days, ["2026-09-23T13:00:00"]);
+}

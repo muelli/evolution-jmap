@@ -1092,6 +1092,7 @@ pub fn answer_outcome(
     let outcome = match sync.answer_occurrences(icalendar) {
         Ok(Some(_)) => Ok(()),
         Err(failure) => Err(failure),
+        Ok(None) if jmap_cal_sync::is_reply(icalendar) => sync.answer_known(icalendar),
         Ok(None) => sync
             .save_component_with(icalendar, None, Itip::Received { reply: true })
             .and_then(|info| {

@@ -1,0 +1,311 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The user answers an invitation to a series, in the calendar or from the mail.
+//!
+//! Evolution writes the answer only into the series, and gives the changed days with the old
+//! status of the user.
+//!
+//! Runs on a real `ECalMetaBackend` with a SQLite `ECalCache` and the mock JMAP server.
+
+use std::ffi::CString;
+use std::ptr;
+
+use eds_sys::{E_CAL_OPERATION_FLAG_NONE, ECalBackendSync};
+use gobject_sys::g_type_class_peek;
+use jmap_backend_cal::backend::{JmapCalBackend, JmapCalBackendClass};
+use jmap_backend_core::subclass::register_static;
+use jmap_cal_sync::CalSync;
+use jmap_client::{Client, Credentials};
+use jmap_mock::MockServer;
+use jmap_proto::Id;
+use jmap_proto::calendars::{CalendarEvent, RecurrenceRule};
+use serde_json::{Value, json};
+
+mod common;
+use common::live::{LiveCalBackend, assert_no_gerror};
+
+/// The uid of the series. The cache holds it under the JMAP id `CE1`.
+const TEAM: &str = "team@example.com";
+const RENAMED: &str = "2026-11-09T09:00:00";
+const MOVED: &str = "2026-11-16T09:00:00";
+const DECLINED: &str = "2026-11-23T09:00:00";
+const DELETED: &str = "2026-11-30T09:00:00";
+
+/// A weekly meeting of Vera. Alice, the user, gave `status`, and declined one day.
+fn invitation(status: &str) -> (MockServer, LiveCalBackend) {
+    invitation_with(status, json!({ "start": "2026-11-16T14:00:00" }))
+}
+
+/// As [`invitation`], with the changes `moved` of the moved day.
+fn invitation_with(status: &str, moved: Value) -> (MockServer, LiveCalBackend) {
+    let server = MockServer::builder()
+        .itip_writer(jmap_ical::scheduling_ical)
+        .start();
+    let calendar = server.with_account_mut(server.account_id(), |account| {
+        let calendar = account.seed_calendar("Work", true);
+        account.seed_participant_identity("Alice", "mailto:alice@example.com", true);
+        let mut event =
+            CalendarEvent::simple(calendar.clone(), "Meeting", "2026-11-02T09:00:00", "PT1H")
+                .with_recurrence_rule(RecurrenceRule::new("weekly"));
+        event.uid = Some(TEAM.to_owned());
+        event.is_origin = Some(false);
+        event.time_zone = Some("Europe/Berlin".to_owned());
+        event.organizer_calendar_address = Some("mailto:vera@example.com".to_owned());
+        let participants = json!({
+            "v": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:vera@example.com",
+                "participationStatus": "accepted",
+                "roles": { "owner": true, "attendee": true },
+            },
+            "a": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:alice@example.com",
+                "participationStatus": status,
+                "roles": { "attendee": true },
+            },
+        });
+        event.participants = serde_json::from_value(participants).unwrap();
+        let days = json!({
+            RENAMED: { "title": "Review" },
+            MOVED: moved,
+            DECLINED: { "participants/a/participationStatus": "declined" },
+            DELETED: { "excluded": true },
+        });
+        event.recurrence_overrides = serde_json::from_value(days).unwrap();
+        account.seed_calendar_event(event);
+        calendar
+    });
+    let backend = LiveCalBackend::new(&server, &calendar);
+    backend.refresh();
+    enable_server_scheduling(&backend, &server, &calendar);
+    assert_eq!(backend.cached_components().len(), 4);
+    (server, backend)
+}
+
+fn enable_server_scheduling(backend: &LiveCalBackend, server: &MockServer, calendar: &Id) {
+    let client = Client::connect(server.origin(), Credentials::none()).expect("client connect");
+    let sync =
+        CalSync::new(client, server.account_id(), calendar.clone()).with_server_scheduling(true);
+    // SAFETY: `backend.raw` is a live `JmapCalBackend`.
+    unsafe { (*backend.raw.cast::<JmapCalBackend>()).store_connection(sync) };
+}
+
+/// `text` with `status` for Alice.
+fn answered(text: &str, status: &str) -> String {
+    let text = text.replace("\r\n ", "");
+    let lines = text.lines().map(|line| {
+        if !line.contains("mailto:alice@") {
+            return format!("{line}\r\n");
+        }
+        let (start, rest) = line.split_once("PARTSTAT=").unwrap();
+        let end = rest.find([';', ':']).unwrap();
+        format!("{start}PARTSTAT={status}{}\r\n", &rest[end..])
+    });
+    lines.collect()
+}
+
+fn receive(backend: &LiveCalBackend, method: &str, events: &str) {
+    let text = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nMETHOD:{method}\r\n{events}\
+         END:VCALENDAR\r\n"
+    );
+    let text = CString::new(text).unwrap();
+    let mut error = ptr::null_mut();
+    let gtype = register_static::<JmapCalBackend>();
+    // SAFETY: a static type keeps its class, and the live instance referenced it. The backend
+    // is live, the text is valid and `error` is writable.
+    unsafe {
+        let class = &*g_type_class_peek(gtype).cast::<JmapCalBackendClass>();
+        class
+            .parent_class
+            .parent_class
+            .receive_objects_sync
+            .unwrap()(
+            backend.raw.cast::<ECalBackendSync>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            text.as_ptr(),
+            E_CAL_OPERATION_FLAG_NONE,
+            &mut error,
+        );
+    }
+    assert_no_gerror(error, "receive_objects_sync");
+}
+
+/// The number of answers that the organizer got.
+fn replies(server: &MockServer) -> usize {
+    server.with_account(server.account_id(), |account| {
+        let sent = account.scheduling_outbox.iter();
+        sent.filter(|message| message.method == "REPLY").count()
+    })
+}
+
+/// The rows of the series: first the series, then its changed days.
+fn rows(backend: &LiveCalBackend) -> Vec<String> {
+    let mut rows: Vec<_> = backend.cached_components().into_values().collect();
+    rows.sort_by_key(|row| !row.contains("RRULE"));
+    rows
+}
+
+#[track_caller]
+fn assert_answered(server: &MockServer, status: &str) {
+    let event = server.with_account(server.account_id(), |account| {
+        let mut events = account.calendar_events.iter();
+        let (_, event) = events.next().expect("the series is on the server");
+        serde_json::to_value(event).unwrap()
+    });
+    let people = event["participants"].as_object().unwrap();
+    let alice = people
+        .values()
+        .find(|person| person["calendarAddress"] == "mailto:alice@example.com");
+    assert_eq!(alice.unwrap()["participationStatus"], status);
+    assert_eq!(
+        event["recurrenceOverrides"],
+        json!({
+            RENAMED: { "title": "Review" },
+            MOVED: { "start": "2026-11-16T14:00:00" },
+            DECLINED: event["recurrenceOverrides"][DECLINED],
+            DELETED: { "excluded": true },
+        })
+    );
+    let declined = event["recurrenceOverrides"][DECLINED].to_string();
+    assert!(declined.contains("declined"), "{declined}");
+    let sent = server.with_account(server.account_id(), |account| {
+        let sent = account.scheduling_outbox.iter();
+        sent.map(|message| (message.method.clone(), message.recipient.clone()))
+            .collect::<Vec<_>>()
+    });
+    let reply = ("REPLY".to_owned(), "mailto:vera@example.com".to_owned());
+    assert_eq!(sent, [reply], "the organizer gets one answer");
+}
+
+/// "Send RSVP" in the calendar gives the rows from the cache, with the answer in the series.
+#[test]
+fn an_answer_from_the_calendar_counts_for_the_changed_days() {
+    for (before, answer) in [
+        ("needs-action", "ACCEPTED"),
+        ("needs-action", "TENTATIVE"),
+        ("tentative", "ACCEPTED"),
+    ] {
+        let (server, backend) = invitation(before);
+        let mut rows = rows(&backend);
+        rows[0] = answered(&rows[0], answer);
+        receive(&backend, "REPLY", &rows.concat());
+        assert_answered(&server, &answer.to_lowercase());
+        // The calendar shows the answer on each day, and not only after the next refresh.
+        let shown = backend.cached_components().into_values();
+        let shown = shown.map(|row| row.replace("\r\n ", ""));
+        let has_answer = |row: &String| {
+            let mut lines = row.lines();
+            let line = lines.find(|line| line.contains("mailto:alice@")).unwrap();
+            line.contains(&format!("PARTSTAT={answer}"))
+        };
+        assert_eq!(shown.filter(has_answer).count(), 3, "{before} {answer}");
+    }
+}
+
+/// The mail of the organizer has the uid of the series, and no status for any day.
+#[test]
+fn an_answer_from_the_mail_counts_for_the_changed_days() {
+    let (server, backend) = invitation("needs-action");
+    let mut rows = rows(&backend).into_iter().map(|row| {
+        let mail = answered(&row, "NEEDS-ACTION").replace("UID:CE1\r\n", "");
+        let lines = mail.lines().filter(|line| !line.starts_with("X-JMAP-"));
+        let mail: String = lines.map(|line| format!("{line}\r\n")).collect();
+        mail.replace(
+            "BEGIN:VEVENT\r\n",
+            &format!("BEGIN:VEVENT\r\nUID:{TEAM}\r\n"),
+        )
+    });
+    let series = answered(&rows.next().unwrap(), "ACCEPTED");
+    receive(
+        &backend,
+        "REQUEST",
+        &(series + &rows.collect::<Vec<_>>().concat()),
+    );
+    assert_answered(&server, "accepted");
+}
+
+/// A moved day with a guest list of its own, in which the user has no answer. An override can
+/// give the guests other ids than the series.
+fn open_day() -> Value {
+    json!({
+        "start": "2026-11-16T14:00:00",
+        "participants": {
+            "p1": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:vera@example.com",
+                "participationStatus": "accepted",
+                "roles": { "owner": true, "attendee": true },
+            },
+            "p2": {
+                "@type": "Participant",
+                "calendarAddress": "mailto:alice@example.com",
+                "participationStatus": "needs-action",
+                "roles": { "attendee": true },
+            },
+        },
+    })
+}
+
+/// The day states "no answer yet" itself. The answer to the series counts for it too.
+#[test]
+fn an_answer_counts_for_a_day_that_states_no_answer() {
+    let (server, backend) = invitation_with("needs-action", open_day());
+    let mut rows = rows(&backend);
+    rows[0] = answered(&rows[0], "ACCEPTED");
+    receive(&backend, "REPLY", &rows.concat());
+    let event = server.with_account(server.account_id(), |account| {
+        serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+    });
+    assert_eq!(
+        event["participants"]["a"]["participationStatus"],
+        "accepted"
+    );
+    let day = event["recurrenceOverrides"][MOVED].to_string();
+    assert!(!day.contains("needs-action"), "{day}");
+    assert!(day.contains("2026-11-16T14:00:00"), "{day}");
+    assert!(!day.contains("participants/"), "{day}");
+    // One update; the server sends an answer of its own for a day with other guests.
+    assert_eq!(replies(&server), 2);
+}
+
+/// The user answers one day only. The series and its other days keep their status, also a day
+/// that the user did not answer yet.
+#[test]
+fn an_answer_to_one_day_counts_for_no_other_day() {
+    let moved = open_day();
+    let (server, backend) = invitation_with("accepted", moved.clone());
+    let rows = rows(&backend);
+    let day = rows.iter().find(|row| row.contains("SUMMARY:Review"));
+    receive(&backend, "REPLY", &answered(day.unwrap(), "TENTATIVE"));
+    let event = server.with_account(server.account_id(), |account| {
+        serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+    });
+    let days = &event["recurrenceOverrides"];
+    assert!(days[RENAMED].to_string().contains("tentative"), "{days}");
+    assert_eq!(days[MOVED], moved);
+    let series = &event["participants"]["a"]["participationStatus"];
+    assert_eq!(series, "accepted");
+}
+
+/// The user declined a day before. The calendar shows it, and the user accepts it now.
+#[test]
+fn a_new_answer_to_one_day_replaces_the_answer_before() {
+    for method in ["REPLY", "REQUEST"] {
+        let (server, backend) = invitation("accepted");
+        let rows = rows(&backend);
+        let day = rows.iter().find(|row| row.contains("PARTSTAT=DECLINED"));
+        receive(&backend, method, &answered(day.unwrap(), "ACCEPTED"));
+        let event = server.with_account(server.account_id(), |account| {
+            serde_json::to_value(account.calendar_events.iter().next().unwrap().1).unwrap()
+        });
+        let days = &event["recurrenceOverrides"];
+        let day = days[DECLINED].to_string();
+        assert!(!day.contains("declined"), "{method} {day}");
+        assert_eq!(days[RENAMED], json!({ "title": "Review" }));
+        assert_eq!(replies(&server), 1, "{method}");
+    }
+}

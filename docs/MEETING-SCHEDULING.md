@@ -168,8 +168,18 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
    - The server selects REQUEST/CANCEL or REPLY from `isOrigin`. The same flag
      therefore serves the edits of the organizer and the accept or decline of
      a guest.
-   - A guest answers in the event editor or from the invitation mail. The
-     editor edits the copy that the server delivered.
+   - A guest answers in the event editor, from the invitation mail, or with
+     "Send RSVP" in the context menu of the calendar. The editor edits the copy
+     that the server delivered.
+   - "Send RSVP" gives the events of the calendar to `receive_objects` as an
+     iTIP REPLY, with the answer. Thus the `UID` is already the JMAP id.
+   - Evolution writes an answer to a series only into the series, from the mail
+     and from the calendar. A changed day still has the old status in the
+     message. Such a day gets the answer too, if it has no different answer of
+     its own. One update has the answer for the series and these days.
+   - A received message does not change the status of the user on a day that
+     states one, because the organizer can have an older status. Only a new
+     answer of the user changes it: another status than the calendar showed.
    - The invitation view gives the mailed invitation to `receive_objects` with
      the `UID` of the meeting. The local cache uses JMAP ids as keys, so it does
      not know this `UID`, and `ECalMetaBackend` creates a new event.
@@ -201,9 +211,14 @@ These items come from the sources of EDS 3.52 and Evolution 3.52 (GNOME 46).
      answer and `sendSchedulingMessages`, so the server sends the REPLY. If
      the cache does not have the event, the backend then deletes it without
      messages. EDS then gets the flag, so it sends nothing more.
+     After "Send RSVP" the backend writes only the user's participation status
+     to the server. The events in the message come from the cache, so their
+     other values can be old.
      For a declined occurrence (`RECURRENCE-ID`), the backend writes only
      the user's participation status into that occurrence's override of the
      series on the server, with `sendSchedulingMessages`. The series stays.
+     Evolution names an unchanged occurrence in UTC. The backend changes that
+     name to the time zone of the series.
      If the calendar does not hold the series, the answer fails and nothing
      is sent. EDS then removes that occurrence from the series in the cache,
      so the series on the server also excludes that date.

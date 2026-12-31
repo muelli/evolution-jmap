@@ -1081,6 +1081,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   while the calendar refreshed. A save in any other calendar then had to wait for that
   refresh, and a new connection at that moment could stop the calendar for good. Now
   the save blocks nothing.
+- You accepted an invitation to a repeating event, in the calendar or from the mail. The days
+  that have a change of their own, for example another title, stayed without an answer. Now
+  they get your answer too. A day for which you gave a different answer keeps it.
+- You declined an invitation with "Send RSVP" in the calendar. The event disappeared, but the
+  organizer got no answer. Now the organizer gets it.
+- You gave a tentative answer to one day of a repeating event and accepted that day later. The
+  second answer was lost without a message. Now the server and the organizer get it.
 
 ## 0.8.2 (2026-12-28)
 

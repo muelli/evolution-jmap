@@ -436,6 +436,42 @@ fn a_guest_accepting_from_the_invitation_mail_updates_its_one_copy_and_tells_the
     assert_eq!(status.as_deref(), Some("accepted"));
 }
 
+/// "Send RSVP" in the calendar of Evolution gives the event of the calendar with the answer.
+/// EDS then deletes the declined event, so [`CalSync::answer_known`] sends the answer first.
+#[test]
+#[ignore = "needs a real JMAP server and two accounts; see docs/manual-test-live-server.md"]
+fn a_guest_declining_from_the_calendar_tells_the_organizer_before_the_removal() {
+    let Some(sent) = send_meeting("decline-cal") else {
+        eprintln!("the live accounts are not set; skipping");
+        return;
+    };
+    let copy = guest_copies(sent.guest_sync.client(), &sent.guest_account, &sent.uid)
+        .into_iter()
+        .next()
+        .and_then(|copy| copy.id)
+        .unwrap()
+        .to_string();
+    let rendered = sent.guest_sync.load_component(&copy).unwrap().icalendar;
+    let declined = rendered.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED");
+    let answered = sent.guest_sync.answer_known(&declined);
+    let received = Itip::Received { reply: false };
+    let removed = sent.guest_sync.remove_component_with(&copy, received);
+
+    let status = wait_for_status(
+        sent.organizer.client(),
+        sent.organizer.account_id(),
+        &sent.meeting_id,
+        &sent.guest_user,
+        "declined",
+    );
+    let copies = guest_copies(sent.guest_sync.client(), &sent.guest_account, &sent.uid);
+    sent.clean_up();
+    answered.expect("the answer is stored and scheduled");
+    removed.expect("the declined event goes");
+    assert_eq!(status.as_deref(), Some("declined"));
+    assert!(copies.is_empty(), "{copies:?}");
+}
+
 /// [`meeting`] with one display reminder.
 fn meeting_with_reminder(uid: &str, organizer: &str, guest: &str) -> String {
     meeting(uid, organizer, guest).replace(

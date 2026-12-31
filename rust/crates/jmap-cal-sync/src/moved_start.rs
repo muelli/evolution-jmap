@@ -384,7 +384,7 @@ fn name_days_after_moves(
 }
 
 /// The path of the changes of the occurrence `id` in a patch.
-fn path_of(id: &str) -> String {
+pub(crate) fn path_of(id: &str) -> String {
     format!("{OVERRIDES}/{}", escape_pointer_segment(id))
 }
 
