@@ -368,11 +368,29 @@ fn move_days_to_other_kind(
     if edited_days.is_empty() && other_days.is_empty() {
         return;
     }
-    for (id, old_id, mut own) in edited_days.into_iter().chain(other_days) {
+    // The server can have a day at its new time already, after a save with no answer. A day that the
+    // user changed is newer than that, and one that the user did not change is older.
+    let shown_days = was.recurrence_overrides.as_ref();
+    let mut unchanged = Vec::new();
+    let follow = |id: &String, old_id: &String, own: &mut Value| {
         if let Some(own) = own.as_object_mut() {
-            follow_series(own, [&id, &old_id], &old, &new, new_time);
+            follow_series(own, [id, old_id], &old, &new, new_time);
         }
+    };
+    for (id, old_id, mut own) in edited_days {
+        follow(&id, &old_id, &mut own);
+        if shown_days.and_then(|days| days.get(&old_id)) == Some(&own) {
+            unchanged.push((new_id(&old_id), own));
+        } else {
+            left.insert(new_id(&old_id), own);
+        }
+    }
+    for (id, old_id, mut own) in other_days {
+        follow(&id, &old_id, &mut own);
         left.entry(new_id(&old_id)).or_insert(own);
+    }
+    for (id, own) in unchanged {
+        left.entry(id).or_insert(own);
     }
     set_overrides(patch, held, left);
 }
@@ -765,6 +783,17 @@ fn overrides_after(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_zone_is_the_one_of_the_series_and_not_of_a_changed_day() {
+        let day = "BEGIN:VEVENT\r\nRECURRENCE-ID;TZID=Europe/Berlin:20261231T100000\r\n\
+                   DTSTART;TZID=Asia/Tokyo:20261231T100000\r\nEND:VEVENT\r\n";
+        let series = "BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Berlin:20261228T100000\r\n\
+                      RRULE:FREQ=DAILY\r\nEND:VEVENT\r\n";
+        let start = start_in_old_zone("RECURRENCE-ID:20270405T080000Z\r\n", [day, series]);
+        let wanted = "DTSTART;TZID=Europe/Berlin:20270405T100000\r\n";
+        assert_eq!(start.as_deref(), Some(wanted));
+    }
 
     /// The deleted days after a move from `before` to `after`, with `day` as the deleted day.
     fn deleted([before, after, day]: [&str; 3], id: &str, rule: &str) -> Vec<String> {

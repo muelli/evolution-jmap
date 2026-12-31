@@ -629,7 +629,32 @@ fn a_new_end_stays_in_another_time_zone() {
 /// The answer of the save gets lost, so the second upload finds the series in the new zone.
 #[test]
 fn a_series_in_another_time_zone_keeps_its_days_after_a_lost_answer() {
-    for (is_changed_again, title) in [(false, "Own"), (true, "Newer")] {
+    let same_day = (
+        "America/New_York",
+        "20261228",
+        10,
+        [
+            "2026-12-29T10:00:00",
+            "2026-12-30T10:00:00",
+            "2027-01-01T10:00:00",
+        ],
+    );
+    let next_day = (
+        "Pacific/Auckland",
+        "20261229",
+        1,
+        [
+            "2026-12-30T01:00:00",
+            "2026-12-31T01:00:00",
+            "2027-01-02T01:00:00",
+        ],
+    );
+    for (is_changed_again, title, (zone, start, hour, [gone, own, last])) in [
+        (false, "Own", same_day),
+        (true, "Newer", same_day),
+        (false, "Own", next_day),
+        (true, "Newer", next_day),
+    ] {
         let overrides = json!({
             "2026-12-29T10:00:00": {"excluded": true},
             "2026-12-30T10:00:00": {"title": "Own"},
@@ -637,7 +662,7 @@ fn a_series_in_another_time_zone_keeps_its_days_after_a_lost_answer() {
         let (fixture, _) =
             with_series(ZONES[0], json!({"until": "2027-01-01T10:00:00"}), overrides);
         fixture.set_online(false);
-        move_to_kind(&fixture, "America/New_York", "20261228", 10);
+        move_to_kind(&fixture, zone, start, hour);
         fixture.refusal.0.store(true, Ordering::SeqCst);
         fixture.set_online(true);
         fixture.refusal.0.store(false, Ordering::SeqCst);
@@ -652,15 +677,9 @@ fn a_series_in_another_time_zone_keeps_its_days_after_a_lost_answer() {
         }
         fixture.upload_and_refresh();
         let event = on_server(&fixture, "Daily");
-        let wanted = json!({
-            "2026-12-29T10:00:00": {"excluded": true},
-            "2026-12-30T10:00:00": {"title": title},
-        });
+        let wanted = json!({gone: {"excluded": true}, own: {"title": title}});
         assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
-        assert_eq!(
-            event["recurrenceRule"]["until"], "2027-01-01T10:00:00",
-            "{event}"
-        );
+        assert_eq!(event["recurrenceRule"]["until"], last, "{event}");
     }
 }
 
@@ -1072,5 +1091,31 @@ fn a_new_later_series_of_evolution_keeps_its_deleted_days() {
             });
             assert_eq!(new["recurrenceOverrides"], wanted, "{name}: {new}");
         }
+    }
+}
+
+/// The answer gets lost, and then another client changes the day that the user had changed before.
+#[test]
+fn a_day_of_another_client_stays_after_a_lost_answer_of_the_move() {
+    for (zone, start, hour, day) in [
+        ("America/New_York", "20261228", 10, "2026-12-30T10:00:00"),
+        ("Pacific/Auckland", "20261229", 1, "2026-12-31T01:00:00"),
+    ] {
+        let own = json!({"2026-12-30T10:00:00": {"title": "Own"}});
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), own);
+        fixture.set_online(false);
+        move_to_kind(&fixture, zone, start, hour);
+        fixture.refusal.0.store(true, Ordering::SeqCst);
+        fixture.set_online(true);
+        fixture.refusal.0.store(false, Ordering::SeqCst);
+        fixture.set_online(false);
+        let theirs = json!({day: {"title": "Theirs"}});
+        let patch = json!({"recurrenceOverrides": theirs});
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        assert_eq!(event["recurrenceOverrides"], theirs, "{zone}: {event}");
     }
 }
