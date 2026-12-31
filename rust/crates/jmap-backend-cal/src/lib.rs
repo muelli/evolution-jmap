@@ -26,6 +26,7 @@ pub mod marshal;
 mod missing_files;
 pub mod module;
 mod moved_base;
+mod moved_rows;
 mod occurrence;
 mod old_zones;
 mod open_editor;

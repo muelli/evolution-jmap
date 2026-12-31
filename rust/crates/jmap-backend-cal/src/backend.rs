@@ -106,6 +106,7 @@ use crate::later_part;
 use crate::marshal;
 use crate::missing_files;
 use crate::moved_base;
+use crate::moved_rows::NewRows;
 use crate::occurrence;
 use crate::old_zones;
 use crate::open_editor;
@@ -3037,6 +3038,8 @@ unsafe fn text_for_split(
             return None;
         }
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
+        // The start of the edit can have a different zone, in which a deleted day is another day.
+        write_days_as_in_row(backend, &row, event.as_ptr());
         let event = match joined_part(backend, &cache, &event, None, parsed_event(opened).as_ref())
         {
             Some(joined) => parsed_event(joined.as_ptr())?,
@@ -3052,7 +3055,8 @@ unsafe fn text_for_split(
         let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut());
         let rows = rows.unwrap_or_default();
         let rows = rows.iter().filter_map(|row| row.to_str().ok());
-        let at_new_time = jmap_cal_sync::part_at_new_time(&text, rows);
+        let base = rows_text(backend, &row).and_then(|rows| base_of(backend, &row, &rows));
+        let at_new_time = jmap_cal_sync::part_at_new_time(&text, rows, base.as_deref());
         Some(cstring_lossy(&at_new_time.unwrap_or(text)))
     }
 }
@@ -3238,16 +3242,35 @@ unsafe fn text_with_local_deletions(
     unsafe {
         let event = parsed_event(calobj)?;
         let row = read_string(i_cal_component_get_uid(event.as_ptr()))?;
-        let rows = cached_texts(backend, &row, ptr::null_mut(), ptr::null_mut()).ok()?;
-        let mut rows = rows.iter().filter_map(|text| parsed_event(text.as_ptr()));
-        let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none())?;
         let text_of =
             |event: &Owned<_>| take_string(i_cal_component_as_ical_string(event.as_ptr()));
         let before = text_of(&event)?;
-        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
-        occurrence::write_local_deletions(cache.as_ptr(), series.as_ptr(), event.as_ptr());
+        write_days_as_in_row(backend, &row, event.as_ptr());
         let after = text_of(&event).filter(|after| *after != before)?;
         CString::new(after).ok()
+    }
+}
+
+/// Writes the deleted days of `event` in the time zone of the series `row` in the cache.
+///
+/// # Safety
+///
+/// `backend` must be a live instance, and `event` live.
+unsafe fn write_days_as_in_row(
+    backend: *mut ECalMetaBackend,
+    row: &str,
+    event: *mut ICalComponent,
+) {
+    // SAFETY: the contract of this function. `Owned` frees each object.
+    unsafe {
+        let rows = cached_texts(backend, row, ptr::null_mut(), ptr::null_mut());
+        let rows = rows.unwrap_or_default();
+        let mut rows = rows.iter().filter_map(|text| parsed_event(text.as_ptr()));
+        let series = rows.find(|row| files::occurrence_of(row.as_ptr()).is_none());
+        let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend));
+        if let (Some(series), Some(cache)) = (series, cache) {
+            occurrence::write_local_deletions(cache.as_ptr(), series.as_ptr(), event);
+        }
     }
 }
 
@@ -3359,6 +3382,21 @@ pub(crate) unsafe fn shown_version(
     };
     let version = edit_base::base_for(Some(&extra.to_string_lossy()), stamp);
     version.ok().flatten()
+}
+
+/// The server version that the texts `rows` of the event `row` in `calendar` come from.
+///
+/// # Safety
+///
+/// `calendar` must point to a valid `ECalMetaBackend`.
+pub(crate) unsafe fn base_of(
+    calendar: *mut ECalMetaBackend,
+    row: &str,
+    rows: &str,
+) -> Option<String> {
+    let stamp = edit_base::unstamp(rows).1;
+    // SAFETY: the contract of this function.
+    unsafe { shown_version(calendar, row, stamp.as_deref()) }
 }
 
 /// The texts of the event `row` and of its occurrences in the cache of `calendar`.
@@ -4740,6 +4778,12 @@ unsafe extern "C" fn modify_objects_sync(
                             text_with_local_deletions(backend.cast(), text)
                         });
                         let text = with_days.as_ref().map_or(text, |text| text.as_ptr());
+                        let new_rows = guard("NewRows::of", None, || {
+                            is_series.filter(|is_series| *is_series)?;
+                            NewRows::of(backend.cast(), text)
+                        });
+                        let at_new_time = new_rows.as_ref().and_then(NewRows::text);
+                        let text = at_new_time.map_or(text, CStr::as_ptr);
                         let based = text_with_base(backend.cast(), calobj, text);
                         let text = based.as_ref().map_or(text, |text| text.as_ptr());
                         let before = guard("rows_before", None, || {
@@ -4761,6 +4805,9 @@ unsafe extern "C" fn modify_objects_sync(
                             lists,
                             error,
                         );
+                        if let Some(new_rows) = new_rows.filter(|_| !saved) {
+                            guard("put_back", (), || new_rows.put_back(backend.cast()));
+                        }
                         if let Some(split) = split.filter(|_| saved) {
                             guard("finish", (), || {
                                 split.finish(backend.cast(), *new_components)

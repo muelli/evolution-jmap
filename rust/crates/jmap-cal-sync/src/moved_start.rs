@@ -21,15 +21,15 @@ use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
 
-use crate::counted_start::event_to_ical;
 use crate::later_part::{RULES, event_of, is_line_of, own_lines};
+use crate::moved_days::{as_event, series_at_new_time, series_lines, with_rules_of};
 use crate::patch::unescaped;
 
-const OVERRIDES: &str = "recurrenceOverrides";
-const RULE: &str = "recurrenceRule";
-const START: &str = "start";
-const TIME_ZONE: &str = "timeZone";
-const ALL_DAY: &str = "showWithoutTime";
+pub(crate) const OVERRIDES: &str = "recurrenceOverrides";
+pub(crate) const RULE: &str = "recurrenceRule";
+pub(crate) const START: &str = "start";
+pub(crate) const TIME_ZONE: &str = "timeZone";
+pub(crate) const ALL_DAY: &str = "showWithoutTime";
 
 /// `current` with its days at the time that they have in `was`, the event that the user edited.
 ///
@@ -274,7 +274,7 @@ fn path_of(id: &str) -> String {
 }
 
 /// The deleted and the changed days that `text` names, each with its start and its time zone.
-fn named_days(text: &str) -> Vec<CalendarEvent> {
+pub(crate) fn named_days(text: &str) -> Vec<CalendarEvent> {
     let parts = text.match_indices("BEGIN:VEVENT");
     let lines = parts.flat_map(|(at, _)| own_lines(&text[at..]));
     let names = ["RECURRENCE-ID", "EXDATE"];
@@ -291,13 +291,13 @@ fn named_days(text: &str) -> Vec<CalendarEvent> {
 
 /// The time zone of an event, and whether it takes whole days.
 #[derive(PartialEq)]
-struct Kind {
-    zone: Option<String>,
-    is_all_day: bool,
+pub(crate) struct Kind {
+    pub(crate) zone: Option<String>,
+    pub(crate) is_all_day: bool,
 }
 
 impl Kind {
-    fn of(event: &CalendarEvent) -> Self {
+    pub(crate) fn of(event: &CalendarEvent) -> Self {
         Self {
             zone: event.time_zone.clone(),
             is_all_day: event.show_without_time == Some(true),
@@ -417,7 +417,7 @@ fn move_days_to_other_kind(
 }
 
 /// The id of the old day `id` in a series with the start `start`, `later` days after it.
-fn new_id(id: &str, start: &str, later: i32) -> String {
+pub(crate) fn new_id(id: &str, start: &str, later: i32) -> String {
     let id = at_time(id, time_of(start).unwrap_or_default());
     let later = id
         .parse()
@@ -430,7 +430,7 @@ fn new_id(id: &str, start: &str, later: i32) -> String {
 /// The same instant can be the day before or the day after in the new zone. A start that is far
 /// from its old instant is a new first day, and the other days keep their date. They also keep it
 /// if the rule names them, for example "each Monday", and is equal in the new series `now`.
-fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &CalendarEvent) -> i32 {
+pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &CalendarEvent) -> i32 {
     let old = Kind::of(was);
     let days = was
         .start
@@ -538,11 +538,8 @@ fn follow_series(
 }
 
 /// The parts of each rule of the series in `text`.
-fn rule_lines(text: &str) -> Vec<BTreeSet<String>> {
-    let parts = text.match_indices("BEGIN:VEVENT");
-    let mut parts = parts.map(|(at, _)| own_lines(&text[at..]));
-    let series = parts.find(|lines| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID")));
-    let lines = series.unwrap_or_default().into_iter();
+pub(crate) fn rule_lines(text: &str) -> Vec<BTreeSet<String>> {
+    let lines = series_lines(text).unwrap_or_default().into_iter();
     let rules = lines.filter(|line| is_line_of(line, "RRULE"));
     let parts = |line: String| {
         let rule = line.split_once(':').map_or("", |(_, rule)| rule.trim_end());
@@ -587,7 +584,7 @@ fn days_between(from: &str, to: &str) -> Option<i32> {
 ///
 /// EDS writes a day that the user deletes offline in UTC, also if the series has no zone. Thus no
 /// zone is UTC here. `None` if a zone has a definition of its own.
-fn in_zone(local: &str, from: Option<&str>, to: Option<&str>) -> Option<String> {
+pub(crate) fn in_zone(local: &str, from: Option<&str>, to: Option<&str>) -> Option<String> {
     let zone = |name: &str| {
         let new_name = || TimeZone::get(new_zone_name(name)?).ok();
         TimeZone::get(name).ok().or_else(new_name)
@@ -627,13 +624,41 @@ fn set_overrides(
 /// The text of the occurrence `edited` with the days of the new series at its new time.
 ///
 /// For "this and future", EDS makes a new series of this text, and copies the deleted days and the
-/// end of the rule. `rows` has the texts of the old series and its occurrences. `None` means "no
-/// change".
+/// end of the rule. `rows` has the texts of the old series and its occurrences, and `base` its
+/// version on the server. `None` means "no change".
 pub fn part_at_new_time<'a>(
+    edited: &str,
+    rows: impl IntoIterator<Item = &'a str> + Clone,
+    base: Option<&str>,
+) -> Option<String> {
+    let current = base.and_then(|base| with_current_days(edited, rows.clone(), base));
+    part_at_time_of_start(current.as_deref().unwrap_or(edited), rows).or(current)
+}
+
+/// The text `edited` with its deleted days at the time that the series in `rows` has now.
+///
+/// Offline, the user can have moved the series since its version `base`.
+fn with_current_days<'a>(
+    edited: &str,
+    rows: impl IntoIterator<Item = &'a str>,
+    base: &str,
+) -> Option<String> {
+    let is_day = |line: &String| RULES[1..].iter().any(|name| is_line_of(line, name));
+    let (days, mut lines): (Vec<_>, Vec<_>) = own_lines(edited).into_iter().partition(is_day);
+    let mut series = rows.into_iter().find_map(series_lines)?;
+    series.retain(|line| !is_day(line) && !line.starts_with("BEGIN:"));
+    series.extend(days);
+    let new = own_lines(&series_at_new_time(&as_event(&series), base)?);
+    lines.splice(0..0, new.into_iter().filter(is_day));
+    Some(as_event(&lines))
+}
+
+/// The second step of [`part_at_new_time`]: the change of the start in `edited`.
+fn part_at_time_of_start<'a>(
     edited: &str,
     rows: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    let mut lines = own_lines(edited);
+    let lines = own_lines(edited);
     let at = |name: &str| lines.iter().position(|line| is_line_of(line, name));
     let mut shown = lines.clone();
     let id = &lines[at("RECURRENCE-ID")?];
@@ -671,16 +696,7 @@ pub fn part_at_new_time<'a>(
         now.recurrence_overrides = overrides_after(&patch, &was);
     }
     // Each other line stays as EDS wrote it.
-    let is_new = |line: &String| match RULES.iter().find(|name| is_line_of(line, name)) {
-        Some(&"RRULE") => has_new_end,
-        Some(_) => has_new_days,
-        None => false,
-    };
-    lines.retain(|line| !is_new(line));
-    let place = lines.len() - usize::from(lines.last()?.starts_with("BEGIN:"));
-    let new = own_lines(&event_to_ical(&now));
-    lines.splice(place..place, new.into_iter().filter(is_new));
-    Some(format!("BEGIN:VEVENT\r\n{}END:VEVENT\r\n", lines.concat()))
+    Some(with_rules_of(lines, &now, has_new_end, has_new_days))
 }
 
 /// The start line of the occurrence `id` in the time zone of its series in `rows`.
@@ -712,7 +728,7 @@ fn time_of_days(event: &CalendarEvent) -> Option<&str> {
 }
 
 /// [`time_of_days`], or midnight for a series of whole days.
-fn one_time_of(event: &CalendarEvent) -> Option<&str> {
+pub(crate) fn one_time_of(event: &CalendarEvent) -> Option<&str> {
     let rule = event.recurrence_rule.as_ref()?;
     let is_daily = !["hourly", "minutely", "secondly"].contains(&rule.frequency.as_str());
     let parts = [&rule.by_hour, &rule.by_minute, &rule.by_second];
@@ -721,21 +737,18 @@ fn one_time_of(event: &CalendarEvent) -> Option<&str> {
 }
 
 /// The time of a local date and time.
-fn time_of(start: &str) -> Option<&str> {
+pub(crate) fn time_of(start: &str) -> Option<&str> {
     start.split_once('T').map(|(_, time)| time)
 }
 
 /// The day of `id` at `time`.
-fn at_time(id: &str, time: &str) -> String {
+pub(crate) fn at_time(id: &str, time: &str) -> String {
     format!("{}T{time}", id.split('T').next().unwrap_or(id))
 }
 
 /// The ids of the additional occurrences that the series in `text` names.
 fn added_days(text: &str) -> BTreeSet<String> {
-    let parts = text.match_indices("BEGIN:VEVENT");
-    let mut parts = parts.map(|(at, _)| own_lines(&text[at..]));
-    let is_series = |lines: &Vec<String>| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID"));
-    let series = parts.find(is_series).and_then(|mut lines| {
+    let series = series_lines(text).and_then(|mut lines| {
         lines.retain(|line| !is_line_of(line, "EXDATE"));
         event_of(&lines)
     });
@@ -744,20 +757,20 @@ fn added_days(text: &str) -> BTreeSet<String> {
 }
 
 /// The start of an event and the times that its rule gives.
-struct RegularDays<'a> {
+pub(crate) struct RegularDays<'a> {
     start: Option<&'a str>,
     of_rule: RuleOccurrences<'a>,
 }
 
 impl<'a> RegularDays<'a> {
-    fn of(event: &'a CalendarEvent) -> Self {
+    pub(crate) fn of(event: &'a CalendarEvent) -> Self {
         Self {
             start: event.start.as_deref(),
             of_rule: RuleOccurrences::of(event),
         }
     }
 
-    fn contains(&self, id: &str) -> bool {
+    pub(crate) fn contains(&self, id: &str) -> bool {
         self.start == Some(id) || self.of_rule.contains(id)
     }
 }
@@ -779,7 +792,7 @@ fn moved_end(until: &str, old: &str, new: &str) -> Option<String> {
 }
 
 /// The overrides of `current` after `patch`. `None` if there are none, or if a path has no parent.
-fn overrides_after(
+pub(crate) fn overrides_after(
     patch: &Map<String, Value>,
     current: &CalendarEvent,
 ) -> Option<BTreeMap<String, Value>> {

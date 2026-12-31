@@ -54,6 +54,7 @@ use jmap_backend_core::owned::Owned;
 
 use crate::backend::component_extra;
 use crate::missing_files::{self, Rows};
+use crate::moved_rows::MovedDays;
 use crate::{files, occurrence};
 
 /// The end of a series.
@@ -237,7 +238,7 @@ impl Split {
             let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
             let from = occurrence::time_of(cache.as_ptr(), event)?;
             let rows = Rows::of(cache.as_ptr(), &cstring_lossy(&uid));
-            let gone = rows_after(cache.as_ptr(), &rows, &from);
+            let gone = rows_after(backend, cache.as_ptr(), &rows, &from);
             let mut until = None;
             if let Some(series) = series_in(&rows) {
                 occurrence::write_time_before(cache.as_ptr(), series, event, &from);
@@ -343,8 +344,10 @@ impl Split {
             if zone.is_some() && i_cal_time_is_date(from.as_ptr()) != GFALSE {
                 return None;
             }
+            let moved = MovedDays::of(backend, cache.as_ptr(), &rows);
             let goes = |row: &*mut ICalComponent| {
-                occurrence::time_of(cache.as_ptr(), *row)
+                moved
+                    .time_of(cache.as_ptr(), *row)
                     .is_some_and(|time| i_cal_time_compare(time.as_ptr(), from.as_ptr()) >= 0)
             };
             let gone = rows.events().filter(goes);
@@ -894,7 +897,7 @@ unsafe fn replaces_series(cache: *mut ECalCache, rows: &Rows, event: *mut ICalCo
 }
 
 /// The series in `rows`, which own it.
-fn series_in(rows: &Rows) -> Option<*mut ICalComponent> {
+pub(crate) fn series_in(rows: &Rows) -> Option<*mut ICalComponent> {
     // SAFETY: `rows` has live events.
     rows.events()
         .find(|row| unsafe { files::occurrence_of(*row) }.is_none())
@@ -926,8 +929,9 @@ unsafe fn is_after_end(component: *mut ECalComponent) -> bool {
 ///
 /// # Safety
 ///
-/// `cache` must be live.
+/// `backend` and `cache` must be live.
 unsafe fn rows_after(
+    backend: *mut ECalMetaBackend,
     cache: *mut ECalCache,
     rows: &Rows,
     from: &Owned<ICalTime>,
@@ -937,8 +941,9 @@ unsafe fn rows_after(
         let Some(series) = series_in(rows) else {
             return BTreeSet::new();
         };
+        let moved = MovedDays::of(backend, cache, rows);
         let goes = |row: &*mut ICalComponent| {
-            occurrence::time_of(cache, *row).is_some_and(|time| {
+            moved.time_of(cache, *row).is_some_and(|time| {
                 match i_cal_time_compare(time.as_ptr(), from.as_ptr()) {
                     0 => true,
                     1.. => occurrence::has_occurrence(cache, series, &time),
@@ -956,7 +961,7 @@ unsafe fn rows_after(
 /// # Safety
 ///
 /// `backend`, `cache` and `row` must be live.
-unsafe fn drop_row(
+pub(crate) unsafe fn drop_row(
     backend: *mut ECalMetaBackend,
     cache: *mut ECalCache,
     uid: &CString,

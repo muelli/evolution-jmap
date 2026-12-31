@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The rows of the changed occurrences after an offline move of their series.
+//!
+//! These rows keep the time from before the move. The upload gives them the new time, because it
+//! knows the event on the server. For a series that no server has, this module does it at the move.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::ptr;
+
+use eds_sys::{
+    E_OFFLINE_STATE_LOCALLY_CREATED, ECalCache, ECalComponent, ECalMetaBackend, ICalComponent,
+    ICalTime, e_cal_backend_notify_component_created, e_cal_cache_get_offline_state,
+    e_cal_component_clone, e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
+    e_cal_meta_backend_ref_cache, i_cal_component_as_ical_string, i_cal_component_get_uid,
+    i_cal_time_clone,
+};
+use glib_sys::gchar;
+use jmap_backend_core::error::cstring_lossy;
+use jmap_backend_core::marshal::{read_string, take_string};
+use jmap_backend_core::owned::Owned;
+
+use crate::backend::{base_of, component_extra, parsed_event, rows_text};
+use crate::missing_files::{self, Rows};
+use crate::split::{drop_row, series_in};
+use crate::{files, moved_base, occurrence};
+
+/// The time that each changed occurrence of a series has after the offline moves of the series.
+pub(crate) struct MovedDays(HashMap<String, Owned<ICalTime>>);
+
+impl MovedDays {
+    /// # Safety
+    ///
+    /// `backend` and `cache` must be live.
+    pub(crate) unsafe fn of(
+        backend: *mut ECalMetaBackend,
+        cache: *mut ECalCache,
+        rows: &Rows,
+    ) -> Self {
+        // SAFETY: the contract of this function.
+        Self(unsafe { Self::times(backend, cache, rows) }.unwrap_or_default())
+    }
+
+    /// The time of each occurrence in `rows` that moved, if the server has a version of the series.
+    ///
+    /// # Safety
+    ///
+    /// As for [`MovedDays::of`].
+    unsafe fn times(
+        backend: *mut ECalMetaBackend,
+        cache: *mut ECalCache,
+        rows: &Rows,
+    ) -> Option<HashMap<String, Owned<ICalTime>>> {
+        // SAFETY: the contract of this function. `rows` has live events.
+        unsafe {
+            let series = series_in(rows)?;
+            let uid = read_string(i_cal_component_get_uid(series))?;
+            let was = base_of(backend, &uid, &rows_text(backend, &uid)?)?;
+            let changed = rows.events().filter_map(|row| {
+                let id = files::occurrence_of(row)?;
+                Some((id, text_of(row)?))
+            });
+            let (ids, texts): (Vec<_>, Vec<_>) = changed.unzip();
+            let moved = jmap_cal_sync::occurrences_at_new_time(&texts, &text_of(series)?, &was);
+            let times = ids.into_iter().zip(moved).filter_map(|(id, text)| {
+                let event = parsed_event(CString::new(text?).ok()?.as_ptr())?;
+                Some((id, occurrence::time_of(cache, event.as_ptr())?))
+            });
+            Some(times.collect())
+        }
+    }
+
+    /// The time of the changed occurrence `row` in its series.
+    ///
+    /// # Safety
+    ///
+    /// `cache` and `row` must be live.
+    pub(crate) unsafe fn time_of(
+        &self,
+        cache: *mut ECalCache,
+        row: *mut ICalComponent,
+    ) -> Option<Owned<ICalTime>> {
+        // SAFETY: the contract of this function.
+        unsafe {
+            let id = files::occurrence_of(row)?;
+            match self.0.get(&id) {
+                Some(time) => Owned::from_raw(i_cal_time_clone(time.as_ptr())),
+                None => occurrence::time_of(cache, row),
+            }
+        }
+    }
+}
+
+/// The text of a series that no server has, and its changed occurrences, at the new time.
+pub(crate) struct NewRows {
+    text: Option<CString>,
+    uid: CString,
+    /// Each changed row, before and after the move.
+    rows: Vec<[Owned<ECalComponent>; 2]>,
+}
+
+impl NewRows {
+    /// Moves the rows of the series `edited`. `None` if the server has the series.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance, and `edited` a valid string.
+    pub(crate) unsafe fn of(backend: *mut ECalMetaBackend, edited: *const gchar) -> Option<Self> {
+        // SAFETY: the contract of this function. `Owned` frees each object, and `rows` keeps its
+        // components alive.
+        unsafe {
+            let uid = read_string(i_cal_component_get_uid(parsed_event(edited)?.as_ptr()))?;
+            let uid = cstring_lossy(&uid);
+            let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+            let none = ptr::null_mut();
+            let state = e_cal_cache_get_offline_state(
+                cache.as_ptr(),
+                uid.as_ptr(),
+                ptr::null(),
+                none,
+                ptr::null_mut(),
+            );
+            let texts = rows_text(backend, &uid.to_string_lossy())?;
+            // The upload knows the event that an answer or a different calendar has.
+            if state != E_OFFLINE_STATE_LOCALLY_CREATED
+                || base_of(backend, &uid.to_string_lossy(), &texts).is_some()
+                || moved_base::has_sent(CStr::from_ptr(edited))
+            {
+                return None;
+            }
+            let rows = Rows::of(cache.as_ptr(), &uid);
+            let was = text_of(series_in(&rows)?)?;
+            let edited = CStr::from_ptr(edited).to_string_lossy();
+            let changed = rows.components().filter_map(|row| {
+                let event = e_cal_component_get_icalcomponent(row);
+                files::occurrence_of(event)?;
+                Some((row, text_of(event)?))
+            });
+            let (changed, texts): (Vec<_>, Vec<_>) = changed.unzip();
+            let moved = jmap_cal_sync::occurrences_at_new_time(&texts, &edited, &was);
+            let moved = changed.into_iter().zip(moved).filter_map(|(row, text)| {
+                let text = CString::new(text?).ok()?;
+                let new = Owned::from_raw(e_cal_component_new_from_string(text.as_ptr()))?;
+                Some([Owned::from_raw(e_cal_component_clone(row))?, new])
+            });
+            let rows: Vec<_> = moved.collect();
+            let text = jmap_cal_sync::series_at_new_time(&edited, &was);
+            let text = text.and_then(|text| CString::new(text).ok());
+            let this = Self { text, uid, rows };
+            this.replace(backend, |[old, new]| [old, new]);
+            Some(this)
+        }
+    }
+
+    /// The series with its days at the new time, or `None` for "no change".
+    pub(crate) fn text(&self) -> Option<&CStr> {
+        self.text.as_deref()
+    }
+
+    /// Stores the rows from before the move again.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance.
+    pub(crate) unsafe fn put_back(&self, backend: *mut ECalMetaBackend) {
+        // SAFETY: the contract of this function.
+        unsafe { self.replace(backend, |[old, new]| [new, old]) }
+    }
+
+    /// Replaces the first row of each pair that `order` gives with the second one.
+    ///
+    /// # Safety
+    ///
+    /// `backend` must be a live instance.
+    unsafe fn replace(
+        &self,
+        backend: *mut ECalMetaBackend,
+        order: fn(&[Owned<ECalComponent>; 2]) -> [&Owned<ECalComponent>; 2],
+    ) {
+        // SAFETY: the contract of this function. `rows` keeps the components alive.
+        unsafe {
+            let Some(cache) = Owned::from_raw(e_cal_meta_backend_ref_cache(backend)) else {
+                return;
+            };
+            let extra = component_extra(cache.as_ptr(), &self.uid.to_string_lossy());
+            let extra = extra.as_ref().map_or(ptr::null(), |extra| extra.as_ptr());
+            // The new id of a day can be the old id of another one.
+            for [from, _] in self.rows.iter().map(order) {
+                drop_row(backend, cache.as_ptr(), &self.uid, from.as_ptr());
+            }
+            for [_, to] in self.rows.iter().map(order) {
+                let cache = cache.as_ptr();
+                if missing_files::put_waiting_row(cache, &self.uid, to.as_ptr(), extra) {
+                    e_cal_backend_notify_component_created(backend.cast(), to.as_ptr());
+                } else {
+                    tracing::warn!("could not store an occurrence at the new time of its series");
+                }
+            }
+        }
+    }
+}
+
+/// The text of `event`.
+///
+/// # Safety
+///
+/// `event` must be live.
+unsafe fn text_of(event: *mut ICalComponent) -> Option<String> {
+    // SAFETY: the contract of this function.
+    unsafe { take_string(i_cal_component_as_ical_string(event)) }
+}
