@@ -6,12 +6,17 @@
 //! If the user drags a whole series, Evolution changes only its start and its end. The deleted and
 //! the changed days, and the end of the rule, still have the old time. A deleted day would then
 //! return, a changed day would show two times, and the last day could get lost.
+//!
+//! The same occurs if the user selects another time zone, or changes the series to or from
+//! "all day".
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::ToSpan;
 use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use jmap_ical::event::rule_has_occurrence;
+use jmap_ical::new_zone_name;
 use jmap_proto::calendars::CalendarEvent;
 use jmap_proto::text::escape_pointer_segment;
 use serde_json::{Map, Value, json};
@@ -23,6 +28,8 @@ use crate::patch::unescaped;
 const OVERRIDES: &str = "recurrenceOverrides";
 const RULE: &str = "recurrenceRule";
 const START: &str = "start";
+const TIME_ZONE: &str = "timeZone";
+const ALL_DAY: &str = "showWithoutTime";
 
 /// `current` with its days at the time that they have in `was`, the event that the user edited.
 ///
@@ -76,10 +83,14 @@ fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Opt
 pub(crate) fn with_days_before(
     current: CalendarEvent,
     old: &CalendarEvent,
-    mut sent: impl Iterator<Item = CalendarEvent>,
+    sent: impl Iterator<Item = CalendarEvent>,
 ) -> CalendarEvent {
+    let sent: Vec<CalendarEvent> = sent.collect();
+    if let Some(shown) = with_old_kind(&current, old, &sent) {
+        return shown;
+    }
     let now = time_of_days(&current);
-    let has_landed = now.is_some() && sent.any(|sent| time_of_days(&sent) == now);
+    let has_landed = now.is_some() && sent.iter().any(|sent| time_of_days(sent) == now);
     let before = time_of_days(old).filter(|_| has_landed);
     let shown = before.and_then(|before| with_days_at(&current, old, before));
     shown.unwrap_or(current)
@@ -88,22 +99,31 @@ pub(crate) fn with_days_before(
 /// Gives the days of the series the time that the start has after `patch`.
 ///
 /// `held` is the event on the server. `patch` is a change of `shown`, which is `held` or the
-/// result of [`with_shown_days`]. The new `patch` is a change of `held`. `edited` is the text that
-/// the user saved, or `None` for a text from another person.
+/// result of [`with_shown_days`]. The new `patch` is a change of `held`. The user changed `was` to
+/// `edited`. `texts` has the texts of these two, or `None` for a text from another person.
 pub(crate) fn move_days_with_start(
     patch: &mut Map<String, Value>,
     held: &CalendarEvent,
     shown: Option<&CalendarEvent>,
-    was: &CalendarEvent,
-    edited: Option<&str>,
+    [was, edited]: [&CalendarEvent; 2],
+    texts: Option<[&str; 2]>,
 ) {
+    // If another client selected the new zone, the ids of the user stay as they are.
+    let kind = Kind::after(patch, held);
+    if let Some(texts) = texts
+        && kind != Kind::of(was)
+        && kind == Kind::of(edited)
+    {
+        move_days_to_other_kind(patch, held, shown, was, texts);
+        return;
+    }
     let start = patch.get(START).and_then(Value::as_str);
     let start = start.or(held.start.as_deref()).and_then(time_of);
     let (Some(new), Some(old)) = (start.map(str::to_owned), time_of_days(held)) else {
         return;
     };
     let is_single = patch.get(RULE).is_some_and(Value::is_null);
-    let is_other_kind = ["timeZone", "showWithoutTime"]
+    let is_other_kind = [TIME_ZONE, ALL_DAY]
         .iter()
         .any(|property| patch.contains_key(*property));
     if shown.is_none() && (is_single || is_other_kind) {
@@ -132,7 +152,8 @@ pub(crate) fn move_days_with_start(
     };
     let mut new_days = days.keys().filter(is_other).filter(|id| is_new(id));
     let can_be_between = held.time_zone == was.time_zone && new_days.next().is_some();
-    let added = edited.filter(|_| can_be_between).map(added_days);
+    let texts = texts.filter(|_| can_be_between);
+    let added = texts.map(|[_, edited]| added_days(edited));
     // Offline, the user moved the series, changed this day and moved the series again. An
     // additional occurrence at another time has an RDATE.
     let is_between = |id: &String| {
@@ -164,6 +185,256 @@ pub(crate) fn move_days_with_start(
         days.entry(at_time(&id, &new)).or_insert(own);
     }
     set_overrides(patch, held, days);
+}
+
+/// The time zone of an event, and whether it takes whole days.
+#[derive(PartialEq)]
+struct Kind {
+    zone: Option<String>,
+    is_all_day: bool,
+}
+
+impl Kind {
+    fn of(event: &CalendarEvent) -> Self {
+        Self {
+            zone: event.time_zone.clone(),
+            is_all_day: event.show_without_time == Some(true),
+        }
+    }
+
+    /// The kind of `held` after `patch`.
+    fn after(patch: &Map<String, Value>, held: &CalendarEvent) -> Self {
+        let Self { zone, is_all_day } = Self::of(held);
+        Self {
+            zone: patch
+                .get(TIME_ZONE)
+                .map_or(zone, |zone| zone.as_str().map(str::to_owned)),
+            is_all_day: patch
+                .get(ALL_DAY)
+                .map_or(is_all_day, |flag| flag == &Value::Bool(true)),
+        }
+    }
+}
+
+/// [`move_days_with_start`] for a series with another time zone, or to or from "all day".
+///
+/// Evolution writes the old days in the old time zone. In `patch`, they are thus at the same
+/// instant as before, which is not a day of the series any more.
+fn move_days_to_other_kind(
+    patch: &mut Map<String, Value>,
+    held: &CalendarEvent,
+    shown: Option<&CalendarEvent>,
+    was: &CalendarEvent,
+    [before, edited]: [&str; 2],
+) {
+    let (old, new) = (Kind::of(was), Kind::after(patch, held));
+    let start = patch.get(START).and_then(Value::as_str);
+    let Some(start) = start.or(held.start.as_deref()).map(str::to_owned) else {
+        return;
+    };
+    let (Some(new_time), Some(_)) = (time_of(&start), one_time_of(was)) else {
+        return;
+    };
+    if patch.get(RULE).is_some_and(Value::is_null) {
+        return;
+    }
+    let new_id = |id: &str| new_id(id, was, &old, &start, &new);
+    if rule_lines(before) == rule_lines(edited) {
+        patch.remove(RULE);
+        let has_landed = Kind::of(held) == new;
+        if let Some(rule) = held.recurrence_rule.as_ref().filter(|_| !has_landed)
+            && let Some(last) = rule
+                .until
+                .as_deref()
+                .and_then(|until| last_day(until, held))
+        {
+            let mut rule = rule.clone();
+            rule.until = Some(new_id(&last));
+            patch.insert(RULE.to_owned(), json!(rule));
+        }
+    }
+    let Some(days) = overrides_after(patch, shown.unwrap_or(held)) else {
+        return;
+    };
+    // The patch has the days of the edited text at the
+    // same instant in the new zone, and the days that the user did not see at the old time.
+    let (mut edited_days, mut other_days, mut left) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for (id, own) in days {
+        let same_instant = in_zone(&id, new.zone.as_deref(), old.zone.as_deref());
+        if let Some(old_id) = same_instant.filter(|id| is_regular(was, id)) {
+            edited_days.push((id, old_id, own));
+        } else if is_regular(was, &id) {
+            other_days.push((id.clone(), id, own));
+        } else {
+            left.insert(id, own);
+        }
+    }
+    if edited_days.is_empty() && other_days.is_empty() {
+        return;
+    }
+    for (id, old_id, mut own) in edited_days.into_iter().chain(other_days) {
+        if let Some(own) = own.as_object_mut() {
+            follow_series(own, [&id, &old_id], &old, &new, new_time);
+        }
+        left.entry(new_id(&old_id)).or_insert(own);
+    }
+    set_overrides(patch, held, left);
+}
+
+/// The id of the old day `id` of `was` in a series with the start `start` and another kind.
+fn new_id(id: &str, was: &CalendarEvent, old: &Kind, start: &str, new: &Kind) -> String {
+    let id = at_time(id, time_of(start).unwrap_or_default());
+    // The same instant can be the day before or the day after in the new zone.
+    let days = was
+        .start
+        .as_deref()
+        .and_then(|was| days_between(was, start));
+    let is_zone_only = !old.is_all_day && !new.is_all_day;
+    let days = days.filter(|days| is_zone_only && days.abs() == 1);
+    let later = days.and_then(|days| {
+        let id: DateTime = id.parse().ok()?;
+        id.checked_add(days.days()).ok()
+    });
+    later.map_or(id, |later| later.to_string())
+}
+
+/// `current` with the start, the kind and the ids of the days of `old`.
+///
+/// `None` if no update in `sent` gave the series the kind that it has now.
+fn with_old_kind(
+    current: &CalendarEvent,
+    old: &CalendarEvent,
+    sent: &[CalendarEvent],
+) -> Option<CalendarEvent> {
+    let (was, now) = (Kind::of(old), Kind::of(current));
+    let has_landed = |sent: &&CalendarEvent| Kind::of(sent) == now && sent.start == current.start;
+    let sent = sent.iter().find(has_landed).filter(|_| was != now)?;
+    let start = current.start.as_deref()?;
+    one_time_of(old)?;
+    let mut shown = current.clone();
+    shown.start.clone_from(&old.start);
+    shown.time_zone.clone_from(&old.time_zone);
+    shown.show_without_time = old.show_without_time;
+    if current.duration == sent.duration {
+        shown.duration.clone_from(&old.duration);
+    }
+    if let (Some(rule), Some(before)) = (&mut shown.recurrence_rule, &old.recurrence_rule)
+        && let Some(last) = before
+            .until
+            .as_deref()
+            .and_then(|until| last_day(until, old))
+        && rule.until == Some(new_id(&last, old, &was, start, &now))
+    {
+        rule.until.clone_from(&before.until);
+    }
+    let days = old.recurrence_overrides.iter().flat_map(BTreeMap::keys);
+    let sent_days = sent.recurrence_overrides.iter().flat_map(BTreeMap::keys);
+    let sent_days =
+        sent_days.filter_map(|id| in_zone(id, now.zone.as_deref(), was.zone.as_deref()));
+    let days: BTreeSet<String> = days.cloned().chain(sent_days).collect();
+    if let Some(held) = &mut shown.recurrence_overrides {
+        let old_days = days.into_iter().filter(|id| is_regular(old, id));
+        let moved: Vec<_> = old_days
+            .filter_map(|id| Some((held.remove(&new_id(&id, old, &was, start, &now))?, id)))
+            .collect();
+        held.extend(moved.into_iter().map(|(own, id)| (id, own)));
+    }
+    Some(shown)
+}
+
+/// Removes the time of the day `ids` from `own` if it only repeats the old time of the series.
+///
+/// A day at its own time keeps it, but a series of whole days has no times.
+fn follow_series(
+    own: &mut Map<String, Value>,
+    ids: [&String; 2],
+    old: &Kind,
+    new: &Kind,
+    new_time: &str,
+) {
+    let has_other_unit = old.is_all_day != new.is_all_day;
+    if new.is_all_day
+        && let Some(length) = own.get("duration").and_then(Value::as_str)
+        && length.contains('T')
+    {
+        own.remove("duration");
+    }
+    let Some(start) = own.get(START).and_then(Value::as_str) else {
+        return;
+    };
+    let zone = own.get(TIME_ZONE).and_then(Value::as_str);
+    let has_old_zone = zone.is_none() || zone == old.zone.as_deref();
+    let day = |start: &str| start.split('T').next().map(str::to_owned);
+    let is_same_day = has_other_unit && day(start) == day(ids[1]);
+    if is_same_day || has_old_zone && ids.iter().any(|id| *id == start) {
+        own.remove(START);
+        own.remove(TIME_ZONE);
+    } else if has_other_unit {
+        let start = at_time(start, new_time);
+        own.insert(START.to_owned(), json!(start));
+        own.remove(TIME_ZONE);
+    }
+}
+
+/// The parts of each rule of the series in `text`.
+fn rule_lines(text: &str) -> Vec<BTreeSet<String>> {
+    let parts = text.match_indices("BEGIN:VEVENT");
+    let mut parts = parts.map(|(at, _)| own_lines(&text[at..]));
+    let series = parts.find(|lines| !lines.iter().any(|l| is_line_of(l, "RECURRENCE-ID")));
+    let lines = series.unwrap_or_default().into_iter();
+    let rules = lines.filter(|line| is_line_of(line, "RRULE"));
+    let parts = |line: String| {
+        let rule = line.split_once(':').map_or("", |(_, rule)| rule.trim_end());
+        rule.split(';').map(str::to_owned).collect()
+    };
+    rules.map(parts).collect()
+}
+
+/// Whether the rule of `event` ends at the time of its start, because the editor wrote this end.
+///
+/// `text` is the text of `event`. An end that is a date and a time is older than "all day".
+fn has_end_at_start(event: &CalendarEvent, text: &str) -> bool {
+    let until = event.recurrence_rule.as_ref();
+    let until = until.and_then(|rule| time_of(rule.until.as_deref()?));
+    let is_at_start = until.is_some() && until == event.start.as_deref().and_then(time_of);
+    let mut rules = own_lines(text).into_iter();
+    let rule = rules.find(|line| is_line_of(line, "RRULE"));
+    let end = rule.and_then(|rule| Some(rule.split_once("UNTIL=")?.1.to_owned()));
+    let end = end.as_deref().and_then(|end| end.split(';').next());
+    let is_day = end.is_some_and(|end| !end.contains('T'));
+    is_at_start && (event.show_without_time != Some(true) || is_day)
+}
+
+/// The last possible start of `event` before its end `until`.
+fn last_day(until: &str, event: &CalendarEvent) -> Option<String> {
+    let start = time_of(event.start.as_deref()?)?;
+    let last = at_time(until, start);
+    if start <= time_of(until)? {
+        return Some(last);
+    }
+    let last: DateTime = last.parse().ok()?;
+    Some(last.checked_sub(1.day()).ok()?.to_string())
+}
+
+/// The number of days from the day of `from` to the day of `to`.
+fn days_between(from: &str, to: &str) -> Option<i32> {
+    let day = |start: &str| Some(start.parse::<DateTime>().ok()?.date());
+    Some(day(from)?.until(day(to)?).ok()?.get_days())
+}
+
+/// The local time `local` of the zone `from` as a local time of the zone `to`.
+///
+/// EDS writes a day that the user deletes offline in UTC, also if the series has no zone. Thus no
+/// zone is UTC here. `None` if a zone has a definition of its own.
+fn in_zone(local: &str, from: Option<&str>, to: Option<&str>) -> Option<String> {
+    let zone = |name: &str| {
+        let new_name = || TimeZone::get(new_zone_name(name)?).ok();
+        TimeZone::get(name).ok().or_else(new_name)
+    };
+    let zone = |name: Option<&str>| name.map_or(Some(TimeZone::UTC), zone);
+    let (from, to) = (zone(from)?, zone(to)?);
+    let instant = from.to_timestamp(local.parse().ok()?).ok()?;
+    Some(to.to_datetime(instant).to_string())
 }
 
 /// Replaces the changes of single occurrences in `patch` with those from `held` to `days`.
@@ -203,13 +474,20 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
     let mut shown = lines.clone();
     shown[at("DTSTART")?] = lines[at("RECURRENCE-ID")?].replacen("RECURRENCE-ID", "DTSTART", 1);
     let (was, mut now) = (event_of(&shown)?, event_of(&lines)?);
-    if was.time_zone != now.time_zone || was.show_without_time != now.show_without_time {
-        return None;
-    }
     let mut patch = Map::from_iter([(START.to_owned(), json!(now.start))]);
-    move_days_with_start(&mut patch, &was, None, &was, None);
+    if Kind::of(&was) == Kind::of(&now) {
+        move_days_with_start(&mut patch, &was, None, [&was, &now], None);
+    } else {
+        patch.insert(TIME_ZONE.to_owned(), json!(now.time_zone));
+        patch.insert(ALL_DAY.to_owned(), json!(now.show_without_time));
+        patch.insert(OVERRIDES.to_owned(), json!(now.recurrence_overrides));
+        move_days_to_other_kind(&mut patch, &was, None, &was, [edited, edited]);
+    }
+    let is_other_kind = Kind::of(&was) != Kind::of(&now);
     let is_moved = |property: &str| patch.keys().any(|path| path.starts_with(property));
-    let (has_new_end, has_new_days) = (is_moved(RULE), is_moved(OVERRIDES));
+    // The lines of the days name the old kind, also if the ids stay equal.
+    let has_new_days = is_moved(OVERRIDES) || is_other_kind && was.recurrence_overrides.is_some();
+    let has_new_end = is_moved(RULE) && !has_end_at_start(&now, edited);
     if !has_new_end && !has_new_days {
         return None;
     }
@@ -234,12 +512,16 @@ pub fn part_at_new_time(edited: &str) -> Option<String> {
 
 /// The time of the day of each regular occurrence, or `None` if they have no common one.
 fn time_of_days(event: &CalendarEvent) -> Option<&str> {
+    one_time_of(event).filter(|_| event.show_without_time != Some(true))
+}
+
+/// [`time_of_days`], or midnight for a series of whole days.
+fn one_time_of(event: &CalendarEvent) -> Option<&str> {
     let rule = event.recurrence_rule.as_ref()?;
     let is_daily = !["hourly", "minutely", "secondly"].contains(&rule.frequency.as_str());
     let parts = [&rule.by_hour, &rule.by_minute, &rule.by_second];
     let has_one_time = is_daily && parts.iter().all(|part| part.is_none());
-    let is_timed = has_one_time && event.show_without_time != Some(true);
-    time_of(event.start.as_deref()?).filter(|_| is_timed)
+    time_of(event.start.as_deref()?).filter(|_| has_one_time)
 }
 
 /// The time of a local date and time.

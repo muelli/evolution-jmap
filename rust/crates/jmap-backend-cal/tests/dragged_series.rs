@@ -422,3 +422,393 @@ fn the_days_of_the_user_follow_a_series_that_another_client_moved() {
     });
     assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
 }
+
+/// The start line `name` of the series, in the zone or of the kind `kind`.
+fn time_line(name: &str, kind: &str, day: &str, hour: u32) -> String {
+    match kind {
+        "" => format!("{name}:{day}T{hour:02}0000\r\n"),
+        "Etc/UTC" => format!("{name}:{day}T{hour:02}0000Z\r\n"),
+        "all day" => format!("{name};VALUE=DATE:{day}\r\n"),
+        _ => format!("{name};TZID={kind}:{day}T{hour:02}0000\r\n"),
+    }
+}
+
+/// Whether `line` is the end of the event. Evolution replaces a length with an end.
+fn is_end(line: &str) -> bool {
+    line.starts_with("DTEND") || line.starts_with("DURATION")
+}
+
+/// Moves the series to `hour` on `day` in the zone or of the kind `kind`. Evolution keeps each
+/// other line.
+fn move_to_kind(fixture: &Fixture, kind: &str, day: &str, hour: u32) {
+    let shown = row(fixture);
+    let edited: String = shown
+        .lines()
+        .map(|line| match line {
+            _ if line.starts_with("DTSTART") => time_line("DTSTART", kind, day, hour),
+            _ if is_end(line) && kind == "all day" => time_line("DTEND", kind, "20261229", 0),
+            _ if is_end(line) => time_line("DTEND", kind, day, hour + 1),
+            _ => format!("{line}\r\n"),
+        })
+        .collect();
+    fixture.modify_all(&edited).unwrap();
+}
+
+/// Moves a series of `from` at 10:00 to `hour` in `to`, and checks its days and its end.
+fn check_other_kind(from: &str, to: &str, hour: u32) {
+    let overrides = json!({
+        "2026-12-29T10:00:00": {"excluded": true},
+        "2026-12-30T10:00:00": {"title": "Own"},
+    });
+    for (rule, is_online) in [(true, true), (true, false), (false, true), (false, false)] {
+        let name = format!("{from:?} {to:?} {hour} until={rule} online={is_online}");
+        let until = json!({"until": "2027-01-01T10:00:00"});
+        let rule = if rule { until } else { json!({"count": 5}) };
+        let zone = Some(from).filter(|zone| !zone.is_empty());
+        let (fixture, _) = with_series(zone, rule, overrides.clone());
+        fixture.set_online(is_online);
+        move_to_kind(&fixture, to, "20261228", hour);
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let wanted = json!({
+            at("2026-12-29"): {"excluded": true},
+            at("2026-12-30"): {"title": "Own"},
+        });
+        assert_eq!(event["start"], json!(at("2026-12-28")), "{name}: {event}");
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+        let until = event["recurrenceRule"]["until"].as_str();
+        let last = at("2027-01-01");
+        assert!(until.is_none_or(|until| until == last), "{name}: {event}");
+        let day = match to {
+            "all day" => "20261230".to_owned(),
+            _ => format!("20261230T{hour:02}0000"),
+        };
+        assert_rows(&fixture, &[&day], &name);
+    }
+}
+
+#[test]
+fn a_series_in_another_time_zone_keeps_its_days() {
+    for (to, hour) in [("America/New_York", 10), ("Pacific/Auckland", 10)] {
+        check_other_kind("Europe/Berlin", to, hour);
+    }
+}
+
+#[test]
+fn a_series_at_the_same_instant_in_another_time_zone_keeps_its_days() {
+    for (to, hour) in [("America/New_York", 4), ("Pacific/Auckland", 22)] {
+        check_other_kind("Europe/Berlin", to, hour);
+    }
+}
+
+#[test]
+fn a_series_from_or_to_utc_keeps_its_days() {
+    check_other_kind("Europe/Berlin", "Etc/UTC", 10);
+    check_other_kind("Etc/UTC", "Europe/Berlin", 12);
+}
+
+#[test]
+fn a_series_with_a_new_time_and_with_or_without_a_zone_keeps_its_days() {
+    check_other_kind("Europe/Berlin", "", 14);
+    check_other_kind("", "Europe/Berlin", 14);
+}
+
+#[test]
+fn a_series_that_becomes_all_day_keeps_its_days() {
+    check_other_kind("Europe/Berlin", "all day", 0);
+    check_other_kind("", "all day", 0);
+    // The day starts on another day in UTC.
+    check_other_kind("Pacific/Auckland", "all day", 0);
+}
+
+/// The user changes an "all day" series to a series at 14:00.
+#[test]
+fn an_all_day_series_that_gets_a_time_keeps_its_days() {
+    for (zone, is_online) in [
+        ("Europe/Berlin", true),
+        ("Europe/Berlin", false),
+        ("", false),
+    ] {
+        let name = format!("{zone:?} online={is_online}");
+        let fixture = Fixture::start();
+        let start = "2026-12-28T00:00:00";
+        let event = CalendarEvent::simple(fixture.calendar_id.clone(), "Daily", start, "P1D");
+        let mut event = serde_json::to_value(event).unwrap();
+        event["showWithoutTime"] = json!(true);
+        event["timeZone"] = Value::Null;
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "daily", "until": "2027-01-01T00:00:00"});
+        event["recurrenceOverrides"] = json!({
+            "2026-12-29T00:00:00": {"excluded": true},
+            "2026-12-30T00:00:00": {"title": "Own"},
+        });
+        fixture.create(&serde_json::from_value(event).unwrap());
+        fixture.upload_and_refresh();
+        fixture.set_online(is_online);
+        move_to_kind(&fixture, zone, "20261228", 14);
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let wanted = json!({
+            "2026-12-29T14:00:00": {"excluded": true},
+            "2026-12-30T14:00:00": {"title": "Own"},
+        });
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+        let until = &event["recurrenceRule"]["until"];
+        assert_eq!(until, "2027-01-01T14:00:00", "{name}: {event}");
+        assert_rows(&fixture, &["20261230T140000"], &name);
+    }
+}
+
+/// The new zone has the same instant on the next day, or the user selects the next day.
+#[test]
+fn the_days_of_a_series_go_to_the_next_day_with_its_start() {
+    for is_online in [true, false] {
+        let overrides = json!({
+            "2026-12-29T10:00:00": {"excluded": true},
+            "2026-12-30T10:00:00": {"title": "Own"},
+            "2026-12-31T10:00:00": {"start": "2026-12-31T16:00:00"},
+            "2027-01-20T10:00:00": {"title": "More"},
+        });
+        let (fixture, _) =
+            with_series(ZONES[0], json!({"until": "2027-01-01T10:00:00"}), overrides);
+        fixture.set_online(is_online);
+        move_to_kind(&fixture, "Pacific/Auckland", "20261229", 1);
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let days = event["recurrenceOverrides"].as_object().unwrap();
+        assert_eq!(
+            days["2026-12-30T01:00:00"],
+            json!({"excluded": true}),
+            "{event}"
+        );
+        assert_eq!(
+            days["2026-12-31T01:00:00"],
+            json!({"title": "Own"}),
+            "{event}"
+        );
+        let own = json!({"start": "2026-12-31T16:00:00", "timeZone": "Europe/Berlin"});
+        assert_eq!(days["2027-01-01T01:00:00"], own, "{event}");
+        // An additional day stays at its instant.
+        let more = &days["2027-01-20T22:00:00"];
+        assert_eq!(more["title"], "More", "{event}");
+        assert_eq!(days.len(), 4, "{event}");
+        assert_eq!(
+            event["recurrenceRule"]["until"], "2027-01-02T01:00:00",
+            "{event}"
+        );
+    }
+}
+
+/// The user selects a new end in the same save. Evolution writes it at the new time.
+#[test]
+fn a_new_end_stays_in_another_time_zone() {
+    let (fixture, _) = with_series(ZONES[0], json!({"until": "2027-01-01T10:00:00"}), json!({}));
+    let shown = row(&fixture);
+    let rule = shown
+        .lines()
+        .find(|line| line.starts_with("RRULE"))
+        .unwrap();
+    let start = shown
+        .lines()
+        .find(|line| line.starts_with("DTSTART"))
+        .unwrap();
+    let edited = shown
+        .replacen(rule, "RRULE:FREQ=DAILY;UNTIL=20270104T210000Z", 1)
+        .replacen(start, "DTSTART;TZID=Pacific/Auckland:20261228T100000", 1);
+    fixture.modify_all(&edited).unwrap();
+    let event = on_server(&fixture, "Daily");
+    assert_eq!(
+        event["recurrenceRule"]["until"], "2027-01-05T10:00:00",
+        "{event}"
+    );
+}
+
+/// The answer of the save gets lost, so the second upload finds the series in the new zone.
+#[test]
+fn a_series_in_another_time_zone_keeps_its_days_after_a_lost_answer() {
+    for (is_changed_again, title) in [(false, "Own"), (true, "Newer")] {
+        let overrides = json!({
+            "2026-12-29T10:00:00": {"excluded": true},
+            "2026-12-30T10:00:00": {"title": "Own"},
+        });
+        let (fixture, _) =
+            with_series(ZONES[0], json!({"until": "2027-01-01T10:00:00"}), overrides);
+        fixture.set_online(false);
+        move_to_kind(&fixture, "America/New_York", "20261228", 10);
+        fixture.refusal.0.store(true, Ordering::SeqCst);
+        fixture.set_online(true);
+        fixture.refusal.0.store(false, Ordering::SeqCst);
+        if is_changed_again {
+            fixture.set_online(false);
+            let rows = fixture.backend.cached_components().into_values();
+            let mut rows = rows.filter(|row| row.contains("RECURRENCE-ID"));
+            let again = rows.next().unwrap();
+            let again = again.replacen("SUMMARY:Own", "SUMMARY:Newer", 1);
+            fixture.save(&again, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            fixture.set_online(true);
+        }
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "Daily");
+        let wanted = json!({
+            "2026-12-29T10:00:00": {"excluded": true},
+            "2026-12-30T10:00:00": {"title": title},
+        });
+        assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+        assert_eq!(
+            event["recurrenceRule"]["until"], "2027-01-01T10:00:00",
+            "{event}"
+        );
+    }
+}
+
+/// Another client deletes a day while the user selects another time zone offline.
+#[test]
+fn a_series_in_another_time_zone_keeps_the_days_of_another_client() {
+    let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), json!({}));
+    fixture.set_online(false);
+    move_to_kind(&fixture, "America/New_York", "20261228", 14);
+    let days = json!({
+        "2026-12-29T10:00:00": {"excluded": true},
+        "2026-12-30T10:00:00": {"title": "Theirs"},
+    });
+    let patch = json!({ "recurrenceOverrides": days });
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, patch).unwrap();
+    fixture.set_online(true);
+    let wanted = json!({
+        "2026-12-29T14:00:00": {"excluded": true},
+        "2026-12-30T14:00:00": {"title": "Theirs"},
+    });
+    let event = on_server(&fixture, "Daily");
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+}
+
+/// The user selects another zone, or "all day", for an occurrence and all later ones.
+#[test]
+fn a_new_later_series_of_another_kind_keeps_its_days_and_its_last_day() {
+    let gone = json!({"2026-12-31T10:00:00": {"excluded": true}});
+    for (zone, kind, hour) in [
+        (ZONES[0], "America/New_York", 10),
+        (ZONES[0], "Pacific/Auckland", 10),
+        (ZONES[0], "all day", 0),
+        // The end is on another day in UTC.
+        (ZONES[1], "all day", 0),
+        (ZONES[2], "America/New_York", 10),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{zone:?} {kind} online={is_online}");
+            let until = json!({"until": "2027-01-04T10:00:00"});
+            let (fixture, _) = with_series(zone, until, gone.clone());
+            let shown = row(&fixture).replace("20261228", "20261230");
+            let lines = shown.lines().map(|line| match line {
+                _ if line.starts_with("DTSTART") => {
+                    let id = line.replacen("DTSTART", "RECURRENCE-ID", 1);
+                    format!("{id}\r\n{}", time_line("DTSTART", kind, "20261230", hour))
+                }
+                _ if is_end(line) && kind == "all day" => time_line("DTEND", kind, "20261231", 0),
+                _ if is_end(line) => time_line("DTEND", kind, "20261230", hour + 1),
+                _ => format!("{line}\r\n"),
+            });
+            let edited = lines.collect::<String>();
+            let edited = edited.replacen("SUMMARY:Daily", "SUMMARY:Later", 1);
+            fixture.set_online(is_online);
+            fixture
+                .save(&edited, Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE))
+                .unwrap();
+            fixture.set_online(true);
+            let new = on_server(&fixture, "Later");
+            let at = |day: &str| format!("{day}T{hour:02}:00:00");
+            assert_eq!(new["start"], json!(at("2026-12-30")), "{name}: {new}");
+            let until = &new["recurrenceRule"]["until"];
+            assert_eq!(until, &json!(at("2027-01-04")), "{name}: {new}");
+            let wanted = json!({at("2026-12-31"): {"excluded": true}});
+            assert_eq!(new["recurrenceOverrides"], wanted, "{name}: {new}");
+        }
+    }
+}
+
+/// EDS writes a day that the user deletes offline in UTC.
+#[test]
+fn a_day_that_the_user_deletes_before_the_move_stays_deleted() {
+    for (from, to, hour) in [
+        ("Europe/Berlin", "America/New_York", 10),
+        ("Europe/Berlin", "", 14),
+        ("Europe/Berlin", "all day", 0),
+        ("", "America/New_York", 10),
+        ("", "all day", 0),
+    ] {
+        let zone = Some(from).filter(|zone| !zone.is_empty());
+        let (fixture, id) = with_series(zone, json!({"count": 5}), json!({}));
+        fixture.set_online(false);
+        fixture.remove_one(id.as_str(), Some("20261229T100000"));
+        move_to_kind(&fixture, to, "20261228", hour);
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Daily");
+        let day = format!("2026-12-29T{hour:02}:00:00");
+        let wanted = json!({day: {"excluded": true}});
+        assert_eq!(
+            event["recurrenceOverrides"], wanted,
+            "{from:?} {to:?}: {event}"
+        );
+    }
+}
+
+/// Evolution can write the end of the new series at its new time.
+#[test]
+fn a_new_later_series_keeps_an_end_that_the_editor_wrote() {
+    for (kind, hour, end) in [
+        ("Europe/Berlin", 8, "20270104T070000Z"),
+        ("Europe/Berlin", 14, "20270104T130000Z"),
+        ("America/New_York", 8, "20270104T130000Z"),
+        ("Pacific/Auckland", 8, "20270103T190000Z"),
+        ("Pacific/Auckland", 14, "20270104T010000Z"),
+        ("all day", 0, "20270104"),
+    ] {
+        let until = json!({"until": "2027-01-04T10:00:00"});
+        let (fixture, _) = with_series(ZONES[0], until, json!({}));
+        let shown = row(&fixture).replace("20261228", "20261230");
+        let lines = shown.lines().map(|line| match line {
+            _ if line.starts_with("DTSTART") => {
+                let id = line.replacen("DTSTART", "RECURRENCE-ID", 1);
+                format!("{id}\r\n{}", time_line("DTSTART", kind, "20261230", hour))
+            }
+            _ if is_end(line) && kind == "all day" => time_line("DTEND", kind, "20261231", 0),
+            _ if is_end(line) => time_line("DTEND", kind, "20261230", hour + 1),
+            _ if line.starts_with("RRULE") => format!("RRULE:FREQ=DAILY;UNTIL={end}\r\n"),
+            _ => format!("{line}\r\n"),
+        });
+        let edited = lines.collect::<String>();
+        let edited = edited.replacen("SUMMARY:Daily", "SUMMARY:Later", 1);
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&edited, scope).unwrap();
+        let new = on_server(&fixture, "Later");
+        let last = format!("2027-01-04T{hour:02}:00:00");
+        assert_eq!(
+            new["recurrenceRule"]["until"],
+            json!(last),
+            "{kind} {hour}: {new}"
+        );
+    }
+}
+
+/// The answer gets lost, and the new zone has the same instant on the next day.
+#[test]
+fn a_series_moves_to_the_next_day_one_time_if_the_answer_gets_lost() {
+    let gone = json!({"2026-12-29T10:00:00": {"excluded": true}});
+    let until = json!({"until": "2027-01-01T10:00:00"});
+    let (fixture, _) = with_series(ZONES[0], until, gone);
+    fixture.set_online(false);
+    move_to_kind(&fixture, "Pacific/Auckland", "20261229", 1);
+    fixture.refusal.0.store(true, Ordering::SeqCst);
+    fixture.set_online(true);
+    fixture.refusal.0.store(false, Ordering::SeqCst);
+    fixture.upload_and_refresh();
+    let event = on_server(&fixture, "Daily");
+    let wanted = json!({"2026-12-30T01:00:00": {"excluded": true}});
+    assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+    let until = &event["recurrenceRule"]["until"];
+    assert_eq!(until, "2027-01-02T01:00:00", "{event}");
+}
