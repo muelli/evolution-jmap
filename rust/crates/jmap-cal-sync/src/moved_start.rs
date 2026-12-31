@@ -479,26 +479,40 @@ pub(crate) fn later_days(was: &CalendarEvent, start: &str, new: &Kind, now: &Cal
     days
 }
 
-/// How many days later each day of the weekly series `was` is, if `now` has the start `start`.
+/// How many days later each day of the series `was` is, if `now` has the start `start`.
 ///
-/// Such a series is always on the day of the week of its start. `None` if one of the two rules is
-/// different, for example if it names more days than this one.
+/// A weekly series is always on the day of the week of its start. A series with an interval, for
+/// example each second week or day, is only in the weeks or on the days that its start selects.
+/// `None` for each other rule, for example if it names more days than this one.
 pub(crate) fn weekday_shift(was: &CalendarEvent, start: &str, now: &CalendarEvent) -> Option<i32> {
-    let follows = |event: &CalendarEvent, start: &str| {
+    let period = |event: &CalendarEvent, start: &str| {
         let rule = event.recurrence_rule.as_ref()?;
+        one_time_of(event)?;
+        let interval = i32::try_from(rule.interval.unwrap_or(1)).ok()?;
+        if rule.frequency == "daily" {
+            let is_regular = rule.by_day.is_none() && rule.by_month_day.is_none();
+            return (interval > 1 && is_regular && rule.by_month.is_none()).then_some(interval);
+        }
         let day = start.parse::<DateTime>().ok()?.weekday();
         let day = WEEKDAYS[usize::try_from(day.to_monday_zero_offset()).ok()?];
         let names_other = |days: &Vec<NDay>| !matches!(&days[..], [only] if only.day == day);
-        let is_weekly = rule.frequency == "weekly" && one_time_of(event).is_some();
-        (is_weekly && !rule.by_day.as_ref().is_some_and(names_other)).then_some(())
+        let is_regular = !rule.by_day.as_ref().is_some_and(names_other);
+        (rule.frequency == "weekly" && is_regular).then(|| interval.saturating_mul(7))
     };
     let old = was.start.as_deref()?;
-    follows(was, old)?;
-    follows(now, start)?;
-    Some(days_between(old, start)? % 7)
+    let (before, after) = (period(was, old)?, period(now, start)?);
+    let is_weekly =
+        |event: &CalendarEvent| Some(event.recurrence_rule.as_ref()?.frequency == "weekly");
+    let period = match before == after {
+        true => before,
+        // The user also selected a different interval.
+        false if is_weekly(was)? && is_weekly(now)? => 7,
+        false => return None,
+    };
+    Some(days_between(old, start)? % period)
 }
 
-/// Whether the weekly series `now` is on a different day of the week than `was`.
+/// Whether the series `now` is on other days than `was`, see [`weekday_shift`].
 pub(crate) fn is_other_weekday(was: &CalendarEvent, now: &CalendarEvent) -> bool {
     let start = now.start.as_deref();
     let days = start.and_then(|start| weekday_shift(was, start, now));
@@ -996,6 +1010,20 @@ mod tests {
             ("WEEKLY;BYDAY=MO,WE", "29", "WEEKLY;BYDAY=TU,TH", None),
             ("DAILY", "29", "DAILY", None),
             (weekly, "29", "DAILY", None),
+            ("WEEKLY;INTERVAL=2", "14", "WEEKLY;INTERVAL=2", Some(0)),
+            ("WEEKLY;INTERVAL=2", "21", "WEEKLY;INTERVAL=2", Some(-7)),
+            ("WEEKLY;INTERVAL=2", "20", "WEEKLY;INTERVAL=2", Some(-8)),
+            ("WEEKLY;INTERVAL=2", "21", "WEEKLY", Some(0)),
+            ("DAILY;INTERVAL=7", "31", "WEEKLY", Some(3)),
+            ("DAILY;INTERVAL=2", "31", "WEEKLY", None),
+            ("DAILY;INTERVAL=2", "31", "DAILY;INTERVAL=2", Some(1)),
+            ("DAILY;INTERVAL=2", "30", "DAILY;INTERVAL=2", Some(0)),
+            (
+                "DAILY;INTERVAL=2;BYDAY=MO",
+                "31",
+                "DAILY;INTERVAL=2;BYDAY=MO",
+                None,
+            ),
         ] {
             let (was, now) = (series("28", was), series(now, new_rule));
             let start = now.start.clone().unwrap();

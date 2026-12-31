@@ -2729,6 +2729,51 @@ fn the_days_of_a_weekly_series_go_to_its_new_day_of_the_week() {
     }
 }
 
+/// A series that repeats each second week goes to the weeks between, and a series that repeats each
+/// second day goes to the days between. The two
+/// numbers are the deleted and the changed day.
+#[test]
+fn the_days_of_a_series_with_an_interval_go_to_the_weeks_or_days_between() {
+    let each_second_week = json!({"frequency": "weekly", "interval": 2, "count": 6});
+    let each_second_day = json!({"frequency": "daily", "interval": 2, "count": 9});
+    for (rule, to_start, hour, old_days, new_days) in [
+        (&each_second_week, "20270104", 10, [11, 25], [18, 32]),
+        (&each_second_week, "20261221", 14, [11, 25], [4, 18]),
+        // The start is one day and one week later.
+        (&each_second_week, "20270105", 10, [11, 25], [19, 33]),
+        // Two weeks later, the series still has these days.
+        (&each_second_week, "20270111", 10, [25, 39], [25, 39]),
+        (&each_second_day, "20261229", 10, [3, 5], [4, 6]),
+        (&each_second_day, "20261230", 14, [3, 5], [3, 5]),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{rule} {to_start} online={is_online}");
+            let id = |day: u32, hour: u32| match day {
+                32.. => format!("2027-02-{:02}T{hour}:00:00", day - 31),
+                _ => format!("2027-01-{day:02}T{hour}:00:00"),
+            };
+            let days = |[deleted, changed]: [u32; 2], hour| {
+                json!({
+                    id(deleted, hour): {"excluded": true},
+                    id(changed, hour): {"title": "Own"},
+                })
+            };
+            let (fixture, _) = with_series(ZONES[0], rule.clone(), days(old_days, 10));
+            fixture.set_online(is_online);
+            let edited = from_day(&row(&fixture), "Europe/Berlin", to_start, hour);
+            fixture.modify_all(&edited).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+
+            let event = on_server(&fixture, "Daily");
+            let wanted = days(new_days, hour);
+            assert_eq!(event["recurrenceOverrides"], wanted, "{name}: {event}");
+            let row = id(new_days[1], hour).replace(['-', ':'], "");
+            assert_rows(&fixture, &[row.as_str()], &name);
+        }
+    }
+}
+
 /// The rule of a weekly series on Monday, or on Tuesday after its move by `later`.
 fn weekly_rule(names_day: bool, later: u32) -> Value {
     if names_day {

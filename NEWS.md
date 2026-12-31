@@ -56,6 +56,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   Monday to Tuesday. A day that you had deleted returned, and a day that you had changed
   showed two times, also on the server. Now these days go to the new day of the week. This
   also applies to "This and Future", and to a move on another device.
+- You moved an event that repeats each second week, or each second day, to the weeks or days
+  between. A day that you had deleted returned, and a day that you had changed showed two
+  times, also on the server. Now these days move with the event.
 - The editor of a repeating event with a changed day was open for a long time, and another
   device changed the event many times. When you then saved the editor, all these changes went
   away with no message. Now Evolution tells you that it cannot save this old version.
