@@ -5986,10 +5986,15 @@ pub fn last_counted_start(text: &str) -> Option<String> {
 /// The number of occurrences that a function reads at most.
 const MAX_OCCURRENCES: usize = 100_000;
 
+/// The number of times in one day, or in one hour or minute, that a rule can name at most.
+///
+/// The reader makes all times of one period before it counts them, and a period can be a year.
+const MAX_TIMES: usize = 100;
+
 /// Tells whether the rule of `event` gives an occurrence at `id`, a key of `recurrenceOverrides`.
 ///
-/// The answer is also `false` for a rule that iCalendar does not have, and for one with too many
-/// occurrences before `id`.
+/// The answer is also `false` for a rule that iCalendar does not have, for one with too many
+/// occurrences before `id`, and for one with too many times in a day.
 pub fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
     let has_occurrence = || {
         let mut rule = event.recurrence_rule.clone()?;
@@ -6011,7 +6016,8 @@ pub fn rule_has_occurrence(event: &CalendarEvent, id: &str) -> bool {
 /// Tells whether `event` starts at a time that its rule does not give.
 ///
 /// Such a start is still the first occurrence, and `count` includes it (RFC 8984 section 4.3.3).
-/// Some iCalendar programs, for example libical, do not include it in `COUNT`.
+/// Some iCalendar programs, for example libical, do not include it in `COUNT`. The answer is
+/// `false` for a rule with too many times in a day.
 pub fn starts_off_rule(event: &CalendarEvent) -> bool {
     let first = || {
         let mut rule = event.recurrence_rule.clone()?;
@@ -6046,7 +6052,16 @@ pub fn last_start_off_rule(event: &CalendarEvent) -> Option<String> {
 }
 
 /// The local times that `rule` gives from `start` on, at most [`MAX_OCCURRENCES`].
+///
+/// The result is `None` for a rule that iCalendar does not have, or with more than [`MAX_TIMES`].
 fn starts_of(start: &str, rule: &RecurrenceRule) -> Option<Vec<String>> {
+    let times = [&rule.by_hour, &rule.by_minute, &rule.by_second];
+    let times = times.map(|list| list.as_ref().map_or(1, Vec::len));
+    let positions = rule.by_set_position.as_ref().map_or(1, Vec::len);
+    let count = times.into_iter().fold(positions, usize::saturating_mul);
+    if count > MAX_TIMES {
+        return None;
+    }
     let start = to_ical_date_time(start)?;
     // The result has local times, so the time zone makes no difference.
     let local = Ends::In(Zoned {

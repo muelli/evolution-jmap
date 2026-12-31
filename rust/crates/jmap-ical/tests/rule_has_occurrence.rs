@@ -131,3 +131,26 @@ fn a_count_includes_a_start_that_the_rule_does_not_give() {
     assert!(!rule_has_occurrence(&series(&rule), "2026-03-24T09:00:00"));
     assert!(starts_off_rule(&series(&rule)));
 }
+
+/// A sender can write such a rule. Its first year has 31 million times, and one read of it took
+/// 1.4 GB of memory.
+#[test]
+fn a_rule_with_too_many_times_in_one_day_is_not_read() {
+    let numbers = |count: u32| (0..count).collect::<Vec<_>>();
+    let seconds: Vec<_> = (1..60).collect();
+    let all = json!({"frequency": "yearly", "count": 5, "byMonth": ["3"], "byMonthDay": [2],
+        "byHour": numbers(24), "byMinute": numbers(60), "bySecond": seconds});
+    let positions = json!({"frequency": "yearly", "count": 5, "byDay": [{"day": "tu"}],
+        "bySetPosition": vec![1; 1000]});
+    for rule in [all, positions] {
+        let event = series(&rule);
+        assert!(!starts_off_rule(&event), "{rule}");
+        assert_eq!(last_start_off_rule(&event), None, "{rule}");
+        assert!(!rule_has_occurrence(&event, "2026-03-02T09:00:01"));
+    }
+    // Four times in each hour of a day.
+    let rule = json!({"frequency": "daily", "count": 3, "byHour": numbers(24),
+        "byMinute": [5, 20, 35, 50]});
+    let last = last_start_off_rule(&series(&rule));
+    assert_eq!(last.as_deref(), Some("2026-03-02T09:20:00"));
+}

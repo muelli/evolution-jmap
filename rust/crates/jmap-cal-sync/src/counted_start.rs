@@ -49,11 +49,11 @@ pub(crate) fn ical_to_event_preferring_zones(
     held: Option<&CalendarEvent>,
 ) -> Result<CalendarEvent, ICalError> {
     let mut event = jmap_ical::ical_to_event_preferring_zones(text, held)?;
-    let is_off_rule = starts_off_rule(&event);
-    let rule = event.recurrence_rule.as_mut().filter(|_| is_off_rule);
     // A count of 0 is an error in the text.
-    if let Some(count) = rule.and_then(|rule| rule.count.as_mut().filter(|count| **count > 0)) {
-        *count = count.saturating_add(1);
+    let count = event.recurrence_rule.as_ref().and_then(|rule| rule.count);
+    let count = count.filter(|count| *count > 0 && starts_off_rule(&event));
+    if let (Some(count), Some(rule)) = (count, &mut event.recurrence_rule) {
+        rule.count = Some(count.saturating_add(1));
     }
     Ok(event)
 }
