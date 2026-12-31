@@ -19,9 +19,12 @@ use crate::moved_start::{
 
 /// The series `edited` with its deleted days and its end at its new time.
 ///
-/// `was` has the series before the user moved it. `None` means "no change".
+/// `was` has the series before the user moved it. `edited` can have the id of the first
+/// occurrence, from which on the user changes the series. `None` means "no change".
 pub fn series_at_new_time(edited: &str, was: &str) -> Option<String> {
-    let lines = own_lines(edited);
+    let is_id = |line: &String| is_line_of(line, "RECURRENCE-ID");
+    let (id, lines): (Vec<_>, Vec<_>) = own_lines(edited).into_iter().partition(is_id);
+    let edited = &*as_event(&lines);
     let (before, mut now) = (event_of(&series_lines(was)?)?, event_of(&lines)?);
     name_days_in_zone(&mut now, edited);
     let is_other_kind = Kind::of(&before) != Kind::of(&now);
@@ -54,6 +57,7 @@ pub fn series_at_new_time(edited: &str, was: &str) -> Option<String> {
     if let Some(rule) = &rule {
         new.recurrence_rule = serde_json::from_value(rule.clone()).ok()?;
     }
+    let lines = id.into_iter().chain(lines).collect();
     Some(with_rules_of(lines, &new, rule.is_some(), has_new_days))
 }
 
@@ -109,7 +113,10 @@ type Series<'a> = (&'a CalendarEvent, RegularDays<'a>);
 /// `was` has the series before the user moved it. `None` means "no change", for example for an
 /// additional occurrence, which has its own time.
 pub fn occurrences_at_new_time(rows: &[String], now: &str, was: &str) -> Vec<Option<String>> {
-    let [Some(before), Some(now)] = [was, now].map(|text| event_of(&series_lines(text)?)) else {
+    // The edit of the first occurrence and all later ones has the id of an occurrence.
+    let now = event_of(&own_lines(now));
+    let before = series_lines(was).and_then(|lines| event_of(&lines));
+    let (Some(before), Some(now)) = (before, now) else {
         return vec![None; rows.len()];
     };
     let series = [&before, &now].map(|event| (event, RegularDays::of(event)));

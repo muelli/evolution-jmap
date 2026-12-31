@@ -1374,3 +1374,45 @@ fn a_deletion_of_later_days_after_a_move_takes_a_changed_day_with_it() {
     assert_eq!(event.get("recurrenceOverrides"), None, "{event}");
     assert_eq!(event["recurrenceRule"]["count"], json!(2), "{event}");
 }
+
+/// Offline, the user makes a new series from 2026-12-30, 10:00, and deletes and renames a day.
+fn with_new_series(zone: &str) -> Fixture {
+    let of_calendar = Some(zone).filter(|zone| !zone.is_empty());
+    let (fixture, _) = with_series(of_calendar, json!({"count": 8}), json!({}));
+    fixture.set_online(false);
+    move_later_days(&fixture, [zone, zone], "20261230", 10, 10);
+    let shown = row_of(&fixture, "Later");
+    let uid = shown.lines().find_map(|line| line.strip_prefix("UID:"));
+    fixture.remove_one(uid.unwrap(), Some("20261231T100000"));
+    rename_day(&fixture, "Later", [zone, "20270102"], 10);
+    fixture
+}
+
+/// "This and Future" from the first occurrence on changes the whole series.
+#[test]
+fn the_days_of_a_new_series_follow_a_move_from_its_first_occurrence_on() {
+    let berlin = "Europe/Berlin";
+    for (from, to, hour) in [
+        (berlin, berlin, 14),
+        (berlin, "Asia/Tokyo", 8),
+        (berlin, "all day", 0),
+        ("", "", 14),
+    ] {
+        let fixture = with_new_series(from);
+        let text = from_day(&row_of(&fixture, "Later"), to, "20261230", hour);
+        let id = time_line("RECURRENCE-ID", from, "20261230", 10);
+        let text = text.replacen("SUMMARY:", &format!("{id}SUMMARY:"), 1);
+        let scope = Some(E_CAL_OBJ_MOD_THIS_AND_FUTURE);
+        fixture.save(&text, scope).unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "Later");
+        let at = |day: &str| format!("{day}T{hour:02}:00:00");
+        let wanted = json!({
+            at("2026-12-31"): {"excluded": true},
+            at("2027-01-02"): {"title": "Own"},
+        });
+        let name = format!("{from:?} {to:?}: {event}");
+        assert_eq!(event["start"], json!(at("2026-12-30")), "{name}");
+        assert_eq!(event["recurrenceOverrides"], wanted, "{name}");
+    }
+}
