@@ -2115,13 +2115,13 @@ fn the_sixtieth_second_is_sent_and_the_sixtieth_minute_is_not() {
     fixture.patch(
         &id,
         json!({"recurrenceRule":
-            {"@type": "RecurrenceRule", "frequency": "minutely"}}),
+            {"@type": "RecurrenceRule", "frequency": "hourly"}}),
     );
     let sync = fixture.sync();
 
     let icalendar = sync.load_component(id.as_str()).unwrap().icalendar;
     let edited = icalendar
-        .replace("RRULE:FREQ=MINUTELY", "RRULE:FREQ=MINUTELY;BYSECOND=60")
+        .replace("RRULE:FREQ=HOURLY", "RRULE:FREQ=HOURLY;BYSECOND=60")
         .replace("SUMMARY:Sensor poll", "SUMMARY:Poll on the second");
     sync.save_component(&edited, Some(id.as_str())).unwrap();
     assert_eq!(

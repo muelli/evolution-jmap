@@ -9,6 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
 
+- An event repeated each second or minute, or had a very large number of occurrences.
+  Anyone can send you such an invitation. The calendar then stopped, also after a
+  restart. Now Evolution shows only the first occurrence of such an event, and the rule
+  stays as it is on the server.
 - An event had two reminders on the screen, and you dismissed both. Only the first
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the

@@ -24,6 +24,7 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use serde_json::{Map, Value, json};
 
 use crate::error::ICalError;
+use crate::rule_cost::is_too_large;
 
 /// Parameter carrying JSCalendar `uid` when iCalendar `UID` holds the JMAP ID.
 const X_JMAP_UID: &str = "X-JMAP-UID";
@@ -2151,6 +2152,18 @@ pub fn maps_recurrence_rule(rule: &RecurrenceRule) -> bool {
             .is_none_or(|day| weekday_token(day).is_some())
 }
 
+/// Tells whether the recurrence rule of `event`, if there is one, can go to iCalendar and back.
+///
+/// The answer is `false` for a rule that [`maps_recurrence_rule`] refuses, and for one with so
+/// many occurrences that a calendar program stops. [`event_to_ical`] leaves out the second kind.
+pub fn maps_recurrence(event: &CalendarEvent) -> bool {
+    let start = event.start.as_deref().unwrap_or_default();
+    event
+        .recurrence_rule
+        .as_ref()
+        .is_none_or(|rule| maps_recurrence_rule(rule) && !is_too_large(start, rule))
+}
+
 /// Returns the unstateable UNTIL value if the rule end cannot convert to DATE-TIME.
 pub fn unstateable_until(rule: &RecurrenceRule) -> Option<&str> {
     rule.until
@@ -2487,6 +2500,7 @@ fn event_calendar_with_attachments(
             Ends::In(Zoned::named(cleaned_zone.as_deref())),
             as_a_date,
         )
+        .filter(|_| !is_too_large(event.start.as_deref().unwrap_or_default(), rule))
         .and_then(|v| rrule_entry(&v))
         {
             vevent = vevent.with(entry);
@@ -2705,7 +2719,7 @@ pub fn observance(name: &str, rule: &Value) -> Option<Component> {
 
     for value in rules_iter {
         let recurrence: RecurrenceRule = serde_json::from_value(value.clone()).ok()?;
-        if !maps_recurrence_rule(&recurrence) {
+        if !maps_recurrence_rule(&recurrence) || is_too_large(member("start")?, &recurrence) {
             return None;
         }
         let rrule_str = rule_to_rrule(&recurrence, Ends::At(&offset_from), false)?;
@@ -5986,10 +6000,8 @@ pub fn last_counted_start(text: &str) -> Option<String> {
 /// The number of occurrences that a function reads at most.
 const MAX_OCCURRENCES: usize = 100_000;
 
-/// The number of times in one day, or in one hour or minute, that a rule can name at most.
-///
-/// The reader makes all times of one period before it counts them, and a period can be a year.
-const MAX_TIMES: usize = 100;
+/// The number of set positions that a function reads at most.
+const MAX_POSITIONS: usize = 100;
 
 /// Tells whether the rule of `event` gives an occurrence at `id`, a key of `recurrenceOverrides`.
 ///
@@ -6053,13 +6065,11 @@ pub fn last_start_off_rule(event: &CalendarEvent) -> Option<String> {
 
 /// The local times that `rule` gives from `start` on, at most [`MAX_OCCURRENCES`].
 ///
-/// The result is `None` for a rule that iCalendar does not have, or with more than [`MAX_TIMES`].
+/// The result is `None` for a rule that iCalendar does not have, or one that [`is_too_large`].
 fn starts_of(start: &str, rule: &RecurrenceRule) -> Option<Vec<String>> {
-    let times = [&rule.by_hour, &rule.by_minute, &rule.by_second];
-    let times = times.map(|list| list.as_ref().map_or(1, Vec::len));
-    let positions = rule.by_set_position.as_ref().map_or(1, Vec::len);
-    let count = times.into_iter().fold(positions, usize::saturating_mul);
-    if count > MAX_TIMES {
+    // The reader makes all times of one period, up to a year, and looks at each position for them.
+    let positions = rule.by_set_position.as_ref().map_or(0, Vec::len);
+    if is_too_large(start, rule) || positions > MAX_POSITIONS {
         return None;
     }
     let start = to_ical_date_time(start)?;

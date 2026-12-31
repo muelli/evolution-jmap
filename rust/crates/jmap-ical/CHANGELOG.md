@@ -13,6 +13,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `event::maps_recurrence` tells whether the rule of an event can go to iCalendar and
+  back. It refuses what `maps_recurrence_rule` refuses, and a rule with so many
+  occurrences that libical or evolution-data-server stops. `event_to_ical` leaves out
+  such a rule, for example each rule by the second.
 - `event::starts_off_rule` tells whether an event starts at a time that its rule does not
   give, and `event::last_start_off_rule` gives the last occurrence of such a series with
   a `count`. The `count` includes the start, but libical does not include it.

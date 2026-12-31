@@ -40,9 +40,10 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jmap_client::{ChangeSet, Client, expect_created, expect_destroyed, expect_updated};
+use jmap_ical::event::maps_recurrence;
 use jmap_ical::{
-    creation_metadata, event_to_ical_with_all_attachments, last_counted_start,
-    maps_recurrence_rule, maps_time_zone, prune_time_zones, read_occurrences, unstateable_until,
+    creation_metadata, event_to_ical_with_all_attachments, last_counted_start, maps_time_zone,
+    prune_time_zones, read_occurrences, unstateable_until,
 };
 use jmap_object_sync::{ObjectKind, SyncTag, revision_of};
 use jmap_proto::calendars::{
@@ -1121,13 +1122,11 @@ impl CalSync {
             // requires a UTC instant there, and RFC 8984 §4.3.3 requires a
             // local time in the event zone. Only the document's own `VTIMEZONE`
             // converts between them, if the document has one. See
-            // [`maps_recurrence_rule`], [`unsendable_recurrence`] for the
+            // [`maps_recurrence`], [`unsendable_recurrence`] for the
             // message to the user, and [`patch::diff`] for the edit, which does
             // not change the property.
-            if let Some(rule) = event
-                .recurrence_rule
-                .iter()
-                .find(|rule| !maps_recurrence_rule(rule))
+            if let Some(rule) = &event.recurrence_rule
+                && !maps_recurrence(&event)
             {
                 return Err(SyncError::Unsendable(unsendable_recurrence(
                     rule,

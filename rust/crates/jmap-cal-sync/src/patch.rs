@@ -52,7 +52,7 @@
 //!   §3.3.3: singular, not RFC 8984's plural `recurrenceRules` array). This crate
 //!   cannot write a rule with `rscale` as an `RRULE`, so a patch would narrow the
 //!   recurrence without the user's knowledge. If a server rule fails
-//!   [`maps_recurrence_rule`], the save does not touch the property. The same
+//!   [`maps_recurrence`], the save does not touch the property. The same
 //!   applies to a rule from the *save* that fails it, as for the series'
 //!   `timeZone`: the save replaces the property whole, so one part that the server
 //!   can refuse costs all other edits in the save.
@@ -92,13 +92,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, UsableOverride, alarm_lines,
     calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
-    geo_uri_position, known_privacy, normalize_keyword, rule_has_occurrence, safe_param_name,
-    usable_override, uses_default_alerts,
+    geo_uri_position, known_privacy, maps_recurrence, normalize_keyword, rule_has_occurrence,
+    safe_param_name, usable_override, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, maps_keyword, maps_locations,
-    maps_recurrence_rule, maps_time_zone, maps_virtual_locations,
-    occurrence_ends_after_on_the_wall_clock, sends_recurrence_override, time_zone_definition,
+    maps_time_zone, maps_virtual_locations, occurrence_ends_after_on_the_wall_clock,
+    sends_recurrence_override, time_zone_definition,
 };
 use jmap_object_sync::{
     ObjectKind, OnConflict, overlaps, whole_set_for_star, without_unedited_text,
@@ -1761,12 +1761,7 @@ fn diff_recurrence(
     baseline: &CalendarEvent,
     edited: &CalendarEvent,
 ) {
-    if [current, edited].iter().any(|event| {
-        event
-            .recurrence_rule
-            .iter()
-            .any(|rule| !maps_recurrence_rule(rule))
-    }) {
+    if !maps_recurrence(current) || !maps_recurrence(edited) {
         return;
     }
     let parts = |event: &CalendarEvent| event.recurrence_rule.as_ref().map(sorted_parts);

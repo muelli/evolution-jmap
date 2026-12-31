@@ -4900,7 +4900,7 @@ fn reads_the_minutes_and_seconds_off_a_rule_written_by_hand() {
         "BEGIN:VEVENT\r\n",
         "UID:E1\r\n",
         "DTSTART:20260115T090000Z\r\n",
-        "RRULE:FREQ=HOURLY;BYSECOND=0,30;BYMINUTE=15,45;BYSETPOS=-1\r\n",
+        "RRULE:FREQ=DAILY;BYSECOND=0,30;BYMINUTE=15,45;BYSETPOS=-1\r\n",
         "END:VEVENT\r\n",
         "END:VCALENDAR\r\n",
     );
@@ -4911,7 +4911,7 @@ fn reads_the_minutes_and_seconds_off_a_rule_written_by_hand() {
     assert!(maps_recurrence_rule(rules));
     assert_eq!(
         line(&event_to_ical(&event), "RRULE:"),
-        "RRULE:FREQ=HOURLY;BYSECOND=0,30;BYMINUTE=15,45;BYSETPOS=-1"
+        "RRULE:FREQ=DAILY;BYSECOND=0,30;BYMINUTE=15,45;BYSETPOS=-1"
     );
 }
 

@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A rule with too many occurrences stops EDS, so the text for EDS leaves it out.
+
+use jmap_ical::event::maps_recurrence;
+use jmap_ical::{defines_time_zone, event_to_ical};
+use jmap_proto::calendars::CalendarEvent;
+use serde_json::{Value, json};
+
+/// The numbers from 0 to `end`, without `end`.
+fn all(end: u32) -> Value {
+    (0..end).collect()
+}
+
+/// An event on Friday 2026-01-02 at 09:00 with the members `rule` of a recurrence rule.
+fn event(rule: &Value) -> CalendarEvent {
+    serde_json::from_value(json!({"start": "2026-01-02T09:00:00", "duration": "PT1H",
+        "timeZone": "Europe/Berlin", "recurrenceRule": rule}))
+    .unwrap()
+}
+
+#[track_caller]
+fn assert_shown(is_shown: bool, rules: impl IntoIterator<Item = Value>) {
+    for rule in rules {
+        let event = event(&rule);
+        assert_eq!(event_to_ical(&event).contains("RRULE"), is_shown, "{rule}");
+        assert_eq!(maps_recurrence(&event), is_shown, "{rule}");
+    }
+}
+
+#[test]
+fn a_usual_rule_stays() {
+    let weekdays =
+        json!([{"day": "mo"}, {"day": "tu"}, {"day": "we"}, {"day": "th"}, {"day": "fr"}]);
+    assert_shown(
+        true,
+        [
+            json!({"frequency": "yearly"}),
+            json!({"frequency": "weekly", "byDay": weekdays, "count": 5_000}),
+            json!({"frequency": "daily", "count": 200_000}),
+            json!({"frequency": "daily", "byHour": [8, 12, 18], "byMinute": [0, 30]}),
+            json!({"frequency": "daily", "byHour": all(24)}),
+            json!({"frequency": "daily", "byHour": all(24), "byMinute": [0, 15, 30, 45], "count": 200}),
+            json!({"frequency": "yearly", "byMonth": ["2"], "byMonthDay": [29]}),
+            json!({"frequency": "hourly"}),
+            json!({"frequency": "hourly", "byMinute": [0, 30]}),
+            json!({"frequency": "hourly", "interval": 4, "until": "2100-01-01T00:00:00"}),
+            json!({"frequency": "hourly", "byHour": [9, 10, 11], "byDay": weekdays, "count": 40}),
+            json!({"frequency": "hourly", "byMinute": [0], "bySecond": [0], "until": "2030-01-01T00:00:00"}),
+            json!({"frequency": "hourly", "byMinute": [0, 30], "bySecond": [15], "count": 5}),
+            // The interval is longer than one week.
+            json!({"frequency": "hourly", "interval": 200, "count": 5}),
+            json!({"frequency": "minutely", "interval": 15, "count": 6}),
+            json!({"frequency": "minutely", "until": "2026-01-02T18:00:00"}),
+            // The example of RFC 5545 section 3.8.5.3.
+            json!({"frequency": "minutely", "interval": 20, "byHour": [9, 10, 11, 12, 13, 14, 15, 16]}),
+        ],
+    );
+}
+
+#[test]
+fn a_rule_with_too_many_occurrences_is_left_out() {
+    assert_shown(
+        false,
+        [
+            json!({"frequency": "secondly"}),
+            json!({"frequency": "secondly", "count": 1}),
+            json!({"frequency": "minutely"}),
+            // This one goes on for 3,900 years.
+            json!({"frequency": "minutely", "interval": 20_863, "count": 99_999}),
+            json!({"frequency": "minutely", "count": 100, "bySecond": all(60)}),
+            json!({"frequency": "minutely", "interval": 1_440, "byMinute": all(60)}),
+            json!({"frequency": "hourly", "interval": 20_863, "byHour": all(24), "byMinute": all(60)}),
+            json!({"frequency": "hourly", "count": 200_001}),
+            json!({"frequency": "hourly", "byMinute": all(60), "bySecond": all(60)}),
+            json!({"frequency": "daily", "count": 200_001}),
+            json!({"frequency": "daily", "byHour": all(24), "byMinute": [0, 20, 40]}),
+            json!({"frequency": "yearly", "byHour": all(24), "byMinute": all(60), "bySecond": all(60),
+                "byMonth": ["2"], "byMonthDay": [30], "count": 1}),
+        ],
+    );
+}
+
+/// The reader looks at each hour, minute or second until it finds the next occurrence.
+#[test]
+fn a_rule_with_a_long_search_for_the_next_occurrence_is_left_out() {
+    assert_shown(
+        false,
+        [
+            json!({"frequency": "minutely", "byMonth": ["2"], "byMonthDay": [30], "count": 1}),
+            json!({"frequency": "hourly", "byYearDay": [366], "byMonth": ["1"]}),
+            json!({"frequency": "minutely", "byHour": [9], "byMinute": [0]}),
+            // From 09:00, no step of two minutes gives an odd minute.
+            json!({"frequency": "minutely", "interval": 2, "byMinute": [1], "count": 1}),
+            json!({"frequency": "hourly", "interval": 24, "byHour": [5], "count": 1}),
+        ],
+    );
+}
+
+/// The first rule of each pair is the largest one that stays, or near to it.
+#[test]
+fn each_limit_has_its_own_rule() {
+    let weekdays = ["mo", "tu", "we", "th", "fr", "sa", "su"].map(|day| json!({"day": day}));
+    for (shown, left_out) in [
+        // The occurrences.
+        (
+            json!({"frequency": "daily", "count": 200_000}),
+            json!({"frequency": "daily", "count": 200_001}),
+        ),
+        // The times in one day.
+        (
+            json!({"frequency": "daily", "byHour": all(10), "byMinute": all(10), "count": 9}),
+            json!({"frequency": "daily", "byHour": all(4), "byMinute": all(26), "count": 9}),
+        ),
+        // The steps of a rule with a count and of one with no end.
+        (
+            json!({"frequency": "minutely", "byHour": [9], "count": 41_000}),
+            json!({"frequency": "minutely", "byHour": [9], "count": 42_000}),
+        ),
+        (
+            json!({"frequency": "minutely", "interval": 6, "byHour": [9]}),
+            json!({"frequency": "minutely", "interval": 5, "byHour": [9]}),
+        ),
+        // The years of a rule with a count.
+        (
+            json!({"frequency": "hourly", "interval": 168, "count": 1_043}),
+            json!({"frequency": "hourly", "interval": 168, "count": 1_045}),
+        ),
+        // The minutes of each hour are occurrences, but no steps.
+        (
+            json!({"frequency": "hourly", "byMinute": all(60), "count": 200_000}),
+            json!({"frequency": "hourly", "byMinute": all(60), "count": 200_001}),
+        ),
+        (
+            json!({"frequency": "hourly", "byMinute": [0, 30]}),
+            json!({"frequency": "hourly", "byMinute": [0, 20, 40]}),
+        ),
+        // The hours of a rule by the hour with an interval.
+        (
+            json!({"frequency": "hourly", "interval": 24, "byHour": [9]}),
+            json!({"frequency": "hourly", "interval": 25, "byHour": [9]}),
+        ),
+        // The seconds, and each list with all its values.
+        (
+            json!({"frequency": "hourly", "bySecond": [5], "byDay": weekdays, "byHour": all(24), "count": 9}),
+            json!({"frequency": "hourly", "bySecond": [5, 6], "count": 9}),
+        ),
+    ] {
+        assert_shown(true, [shown]);
+        assert_shown(false, [left_out]);
+    }
+}
+
+#[test]
+fn a_rule_by_the_hour_names_no_dates() {
+    for part in [
+        json!({"byMonth": ["1"]}),
+        json!({"byMonthDay": [2]}),
+        json!({"byYearDay": [2]}),
+        json!({"byHour": [9], "bySetPosition": [1]}),
+    ] {
+        let mut rule = json!({"frequency": "hourly", "count": 5});
+        let part = part.as_object().unwrap().clone();
+        rule.as_object_mut().unwrap().extend(part);
+        assert_shown(false, [rule]);
+    }
+}
+
+/// The check itself must also end, so it does not read a list with many equal values.
+#[test]
+fn a_list_with_many_equal_values_is_left_out() {
+    let days = vec![json!({"day": "fr"}); 200_000];
+    assert_shown(
+        false,
+        [
+            json!({"frequency": "minutely", "byHour": vec![9; 200_000], "count": 5}),
+            json!({"frequency": "minutely", "byMinute": vec![0; 200_000], "count": 5}),
+            json!({"frequency": "minutely", "bySecond": vec![0; 200_000], "count": 5}),
+            json!({"frequency": "minutely", "byDay": days, "count": 5}),
+        ],
+    );
+}
+
+/// The weekday decides which steps the rule selects.
+#[test]
+fn the_steps_of_a_week_start_at_the_weekday_of_the_event() {
+    let weekly =
+        |day: &str| json!({"frequency": "hourly", "interval": 168, "byDay": [{"day": day}]});
+    assert_shown(true, [weekly("fr")]);
+    assert_shown(false, ["mo", "tu", "we", "th", "sa", "su"].map(weekly));
+}
+
+/// EDS reads the time zone that an event defines itself from its first year on.
+#[test]
+fn a_time_zone_with_too_many_changes_is_left_out() {
+    for (frequency, is_shown) in [("yearly", true), ("minutely", false)] {
+        let observance = json!({"start": "2020-01-01T00:00:00", "offsetFrom": "+0100",
+            "offsetTo": "+0200", "recurrenceRules": [{"frequency": frequency}]});
+        let mut event = event(&json!({"frequency": "daily"}));
+        event.time_zones =
+            serde_json::from_value(json!({"/Own": {"tzId": "Own", "standard": [observance]}}))
+                .unwrap();
+        assert_eq!(defines_time_zone(&event, "/Own"), is_shown, "{frequency}");
+    }
+}
