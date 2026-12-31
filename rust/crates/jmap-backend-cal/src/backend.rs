@@ -2492,6 +2492,8 @@ unsafe extern "C" fn receive_objects_sync(
                     g_propagate_error(error, failure);
                     return;
                 }
+                let named = marshal::with_free_zone_names(calobj, backend.cast());
+                let calobj = named.as_ref().map_or(calobj, |text| text.as_ptr());
                 let Ok(kept) = without_moved_dates(backend.cast(), calobj, cancellable, error)
                 else {
                     return;

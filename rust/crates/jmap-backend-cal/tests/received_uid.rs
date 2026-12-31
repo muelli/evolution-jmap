@@ -669,3 +669,89 @@ fn a_new_series_in_a_time_zone_keeps_its_moved_date() {
     );
     assert_eq!(backend.cached_components().len(), 2);
 }
+
+/// An invitation in the time zone `name`, which it defines with the UTC offset `offset`.
+fn invitation(uid: &str, name: &str, offset: &str) -> String {
+    let start = format!("DTSTART;TZID=\"{name}\":20261110T130000");
+    let event = event(uid).replace("DTSTART:20261110T130000Z", &start);
+    let zone = format!(
+        "BEGIN:VTIMEZONE\r\nTZID:{name}\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\n\
+         TZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+    );
+    message("REQUEST", &(zone + &event))
+}
+
+/// The time zone of the event `uid` on the server.
+fn time_zone(server: &MockServer, uid: &str) -> String {
+    let state = server.state();
+    let state = state.lock().unwrap();
+    let account = state.account(&server.account_id()).unwrap();
+    let mut events = account.calendar_events.iter();
+    let (_, event) = events
+        .find(|(_, event)| event.uid.as_deref() == Some(uid))
+        .expect("the event is on the server");
+    assert_eq!(event.start.as_deref(), Some("2026-11-10T13:00:00"));
+    event.time_zone.clone().expect("a time zone")
+}
+
+#[test]
+fn two_invitations_can_define_the_same_time_zone_name_in_different_ways() {
+    for name in ["Customized Time Zone", "/example.com/Office", "Office"] {
+        let (server, backend) = series(&[]);
+        let messages = [
+            ("a", "+0300", "Asia/Riyadh"),
+            ("b", "-0500", "America/Cancun"),
+            ("c", "+0300", "Asia/Riyadh"),
+            ("d", "-0500", "America/Cancun"),
+            // The organizer selects a different time zone.
+            ("a", "-0500", "America/Cancun"),
+        ];
+        for (uid, offset, expected) in messages {
+            let error = receive(&backend, &invitation(uid, name, offset));
+            assert_no_gerror(error, "receive_objects REQUEST");
+            assert_eq!(time_zone(&server, uid), expected, "{name}, {uid}");
+        }
+        assert_eq!(on_server(&server), ["a", "b", "c", "d"], "{name}");
+    }
+}
+
+#[test]
+fn a_known_time_zone_name_keeps_its_time_zone() {
+    for (name, expected) in [
+        ("Europe/Berlin", "Europe/Berlin"),
+        ("W. Europe Standard Time", "Europe/Berlin"),
+    ] {
+        let (server, backend) = series(&[]);
+        for (uid, offset) in [("a", "+0100"), ("b", "+0200")] {
+            let error = receive(&backend, &invitation(uid, name, offset));
+            assert_no_gerror(error, "receive_objects REQUEST");
+            assert_eq!(time_zone(&server, uid), expected, "{name}, {uid}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_day_keeps_its_time_in_a_time_zone_with_a_known_name() {
+    let (server, backend) = series(&[]);
+    let name = "Customized Time Zone";
+    let first = invitation("first", name, "+0300");
+    assert_no_gerror(receive(&backend, &first), "receive_objects REQUEST");
+
+    let zoned = |text: String| {
+        text.replace("DTSTART:", &format!("DTSTART;TZID={name}:"))
+            .replace("RECURRENCE-ID:", &format!("RECURRENCE-ID;TZID={name}:"))
+    };
+    let moved = occurrence("new", "20261109T090000", "20261109T140000");
+    let events = zoned(new_series("new") + &moved);
+    let invitation = invitation("new", name, "-0500");
+    let (zone, _) = invitation.split_once("BEGIN:VEVENT").unwrap();
+    let text = format!("{zone}{events}END:VCALENDAR\r\n");
+    assert_no_gerror(receive(&backend, &text), "receive_objects REQUEST");
+
+    let overrides = overrides(&server, "new");
+    assert_eq!(overrides.len(), 1, "{overrides:?}");
+    assert_eq!(
+        overrides["2026-11-09T09:00:00"],
+        json!({"start": "2026-11-09T14:00:00", "timeZone": "America/Cancun"})
+    );
+}

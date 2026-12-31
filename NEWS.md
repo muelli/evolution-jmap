@@ -17,6 +17,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   dismissal reached the server, so your other devices still showed the second
   reminder. The same occurred when the event changed while its reminder was on the
   screen. Now each dismissal reaches the server.
+- You accepted two invitations whose time zones have the same name but different rules, for
+  example "Customized Time Zone" from Exchange. The second event got the time zone of the
+  first one, so it was at a wrong time, also on the server. Now each event gets its own
+  time zone.
 - You moved a repeating event to another time of the day, for all occurrences or for one and
   all later ones. A day that you had deleted returned, a day that you had changed showed two
   times, and the last day could disappear, also on the server. Now these days move with

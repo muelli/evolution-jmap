@@ -4,24 +4,26 @@
 //! Marshaling between Rust types and `ECalMetaBackend` C representations.
 //! Allocates with GLib and transfers ownership to callers per EDS contracts.
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::{Mutex, PoisonError};
 
 use eds_sys::{
     E_SOURCE_EXTENSION_CALENDAR, ECalComponent, ECalMetaBackendInfo, ESource, ESourceSelectable,
     ETimezoneCache, I_CAL_ANY_PROPERTY, I_CAL_RECURRENCEID_PROPERTY, I_CAL_TZID_PARAMETER,
-    I_CAL_TZID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT, ICalComponent,
-    ICalComponentKind, e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
+    I_CAL_TZID_PROPERTY, I_CAL_VCALENDAR_COMPONENT, I_CAL_VEVENT_COMPONENT,
+    I_CAL_VTIMEZONE_COMPONENT, ICalComponent, ICalComponentKind, ICalParameter, ICalTimezone,
+    e_cal_component_get_icalcomponent, e_cal_component_new_from_string,
     e_cal_meta_backend_info_free, e_cal_meta_backend_info_new, e_source_selectable_dup_color,
     e_timezone_cache_get_timezone, i_cal_component_as_ical_string, i_cal_component_clone,
     i_cal_component_get_first_component, i_cal_component_get_first_property,
     i_cal_component_get_next_component, i_cal_component_get_next_property,
     i_cal_component_get_timezone, i_cal_component_get_uid, i_cal_component_isa,
     i_cal_component_new_from_string, i_cal_component_new_vcalendar, i_cal_component_take_component,
-    i_cal_parameter_get_tzid, i_cal_property_get_first_parameter, i_cal_property_set_tzid,
-    i_cal_timezone_get_builtin_timezone, i_cal_timezone_get_builtin_timezone_from_tzid,
-    i_cal_timezone_get_component, time_t,
+    i_cal_parameter_get_tzid, i_cal_parameter_set_tzid, i_cal_property_get_first_parameter,
+    i_cal_property_get_tzid, i_cal_property_set_tzid, i_cal_timezone_get_builtin_timezone,
+    i_cal_timezone_get_builtin_timezone_from_tzid, i_cal_timezone_get_component, time_t,
 };
 use glib_sys::{
     GSList, g_date_time_format, g_date_time_new_from_unix_utc, g_date_time_unref, g_free,
@@ -482,6 +484,85 @@ unsafe fn take_referenced_time_zones(
     defined
 }
 
+/// `calobj` with a new name for each time zone that `zones` has with other rules.
+///
+/// Different invitations can define the same name, for example "Customized Time Zone" from
+/// Exchange. EDS keeps the first definition of a name, so a later event would get a wrong time.
+/// `None` means "no change".
+///
+/// # Safety
+///
+/// `calobj` must be NULL or a valid string, and `zones` a valid `ETimezoneCache`.
+pub(crate) unsafe fn with_free_zone_names(
+    calobj: *const gchar,
+    zones: *mut ETimezoneCache,
+) -> Option<CString> {
+    if calobj.is_null() {
+        return None;
+    }
+    // SAFETY: the contract of this function; `Owned` releases each new object.
+    unsafe {
+        let calendar = Owned::from_raw(i_cal_component_new_from_string(calobj))?;
+        let mut names = BTreeMap::new();
+        for definition in child_components(calendar.as_ptr(), I_CAL_VTIMEZONE_COMPONENT) {
+            if let Some((name, new_name)) = free_zone_name(definition.as_ptr(), zones) {
+                rename_time_zone(definition.as_ptr(), new_name.as_ptr());
+                names.insert(name, new_name);
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        for event in child_components(calendar.as_ptr(), I_CAL_VEVENT_COMPONENT) {
+            for_each_tzid(event.as_ptr(), |parameter, name| {
+                if let Some(new_name) = names.get(name) {
+                    i_cal_parameter_set_tzid(parameter, new_name.as_ptr());
+                }
+            });
+        }
+        CString::new(ical_from_component(calendar.as_ptr())?).ok()
+    }
+}
+
+/// The name of `definition` and a free one, if `zones` has the name with other rules.
+///
+/// # Safety
+///
+/// `definition` must be a valid `VTIMEZONE`, and `zones` a valid `ETimezoneCache`.
+unsafe fn free_zone_name(
+    definition: *mut ICalComponent,
+    zones: *mut ETimezoneCache,
+) -> Option<(String, CString)> {
+    // SAFETY: the contract of this function; `Owned` releases each new object.
+    unsafe {
+        let property = Owned::from_raw(i_cal_component_get_first_property(
+            definition,
+            I_CAL_TZID_PROPERTY,
+        ))?;
+        let name = read_string(i_cal_property_get_tzid(property.as_ptr()))?;
+        let c_name = c_string(&name);
+        let is_builtin = || {
+            let _table = BUILTIN_ZONES.lock().unwrap_or_else(PoisonError::into_inner);
+            !builtin_zone(&c_name).is_null()
+        };
+        // A save uses such a name and not its definition. A short old name can be wrong.
+        let is_old = name.contains('/') && jmap_ical::new_zone_name(&name).is_some();
+        if is_old || jmap_ical::windows_time_zone_to_iana(&name).is_some() || is_builtin() {
+            return None;
+        }
+        let known = e_timezone_cache_get_timezone(zones, c_name.as_ptr());
+        let known = NonNull::new(known)?;
+        let known = Owned::from_raw(i_cal_timezone_get_component(known.as_ptr()))?;
+        let known = ical_from_component(known.as_ptr())?;
+        let text = ical_from_component(definition)?;
+        if known == text {
+            return None;
+        }
+        let new_name = c_string(&format!("{name} {}", edit_base::revision_of(&text)));
+        Some((name, new_name))
+    }
+}
+
 /// A copy of the definition of the time zone `tzid`, from the builtin table or from `zones`.
 ///
 /// # Safety
@@ -496,10 +577,7 @@ pub(crate) unsafe fn time_zone_definition(
     // through the read of the definition, see `BUILTIN_ZONES`.
     unsafe {
         let mut table = lock();
-        let mut zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid.as_ptr());
-        if zone.is_null() {
-            zone = i_cal_timezone_get_builtin_timezone(tzid.as_ptr());
-        }
+        let mut zone = builtin_zone(tzid);
         if zone.is_null() && !zones.is_null() {
             // A refresh can hold the lock of the cache for a long time, and each calendar
             // needs the table.
@@ -526,6 +604,23 @@ pub(crate) unsafe fn time_zone_definition(
             crate::backend::remove_x_properties(copy.as_ptr(), c"X-LIC-LOCATION");
         }
         rename_time_zone(copy.as_ptr(), tzid.as_ptr()).then_some(copy)
+    }
+}
+
+/// The time zone `tzid` in libical's table, or NULL. The caller must hold [`BUILTIN_ZONES`].
+///
+/// # Safety
+///
+/// The result is borrowed from the table.
+unsafe fn builtin_zone(tzid: &CStr) -> *mut ICalTimezone {
+    // SAFETY: both lookups take a valid string.
+    unsafe {
+        let zone = i_cal_timezone_get_builtin_timezone_from_tzid(tzid.as_ptr());
+        if zone.is_null() {
+            i_cal_timezone_get_builtin_timezone(tzid.as_ptr())
+        } else {
+            zone
+        }
     }
 }
 
@@ -586,27 +681,41 @@ unsafe fn rename_time_zone(definition: *mut ICalComponent, tzid: *const gchar) -
 unsafe fn referenced_tzids(components: &[*mut ICalComponent]) -> Vec<String> {
     let mut tzids: Vec<String> = Vec::new();
     for component in components {
-        // SAFETY: Caller guarantees valid component; property/parameter references dropped via Owned.
+        // SAFETY: the contract of this function.
         unsafe {
-            let mut next = i_cal_component_get_first_property(*component, I_CAL_ANY_PROPERTY);
-            while let Some(property) = Owned::from_raw(next) {
-                if let Some(parameter) = Owned::from_raw(i_cal_property_get_first_parameter(
-                    property.as_ptr(),
-                    I_CAL_TZID_PARAMETER,
-                )) {
-                    let tzid = i_cal_parameter_get_tzid(parameter.as_ptr());
-                    if !tzid.is_null() {
-                        let tzid = CStr::from_ptr(tzid).to_string_lossy().into_owned();
-                        if !tzid.is_empty() && !tzids.contains(&tzid) {
-                            tzids.push(tzid);
-                        }
-                    }
+            for_each_tzid(*component, |_, tzid| {
+                if !tzid.is_empty() && !tzids.iter().any(|known| known == tzid) {
+                    tzids.push(tzid.to_owned());
                 }
-                next = i_cal_component_get_next_property(*component, I_CAL_ANY_PROPERTY);
-            }
+            });
         }
     }
     tzids
+}
+
+/// Calls `each` for the `TZID` parameters of the properties of `component`.
+///
+/// # Safety
+///
+/// `component` must be a valid `ICalComponent`.
+unsafe fn for_each_tzid(
+    component: *mut ICalComponent,
+    mut each: impl FnMut(*mut ICalParameter, &str),
+) {
+    // SAFETY: Caller guarantees valid component; property/parameter references dropped via Owned.
+    unsafe {
+        let mut next = i_cal_component_get_first_property(component, I_CAL_ANY_PROPERTY);
+        while let Some(property) = Owned::from_raw(next) {
+            if let Some(parameter) = Owned::from_raw(i_cal_property_get_first_parameter(
+                property.as_ptr(),
+                I_CAL_TZID_PARAMETER,
+            )) && let Some(tzid) = read_string(i_cal_parameter_get_tzid(parameter.as_ptr()))
+            {
+                each(parameter.as_ptr(), &tzid);
+            }
+            next = i_cal_component_get_next_property(component, I_CAL_ANY_PROPERTY);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
