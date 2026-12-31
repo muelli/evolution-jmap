@@ -3716,3 +3716,16 @@ fn a_day_named_in_utc_gets_no_old_value_of_its_series() {
         }
     }
 }
+
+/// In UTC, the day has the date of the day before.
+#[test]
+fn a_change_of_a_day_after_the_new_end_goes_to_no_other_day() {
+    let rule = json!({"@type": "RecurrenceRule", "frequency": "daily", "count": 2});
+    let theirs = json!({"recurrenceRule": rule});
+    for is_online in [true, false] {
+        let (zone, utc_id) = ("Pacific/Auckland", "20261229T210000Z");
+        let days = save_a_day_named_in_utc(zone, utc_id, &theirs, is_online);
+        let wanted = json!({"2026-12-30T10:00:00": {"description": "Mine"}});
+        assert_eq!(days, wanted, "{is_online}");
+    }
+}

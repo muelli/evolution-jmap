@@ -345,7 +345,8 @@ fn name_days_after_moves(
             continue;
         }
         let in_old_zone = || in_zone(&shown, kind.zone.as_deref(), before.zone.as_deref());
-        let new = at_time(&shown, time);
+        // A time in UTC can have another date than the day.
+        let new = at_time(if is_utc { &id } else { &shown }, time);
         if is_utc && in_old_zone().is_some_and(|id| regular_was.contains(&id))
             || !regular_edited.contains(&new)
         {
@@ -1405,6 +1406,15 @@ mod tests {
         ];
         let id = "2026-12-28T22:00:00";
         assert_eq!(deleted(days, id, "FREQ=DAILY"), [path_of(id)]);
+    }
+
+    /// Neither series has the day. In UTC, its date is the one of the day before.
+    #[test]
+    fn a_day_in_utc_after_the_end_goes_to_no_other_day() {
+        let start = ";TZID=Pacific/Auckland:20261228T100000";
+        let id = "2026-12-30T10:00:00";
+        let days = [start, start, ":20261229T210000Z"];
+        assert_eq!(deleted(days, id, "FREQ=DAILY;COUNT=2"), [path_of(id)]);
     }
 
     #[test]

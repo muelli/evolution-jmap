@@ -116,6 +116,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   change of another client to the whole event. The occurrence could keep the old title,
   color, place and other values of the event, also on the server, with no message. Now
   the server gets only your change.
+- The editor of one occurrence was open while another client set an earlier end for the
+  repeating event. In a time zone such as New Zealand, your change could go to the day
+  before, also on the server. Now it stays on its own day.
 - You changed only the reminders or the categories of one occurrence of a repeating
   event. With a Stalwart server, this change was lost, with no message, and you could
   not take back such a change. The same occurred when you dismissed a reminder of

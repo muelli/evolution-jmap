@@ -386,11 +386,14 @@ fn id_line_of(event: &CalendarEvent) -> Option<String> {
 /// The id of `day` in a series of the kind `series` with the days `regular`, if it has this day.
 fn day_in(day: &CalendarEvent, series: &Kind, regular: &RegularDays<'_>) -> Option<String> {
     let kind = Kind::of(day);
-    let is_utc = kind.zone.as_deref() == Some("Etc/UTC") && !series.is_all_day;
-    let is_known_kind = kind == *series || is_utc;
+    let is_known_kind = kind == *series || is_in_utc(&kind) && !series.is_all_day;
     is_known_kind
         .then(|| id_in(day, &kind, series))?
         .filter(|id| regular.contains(id))
+}
+
+fn is_in_utc(kind: &Kind) -> bool {
+    kind.zone.as_deref() == Some("Etc/UTC")
 }
 
 /// The id of `day`, which has the kind `kind`, in a series of the kind `series`.
@@ -427,8 +430,9 @@ fn day_after_move(
     } else if day_in(day, &new, regular_now).is_some() || known.contains(id) {
         return None;
     } else {
-        // The user changed this day between two moves.
-        at_time(id, time_of(start)?)
+        // The user changed this day between two moves. A time in UTC can have another date.
+        let local = id_in(day, &kind, &new).filter(|_| is_in_utc(&kind));
+        at_time(local.as_deref().unwrap_or(id), time_of(start)?)
     };
     let is_same = kind == new && after == id;
     (!is_same && regular_now.contains(&after)).then_some(after)
@@ -481,6 +485,31 @@ mod tests {
         let now = Instant::now();
         let moved = occurrences_at_new_time(&rows, &series(14), &series(10));
         (moved.iter().flatten().count(), now.elapsed())
+    }
+
+    /// Neither series has the day. In UTC, its date is the one of the day before.
+    #[test]
+    fn a_day_in_utc_that_the_series_does_not_have_goes_to_no_other_day() {
+        let row = as_event(&["RECURRENCE-ID:20261229T210000Z\r\n".to_owned()]);
+        let series = |hour: u32| {
+            let start = format!("DTSTART;TZID=Pacific/Auckland:20261228T{hour}0000\r\n");
+            as_event(&[start, "RRULE:FREQ=DAILY;COUNT=2\r\n".to_owned()])
+        };
+        let moved = occurrences_at_new_time(&[row], &series(14), &series(10));
+        assert_eq!(moved, [None]);
+    }
+
+    /// The series had this other time zone between the two moves.
+    #[test]
+    fn a_day_from_between_two_moves_keeps_its_date() {
+        let row = as_event(&["RECURRENCE-ID;TZID=Pacific/Auckland:20261229T100000\r\n".to_owned()]);
+        let series = |hour: u32| {
+            let start = format!("DTSTART;TZID=Europe/Berlin:20261228T{hour}0000\r\n");
+            as_event(&[start, "RRULE:FREQ=DAILY;COUNT=3\r\n".to_owned()])
+        };
+        let moved = occurrences_at_new_time(&[row], &series(14), &series(10));
+        let id = "RECURRENCE-ID;TZID=Europe/Berlin:20261229T140000\r\n";
+        assert_eq!(moved, [Some(as_event(&[id.to_owned()]))]);
     }
 
     #[test]
