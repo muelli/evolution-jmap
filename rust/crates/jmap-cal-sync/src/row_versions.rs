@@ -81,7 +81,9 @@ impl Rows {
         if !has_other_time(&self.series, &now.series) {
             return Vec::new();
         }
-        let moved = occurrences_at_new_time(&self.occurrences, &now.series, &self.series);
+        // An additional occurrence, which only its own row names, does not move.
+        let was = format!("{}{}", self.series, self.occurrences.concat());
+        let moved = occurrences_at_new_time(&self.occurrences, &now.series, &was);
         moved.into_iter().flatten().collect()
     }
 
@@ -250,7 +252,9 @@ impl Mixed {
         let row = &mut edited.occurrences[index];
         let start = |rows: &Rows| line_of(&rows.series, "DTSTART").map(str::to_owned);
         let (was, now) = (start(&version)?, start(base)?);
-        if version.around != base.around {
+        // The definitions of two different time zones say nothing against each other.
+        let has_same_zone = was.rsplit_once(':')?.0 == now.rsplit_once(':')?.0;
+        if has_same_zone && version.around != base.around {
             return None;
         }
         // The row can have the time from after a move of the series.
@@ -274,7 +278,7 @@ impl Mixed {
             }
             Some(_) => {}
             // A day has no time zone.
-            None if was.rsplit_once(':')?.0 == now.rsplit_once(':')?.0 => {}
+            None if has_same_zone => {}
             // The row has its time from after a change to or from "all day".
             None if zone_of(line_of(row, "RECURRENCE-ID")?).is_some()
                 == zone_of(&now).is_some() => {}

@@ -1789,3 +1789,72 @@ fn an_open_editor_of_a_day_with_no_time_zone_follows_the_series() {
         );
     }
 }
+
+/// The editor of 2026-12-30 is open while another client moves the series and changes a title.
+/// The event can define its own time zone, or have an additional occurrence on that day.
+#[test]
+fn an_open_editor_gives_no_old_title_back_after_a_move() {
+    let (berlin, own) = ("Europe/Berlin", "/example.com/Office");
+    let offset = json!({
+        "@type": "TimeZoneRule",
+        "start": "1970-01-01T00:00:00",
+        "offsetFrom": "+0100",
+        "offsetTo": "+0100",
+    });
+    let zones = json!({own: {"@type": "TimeZone", "tzId": own, "standard": [offset]}});
+    for (from, to, hour, additional) in [
+        (own, "all day", 0, None),
+        (own, berlin, 14, None),
+        (own, berlin, 10, None),
+        ("all day", own, 14, None),
+        (berlin, berlin, 14, Some("2026-12-30T06:00:00")),
+        (berlin, "all day", 0, Some("2026-12-30T16:00:00")),
+    ] {
+        let of_kind = |kind: &str, hour: u32, title: &str, additional: Option<&str>| {
+            let is_all_day = kind == "all day";
+            let at = |day: u32| format!("2026-12-{day}T{hour:02}:00:00");
+            let mut days = json!({at(30): {"title": title}});
+            if let Some(id) = additional {
+                days[id] = json!({"title": "Additional"});
+            }
+            json!({
+                "start": at(28),
+                "duration": if is_all_day { "P1D" } else { "PT1H" },
+                "showWithoutTime": is_all_day,
+                "timeZone": (!is_all_day).then_some(kind),
+                "timeZones": (kind == own).then_some(&zones),
+                "recurrenceOverrides": days,
+            })
+        };
+        for is_online in [true, false] {
+            let (fixture, id) = with_series(Some(berlin), json!({"count": 5}), json!({}));
+            let account = fixture.server.account_id();
+            let update = |patch| {
+                let client = &fixture.client;
+                client.event_update(&account, &id, patch).unwrap();
+                fixture.upload_and_refresh();
+            };
+            let from_hour = if from == "all day" { 0 } else { 10 };
+            update(of_kind(from, from_hour, "Old", additional));
+            let rows = fixture.backend.cached_components().into_values();
+            let mut rows = rows.filter(|row| row.contains("SUMMARY:Old\r\n"));
+            let editor = rows.next().unwrap();
+            let additional = additional.filter(|_| to != "all day");
+            update(of_kind(to, hour, "New", additional));
+
+            fixture.set_online(is_online);
+            let edited = editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT");
+            fixture.save(&edited, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+            fixture.set_online(true);
+            fixture.upload_and_refresh();
+            let event = on_server(&fixture, "Daily");
+            let mut days = event["recurrenceOverrides"].clone();
+            let name = format!("{from:?} {to:?} {hour} {is_online}: {event}");
+            let day = days.get_mut(format!("2026-12-30T{hour:02}:00:00"));
+            let day = day.expect(&name).as_object_mut().unwrap();
+            assert!(day.remove("locations").is_some(), "{name}");
+            let wanted = of_kind(to, hour, "New", additional);
+            assert_eq!(days, wanted["recurrenceOverrides"], "{name}");
+        }
+    }
+}
