@@ -1929,3 +1929,158 @@ fn an_editor_of_a_changed_day_follows_a_new_series_that_moved_before_its_upload(
 fn an_editor_of_a_day_follows_a_new_series_that_moved_before_its_upload() {
     save_a_day_after_the_upload(false);
 }
+
+/// The last day after a save in an editor that is older than `patch`, the change of another client.
+///
+/// The end before the change is `until`. The user moves the series to `hour` and gives it `end`.
+fn last_day_after_a_save(
+    until: &str,
+    patch: Value,
+    [hour, end]: [&str; 2],
+    is_online: bool,
+) -> String {
+    let (fixture, id) = with_series(ZONES[0], json!({ "until": until }), json!({}));
+    let edited = saved_in_editor(&fixture, hour.parse().unwrap(), end, "New");
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, patch).unwrap();
+    fixture.upload_and_refresh();
+    fixture.set_online(is_online);
+    fixture.modify_all(&edited).unwrap();
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    let event: CalendarEvent = serde_json::from_value(on_server(&fixture, "New")).unwrap();
+    let time = event.start.as_deref().unwrap()[10..].to_owned();
+    let days = [
+        "2026-12-30",
+        "2026-12-31",
+        "2027-01-01",
+        "2027-01-02",
+        "2027-01-05",
+        "2027-01-06",
+    ];
+    let of_rule = jmap_ical::event::RuleOccurrences::of(&event);
+    let last = days
+        .iter()
+        .rfind(|day| of_rule.contains(&format!("{day}{time}")));
+    last.unwrap_or(&"none").to_string()
+}
+
+/// The editor always writes the end again, on the day that it shows and at the time of the start.
+#[test]
+fn an_open_editor_changes_no_end_that_the_user_did_not_change() {
+    let (before, at_start) = ("2026-12-31T09:59:59", "2026-12-31T10:00:00");
+    let moved =
+        |until: &str| json!({"start": "2026-12-28T14:00:00", "recurrenceRule/until": until});
+    let later = json!({"recurrenceRule/until": "2027-01-05T10:00:00"});
+    for (until, patch, save, wanted) in [
+        (
+            before,
+            moved("2026-12-31T13:59:59"),
+            ["10", "20261231T090000Z"],
+            "2026-12-30",
+        ),
+        (
+            before,
+            moved("2026-12-31T13:59:59"),
+            ["08", "20261231T070000Z"],
+            "2026-12-30",
+        ),
+        (
+            at_start,
+            moved("2026-12-31T14:00:00"),
+            ["08", "20261231T070000Z"],
+            "2026-12-31",
+        ),
+        (
+            before,
+            later.clone(),
+            ["10", "20261231T090000Z"],
+            "2027-01-05",
+        ),
+        (
+            before,
+            later.clone(),
+            ["08", "20261231T070000Z"],
+            "2027-01-05",
+        ),
+        (at_start, later, ["08", "20261231T070000Z"], "2027-01-05"),
+        (
+            at_start,
+            json!({"start": "2026-12-28T14:00:00", "recurrenceRule/until": "2027-01-05T14:00:00"}),
+            ["08", "20261231T070000Z"],
+            "2027-01-05",
+        ),
+    ] {
+        for is_online in [true, false] {
+            let name = format!("{until} {patch} {save:?} online={is_online}");
+            let last = last_day_after_a_save(until, patch.clone(), save, is_online);
+            assert_eq!(last, wanted, "{name}");
+        }
+    }
+}
+
+/// Another client moved the series, and the user selects another end in an older editor.
+#[test]
+fn an_end_from_an_open_editor_stays_after_a_move() {
+    for hour in ["08", "14"] {
+        let patch = json!({
+            "start": format!("2026-12-28T{hour}:00:00"),
+            "recurrenceRule/until": format!("2026-12-31T{hour}:00:00"),
+        });
+        for (end, wanted) in [
+            ("20261230T090000Z", "2026-12-30"),
+            ("20270102T090000Z", "2027-01-02"),
+        ] {
+            for is_online in [true, false] {
+                let name = format!("{hour} {end} online={is_online}");
+                let save = ["10", end];
+                let until = "2026-12-31T10:00:00";
+                let last = last_day_after_a_save(until, patch.clone(), save, is_online);
+                assert_eq!(last, wanted, "{name}");
+            }
+        }
+    }
+}
+
+/// The user selects another time zone, and another client gives the series a later end.
+#[test]
+fn a_series_in_another_time_zone_keeps_the_later_end_of_another_client() {
+    for is_online in [true, false] {
+        let until = json!({"until": "2026-12-31T09:59:59"});
+        let (fixture, id) = with_series(ZONES[0], until, json!({}));
+        let edited = saved_in_editor(&fixture, 14, "20261231T050000Z", "New");
+        let times = ["DTSTART;TZID=Europe/Berlin", "DTEND;TZID=Europe/Berlin"];
+        let edited = times.iter().fold(edited, |edited, time| {
+            edited.replace(time, &time.replace("Europe/Berlin", "Asia/Tokyo"))
+        });
+        assert!(edited.contains("DTSTART;TZID=Asia/Tokyo"), "{edited}");
+        let patch = json!({"recurrenceRule/until": "2027-01-05T10:00:00"});
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+        fixture.set_online(is_online);
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+        let event = on_server(&fixture, "New");
+        assert_eq!(event["timeZone"], "Asia/Tokyo", "online={is_online}");
+        let until = &event["recurrenceRule"]["until"];
+        assert_eq!(until, "2027-01-05T14:00:00", "online={is_online}");
+    }
+}
+
+/// The end that the editor writes is no change of the user, but the interval is one.
+#[test]
+fn a_new_interval_reaches_the_server_if_another_client_changed_the_end() {
+    let until = json!({"until": "2026-12-31T10:00:00"});
+    let (fixture, id) = with_series(ZONES[0], until, json!({}));
+    let edited = saved_in_editor(&fixture, 10, "20261231T090000Z", "New");
+    let edited = edited.replace("FREQ=DAILY", "FREQ=DAILY;INTERVAL=2");
+    let patch = json!({"recurrenceRule/until": "2027-01-05T10:00:00"});
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, patch).unwrap();
+    fixture.upload_and_refresh();
+    fixture.modify_all(&edited).unwrap();
+    let event = on_server(&fixture, "New");
+    assert_eq!(event["recurrenceRule"]["interval"], 2, "{event}");
+}

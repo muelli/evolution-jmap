@@ -1783,7 +1783,7 @@ fn diff_recurrence(
 }
 
 /// The rule with each list in one order. The lists are sets, and libical sorts them.
-fn sorted_parts(rule: &RecurrenceRule) -> RecurrenceRule {
+pub(crate) fn sorted_parts(rule: &RecurrenceRule) -> RecurrenceRule {
     let mut rule = rule.clone();
     if let Some(days) = &mut rule.by_day {
         days.sort_by(|a, b| (&a.day, a.nth_of_period).cmp(&(&b.day, b.nth_of_period)));

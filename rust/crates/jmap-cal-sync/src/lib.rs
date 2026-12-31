@@ -1357,6 +1357,13 @@ impl CalSync {
         {
             patch::keep_deleted_occurrences(&mut restated, earlier, current);
         }
+        // The editor writes the end again. Another client can have changed the rule since then.
+        if let Some(was) = edited_from
+            && was.recurrence_rule != current.recurrence_rule
+            && shown_end::has_same_rule_and_last_day(was, &restated)
+        {
+            restated.recurrence_rule = was.recurrence_rule.clone();
+        }
         let event = &restated;
         let lines_now = self.lines_after_save(uid, base, kept_from.as_ref(), event)?;
         let kept = match (&lines_now, &kept_from) {

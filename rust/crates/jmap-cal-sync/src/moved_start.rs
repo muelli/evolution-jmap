@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::later_part::{RULES, event_of, is_line_of, own_lines};
 use crate::moved_days::{as_event, series_at_new_time, series_lines, with_rules_of};
 use crate::patch::unescaped;
+use crate::shown_end::{has_same_rule_and_last_day, move_end_with_start};
 
 pub(crate) const OVERRIDES: &str = "recurrenceOverrides";
 pub(crate) const RULE: &str = "recurrenceRule";
@@ -74,6 +75,9 @@ fn with_days_at(current: &CalendarEvent, was: &CalendarEvent, time: &str) -> Opt
         });
         *days = moved.collect();
     }
+    if has_same_rule_and_last_day(was, current) {
+        shown.recurrence_rule = was.recurrence_rule.clone();
+    }
     Some(shown)
 }
 
@@ -109,6 +113,7 @@ pub(crate) fn move_days_with_start(
     [was, edited]: [&CalendarEvent; 2],
     texts: Option<[&str; 2]>,
 ) {
+    move_end_with_start(patch, held, edited);
     let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
     let kind = Kind::after(patch, held);
@@ -343,7 +348,7 @@ fn move_days_to_other_kind(
     }
     let later = later_days(was, &start, &new, now);
     let new_id = |id: &str| new_id(id, &start, later);
-    if rule_lines(before) == rule_lines(edited) {
+    if rule_lines(before) == rule_lines(edited) || !patch.contains_key(RULE) {
         patch.remove(RULE);
         let has_landed = Kind::of(held) == new;
         if let Some(rule) = held.recurrence_rule.as_ref().filter(|_| !has_landed)

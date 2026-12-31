@@ -33,6 +33,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   then changed something else in it, for example its title. The first day that you had
   removed returned, also on the server. The same occurred with an end from another program.
   Now the last day stays, unless you select another end.
+- The editor of a repeating event with an end was open, and another device moved the event
+  or gave it a later end. You then saved the editor, for example with a new title. The
+  last day could disappear, or the later end was lost, also on the server. A new end that you
+  selected in this editor could also be lost, or be one day too early. Now both changes stay.
 - The editor of one day of a repeating event was open, and another device or you moved the
   event to a different time. When you then saved only that day, it could show two times, or
   lose a change of the other device, also on the server. Now the day has the new time of the

@@ -3270,8 +3270,14 @@ unsafe fn text_with_shown_end(
         }
         let row = read_string(i_cal_component_get_uid(parsed_event(calobj)?.as_ptr()))?;
         let rows = rows_text(backend, &row)?;
-        let base = base_of(backend, &row, &rows);
-        let text = jmap_cal_sync::with_shown_end(&edited, &rows, base.as_deref())?;
+        let stamp = edit_base::unstamp(&edited).1;
+        // The row can be newer than the editor, because of another client.
+        let is_older = stamp.is_some() && stamp != edit_base::unstamp(&rows).1;
+        let shown = is_older.then(|| shown_version(backend, &row, stamp.as_deref()));
+        let shown = shown.flatten();
+        let base = base_of(backend, &row, &rows).filter(|_| shown.is_none());
+        let shown = shown.as_deref().unwrap_or(&rows);
+        let text = jmap_cal_sync::with_shown_end(&edited, shown, base.as_deref())?;
         Some(cstring_lossy(&text))
     }
 }

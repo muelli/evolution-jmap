@@ -9,10 +9,14 @@
 
 use jiff::civil::DateTime;
 use jmap_proto::calendars::CalendarEvent;
+use serde_json::{Map, Value, json};
 
 use crate::later_part::{event_of, own_lines};
 use crate::moved_days::{series_lines, with_rules_of};
-use crate::moved_start::{Kind, last_day, later_days, new_id, one_time_of, rule_lines};
+use crate::moved_start::{
+    Kind, RULE, START, at_time, last_day, later_days, new_id, one_time_of, rule_lines, time_of,
+};
+use crate::patch::sorted_parts;
 
 /// The text `edited` with the last day that the series has in `row`.
 ///
@@ -55,4 +59,44 @@ pub fn with_shown_end(edited: &str, row: &str, base: Option<&str>) -> Option<Str
 fn local_end(event: &CalendarEvent) -> Option<&str> {
     let until = event.recurrence_rule.as_ref()?.until.as_deref()?;
     until.parse::<DateTime>().is_ok().then_some(until)
+}
+
+/// Whether the rules of the series `was` and `now` are equal, with the same last day.
+///
+/// The end can have another notation, and `now` can have another time of the day.
+pub(crate) fn has_same_rule_and_last_day(was: &CalendarEvent, now: &CalendarEvent) -> bool {
+    let day = |event: &CalendarEvent| {
+        one_time_of(event)?;
+        let last = last_day(local_end(event)?, event)?;
+        Some(last.split_once('T')?.0.to_owned())
+    };
+    let endless = |event: &CalendarEvent| {
+        let mut rule = event.recurrence_rule.as_ref().map(sorted_parts)?;
+        rule.until = None;
+        Some(rule)
+    };
+    day(was).is_some() && day(was) == day(now) && endless(was) == endless(now)
+}
+
+/// Gives the end in `patch` the time that the start has after it.
+///
+/// The user selected this end for `edited`. The start of `held` stays if another client also
+/// moved the series.
+pub(crate) fn move_end_with_start(
+    patch: &mut Map<String, Value>,
+    held: &CalendarEvent,
+    edited: &CalendarEvent,
+) {
+    let start = patch.get(START).and_then(Value::as_str);
+    let start = start.or(held.start.as_deref()).and_then(time_of);
+    let last = |start: &str| {
+        let is_moved = one_time_of(edited)? != start;
+        let last = last_day(local_end(edited)?, edited).filter(|_| is_moved)?;
+        Some(at_time(&last, start))
+    };
+    if let Some(last) = start.and_then(last)
+        && let Some(rule) = patch.get_mut(RULE).and_then(Value::as_object_mut)
+    {
+        rule.insert("until".to_owned(), json!(last));
+    }
 }
