@@ -3215,3 +3215,184 @@ fn an_older_editor_of_a_day_keeps_only_the_title_that_another_client_gave_to_thi
         assert_eq!(*own, json!({"title": wanted, "priority": 3}), "{patch}");
     }
 }
+
+/// The text of an editor of the series in which the user selected `zone` and a new title.
+fn in_zone_of_editor(fixture: &Fixture, zone: &str) -> String {
+    let shown = row(fixture);
+    let lines = shown.lines().map(|line| match line {
+        _ if line.starts_with("DTSTART") || is_end(line) => line.replace("Europe/Berlin", zone),
+        _ => line.replace("SUMMARY:Daily", "SUMMARY:New"),
+    });
+    lines.collect::<Vec<_>>().join("\r\n") + "\r\n"
+}
+
+/// Opens an editor of the whole series, and lets another client make the change `theirs`.
+/// The user then selects the zone `zone` and saves. The result is the event on the server.
+///
+/// If `has_seen` is not set, the user saves offline, before the calendar shows that change.
+fn save_in_new_zone(own: &Value, theirs: Value, zone: &str, has_seen: bool) -> Value {
+    let days = json!({
+        "2026-12-29T10:00:00": own,
+        "2026-12-30T10:00:00": {"excluded": true},
+        // An additional day keeps its time.
+        "2027-01-20T12:00:00": {"title": "More"},
+    });
+    let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), days);
+    let edited = in_zone_of_editor(&fixture, zone);
+    let keeps_added_day = theirs.get("recurrenceOverrides").is_none();
+    fixture.set_online(has_seen);
+    let account = fixture.server.account_id();
+    fixture.client.event_update(&account, &id, theirs).unwrap();
+    if has_seen {
+        fixture.upload_and_refresh();
+    }
+    fixture.modify_all(&edited).unwrap();
+    fixture.set_online(true);
+    fixture.upload_and_refresh();
+    assert_eq!(fixture.notices(), Vec::<String>::new());
+    let mut event = on_server(&fixture, "New");
+    let days = event["recurrenceOverrides"].as_object_mut().unwrap();
+    if keeps_added_day {
+        let more = days.iter().find(|(id, _)| id.starts_with("2027")).unwrap();
+        let start = "2027-01-20T12:00:00";
+        let wanted = json!({"title": "More", "start": start, "timeZone": "Europe/Berlin"});
+        assert_eq!(more.1, &wanted);
+    }
+    days.retain(|id, _| id.starts_with("2026"));
+    event
+}
+
+/// A value that another client gave the series is no value of the changed day.
+#[test]
+fn a_new_zone_in_an_open_editor_gives_a_changed_day_no_value_of_the_series() {
+    let place = json!({"l1": {"@type": "Location", "name": "Room"}});
+    for theirs in [
+        json!({"description": "Theirs", "color": "blue", "locations": place}),
+        json!({"duration": "PT2H", "keywords": {"Theirs": true}}),
+    ] {
+        for zone in ["Asia/Tokyo", "Pacific/Auckland"] {
+            for has_seen in [true, false] {
+                let name = format!("{theirs} {zone} {has_seen}");
+                let own = json!({"title": "Two"});
+                let event = save_in_new_zone(&own, theirs.clone(), zone, has_seen);
+                let wanted = json!({
+                    "2026-12-29T10:00:00": own,
+                    "2026-12-30T10:00:00": {"excluded": true},
+                });
+                assert_eq!(event["timeZone"], zone, "{name}");
+                assert_eq!(event["recurrenceOverrides"], wanted, "{name}");
+                for (field, value) in theirs.as_object().unwrap() {
+                    assert_eq!(&event[field], value, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// The user did not change this day, so the change of the other client stays.
+#[test]
+fn a_new_zone_keeps_the_day_that_another_client_changed() {
+    let day = |field: &str| format!("recurrenceOverrides/2026-12-29T10:00:00{field}");
+    let at = |hour: u32| format!("2026-12-29T{hour}:00:00");
+    let own = json!({"title": "Two", "start": at(12)});
+    let after = |title: &str, hour: u32| json!({"title": title, "start": at(hour), "timeZone": "Europe/Berlin"});
+    for (theirs, wanted) in [
+        (json!({day("/title"): "Theirs"}), after("Theirs", 12)),
+        (json!({day("/start"): at(16)}), after("Two", 16)),
+        (
+            json!({day(""): {"excluded": true}}),
+            json!({"excluded": true}),
+        ),
+        (json!({day(""): null}), Value::Null),
+    ] {
+        for has_seen in [true, false] {
+            let event = save_in_new_zone(&own, theirs.clone(), "Asia/Tokyo", has_seen);
+            let days = &event["recurrenceOverrides"];
+            let name = format!("{theirs} {has_seen}: {event}");
+            assert_eq!(days[at(10)], wanted, "{name}");
+            let is_reset = wanted.is_null();
+            assert_eq!(
+                days.as_object().unwrap().len(),
+                2 - usize::from(is_reset),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// The zone of the other client stays, so the days have their ids in that zone.
+#[test]
+fn the_days_follow_the_zone_of_another_client_if_the_one_of_the_user_does_not_count() {
+    for (zone, theirs) in [
+        ("Pacific/Auckland", "Asia/Tokyo"),
+        ("Asia/Tokyo", "America/New_York"),
+    ] {
+        for hour in [10, 14] {
+            let at = |day: u32| format!("2026-12-{day}T{hour}:00:00");
+            let days = json!({at(29): {"title": "Theirs"}, at(30): {"excluded": true}});
+            let patch =
+                json!({"timeZone": theirs, "start": at(28), "recurrenceOverrides": days.clone()});
+            let event = save_in_new_zone(&json!({"title": "Two"}), patch, zone, false);
+            assert_eq!(event["timeZone"], theirs, "{event}");
+            assert_eq!(event["start"], at(28), "{event}");
+            assert_eq!(event["recurrenceOverrides"], days, "{event}");
+        }
+    }
+}
+
+/// Another client moves a day that has the time of the series, or an additional day.
+#[test]
+fn a_new_zone_keeps_the_time_that_another_client_gave_a_day() {
+    for is_online in [true, false] {
+        let days = json!({
+            "2026-12-29T10:00:00": {"title": "Two"},
+            "2027-01-20T12:00:00": {"title": "More"},
+        });
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), days);
+        let edited = in_zone_of_editor(&fixture, "Asia/Tokyo");
+        // Online, the calendar did not see the change of the other client yet.
+        fixture.set_online(is_online);
+        let path = |day: &str| format!("recurrenceOverrides/{day}:00:00/start");
+        let theirs = json!({
+            path("2026-12-29T10"): "2026-12-29T16:00:00",
+            path("2027-01-20T12"): "2027-01-20T16:00:00",
+        });
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, theirs).unwrap();
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "New");
+        let day = |title: &str, start: &str| json!({"title": title, "start": start, "timeZone": "Europe/Berlin"});
+        let wanted = json!({
+            "2026-12-29T10:00:00": day("Two", "2026-12-29T16:00:00"),
+            "2027-01-20T20:00:00": day("More", "2027-01-20T16:00:00"),
+        });
+        assert_eq!(event["recurrenceOverrides"], wanted, "{is_online}: {event}");
+    }
+}
+
+/// Offline, the user changes a day and then the time zone of the series.
+#[test]
+fn a_new_zone_keeps_the_day_that_the_user_changed_before() {
+    for (theirs, zone) in [
+        (json!({"description": "Theirs"}), "Asia/Tokyo"),
+        (json!({"timeZone": "America/New_York"}), "America/New_York"),
+    ] {
+        let days = json!({"2026-12-29T10:00:00": {"title": "Two"}});
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 5}), days);
+        fixture.set_online(false);
+        let mut rows = fixture.backend.cached_components().into_values();
+        let day = rows.find(|row| row.contains("SUMMARY:Two")).unwrap();
+        let day = day.replace("SUMMARY:Two", "SUMMARY:Mine");
+        fixture.save(&day, Some(E_CAL_OBJ_MOD_THIS)).unwrap();
+        let account = fixture.server.account_id();
+        fixture.client.event_update(&account, &id, theirs).unwrap();
+        let edited = in_zone_of_editor(&fixture, "Asia/Tokyo");
+        fixture.modify_all(&edited).unwrap();
+        fixture.set_online(true);
+        let event = on_server(&fixture, "New");
+        assert_eq!(event["timeZone"], zone, "{event}");
+        let wanted = json!({"2026-12-29T10:00:00": {"title": "Mine"}});
+        assert_eq!(event["recurrenceOverrides"], wanted, "{event}");
+    }
+}

@@ -49,6 +49,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - The editor of a repeating event was open, and another device or you moved the event to a
   different time. When you then saved the editor, a day that you had changed lost its change,
   or a day that you had deleted returned, also on the server. Now these days stay.
+- The editor of a repeating event was open, and another device changed the event. You then
+  selected another time zone. A day that you had changed before could lose a new title, time
+  or deletion of the other device. It also kept a copy of the new values of the event, so
+  later changes of the event did not reach that day. Now both changes stay. If both
+  sides select a different time zone, deleted days also stay deleted.
 - The editor of an event was open, and another device changed the event. You then changed the
   same property offline, and saved the older editor. Your first offline change was lost with
   no message. Now it stays.

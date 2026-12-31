@@ -116,6 +116,9 @@ pub(crate) fn move_days_with_start(
     texts: Option<[&str; 2]>,
 ) {
     move_end_with_start(patch, held, edited);
+    let days = DaysInNewZone::of(was, edited);
+    keep_days_in_zone_of_server(patch, held, [was, edited], &days.regular);
+    drop_old_ids(patch, held, edited, &days.added);
     let named = texts.map(|[_, text]| name_days_after_moves(patch, [was, edited], text));
     // If another client selected the new zone, the ids of the user stay as they are.
     let kind = Kind::after(patch, held);
@@ -186,6 +189,61 @@ pub(crate) fn move_days_with_start(
         // The user can have changed the day also after the move, for example offline.
         let id = new_id(&id, &at_time(&id, &new), shift);
         days.entry(id).or_insert(own);
+    }
+    set_overrides(patch, held, days);
+}
+
+/// Gives the days of `edited` their ids in the zone of `held`, if another client selected that
+/// zone and the zone of the user does not go to the server.
+fn keep_days_in_zone_of_server(
+    patch: &mut Map<String, Value>,
+    held: &CalendarEvent,
+    [was, edited]: [&CalendarEvent; 2],
+    new_ids: &BTreeMap<String, String>,
+) {
+    let kind = Kind::after(patch, held);
+    let is_of_server = kind == Kind::of(held) && ![was, edited].map(Kind::of).contains(&kind);
+    let Some(start) = held.start.as_deref().filter(|_| is_of_server) else {
+        return;
+    };
+    let Some(mut days) = overrides_after(patch, held).filter(|_| !new_ids.is_empty()) else {
+        return;
+    };
+    let shift = shift_of_days(was, start, &kind, held);
+    let moved = new_ids.iter();
+    let moved: Vec<_> = moved
+        .filter_map(|(old_id, id)| Some((old_id, days.remove(id)?)))
+        .collect();
+    for (old_id, own) in moved {
+        let id = new_id(old_id, start, shift);
+        // A day that the user did not change stays as another client changed it.
+        let is_unchanged = day_in(was, old_id) == Some(&own);
+        let of_server = day_in(held, &id).filter(|_| is_unchanged).cloned();
+        days.insert(id, of_server.unwrap_or(own));
+    }
+    set_overrides(patch, held, days);
+}
+
+/// Removes the old id of each additional occurrence in `new_ids`, which has a new one after the
+/// change of the zone.
+///
+/// If another client changed the occurrence, the patch does not remove the old id.
+fn drop_old_ids(
+    patch: &mut Map<String, Value>,
+    held: &CalendarEvent,
+    edited: &CalendarEvent,
+    new_ids: &BTreeMap<String, String>,
+) {
+    if new_ids.is_empty() || Kind::after(patch, held) != Kind::of(edited) {
+        return;
+    }
+    let Some(mut days) = overrides_after(patch, held) else {
+        return;
+    };
+    for (old_id, id) in new_ids {
+        if days.contains_key(id) && !new_ids.values().any(|id| id == old_id) {
+            days.remove(old_id);
+        }
     }
     set_overrides(patch, held, days);
 }
@@ -756,6 +814,132 @@ fn with_old_kind(
         held.extend(moved.into_iter().map(|(own, id)| (id, own)));
     }
     Some(shown)
+}
+
+/// The days of a series that an edit names in another time zone.
+///
+/// Evolution writes the changed days in the old zone. In the edited event, their ids are thus the
+/// same instants in the new zone.
+#[derive(Default)]
+pub(crate) struct DaysInNewZone {
+    old_zone: Option<String>,
+    /// The new ids of the days that the rule gives, by the old ids.
+    regular: BTreeMap<String, String>,
+    /// The same for the additional occurrences, which do not follow the series.
+    added: BTreeMap<String, String>,
+}
+
+impl DaysInNewZone {
+    /// The days of `edited`, which is `was` after the edit.
+    pub(crate) fn of(was: &CalendarEvent, edited: &CalendarEvent) -> Self {
+        let zones = [was, edited].map(|event| event.time_zone.as_deref());
+        let [Some(old), Some(new)] = zones else {
+            return Self::default();
+        };
+        if old == new {
+            return Self::default();
+        }
+        let days = edited.recurrence_overrides.iter().flat_map(BTreeMap::keys);
+        let days = days.filter_map(|id| Some((in_zone(id, Some(new), Some(old))?, id.clone())));
+        let of_rule = RegularDays::of(was);
+        let (regular, added) = days.partition(|(old_id, _)| of_rule.contains(old_id));
+        Self {
+            old_zone: was.time_zone.clone(),
+            regular,
+            added,
+        }
+    }
+
+    /// The old and the new id of each day.
+    fn ids(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.regular.iter().chain(&self.added)
+    }
+
+    /// `values` of days at their new ids.
+    pub(crate) fn rename<T>(&self, mut values: BTreeMap<String, T>) -> BTreeMap<String, T> {
+        let moved: Vec<_> = self
+            .ids()
+            .filter_map(|(old_id, id)| Some((id.clone(), values.remove(old_id)?)))
+            .collect();
+        values.extend(moved);
+        values
+    }
+
+    /// `event` with each day at its new id and at the same instant, in the zone of `edited`.
+    ///
+    /// `None` if the edit names no day in another zone, or if `event` does not have the old zone.
+    pub(crate) fn rename_in(
+        &self,
+        event: &CalendarEvent,
+        edited: &CalendarEvent,
+    ) -> Option<CalendarEvent> {
+        self.ids().next()?;
+        if event.time_zone != self.old_zone {
+            return None;
+        }
+        let mut event = event.clone();
+        event.time_zone.clone_from(&edited.time_zone);
+        let Some(mut days) = event.recurrence_overrides.take() else {
+            return Some(event);
+        };
+        for (id, own) in &mut days {
+            let Some(own) = own
+                .as_object_mut()
+                .filter(|own| !own.contains_key("excluded"))
+            else {
+                continue;
+            };
+            if self.added.contains_key(id) && !own.contains_key(START) {
+                own.insert(START.to_owned(), json!(id));
+            }
+            // A start with no zone is in the zone of the series.
+            if own.contains_key(START) && !own.contains_key(TIME_ZONE) {
+                own.insert(TIME_ZONE.to_owned(), json!(self.old_zone));
+            }
+        }
+        event.recurrence_overrides = Some(self.rename(days));
+        Some(event)
+    }
+
+    /// Removes the time of each regular day of `edited` that only repeats the time in `was`.
+    pub(crate) fn drop_old_times(&self, edited: &mut CalendarEvent, was: &CalendarEvent) {
+        let [old, new] = [was, &*edited].map(Kind::of);
+        let Some(time) = edited.start.as_deref().and_then(time_of).map(str::to_owned) else {
+            return;
+        };
+        let Some(days) = &mut edited.recurrence_overrides else {
+            return;
+        };
+        for (old_id, id) in &self.regular {
+            if let Some(Value::Object(own)) = days.get_mut(id) {
+                follow_series(own, [id, old_id], &old, &new, &time);
+            }
+        }
+    }
+
+    /// Gives each day of `edited` that is as in `was` its value in `now`, the event of the server.
+    ///
+    /// The days of `was` and `now` have their new ids. Another client can have deleted or reset
+    /// a day.
+    pub(crate) fn keep_newer(&self, edited: &mut CalendarEvent, [was, now]: [&CalendarEvent; 2]) {
+        let Some(days) = &mut edited.recurrence_overrides else {
+            return;
+        };
+        for (_, id) in self.ids() {
+            if days.get(id).is_none_or(|own| day_in(was, id) != Some(own)) {
+                continue;
+            }
+            match day_in(now, id) {
+                Some(own) => days.insert(id.clone(), own.clone()),
+                None => days.remove(id),
+            };
+        }
+    }
+}
+
+/// The change of the occurrence `id` in `event`.
+fn day_in<'a>(event: &'a CalendarEvent, id: &str) -> Option<&'a Value> {
+    event.recurrence_overrides.as_ref()?.get(id)
 }
 
 /// Removes the time of the day `ids` from `own` if it only repeats the old time of the series.

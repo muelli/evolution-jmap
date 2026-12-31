@@ -68,6 +68,7 @@ pub use moved_days::{
     occurrences_at_new_time, series_at_new_time, series_in_later_version,
     series_with_later_changes, with_id_of,
 };
+use moved_start::DaysInNewZone;
 pub use moved_start::part_at_new_time;
 pub use open_editor::{with_later_changes, with_values_of_others};
 use row_versions::own_fields;
@@ -1318,6 +1319,11 @@ impl CalSync {
         {
             new_alerts::name_new_alerts(&mut event, earlier, current);
         }
+        let new_zone = edited_from.map(|was| DaysInNewZone::of(was, &event));
+        let new_zone = new_zone.unwrap_or_default();
+        if let Some(was) = edited_from {
+            new_zone.drop_old_times(&mut event, was);
+        }
         let event = &event;
         let whole = match (how, &kept_from) {
             (Update::Edit | Update::EditHere | Update::Return | Update::Move, _) => None,
@@ -1331,25 +1337,35 @@ impl CalSync {
             patch::with_restated_length(event, icalendar, [kept_from.as_ref(), Some(current)])
                 .unwrap_or_else(|| event.clone());
         // A received message states each occurrence in full, so there an old value is meant.
-        let kept_occurrences =
-            if !matches!(itip, Itip::Received { .. }) && event.recurrence_overrides.is_some() {
-                let shown = ical_to_event_with_iana_zones(&event_to_ical(current)).ok();
-                if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
-                    patch::keep_unedited_occurrences(
-                        &mut restated,
-                        event,
-                        icalendar,
-                        earlier,
-                        shown.as_ref(),
-                        &base.map_or_else(BTreeMap::new, |base| own_fields(base.icalendar)),
-                        base.map(|base| base.on_conflict).unwrap_or_default(),
-                    )
-                } else {
-                    patch::KeptOccurrences::default()
+        let kept_occurrences = if !matches!(itip, Itip::Received { .. })
+            && event.recurrence_overrides.is_some()
+        {
+            let shown = ical_to_event_with_iana_zones(&event_to_ical(current)).ok();
+            if let Some(earlier) = kept_from.as_ref().or(shown.as_ref()) {
+                let own_fields = base.map_or_else(BTreeMap::new, |base| own_fields(base.icalendar));
+                let earlier_there = new_zone.rename_in(earlier, event);
+                let shown_there = shown
+                    .as_ref()
+                    .and_then(|shown| new_zone.rename_in(shown, event));
+                let kept = patch::keep_unedited_occurrences(
+                    &mut restated,
+                    event,
+                    icalendar,
+                    earlier_there.as_ref().unwrap_or(earlier),
+                    shown_there.as_ref().or(shown.as_ref()),
+                    &new_zone.rename(own_fields),
+                    base.map(|base| base.on_conflict).unwrap_or_default(),
+                );
+                if let (Some(was), Some(now)) = (&earlier_there, &shown_there) {
+                    new_zone.keep_newer(&mut restated, [was, now]);
                 }
+                kept
             } else {
                 patch::KeptOccurrences::default()
-            };
+            }
+        } else {
+            patch::KeptOccurrences::default()
+        };
         if kept_occurrences.refused {
             return Err(SyncError::OutOfSync(uid.to_owned()));
         }
