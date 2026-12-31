@@ -249,13 +249,18 @@ pub(crate) unsafe fn with_offline_changes(
         };
         let was = of_name(&id).or_else(|| of_name(&None))?;
         let cache = Owned::from_raw(e_cal_meta_backend_ref_cache(backend))?;
+        // The joined text has the changes of this version too, so it is an edit of this version.
+        let base = edit_base::unstamp(now).1;
         let [was, now] = [was, now].map(|text| as_shown(cache.as_ptr(), text, &event));
         let join = if is_series && id.is_none() {
             series_with_later_changes
         } else {
             with_later_changes
         };
-        let joined = join(&edited, &was?, &now?)?;
+        let mut joined = join(&edited, &was?, &now?)?;
+        if let Some(base) = base {
+            joined = edit_base::stamp(&edit_base::unstamp(&joined).0, "VEVENT", &base);
+        }
         tracing::debug!(row, "an editor was open during an offline change");
         let Some(first) = first else {
             return CString::new(joined).ok();

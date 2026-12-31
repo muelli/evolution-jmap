@@ -3054,3 +3054,40 @@ fn an_edit_of_a_monthly_series_finds_its_days_after_a_move() {
         fixture.upload_and_refresh();
     }
 }
+
+/// An editor opens, another client changes the event, and the user changes the same property
+/// offline. The save of the editor then keeps this offline change.
+#[test]
+fn an_editor_from_before_another_client_keeps_an_offline_change_after_that() {
+    for scope in [None, Some(E_CAL_OBJ_MOD_THIS)] {
+        let (fixture, id) = with_series(ZONES[0], json!({"count": 9}), json!({}));
+        let shown = |is_changed: bool| match (scope, is_changed) {
+            (None, _) => row(&fixture),
+            (_, false) => occurrence_in_editor(&fixture, "Daily", "Europe/Berlin", "20261230"),
+            (_, true) => occurrence_in_editor(&fixture, "Theirs", "Europe/Berlin", "20261230"),
+        };
+        let save = |text: &str| match scope {
+            None => fixture.modify_all(text).map(drop),
+            scope => fixture.save(text, scope).map(drop),
+        };
+        let editor = shown(false);
+        let account = fixture.server.account_id();
+        let patch = json!({"title": "Theirs"});
+        fixture.client.event_update(&account, &id, patch).unwrap();
+        fixture.upload_and_refresh();
+
+        fixture.set_online(false);
+        save(&shown(true).replace("SUMMARY:Theirs", "SUMMARY:Mine")).unwrap();
+        save(&editor.replace("END:VEVENT", "LOCATION:Room\r\nEND:VEVENT")).unwrap();
+        fixture.set_online(true);
+        fixture.upload_and_refresh();
+
+        let title = if scope.is_none() { "Mine" } else { "Theirs" };
+        let event = on_server(&fixture, title);
+        let own = &event["recurrenceOverrides"]["2026-12-30T10:00:00"];
+        let changed = if scope.is_none() { &event } else { own };
+        assert_eq!(changed["title"], "Mine", "{scope:?}: {event}");
+        assert!(changed.to_string().contains("Room"), "{scope:?}: {event}");
+        assert_eq!(fixture.notices(), Vec::<String>::new(), "{scope:?}");
+    }
+}
