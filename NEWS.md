@@ -5,9 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # NEWS
 
-## 0.8.3 (unreleased)
-
-`0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
+## 0.8.4 (unreleased)
 
 - An event repeated each second or minute, had a very large number of occurrences, or
   repeated each hour since a date that is very long ago. Anyone can send you such an
@@ -297,7 +295,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   show any other change either. Now the calendar writes the file again. If
   nobody has the file, the event goes to the server without it, and a message
   tells you so.
-- The German translation is complete again.
 - The times in the `Send Later` menu were not in order: "Today, 09:00" could
   stand after "Today, 21:00". Now the earliest time comes first.
 - When a composer stayed open past a time in the `Send Later` menu, a click on
@@ -305,33 +302,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   updates the menu and asks you to choose again.
 - Before 08:00, `Snooze` > `Until Tomorrow Morning` hid a message only until
   08:00 of the same day. Now it is 08:00 of the next day.
-- After the computer woke up from a suspend, the first save could wait for 30
-  seconds and then fail, because the old connection to the server was dead.
-  Now the save uses a new connection at once.
-- With a server or a proxy that offers no WebSocket, a change on the server
-  could stay unseen for up to 5 minutes after a suspend or a change of the
-  network. Now it is at most about one minute.
-- On a slow connection, a large answer of the server could end the connection
-  while it still arrived, and a save that ran at that time could fail. Now the
-  connection stays open for as long as data arrives.
-- When you read or flagged a message in the trash, went offline and emptied the
-  trash, the message came back after the reconnect. Now it is deleted.
-- When you emptied the trash while offline, another program took a message out
-  of the trash and deleted it again, and the server was busy at the reconnect,
-  Evolution could delete that message for good. Now it stays, and shows again.
-- When you declined an invitation, the connection failed, and you then accepted
-  the invitation or one meeting of its series, Evolution could delete the meeting.
-  Now it stays.
-- When the first address of the server never answered, as with a broken IPv6
-  network, new mail and other changes on the server showed only at the next
-  refresh. Now the client also tries the other addresses in time.
 - When you added a contact offline and its editor was still open after the
   reconnect, each save failed with "Contact not found". Now the save changes the
   contact.
 - When you deleted or moved an event at the moment a refresh of the calendar
   started, the calendars of Evolution could stop until a restart. Now they go on.
-- When you deleted a new event while its upload ran, it came back, also on the
-  server. Now it stays deleted, and the server tells the guests.
 - When the editor of an event stayed open while an offline change of the event
   went to the server, a field that you then set back to its old value was not
   saved. For a new event, the save could also undo what another client had
@@ -354,9 +329,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   with no message. Now the list has both changes.
 - When you deleted a new event at the moment its upload finished, the deletion
   could fail with "Object not found". Now the event goes.
-- When the connection broke while a new event went to the server, and you then
-  deleted the event, it could come back. Now it stays deleted, also when you
-  deleted it offline or closed Evolution in between.
 - When the connection broke while a new event went to the server, Evolution could
   show the event two times. If you then went offline, deleted one of the two and
   changed the other one, both were gone after the reconnect. Now the event stays.
@@ -369,6 +341,232 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   the first calendar lost the series on the server. Now the series stays.
 - When you saved a new event at the moment its upload finished, the save could
   fail with "Object not found". Now the save works.
+- When you copied a new event two times while offline, for example a paste of a
+  paste, the server could refuse one of the copies with "already exists". Now
+  all copies arrive. When you moved an event back to a calendar that already had
+  a copy of it, the server deleted the event and made a new one, without the
+  data that Evolution does not show. Now it stays the same event.
+- When you deleted a message in a folder and then moved or copied it back there
+  from another folder, it could leave the folder again. Now it stays.
+- When you deleted a message that you had saved offline and its upload failed,
+  the message was gone. Now it waits for the upload and then goes to the trash.
+- When you moved a message while offline and then deleted it in the new folder,
+  the message could come back after a crash. Now it stays deleted.
+- When you set a star or read a message while offline, moved or copied it to a
+  folder, and took the mark back there, the mark came back after the reconnect.
+  Now the last click counts.
+- When you moved an event to a second calendar offline and then copied it back to
+  the first one, there was no copy, and a change of it changed the original. Now
+  the copy is an event of its own.
+- When another program moved an event to a second calendar and you moved it back
+  while the first calendar was offline, the event was deleted on the server. Now
+  the event moves.
+- When you added an event or a contact, and another program deleted or moved it
+  before the next refresh, it stayed in Evolution for good. Now it goes at the
+  next refresh.
+- When you imported or copied a contact or an event while Evolution loaded the
+  changes of the server, a different contact or event could disappear from the
+  list. It was still on the server. Now it stays in the list.
+- You imported or copied a contact while offline, and the connection failed during
+  its upload. When you then changed the contact, it was there two times. When
+  you deleted it, it came back. Now neither happens.
+- You imported or copied a contact that was already there, while offline, and the
+  connection failed during its upload. When you then deleted the older one of the
+  two, both were lost. Now the new one stays.
+- When another program moved a contact to a different address book, and you moved
+  it back before Evolution showed the change, Evolution said that the contact
+  already exists. With "Cancel" at that question, the contact was lost. Now the
+  contact moves back, without the question.
+- When you moved an event to another calendar, the move undid a change that
+  another program made after the last refresh. Now the move keeps that change.
+- When you copied two messages without a `Message-ID` into a folder while you
+  were offline, the second one could get lost. This needed the same size and
+  the same time of arrival. Now the text must also be the same before
+  Evolution takes a message as already copied.
+- When you deleted a contact offline and then imported a contact list, the list
+  could name the deleted contact in place of another person, and that person was
+  missing. Now the list keeps the address of each person.
+- When you moved an event to a second calendar offline and another program then
+  moved it back, the event was deleted on the server. Now it stays.
+- When you copied a message to a folder while offline and then closed Evolution,
+  the copy could be lost: a message that you saved offline, or that you had read
+  or flagged offline before. Now it stays, also after a crash.
+- When you moved a message to the trash while offline, copied it from there to
+  another folder, and then emptied the trash after the reconnect, the message
+  could be gone from both folders. Now the copy stays.
+- When you moved a message to another folder while offline, copied it from there
+  to a third folder, and put that copy back into the first folder, the message
+  could leave the first folder again. Now it stays.
+- When somebody renamed a mail folder with another program while Evolution did
+  not run, the changes that you had made in it offline were lost, for example
+  drafts and stars. Now they go to the server. A new folder with the old name no
+  longer shows the messages of the renamed one.
+  This also works when Evolution had the folder open during the rename, and you
+  opened it under its new name too.
+- When another program exchanged the names of two mail folders while Evolution had
+  them open, a click on one name could show the messages of the other folder until
+  a restart, and a message that you moved there went to the wrong folder. One of
+  the two could also go from the folder list. Now each name shows its own folder.
+- When somebody deleted a mail folder with another program, a message that you
+  had saved in it offline was lost with no message. Now it goes to the Inbox, and
+  Evolution tells you so.
+- You set a star, marked a message as junk or deleted it, and the connection
+  failed at that moment. If Evolution then crashed, the change was lost. Now it
+  is on disk, and goes to the server later.
+- When another person stopped sharing a calendar or an address book with you,
+  Evolution removed it together with your changes that were not on the server
+  yet. Now it stays and a message tells why, and you can delete it from this
+  computer without a request to the server.
+- Offline, you copied a message into a folder, and then moved the original into the
+  same folder, or copied it there again. Or you moved a message into a folder that had
+  it already. When you then moved the message out of that folder, it could come back
+  there after the reconnect. Now it does not.
+- The connection broke while a waiting move or copy was sent. If you then moved the
+  message on, or back, while offline, it could stay in the folder in the middle, or
+  not come back to its first folder. Now your last step counts.
+- Offline, you moved or copied a message into a folder that had it already. If you
+  then deleted it there, emptied the trash, marked it as junk, or moved it on after
+  the reconnect, it could come back to that folder. Now it does not.
+- You read or starred a message, deleted it and used "Expunge" at once, or the network
+  failed for a moment. The message was in the trash without the star or the read mark.
+  Now it keeps them.
+- Offline, you put a copy of a message into a folder, moved that copy on and then
+  back. The copy could vanish from the folder, and if you deleted the original too,
+  the message was lost. Now the copy stays.
+- You copied or moved a message into a folder, and went offline before that folder
+  showed it. If you then filed the message there again and moved it on, it stayed in
+  that folder too. Now it leaves the folder, also after a restart of Evolution.
+- When Evolution crashed soon after a waiting move or copy reached the server, the
+  next start sent it again, and that could undo what you did with the message since
+  then. Now it is sent one time.
+- Offline, you copied a message into a folder, deleted the original, and then copied
+  the message back. It was still deleted after the reconnect. Now it stays.
+- When Evolution ended without a normal close after it had sent a star or another
+  mark, and you then removed that mark, it could stay on the server. Now it goes.
+- When you set a star or a label, or marked a message as read, at the moment when
+  Evolution refreshed the folder, the change could vanish. Now it stays.
+- When the connection broke while a message moved to another folder, and you then
+  copied it back while offline and moved or copied it once more, it could be
+  missing in its first folder. A message that you deleted offline could also stay
+  in a folder. Now each step counts.
+- You set a star, a label or the read mark, and the network failed for a moment. If
+  you then removed it again, it could come back. Now it stays removed.
+- In an account with no trash folder, you copied a message into another folder while
+  offline, deleted the original and used Expunge. After the reconnect the original
+  stayed in its folder, marked as deleted. Now it goes when the copy is made. If the
+  server refuses the copy, the message shows again.
+- In an account with no trash folder, a message was in the inbox and in Junk. Offline,
+  you copied and deleted it in one of the two folders, used Expunge, and then marked it
+  as junk or not junk in the other one. The message did not show there. Now it does.
+- When you copied a contact into another address book while offline and then
+  put the copy into a new list there, the contact could show two times after
+  the reconnect, with a message that the server did not accept it. Now it shows
+  one time.
+- When you copied a contact while offline, changed the original, and the
+  connection failed at the reconnect, your change could go with no message. Now
+  it stays.
+- When the connection failed while a copied contact went to the server, and you
+  then deleted or moved the copy, it came back. Now it stays away.
+- While offline, you copied a message out of the Junk folder and then moved it to the
+  same folder. After the reconnect it went back to Junk. Now it stays where you put it.
+- In an account with no trash folder, a message was in two folders. You moved it from one
+  to the other, and the connection failed before the answer. If you then deleted it in
+  the second folder and used Expunge, the message was gone, although the first folder
+  still showed it. Now it stays in the first folder.
+- You used Expunge or Empty Trash, and the connection failed before the answer. If you
+  then undeleted the message, and emptied the trash or expunged the message in another
+  folder, the message was gone, although the first folder still showed it. Now it stays
+  in the first folder.
+- You used Expunge, and the connection failed before the answer. If you then undeleted
+  the message, it could go from the folder again at the next refresh. Now it stays.
+- You marked a message as junk or as not junk, and the connection failed before the
+  answer. If you showed the deleted messages and took the mark back there, the message
+  could still move to the other folder. Now it stays where you see it.
+- While offline, you copied a message to Junk, and the connection failed at the reconnect.
+  If you then copied it there again and moved it out of Junk, it came back to Junk later.
+  Now it stays out.
+- You marked a copied message as junk, and the connection failed before the answer. If you
+  then moved or copied it to the folder of that copy, the older mark took it out of there
+  again. Now it stays.
+- You marked a message as junk, the connection failed before the answer, and offline you
+  marked it as not junk again. If you then copied it to Junk, it was gone from the inbox
+  after the reconnect. Now it is in both folders.
+- A message was in the inbox and in Junk. While offline, you copied it to another folder,
+  marked that copy as junk, and then moved the message out of Junk. After the reconnect
+  it was in Junk and no longer in the inbox. Now it goes where you moved it.
+- In an account with no trash, you expunged a message offline that was also in another
+  folder. If the message had changed on the server, also by an earlier copy or move of
+  your own, it came back with no message. Now it leaves the folder. If no other folder
+  has the message, it still comes back, so that nothing is lost.
+- While offline, you copied or moved an event to another calendar, and its original was
+  gone from the server at the reconnect. If the connection then failed before the answer,
+  the event showed two times, the change of another program was lost, or an event that
+  you deleted came back. Now the next try finds the event that the server has.
+- The connection failed while an event that you had moved or copied went to the server, and
+  you then moved it back. The server deleted the event and made it again, so guests got a
+  cancellation and the change of another program was lost. Now the event moves.
+- In an account with no trash, a message was in two folders. When you expunged it offline
+  in both, it stayed in the second one. Now it leaves both folders.
+- The connection failed while a new contact went to the server, and you or another
+  program then changed that contact. The next try put the old content back, with no
+  message. Now the change stays.
+- A message was in Junk and in one more folder. While offline, you moved or copied it
+  more than one time, and marked it as junk or as not junk. After the reconnect it could
+  be in a wrong folder. Now it is where you last saw it.
+- You saved an event with a time zone from an invitation that the system does not know,
+  while the calendar refreshed. A save in any other calendar then had to wait for that
+  refresh, and a new connection at that moment could stop the calendar for good. Now
+  the save blocks nothing.
+- You accepted an invitation to a repeating event, in the calendar or from the mail. The days
+  that have a change of their own, for example another title, stayed without an answer. Now
+  they get your answer too. A day for which you gave a different answer keeps it.
+- You declined an invitation with "Send RSVP" in the calendar. The event disappeared, but the
+  organizer got no answer. Now the organizer gets it.
+- You gave a tentative answer to one day of a repeating event and accepted that day later. The
+  second answer was lost without a message. Now the server and the organizer get it.
+- You selected another time zone for a repeating event that has an additional date. That date
+  could move by some hours, or show two times, also on the server. The same occurred for a new
+  event that you moved offline, if the date has another time zone than the event. Now the
+  additional date stays at its time.
+- You selected another time zone for a repeating event that has an additional date. A changed
+  or deleted date of the event could then lose that change, if it got the same date and time
+  as the additional one had before. Now the change stays.
+- The connection to the server failed, for example during a short loss of the network, and the
+  server was then available again. Sometimes a calendar or an address book did not connect
+  again. Your offline changes waited, and changes from other devices did not show, without a
+  message. Now it connects again.
+- You imported one day of a repeating event, or accepted an invitation to it, and the
+  calendar did not have the repeating event. The message gave a reason that only a
+  developer understands. Now it tells you what is missing.
+
+## 0.8.3 (2027-01-01)
+
+- The German translation is complete again.
+- After the computer woke up from a suspend, the first save could wait for 30
+  seconds and then fail, because the old connection to the server was dead.
+  Now the save uses a new connection at once.
+- With a server or a proxy that offers no WebSocket, a change on the server
+  could stay unseen for up to 5 minutes after a suspend or a change of the
+  network. Now it is at most about one minute.
+- On a slow connection, a large answer of the server could end the connection
+  while it still arrived, and a save that ran at that time could fail. Now the
+  connection stays open for as long as data arrives.
+- When you read or flagged a message in the trash, went offline and emptied the
+  trash, the message came back after the reconnect. Now it is deleted.
+- When you emptied the trash while offline, another program took a message out
+  of the trash and deleted it again, and the server was busy at the reconnect,
+  Evolution could delete that message for good. Now it stays, and shows again.
+- When you declined an invitation, the connection failed, and you then accepted
+  the invitation or one meeting of its series, Evolution could delete the meeting.
+  Now it stays.
+- When the first address of the server never answered, as with a broken IPv6
+  network, new mail and other changes on the server showed only at the next
+  refresh. Now the client also tries the other addresses in time.
+- When you deleted a new event while its upload ran, it came back, also on the
+  server. Now it stays deleted, and the server tells the guests.
+- When the connection broke while a new event went to the server, and you then
+  deleted the event, it could come back. Now it stays deleted, also when you
+  deleted it offline or closed Evolution in between.
 - When you deleted a new contact while its upload ran, it came back, also on the
   server. Now it stays deleted.
 - When the connection broke while a new contact went to the server, and you then
@@ -404,11 +602,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied an event while offline to a calendar that already had it, the
   calendar showed it two times. If you then deleted one of the two, both were
   gone after the reconnect. Now the copy changes the event that is there.
-- When you copied a new event two times while offline, for example a paste of a
-  paste, the server could refuse one of the copies with "already exists". Now
-  all copies arrive. When you moved an event back to a calendar that already had
-  a copy of it, the server deleted the event and made a new one, without the
-  data that Evolution does not show. Now it stays the same event.
 - With about five or more calendars in one account, a change on the server
   could stay unseen until the next refresh, and a login or a save could fail:
   all calendars asked at the same time, and a server with a limit for this
@@ -431,15 +624,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you copied a message to a folder while offline and then moved the
   original to a shared account, the copy could be lost. Now it stays, also
   when you move the original after the connection came back.
-- When you deleted a message in a folder and then moved or copied it back there
-  from another folder, it could leave the folder again. Now it stays.
-- When you deleted a message that you had saved offline and its upload failed,
-  the message was gone. Now it waits for the upload and then goes to the trash.
-- When you moved a message while offline and then deleted it in the new folder,
-  the message could come back after a crash. Now it stays deleted.
-- When you set a star or read a message while offline, moved or copied it to a
-  folder, and took the mark back there, the mark came back after the reconnect.
-  Now the last click counts.
 - A message that waited for its upload could disappear when the cache on this
   computer could not be read during a refresh. Now it stays.
 - When you saved an event with files, Evolution downloaded its files again, also
@@ -936,189 +1120,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - When you moved an event out of a calendar and back while offline, and the server
   had the first move but its answer got lost, the event was deleted on the
   server. Now it stays.
-- When you moved an event to a second calendar offline and then copied it back to
-  the first one, there was no copy, and a change of it changed the original. Now
-  the copy is an event of its own.
-- When another program moved an event to a second calendar and you moved it back
-  while the first calendar was offline, the event was deleted on the server. Now
-  the event moves.
-- When you added an event or a contact, and another program deleted or moved it
-  before the next refresh, it stayed in Evolution for good. Now it goes at the
-  next refresh.
-- When you imported or copied a contact or an event while Evolution loaded the
-  changes of the server, a different contact or event could disappear from the
-  list. It was still on the server. Now it stays in the list.
-- You imported or copied a contact while offline, and the connection failed during
-  its upload. When you then changed the contact, it was there two times. When
-  you deleted it, it came back. Now neither happens.
-- You imported or copied a contact that was already there, while offline, and the
-  connection failed during its upload. When you then deleted the older one of the
-  two, both were lost. Now the new one stays.
-- When another program moved a contact to a different address book, and you moved
-  it back before Evolution showed the change, Evolution said that the contact
-  already exists. With "Cancel" at that question, the contact was lost. Now the
-  contact moves back, without the question.
-- When you moved an event to another calendar, the move undid a change that
-  another program made after the last refresh. Now the move keeps that change.
-- When you copied two messages without a `Message-ID` into a folder while you
-  were offline, the second one could get lost. This needed the same size and
-  the same time of arrival. Now the text must also be the same before
-  Evolution takes a message as already copied.
-- When you deleted a contact offline and then imported a contact list, the list
-  could name the deleted contact in place of another person, and that person was
-  missing. Now the list keeps the address of each person.
-- When you moved an event to a second calendar offline and another program then
-  moved it back, the event was deleted on the server. Now it stays.
-- When you copied a message to a folder while offline and then closed Evolution,
-  the copy could be lost: a message that you saved offline, or that you had read
-  or flagged offline before. Now it stays, also after a crash.
-- When you moved a message to the trash while offline, copied it from there to
-  another folder, and then emptied the trash after the reconnect, the message
-  could be gone from both folders. Now the copy stays.
-- When you moved a message to another folder while offline, copied it from there
-  to a third folder, and put that copy back into the first folder, the message
-  could leave the first folder again. Now it stays.
-- When somebody renamed a mail folder with another program while Evolution did
-  not run, the changes that you had made in it offline were lost, for example
-  drafts and stars. Now they go to the server. A new folder with the old name no
-  longer shows the messages of the renamed one.
-  This also works when Evolution had the folder open during the rename, and you
-  opened it under its new name too.
-- When another program exchanged the names of two mail folders while Evolution had
-  them open, a click on one name could show the messages of the other folder until
-  a restart, and a message that you moved there went to the wrong folder. One of
-  the two could also go from the folder list. Now each name shows its own folder.
-- When somebody deleted a mail folder with another program, a message that you
-  had saved in it offline was lost with no message. Now it goes to the Inbox, and
-  Evolution tells you so.
-- You set a star, marked a message as junk or deleted it, and the connection
-  failed at that moment. If Evolution then crashed, the change was lost. Now it
-  is on disk, and goes to the server later.
-- When another person stopped sharing a calendar or an address book with you,
-  Evolution removed it together with your changes that were not on the server
-  yet. Now it stays and a message tells why, and you can delete it from this
-  computer without a request to the server.
-- Offline, you copied a message into a folder, and then moved the original into the
-  same folder, or copied it there again. Or you moved a message into a folder that had
-  it already. When you then moved the message out of that folder, it could come back
-  there after the reconnect. Now it does not.
-- The connection broke while a waiting move or copy was sent. If you then moved the
-  message on, or back, while offline, it could stay in the folder in the middle, or
-  not come back to its first folder. Now your last step counts.
-- Offline, you moved or copied a message into a folder that had it already. If you
-  then deleted it there, emptied the trash, marked it as junk, or moved it on after
-  the reconnect, it could come back to that folder. Now it does not.
-- You read or starred a message, deleted it and used "Expunge" at once, or the network
-  failed for a moment. The message was in the trash without the star or the read mark.
-  Now it keeps them.
-- Offline, you put a copy of a message into a folder, moved that copy on and then
-  back. The copy could vanish from the folder, and if you deleted the original too,
-  the message was lost. Now the copy stays.
-- You copied or moved a message into a folder, and went offline before that folder
-  showed it. If you then filed the message there again and moved it on, it stayed in
-  that folder too. Now it leaves the folder, also after a restart of Evolution.
-- When Evolution crashed soon after a waiting move or copy reached the server, the
-  next start sent it again, and that could undo what you did with the message since
-  then. Now it is sent one time.
-- Offline, you copied a message into a folder, deleted the original, and then copied
-  the message back. It was still deleted after the reconnect. Now it stays.
-- When Evolution ended without a normal close after it had sent a star or another
-  mark, and you then removed that mark, it could stay on the server. Now it goes.
-- When you set a star or a label, or marked a message as read, at the moment when
-  Evolution refreshed the folder, the change could vanish. Now it stays.
-- When the connection broke while a message moved to another folder, and you then
-  copied it back while offline and moved or copied it once more, it could be
-  missing in its first folder. A message that you deleted offline could also stay
-  in a folder. Now each step counts.
-- You set a star, a label or the read mark, and the network failed for a moment. If
-  you then removed it again, it could come back. Now it stays removed.
-- In an account with no trash folder, you copied a message into another folder while
-  offline, deleted the original and used Expunge. After the reconnect the original
-  stayed in its folder, marked as deleted. Now it goes when the copy is made. If the
-  server refuses the copy, the message shows again.
-- In an account with no trash folder, a message was in the inbox and in Junk. Offline,
-  you copied and deleted it in one of the two folders, used Expunge, and then marked it
-  as junk or not junk in the other one. The message did not show there. Now it does.
-- When you copied a contact into another address book while offline and then
-  put the copy into a new list there, the contact could show two times after
-  the reconnect, with a message that the server did not accept it. Now it shows
-  one time.
-- When you copied a contact while offline, changed the original, and the
-  connection failed at the reconnect, your change could go with no message. Now
-  it stays.
-- When the connection failed while a copied contact went to the server, and you
-  then deleted or moved the copy, it came back. Now it stays away.
-- While offline, you copied a message out of the Junk folder and then moved it to the
-  same folder. After the reconnect it went back to Junk. Now it stays where you put it.
-- In an account with no trash folder, a message was in two folders. You moved it from one
-  to the other, and the connection failed before the answer. If you then deleted it in
-  the second folder and used Expunge, the message was gone, although the first folder
-  still showed it. Now it stays in the first folder.
-- You used Expunge or Empty Trash, and the connection failed before the answer. If you
-  then undeleted the message, and emptied the trash or expunged the message in another
-  folder, the message was gone, although the first folder still showed it. Now it stays
-  in the first folder.
-- You used Expunge, and the connection failed before the answer. If you then undeleted
-  the message, it could go from the folder again at the next refresh. Now it stays.
-- You marked a message as junk or as not junk, and the connection failed before the
-  answer. If you showed the deleted messages and took the mark back there, the message
-  could still move to the other folder. Now it stays where you see it.
-- While offline, you copied a message to Junk, and the connection failed at the reconnect.
-  If you then copied it there again and moved it out of Junk, it came back to Junk later.
-  Now it stays out.
-- You marked a copied message as junk, and the connection failed before the answer. If you
-  then moved or copied it to the folder of that copy, the older mark took it out of there
-  again. Now it stays.
-- You marked a message as junk, the connection failed before the answer, and offline you
-  marked it as not junk again. If you then copied it to Junk, it was gone from the inbox
-  after the reconnect. Now it is in both folders.
-- A message was in the inbox and in Junk. While offline, you copied it to another folder,
-  marked that copy as junk, and then moved the message out of Junk. After the reconnect
-  it was in Junk and no longer in the inbox. Now it goes where you moved it.
-- In an account with no trash, you expunged a message offline that was also in another
-  folder. If the message had changed on the server, also by an earlier copy or move of
-  your own, it came back with no message. Now it leaves the folder. If no other folder
-  has the message, it still comes back, so that nothing is lost.
-- While offline, you copied or moved an event to another calendar, and its original was
-  gone from the server at the reconnect. If the connection then failed before the answer,
-  the event showed two times, the change of another program was lost, or an event that
-  you deleted came back. Now the next try finds the event that the server has.
-- The connection failed while an event that you had moved or copied went to the server, and
-  you then moved it back. The server deleted the event and made it again, so guests got a
-  cancellation and the change of another program was lost. Now the event moves.
-- In an account with no trash, a message was in two folders. When you expunged it offline
-  in both, it stayed in the second one. Now it leaves both folders.
-- The connection failed while a new contact went to the server, and you or another
-  program then changed that contact. The next try put the old content back, with no
-  message. Now the change stays.
-- A message was in Junk and in one more folder. While offline, you moved or copied it
-  more than one time, and marked it as junk or as not junk. After the reconnect it could
-  be in a wrong folder. Now it is where you last saw it.
-- You saved an event with a time zone from an invitation that the system does not know,
-  while the calendar refreshed. A save in any other calendar then had to wait for that
-  refresh, and a new connection at that moment could stop the calendar for good. Now
-  the save blocks nothing.
-- You accepted an invitation to a repeating event, in the calendar or from the mail. The days
-  that have a change of their own, for example another title, stayed without an answer. Now
-  they get your answer too. A day for which you gave a different answer keeps it.
-- You declined an invitation with "Send RSVP" in the calendar. The event disappeared, but the
-  organizer got no answer. Now the organizer gets it.
-- You gave a tentative answer to one day of a repeating event and accepted that day later. The
-  second answer was lost without a message. Now the server and the organizer get it.
-- You selected another time zone for a repeating event that has an additional date. That date
-  could move by some hours, or show two times, also on the server. The same occurred for a new
-  event that you moved offline, if the date has another time zone than the event. Now the
-  additional date stays at its time.
-- You selected another time zone for a repeating event that has an additional date. A changed
-  or deleted date of the event could then lose that change, if it got the same date and time
-  as the additional one had before. Now the change stays.
-- The connection to the server failed, for example during a short loss of the network, and the
-  server was then available again. Sometimes a calendar or an address book did not connect
-  again. Your offline changes waited, and changes from other devices did not show, without a
-  message. Now it connects again.
-- You imported one day of a repeating event, or accepted an invitation to it, and the
-  calendar did not have the repeating event. The message gave a reason that only a
-  developer understands. Now it tells you what is missing.
 
 ## 0.8.2 (2026-12-28)
 
