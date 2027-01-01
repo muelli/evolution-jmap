@@ -439,7 +439,10 @@ fn a_reply_saved_through_the_backend_keeps_what_the_line_has_no_room_for() {
     let mut vera = guests["v"].clone();
     vera["participationStatus"] = json!("declined");
     assert_eq!(stored["v"], vera);
-    assert_eq!(stored["o"], guests["o"]);
+    let mut olga = guests["o"].clone();
+    // The client adds the new form of `roles`.
+    olga["isOwner"] = json!(true);
+    assert_eq!(stored["o"], olga);
 }
 
 /// Returns a meeting whose organizer also attends, in the form a server that
@@ -631,4 +634,74 @@ fn a_meeting_with_an_owner_shows_one_organizer() {
     let icalendar = drawn(&normalised_meeting());
 
     assert_eq!(icalendar.matches("ORGANIZER").count(), 1, "{icalendar}");
+}
+
+/// Returns a meeting as Stalwart 1.4 gives it, with `isOwner` and `role` for `roles`.
+fn meeting_with_role_members() -> CalendarEvent {
+    meeting(json!({
+        "o": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:olga@example.com",
+            "isOwner": true,
+        },
+        "v": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:vera@example.com",
+            "role": "optional",
+            "participationStatus": "needs-action",
+        },
+        "w": {
+            "@type": "Participant",
+            "calendarAddress": "mailto:wim@example.com",
+            "isOwner": true,
+            "role": "required",
+        },
+    }))
+}
+
+#[test]
+fn an_edit_that_leaves_the_guests_alone_sends_none_against_role_members() {
+    let current = meeting_with_role_members();
+    let icalendar = drawn(&current).replace("SUMMARY:Planning", "SUMMARY:Planning (moved)");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(patch, patch_of(&[("title", json!("Planning (moved)"))]));
+}
+
+#[test]
+fn a_new_role_replaces_the_one_of_a_role_member() {
+    let current = meeting_with_role_members();
+    let icalendar = drawn(&current).replace("ROLE=OPT-PARTICIPANT", "ROLE=CHAIR");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[(
+            "participants/v/roles",
+            json!({"attendee": true, "chair": true})
+        )])
+    );
+}
+
+#[test]
+fn a_new_role_keeps_a_second_owner_of_a_role_member() {
+    let current = meeting_with_role_members();
+    let shown = drawn(&current);
+    let wim = shown
+        .lines()
+        .find(|line| line.contains("wim@"))
+        .expect("the second owner is a guest");
+    let icalendar = shown.replace(wim, "ATTENDEE;ROLE=CHAIR:mailto:wim@example.com");
+
+    let patch = diff(&current, &saved(&icalendar));
+
+    assert_eq!(
+        patch,
+        patch_of(&[(
+            "participants/w/roles",
+            json!({"attendee": true, "chair": true, "owner": true})
+        )])
+    );
 }

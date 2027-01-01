@@ -2574,3 +2574,77 @@ fn the_categories_and_reminders_of_one_occurrence_reach_the_real_server() {
         assert!(!none.contains(entry), "{entry} is still in {none}");
     }
 }
+
+/// Each role of a guest shows again after a save, also after the user changes it.
+#[test]
+#[ignore = "needs a real JMAP server; see docs/manual-test-live-server.md"]
+fn the_role_of_a_guest_survives_a_save_on_the_real_server() {
+    let Some(client) = connect_for_write() else {
+        eprintln!("JMAP_LIVE_SERVER_WRITE_USER/_PASSWORD not set; skipping the write-path test");
+        return;
+    };
+    let account_id = client
+        .primary_account(CAPABILITY_CALENDARS)
+        .expect("the write-test account needs the calendars capability");
+    let calendar_id = client.calendars(&account_id).unwrap()[0]
+        .id
+        .clone()
+        .expect("the server named the calendar");
+    let identities = client.participant_identities(&account_id).unwrap();
+    let own = identities[0]
+        .calendar_address
+        .clone()
+        .expect("the address of the account");
+    let sync = CalSync::new(client, account_id.clone(), calendar_id);
+    let suffix = unique_suffix();
+    let sent = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+         UID:agent-calsync-{suffix}@localhost\r\nSUMMARY:Planning\r\n\
+         DTSTART;TZID=Europe/Berlin:20260922T130000\r\nDURATION:PT1H\r\n\
+         ORGANIZER:{own}\r\n\
+         ATTENDEE;ROLE=OPT-PARTICIPANT:mailto:opt-{suffix}@agent-guests.test\r\n\
+         ATTENDEE;ROLE=CHAIR:mailto:chair-{suffix}@agent-guests.test\r\n\
+         ATTENDEE;ROLE=NON-PARTICIPANT:mailto:info-{suffix}@agent-guests.test\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let uid = sync.save_component(&sent, None).expect("created").uid;
+    let shown = || {
+        let shown = sync.load_component(&uid).unwrap().icalendar;
+        shown.replace("\r\n ", "")
+    };
+    let line = |text: &str, guest: &str| {
+        let guest = format!("{guest}-{suffix}@");
+        let mut lines = text.lines().filter(|line| line.starts_with("ATTENDEE"));
+        lines
+            .find(|line| line.contains(&guest))
+            .expect("the guest")
+            .to_owned()
+    };
+
+    let first = shown();
+    let id = Id::from(uid.as_str());
+    let held = sync.client().event_get(&account_id, &[id]).unwrap().list;
+    eprintln!("on the server: {:?}", held[0].participants);
+    assert_eq!(first.matches("\nATTENDEE").count(), 3, "{first}");
+    assert!(
+        line(&first, "opt").contains("ROLE=OPT-PARTICIPANT"),
+        "{first}"
+    );
+    assert!(line(&first, "chair").contains("ROLE=CHAIR"), "{first}");
+    assert!(
+        line(&first, "info").contains("ROLE=NON-PARTICIPANT"),
+        "{first}"
+    );
+
+    let edited = first
+        .replace("ROLE=CHAIR", "ROLE=REQ-PARTICIPANT")
+        .replace("ROLE=OPT-PARTICIPANT", "ROLE=CHAIR");
+    sync.save_component(&edited, Some(&uid)).expect("edited");
+    let second = shown();
+    assert!(line(&second, "opt").contains("ROLE=CHAIR"), "{second}");
+    assert!(!line(&second, "chair").contains("ROLE=CHAIR"), "{second}");
+    assert_eq!(second.matches("\nATTENDEE").count(), 3, "{second}");
+
+    sync.remove_component(&uid)
+        .expect("CalendarEvent/set destroy failed against the real server");
+}

@@ -98,6 +98,7 @@ pub mod limits;
 mod listing;
 mod mail;
 pub mod oauth;
+mod participant_roles;
 mod principals;
 mod query;
 mod quota;

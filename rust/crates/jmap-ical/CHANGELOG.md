@@ -13,6 +13,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Added
+- `event::participant_roles` gives the roles of a participant from `roles`, or from the
+  `isOwner` and `role` that replace it (jscalendarbis-25). `event_to_ical` and
+  `event::holds_role` read both forms.
 - `event::maps_recurrence` tells whether the rule of an event can go to iCalendar and
   back. It refuses what `maps_recurrence_rule` refuses, and a rule with so many
   occurrences that libical or evolution-data-server stops. `event_to_ical` leaves out

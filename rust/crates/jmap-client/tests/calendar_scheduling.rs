@@ -1114,6 +1114,8 @@ mod wire_send_scheduling_messages {
         RefuseArgument,
         /// Returns `invalidArguments` when `title == "bad-arg"` regardless of `sendSchedulingMessages`.
         RejectBadTitle,
+        /// Models Cyrus 3.13.8: refuses `isOwner` and `role` in a participant.
+        RefuseRoleMembers,
     }
 
     #[derive(Clone)]
@@ -1124,6 +1126,8 @@ mod wire_send_scheduling_messages {
         wire_flags: Arc<Mutex<Vec<Option<Value>>>>,
         /// Count of calls where the server would have sent scheduling messages.
         scheduled_calls: Arc<Mutex<usize>>,
+        /// The `create` and `update` of every `CalendarEvent/set` call.
+        changes: Arc<Mutex<Vec<Value>>>,
     }
 
     impl RecordingTransport {
@@ -1133,6 +1137,7 @@ mod wire_send_scheduling_messages {
                 max_objects_in_set: 500,
                 wire_flags: Arc::new(Mutex::new(Vec::new())),
                 scheduled_calls: Arc::new(Mutex::new(0)),
+                changes: Arc::default(),
             }
         }
 
@@ -1195,7 +1200,32 @@ mod wire_send_scheduling_messages {
                             })
                         });
 
-                let answer = if self.mode == Mode::RefuseArgument && flag.is_some() {
+                let changes = json!({"create": args["create"], "update": args["update"]});
+                let has_role_members = ["isOwner\"", "role\""]
+                    .iter()
+                    .any(|member| changes.to_string().contains(member));
+                self.changes.lock().unwrap().push(changes);
+
+                let answer = if self.mode == Mode::RefuseRoleMembers && has_role_members {
+                    let refusals = |name: &str| -> serde_json::Map<String, Value> {
+                        let refusal = json!({
+                            "type": "invalidProperties",
+                            "properties": ["participants/o/isOwner", "participants/b/role"],
+                        });
+                        let ids = args.get(name).and_then(Value::as_object);
+                        ids.into_iter()
+                            .flat_map(|map| map.keys())
+                            .map(|id| (id.clone(), refusal.clone()))
+                            .collect()
+                    };
+                    json!(["CalendarEvent/set", {
+                        "accountId": "acc-1",
+                        "oldState": "1",
+                        "newState": "1",
+                        "notCreated": refusals("create"),
+                        "notUpdated": refusals("update"),
+                    }, call[2]])
+                } else if self.mode == Mode::RefuseArgument && flag.is_some() {
                     json!(["error", {
                         "type": "invalidArguments",
                         "description": "unknown argument: sendSchedulingMessages"
@@ -1274,6 +1304,72 @@ mod wire_send_scheduling_messages {
             .transport(transport.clone())
             .connect("https://jmap.example.test", Credentials::none())
             .expect("stub session must connect")
+    }
+
+    /// Creates a meeting with an optional guest, then makes the guest required.
+    fn changes_of_a_meeting(mode: Mode) -> Vec<Value> {
+        let transport = RecordingTransport::new(mode);
+        let client = connect(&transport);
+        let account = Id::from("acc-1");
+        let mut event = invitation(&Id::from("cal-1"));
+        event.participants = serde_json::from_value(json!({
+            "o": {"roles": {"owner": true}},
+            "b": {"roles": {"attendee": true, "optional": true}},
+        }))
+        .unwrap();
+        let id = client
+            .event_create_with_scheduling(&account, &event, true)
+            .unwrap()
+            .id
+            .unwrap();
+        let patch = json!({"participants/b/roles": {"attendee": true}});
+        client.event_update(&account, &id, patch).unwrap();
+        let changes = transport.changes.lock().unwrap();
+        changes
+            .iter()
+            .map(|change| match &change["create"]["new"]["participants"] {
+                Value::Null => change["update"][id.as_str()].clone(),
+                participants => participants.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_role_goes_out_in_the_old_and_the_new_form() {
+        assert_eq!(
+            changes_of_a_meeting(Mode::OmittedSchedules),
+            [
+                json!({
+                    "o": {"roles": {"owner": true}, "isOwner": true},
+                    "b": {"roles": {"attendee": true, "optional": true}, "role": "optional"},
+                }),
+                json!({
+                    "participants/b/roles": {"attendee": true},
+                    "participants/b/isOwner": null,
+                    "participants/b/role": null,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_new_form_gets_the_old_one() {
+        let changes = changes_of_a_meeting(Mode::RefuseRoleMembers);
+        assert_eq!(
+            changes.len(),
+            3,
+            "only the first call is sent again: {changes:?}"
+        );
+        assert_eq!(
+            changes[1..],
+            [
+                json!({
+                    "o": {"roles": {"owner": true}},
+                    "b": {"roles": {"attendee": true, "optional": true}},
+                }),
+                json!({"participants/b/roles": {"attendee": true}}),
+            ]
+        );
     }
 
     #[test]

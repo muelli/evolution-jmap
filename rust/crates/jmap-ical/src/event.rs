@@ -1141,7 +1141,7 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
             lines.push(drawn_attendee(
                 participant,
                 address,
-                spelled(&PARTICIPANT_ROLES, participant.get("roles")),
+                stated_role(participant),
                 event.participants.as_ref(),
             ));
             promoted_index = Some(index);
@@ -1155,7 +1155,7 @@ pub fn drawn_participants(event: &CalendarEvent) -> Vec<ICalendarEntry> {
             continue;
         }
         let owns = holds_role(participant, OWNER_ROLE);
-        let role = spelled(&PARTICIPANT_ROLES, participant.get("roles"));
+        let role = stated_role(participant);
         if owns && !organizer_drawn {
             organizer_drawn = true;
             lines.push(
@@ -1761,13 +1761,81 @@ pub fn stated_name(value: &Value) -> Option<&str> {
     safe_param_name(value.get("name")?.as_str()?)
 }
 
-/// Whether a participant states this RFC 8984 §4.4.6 role. The values of a set
-/// are `true` (RFC 8984 §4.4.6); anything else says nothing was set.
-pub fn holds_role(participant: &Value, role: &str) -> bool {
-    participant
+/// The roles of a participant as the RFC 8984 §4.4.6 set, from `roles` or from
+/// the `isOwner` and `role` that replace it (jscalendarbis-25 §3.4.6).
+///
+/// The newer members win, because a server can keep an old `roles` next to them.
+/// They have no word for an organizer that does not attend. An organizer with no
+/// `role` and no `roles` thus attends if it has a member of an `ATTENDEE` line.
+pub fn participant_roles(participant: &Value) -> BTreeSet<String> {
+    let mut roles: BTreeSet<String> = participant
         .get("roles")
-        .and_then(|roles| roles.get(role))
-        .is_some_and(|held| held == &Value::Bool(true))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, held)| *held == &Value::Bool(true))
+        .map(|(role, _)| role.clone())
+        .collect();
+    let has_roles = !roles.is_empty();
+    let owns = participant.get("isOwner").and_then(Value::as_bool);
+    match owns {
+        Some(true) => {
+            roles.insert(OWNER_ROLE.to_owned());
+        }
+        Some(false) => {
+            roles.remove(OWNER_ROLE);
+        }
+        None => {}
+    }
+    if let Some(role) = participant.get("role").and_then(Value::as_str) {
+        roles.retain(|held| PARTICIPANT_ROLES.iter().all(|(known, _)| known != held));
+        let role = role.to_ascii_lowercase();
+        if role != "informational" {
+            roles.insert("attendee".to_owned());
+        }
+        if matches!(role.as_str(), "chair" | "informational" | "optional") {
+            roles.insert(role);
+        }
+    } else if owns == Some(true) && !has_roles {
+        let attends = ["participationStatus", "expectReply", "kind"]
+            .iter()
+            .any(|member| {
+                participant
+                    .get(member)
+                    .is_some_and(|value| !value.is_null())
+            });
+        if attends {
+            roles.insert("attendee".to_owned());
+        }
+    }
+    roles
+}
+
+/// Replaces `isOwner` and `role` by the `roles` that [`read_participants`] gives.
+fn use_roles(participant: &mut Value) {
+    let roles = participant_roles(participant);
+    let Some(members) = participant.as_object_mut() else {
+        return;
+    };
+    let replaced = ["isOwner", "role"].map(|member| members.remove(member));
+    if replaced.iter().any(Option::is_some) {
+        let roles = roles.into_iter().map(|role| (role, Value::Bool(true)));
+        members.insert("roles".to_owned(), Value::Object(roles.collect()));
+    }
+}
+
+/// The `ROLE` of a participant, or `None` if it states none.
+fn stated_role(participant: &Value) -> Option<&'static str> {
+    let roles = participant_roles(participant);
+    PARTICIPANT_ROLES
+        .iter()
+        .find(|(role, _)| roles.contains(*role))
+        .map(|(_, ical)| *ical)
+}
+
+/// Whether a participant states this role, in either form (see [`participant_roles`]).
+pub fn holds_role(participant: &Value, role: &str) -> bool {
+    participant_roles(participant).contains(role)
 }
 
 /// Whether a reply is expected of a participant: RFC 8984 §4.4.6's
@@ -2390,9 +2458,12 @@ pub fn maps_override_field(series: &CalendarEvent, name: &str, value: &Value) ->
 /// Whether an instance component carries `value` of `name` so that reading it
 /// gives the same value back, keys included: nothing the lines leave out is lost.
 pub fn restated_exactly(name: &str, value: &Value) -> bool {
-    let Ok(map) = serde_json::from_value::<BTreeMap<String, Value>>(value.clone()) else {
+    let Ok(mut map) = serde_json::from_value::<BTreeMap<String, Value>>(value.clone()) else {
         return false;
     };
+    if name == "participants" {
+        map.values_mut().for_each(use_roles);
+    }
     let mut probe = CalendarEvent::default();
     probe.start = Some("2026-01-01T00:00:00".to_owned());
     let pick: fn(&mut CalendarEvent) -> &mut Option<BTreeMap<String, Value>> = match name {
