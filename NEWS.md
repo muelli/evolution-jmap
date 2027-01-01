@@ -7,6 +7,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.4 (unreleased)
 
+`0.8.4-rc1` (2027-01-01) is the first release candidate for 0.8.4.
+
 - An event repeated each second or minute, had a very large number of occurrences, or
   repeated each hour since a date that is very long ago. Anyone can send you such an
   invitation. The calendar then stopped, also after a restart. Now Evolution shows only
