@@ -443,6 +443,7 @@ unsafe impl ObjectSubclass for JmapCalBackend {
             (*instance).unanswered.clear();
             (*instance).settled_origin.clear();
             (*instance).editions.clear();
+            (*instance).given_zones.clear();
         }
     }
 }
