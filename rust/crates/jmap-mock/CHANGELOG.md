@@ -12,6 +12,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-31
+
 ### Added
 - `ServerState::drops_per_user_overrides`: an update that changes only per-user
   properties of an occurrence is answered with `updated` and not stored, as on
@@ -44,10 +46,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `MockServerBuilder::query_page_size` also caps each `Principal/query` page,
   and the capped page reports its `limit`, as RFC 8620 section 5.5 states.
   `query_hides_limit` applies to it too.
+- The crate needs `tiny_http` 0.12.2, which fixes RUSTSEC-2026-0729 and
+  RUSTSEC-2026-0730.
 - `Calendar/set` and `AddressBook/set` refuse the destroy of a collection whose
   `myRights` has no `mayDelete`, with `forbidden`.
 - `SieveScript/set` changes the active script only when each create, update and
   destroy of the request succeeds, as RFC 9661 section 2.4 states.
+
+### Fixed
+- `Email/query` no longer finds an email of exactly `maxSize`, as RFC 8621
+  section 4.4.1 states.
+- `CalendarEvent/set` refuses an update that leaves the event in no calendar or
+  in an unknown one.
 
 ## [0.9.0] - 2026-12-22
 
