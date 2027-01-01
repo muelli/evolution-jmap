@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2027 Tobias Mueller <muelli@cryptobitch.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# LeakSanitizer suppressions for one test program only:
+# rust/crates/jmap-mail/tests/folder_moved_elsewhere.rs.
+# Do not remove them by hand. The weekly leak check removes this file with
+# ci/drop-camel-rekey-suppression.py, when a clean run no longer uses it.
+
+# A real leak in Camel. camel_object_bag_rekey() takes the old key out of its
+# table and never frees it, so each rename of an open folder leaks the old
+# name. camel_object_bag_add() allocated the first of these names.
+# not-fixed: eds 3.56.2
+leak:camel_object_bag_add
+leak:camel_object_bag_rekey
