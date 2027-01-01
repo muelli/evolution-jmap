@@ -5,9 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # NEWS
 
-## 0.8.3 (unreleased)
-
-`0.8.3-rc1` (2026-12-28) is the first release candidate for 0.8.3.
+## 0.8.3 (2027-01-01)
 
 - The German translation is complete again.
 - After the computer woke up from a suspend, the first save could wait for 30
