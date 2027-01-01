@@ -1718,7 +1718,7 @@ pub fn names_a_uri(value: &str) -> bool {
 /// Both `libical` and `calcard` treat a trailing backslash in a parameter value
 /// as an escape of the closing quote or the delimiter that follows it, which
 /// drops the address and parameters of an `ORGANIZER`, `ATTENDEE`, or
-/// `CONFERENCE` line, and `repair_param_backslashes` doubles trailing
+/// `CONFERENCE` line, and `repair_line_param_backslashes` doubles trailing
 /// backslash runs on import. Stripping trailing backslashes and exposed
 /// whitespace or ASCII controls keeps the line valid through `libical`, keeps
 /// round trips at a fixed point, and keeps an unedited entry unchanged on save
@@ -3419,7 +3419,7 @@ pub const MAX_DEPTH: usize = 32;
 /// envelope boundaries and component nesting depth limits.
 pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
     check_structure(text)?;
-    let prepared = repair_param_backslashes(text);
+    let prepared = prepare_for_calcard(text);
 
     let mut parser = Parser::new(&prepared);
     let mut calendar = match parser.entry() {
@@ -3447,18 +3447,29 @@ pub fn parse_ical(text: &str) -> Result<ICalendar, ICalError> {
     Ok(calendar)
 }
 
-/// Escape trailing backslashes in iCalendar parameter values for `calcard` and
-/// recover `ORGANIZER`/`ATTENDEE` lines whose first `;` was turned into `:` by
-/// `libical` after a quoted parameter ending in `\"`.
+/// Prepare an iCalendar document for `calcard`:
+/// 1. Escape trailing backslashes in parameter values and recover
+///    `ORGANIZER`/`ATTENDEE` lines whose first `;` was turned into `:` by
+///    `libical` after a quoted parameter ending in `\"`.
+/// 2. Escape a leading `;` on unknown (`X-`) property values so `calcard`
+///    does not drop leading empty tokens before the first non-empty value.
 ///
 /// RFC 5545 Section 3.1 defines no backslash escape inside parameter values,
 /// so a run of backslashes directly before a closing quote or unquoted
-/// parameter delimiter is literal text. `calcard` reads `\\` as one backslash, so
-/// each backslash of such a run is doubled. This crate never writes such a run.
-fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
+/// parameter delimiter is literal text. `calcard` reads `\\` as one backslash,
+/// so each backslash of such a run is doubled. This crate never writes such a
+/// run.
+///
+/// `libical` writes `X-` lines such as `X-ALT-DESC` and `X-JMAP-UID` without
+/// escaping `;`. `calcard` splits `ICalendarProperty::Other(_)` on `;` and
+/// discards empty tokens while `entry.values` is still empty, which loses every
+/// leading `;` (or the whole value when it consists only of semicolons).
+/// Escaping the first `;` makes the first token non-empty so `calcard` keeps
+/// it and every following `;` token.
+fn prepare_for_calcard(text: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
 
-    if !text.contains('\\') {
+    if !text.contains('\\') && !text.contains(';') {
         return Cow::Borrowed(text);
     }
     let bytes = text.as_bytes();
@@ -3497,7 +3508,7 @@ fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
         }
 
         let raw_line = &text[line_start..line_end];
-        if !raw_line.contains('\\') {
+        if !raw_line.contains('\\') && !raw_line.contains(';') {
             if let Some(buf) = &mut out {
                 buf.push_str(&text[line_start..eol_end]);
             }
@@ -3505,7 +3516,7 @@ fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
         }
 
         let unfolded = unfold_logical_line(raw_line);
-        if let Some(repaired) = repair_line_param_backslashes(&unfolded) {
+        if let Some(repaired) = repair_line_for_calcard(&unfolded) {
             let buf = out.get_or_insert_with(|| {
                 let mut s = String::with_capacity(text.len() + 16);
                 s.push_str(&text[..line_start]);
@@ -3522,6 +3533,84 @@ fn repair_param_backslashes(text: &str) -> std::borrow::Cow<'_, str> {
         Some(buf) => Cow::Owned(buf),
         None => Cow::Borrowed(text),
     }
+}
+
+fn repair_line_for_calcard(line: &str) -> Option<String> {
+    use std::borrow::Cow;
+
+    let after_bs = if line.contains('\\') {
+        match repair_line_param_backslashes(line) {
+            Some(fixed) => Cow::Owned(fixed),
+            None => Cow::Borrowed(line),
+        }
+    } else {
+        Cow::Borrowed(line)
+    };
+    if let Some(fixed) = escape_other_leading_semicolon(&after_bs) {
+        Some(fixed)
+    } else {
+        match after_bs {
+            Cow::Owned(fixed) => Some(fixed),
+            Cow::Borrowed(_) => None,
+        }
+    }
+}
+
+fn escape_other_leading_semicolon(line: &str) -> Option<String> {
+    let (header, value) = split_unquoted_colon(line)?;
+    let trimmed = value.trim_start_matches('\r');
+    if !trimmed.starts_with(';') {
+        return None;
+    }
+    let name = header.split(';').next().unwrap_or("").trim();
+    if name.is_empty() || ICalendarProperty::parse(name.as_bytes()).is_some() {
+        return None;
+    }
+    if has_base64_encoding(header) {
+        return None;
+    }
+    let semi_offset = value.len() - trimmed.len();
+    let mut fixed = String::with_capacity(line.len() + 1);
+    fixed.push_str(header);
+    fixed.push(':');
+    fixed.push_str(&value[..semi_offset]);
+    fixed.push('\\');
+    fixed.push_str(trimmed);
+    Some(fixed)
+}
+
+fn has_base64_encoding(header: &str) -> bool {
+    let Some(semi) = header.find(';') else {
+        return false;
+    };
+    let params = &header[semi + 1..];
+    let check = |seg: &str| {
+        let seg = seg.trim();
+        if let Some((name, val)) = seg.split_once('=') {
+            let name = name.trim();
+            let val = val.trim().trim_matches('"');
+            name.eq_ignore_ascii_case("ENCODING")
+                && (val.eq_ignore_ascii_case("BASE64") || val.eq_ignore_ascii_case("B"))
+        } else {
+            let seg = seg.trim_matches('"');
+            seg.eq_ignore_ascii_case("BASE64") || seg.eq_ignore_ascii_case("B")
+        }
+    };
+    let mut in_quotes = false;
+    let mut seg_start = 0;
+    for (idx, b) in params.bytes().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b';' if !in_quotes => {
+                if check(&params[seg_start..idx]) {
+                    return true;
+                }
+                seg_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    check(&params[seg_start..])
 }
 
 fn unfold_logical_line(raw: &str) -> std::borrow::Cow<'_, str> {

@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 0.8.4 (unreleased)
 
+- An event whose formatted (HTML) description started with `;` lost that leading
+  semicolon on import or after a save outside the editor. Now the leading semicolon
+  stays.
 - An event repeated each second or minute, had a very large number of occurrences, or
   repeated each hour since a date that is very long ago. Anyone can send you such an
   invitation. The calendar then stopped, also after a restart. Now Evolution shows only

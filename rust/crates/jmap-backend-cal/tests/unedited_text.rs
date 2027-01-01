@@ -105,3 +105,30 @@ fn a_removed_line_break_is_an_edit() {
         json!({ "description": "onetwo" })
     );
 }
+
+#[test]
+fn an_html_description_starting_with_a_semicolon_survives_libical() {
+    for html in [
+        ";<p>Agenda</p>",
+        ";;<p>Agenda</p>",
+        ";",
+        ";;;",
+        ";<p style=\"color:red;\">Fish &amp; chips;;</p>;",
+        ";\n<p>next line</p>",
+        ";\\<p>backslash</p>",
+    ] {
+        let event: CalendarEvent = serde_json::from_value(json!({
+            "@type": "Event", "id": "E1", "uid": "u",
+            "start": "2026-11-01T10:00:00", "duration": "PT1H",
+            "title": "Lunch",
+            "description": html,
+            "descriptionContentType": "text/html",
+        }))
+        .unwrap();
+        let saved = through_libical(&event_to_ical(&event));
+        let parsed = ical_to_event(&saved).unwrap();
+        assert_eq!(parsed.description.as_deref(), Some(html), "{saved}");
+        let patch = jmap_cal_sync::patch::diff(&event, &parsed);
+        assert!(patch.is_empty(), "{html:?}: {patch:?}\n{saved}");
+    }
+}

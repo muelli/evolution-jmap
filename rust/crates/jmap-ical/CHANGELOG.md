@@ -36,6 +36,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the IANA time zones of a given event if they are equal.
 
 ### Fixed
+- `ical_to_event` dropped leading `;` characters (or the whole value when it
+  contained only semicolons) on unescaped `X-` lines such as `X-ALT-DESC` and
+  `X-JMAP-UID`, because `calcard` discards leading empty semicolon-separated
+  tokens on unknown properties. Leading semicolons are now preserved.
 - `event_to_ical_with_all_attachments` did not write an occurrence with an empty list of
   files, so the occurrence showed the files of the series.
 - `event_to_ical` left out the `ORGANIZER` of a meeting with guests when only

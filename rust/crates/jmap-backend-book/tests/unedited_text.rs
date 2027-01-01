@@ -76,7 +76,7 @@ fn patch_of_editor(card: &ContactCard, edited: Option<(EContactField, &str)>) ->
     ))
 }
 
-const TEXTS: [&str; 13] = [
+const TEXTS: [&str; 15] = [
     "Berlin",
     "Berlin ",
     "\tBerlin",
@@ -90,6 +90,8 @@ const TEXTS: [&str; 13] = [
     "\u{b}Berlin\u{b}",
     "\u{a0}Berlin\u{3000}",
     "a, b; \\n c",
+    ";<p>leading semicolon</p>",
+    ";",
 ];
 
 #[test]

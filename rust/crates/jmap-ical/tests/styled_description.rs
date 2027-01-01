@@ -343,3 +343,72 @@ fn an_html_description_keeps_a_semicolon_without_an_escape() {
     let event = ical_to_event(&ics).unwrap();
     assert_eq!(event.description.as_deref(), Some(html));
 }
+
+#[test]
+fn an_html_description_starting_with_a_semicolon_keeps_it() {
+    for html in [
+        ";<p>Agenda</p>",
+        ";;<p>Agenda</p>",
+        ";",
+        ";;;",
+        ";<p>a;b</p>;",
+    ] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:u\r\n\
+             DTSTART:20260904T210000Z\r\nDESCRIPTION:plain\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:{html}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = ical_to_event(&ics).unwrap();
+        assert_eq!(
+            event.description.as_deref(),
+            Some(html),
+            "X-ALT-DESC lost leading semicolon for {html:?}"
+        );
+        assert_eq!(
+            event.extra.get("descriptionContentType"),
+            Some(&json!("text/html")),
+            "descriptionContentType lost for {html:?}"
+        );
+
+        let exported = event_to_ical(&event);
+        let reparsed = ical_to_event(&exported).unwrap();
+        assert_eq!(reparsed.description.as_deref(), Some(html));
+        assert_eq!(event_to_ical(&reparsed), exported);
+    }
+
+    // Folded right after the colon and combined with a trailing parameter backslash.
+    let folded_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:u\r\nDTSTART:20260904T210000Z\r\n\
+         X-ALT-DESC;X-NOTE=\"a\\\";FMTTYPE=text/html:\r\n ;<p>Folded</p>\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = ical_to_event(folded_ics).unwrap();
+    assert_eq!(event.description.as_deref(), Some(";<p>Folded</p>"));
+    assert_eq!(
+        event.extra.get("descriptionContentType"),
+        Some(&json!("text/html"))
+    );
+}
+
+#[test]
+fn a_styled_description_starting_with_a_semicolon_keeps_it() {
+    for html in [";<p>Agenda</p>", ";;<p>Agenda</p>", ";"] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:u\r\n\
+             DTSTART:20260904T210000Z\r\n\
+             STYLED-DESCRIPTION;VALUE=TEXT;FMTTYPE=text/html:{html}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = ical_to_event(&ics).unwrap();
+        assert_eq!(
+            event.description.as_deref(),
+            Some(html),
+            "STYLED-DESCRIPTION lost leading semicolon for {html:?}"
+        );
+        assert_eq!(
+            event.extra.get("descriptionContentType"),
+            Some(&json!("text/html")),
+            "descriptionContentType lost for {html:?}"
+        );
+    }
+}

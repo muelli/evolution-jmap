@@ -17,3 +17,15 @@ fn x_jmap_uid_keeps_its_separators() {
         assert_eq!(event.uid.as_deref(), Some(r"one,a;b\c:d"), "{value}");
     }
 }
+
+#[test]
+fn x_jmap_uid_starting_with_a_semicolon_keeps_it() {
+    for value in [";uid", ";;uid", ";", ";a;b;"] {
+        let event = ical_to_event(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:CE1\r\n\
+             DTSTART:20261110T130000Z\r\nX-JMAP-UID:{value}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ))
+        .unwrap();
+        assert_eq!(event.uid.as_deref(), Some(value), "{value}");
+    }
+}

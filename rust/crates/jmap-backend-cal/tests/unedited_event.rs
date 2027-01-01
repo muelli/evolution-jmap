@@ -16,6 +16,7 @@ const TEXTS: &[&str] = &[
     " edge ",
     "a, b; c: \"d\" \\e",
     "<p style=\"color:red;\">Fish &amp; chips;;</p>",
+    ";<p>leading semicolon</p>",
     "one\ntwo",
     "one\r\ntwo\r\n",
     "",
