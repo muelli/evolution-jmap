@@ -39,6 +39,7 @@
 //! the server. The test files make all decisions about this evidence.
 
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

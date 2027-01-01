@@ -14,13 +14,13 @@ publish = false
 workspace = true
 
 [dependencies]
-jmap-mock = { workspace = true }
 libc = "0.2.189"
 
 [dev-dependencies]
 base64 = { workspace = true }
 jmap-client = { workspace = true }
 jmap-ical = { workspace = true }
+jmap-mock = { workspace = true }
 jmap-proto = { workspace = true }
 evolution-jmap-test-support = { workspace = true }
 serde_json = { workspace = true }
