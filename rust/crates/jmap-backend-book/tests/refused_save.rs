@@ -436,7 +436,7 @@ impl Fixture {
         self.create_offline_as("local-1")
     }
 
-    fn create_offline_as(&self, uid: &'static str) -> &'static str {
+    fn create_offline_as<'a>(&self, uid: &'a str) -> &'a str {
         self.save_offline(
             &format!(
                 "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Dora Dean\r\nN:Dean;Dora;;;\r\nNOTE:{BAD}\r\nEND:VCARD\r\n"
@@ -3366,8 +3366,7 @@ fn an_edit_of_a_deleted_contact_changes_no_import_that_had_its_id_as_uid() {
         .contact_destroy(&fixture.server.account_id(), &bob)
         .expect("the server deleted the card");
     fixture.upload_and_refresh();
-    let uid: &'static str = bob.as_str().to_owned().leak();
-    fixture.create_offline_as(uid);
+    fixture.create_offline_as(bob.as_str());
     fixture.upload_and_refresh();
     let before = fixture.cards_on_the_server();
 
