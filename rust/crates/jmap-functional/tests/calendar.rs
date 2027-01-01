@@ -566,7 +566,17 @@ const CLIENT_ZONE_DURATION: &str = "PT1H";
 /// The start that the server must hold, in JSCalendar form.
 const CLIENT_ZONE_START: &str = "2026-04-09T10:00:00";
 
+const CLIENT_ZONE_DTSTART_UTC: &str = "20260409T074300Z";
+
+/// The zone that [`CLIENT_ZONE_VTIMEZONE`] describes.
+fn client_zone_definition() -> serde_json::Value {
+    zone_definition_offset(CLIENT_ZONE, "+0117", "+0217", "CET", "CEST")
+}
+
 /// The definition that the client gives the calendar, as a `VTIMEZONE`.
+///
+/// No time zone has its offsets. For an equal zone, the plugin sends the name
+/// of that zone and no definition.
 ///
 /// It is the iCalendar form of [`zone_definition`], not a second zone. The
 /// mock must hold that map, so one description for both makes the assertion
@@ -579,15 +589,15 @@ const CLIENT_ZONE_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
      TZID:/example.com/Somewhere-New\r\n\
      BEGIN:STANDARD\r\n\
      DTSTART:19701025T030000\r\n\
-     TZOFFSETFROM:+0200\r\n\
-     TZOFFSETTO:+0100\r\n\
+     TZOFFSETFROM:+0217\r\n\
+     TZOFFSETTO:+0117\r\n\
      RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n\
      TZNAME:CET\r\n\
      END:STANDARD\r\n\
      BEGIN:DAYLIGHT\r\n\
      DTSTART:19700329T020000\r\n\
-     TZOFFSETFROM:+0100\r\n\
-     TZOFFSETTO:+0200\r\n\
+     TZOFFSETFROM:+0117\r\n\
+     TZOFFSETTO:+0217\r\n\
      RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\n\
      TZNAME:CEST\r\n\
      END:DAYLIGHT\r\n\
@@ -616,25 +626,25 @@ const CLIENT_MOVED_ZONE: &str = "/example.com/Somewhere-Further";
 /// zone each definition describes, so a mix-up is visible as that one
 /// difference.
 ///
-/// No European zone has offsets of three and four hours. Thus 08:00 here is
-/// 04:00 UTC, but 06:00 UTC with the series' CEST and 08:00 UTC with no zone.
-const CLIENT_MOVED_ZONE_STANDARD_OFFSET: &str = "+0300";
-const CLIENT_MOVED_ZONE_DAYLIGHT_OFFSET: &str = "+0400";
+/// No time zone has these offsets, so the plugin sends the definition. 08:00
+/// here is 03:43 UTC, but 05:43 UTC in the series' zone.
+const CLIENT_MOVED_ZONE_STANDARD_OFFSET: &str = "+0317";
+const CLIENT_MOVED_ZONE_DAYLIGHT_OFFSET: &str = "+0417";
 const CLIENT_MOVED_ZONE_STANDARD_NAME: &str = "EXT";
 const CLIENT_MOVED_ZONE_DAYLIGHT_NAME: &str = "EXST";
 const CLIENT_MOVED_ZONE_VTIMEZONE: &str = "BEGIN:VTIMEZONE\r\n\
      TZID:/example.com/Somewhere-Further\r\n\
      BEGIN:STANDARD\r\n\
      DTSTART:19701025T030000\r\n\
-     TZOFFSETFROM:+0400\r\n\
-     TZOFFSETTO:+0300\r\n\
+     TZOFFSETFROM:+0417\r\n\
+     TZOFFSETTO:+0317\r\n\
      RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n\
      TZNAME:EXT\r\n\
      END:STANDARD\r\n\
      BEGIN:DAYLIGHT\r\n\
      DTSTART:19700329T020000\r\n\
-     TZOFFSETFROM:+0300\r\n\
-     TZOFFSETTO:+0400\r\n\
+     TZOFFSETFROM:+0317\r\n\
+     TZOFFSETTO:+0417\r\n\
      RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\n\
      TZNAME:EXST\r\n\
      END:DAYLIGHT\r\n\
@@ -665,12 +675,12 @@ const CLIENT_MOVED_DTSTART: &str = "20260416T080000";
 const CLIENT_MOVED_START: &str = "2026-04-16T08:00:00";
 
 /// The instant of the moved wall-clock time: 08:00 in the moved zone's
-/// `DAYLIGHT` observance (+0400) is 04:00 UTC.
+/// `DAYLIGHT` observance (+0417) is 03:43 UTC.
 ///
-/// A reader that applies the series' zone to the instance gives 06:00 UTC. A
+/// A reader that applies the series' zone to the instance gives 05:43 UTC. A
 /// reader that resolves nothing gives 08:00 UTC, because libical adds a `Z` to
 /// a floating time and does not adjust it.
-const CLIENT_MOVED_DTSTART_UTC: &str = "20260416T040000Z";
+const CLIENT_MOVED_DTSTART_UTC: &str = "20260416T034300Z";
 
 /// Put only a calendar in the mock's store, for a leg that creates all of its
 /// events.
@@ -2334,7 +2344,7 @@ fn a_zone_only_the_client_can_name_reaches_the_server_with_its_definition() {
     );
     assert_eq!(
         (seen.get("created-zone-known"), seen.get("created-zone-utc")),
-        (Some(&"1"), Some(&DEFINED_ZONE_DTSTART_UTC)),
+        (Some(&"1"), Some(&CLIENT_ZONE_DTSTART_UTC)),
         "the calendar no longer resolves the zone the client gave it, or resolves \
          it to another instant than its DAYLIGHT observance means\n{report}"
     );
@@ -2393,7 +2403,7 @@ fn a_zone_only_the_client_can_name_reaches_the_server_with_its_definition() {
     );
     assert_eq!(
         event.time_zones,
-        Some([(CLIENT_ZONE.to_owned(), zone_definition(CLIENT_ZONE))].into()),
+        Some([(CLIENT_ZONE.to_owned(), client_zone_definition())].into()),
         "the identifier arrived without the definition that says what it means, \
          or with one the round trip through EDS's timezone store changed\n{report}"
     );
@@ -2592,7 +2602,7 @@ fn an_occurrence_moved_into_a_client_named_zone_reaches_the_server_defined() {
         event.time_zones,
         Some(
             [
-                (CLIENT_ZONE.to_owned(), zone_definition(CLIENT_ZONE)),
+                (CLIENT_ZONE.to_owned(), client_zone_definition()),
                 (CLIENT_MOVED_ZONE.to_owned(), moved_zone_definition()),
             ]
             .into()
