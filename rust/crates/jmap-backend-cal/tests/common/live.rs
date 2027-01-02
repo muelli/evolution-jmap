@@ -8,8 +8,8 @@ use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::thread;
+use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
+use std::thread::{self, ThreadId};
 
 use eds_sys::{
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_CALENDAR, E_SOURCE_EXTENSION_RESOURCE,
@@ -272,10 +272,10 @@ impl LiveCalBackend {
 
 impl Drop for LiveCalBackend {
     fn drop(&mut self) {
-        unsafe {
-            g_object_unref(self.cache.cast());
-            g_object_unref(self.raw.cast());
-        }
+        // SAFETY: `self.cache` is owned by this struct; `self.raw` holds its own
+        // reference until `unref_on_main_loop` disposes it.
+        unsafe { g_object_unref(self.cache.cast()) };
+        unref_on_main_loop(self.raw);
     }
 }
 
@@ -305,6 +305,8 @@ pub fn init_gio_defaults() {
     });
 }
 
+static MAIN_LOOP_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
 /// Runs the default main context in one thread for the life of the process.
 ///
 /// EDS starts the next operation of a backend from the main loop, when the
@@ -312,11 +314,56 @@ pub fn init_gio_defaults() {
 pub fn run_main_loop() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        thread::spawn(|| {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = MAIN_LOOP_THREAD.set(thread::current().id());
+            let _ = ready_tx.send(());
             loop {
                 // SAFETY: NULL is the default main context.
                 unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
             }
         });
+        ready_rx.recv().expect("main loop thread started");
     });
+}
+
+/// Drops an `ECalMetaBackend` reference on the default `GMainContext` thread.
+///
+/// `cal_backend_dispose` calls `g_source_remove` on EDS's 333 ms change
+/// notification timeout. GLib's `g_source_remove` looks up the `GSource`
+/// without taking a reference before calling `g_source_destroy`, which races
+/// with `g_main_context_dispatch_unlocked` freeing that source when dispose
+/// runs off the main-context thread. Real `evolution-calendar-factory` drops
+/// backends on the main thread.
+pub fn unref_on_main_loop(raw: *mut ECalMetaBackend) {
+    let Some(&main_thread) = MAIN_LOOP_THREAD.get() else {
+        // SAFETY: no main-loop thread runs in this process; caller owns one ref.
+        unsafe { g_object_unref(raw.cast()) };
+        return;
+    };
+    if main_thread == thread::current().id() {
+        // SAFETY: already on the default `GMainContext` thread; caller owns one ref.
+        unsafe { g_object_unref(raw.cast()) };
+        return;
+    }
+
+    struct SendBackend(*mut ECalMetaBackend);
+    // SAFETY: `ECalMetaBackend` is a refcounted GObject; ownership of this
+    // reference transfers to the main-loop thread for `g_object_unref`.
+    unsafe impl Send for SendBackend {}
+
+    let backend = SendBackend(raw);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let unref = move || {
+        let backend = backend;
+        // SAFETY: caller transferred ownership of one reference to this closure.
+        unsafe { g_object_unref(backend.0.cast()) };
+        let _ = done_tx.send(());
+    };
+    // SAFETY: NULL is the default main context, iterated for the life of the
+    // process by `run_main_loop`. `queue_in` always dispatches on that thread.
+    unsafe {
+        jmap_backend_core::invoke::queue_in(ptr::null_mut(), "drop_live_cal_backend", unref);
+    }
+    done_rx.recv().expect("main loop thread unreffed backend");
 }

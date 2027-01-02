@@ -47,19 +47,56 @@ use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(30);
 
+static MAIN_LOOP_THREAD: OnceLock<thread::ThreadId> = OnceLock::new();
+
 /// Runs the default main context in one thread for the life of the process.
 ///
 /// EDS ends an operation there, and only then starts the next one.
 fn run_main_loop() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        thread::spawn(|| {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = MAIN_LOOP_THREAD.set(thread::current().id());
+            let _ = ready_tx.send(());
             loop {
                 // SAFETY: NULL is the default main context.
                 unsafe { glib_sys::g_main_context_iteration(ptr::null_mut(), GTRUE) };
             }
         });
+        ready_rx.recv().expect("main loop thread started");
     });
+}
+
+fn unref_on_main_loop(raw: *mut ECalMetaBackend) {
+    let Some(&main_thread) = MAIN_LOOP_THREAD.get() else {
+        // SAFETY: no main-loop thread runs; caller owns one reference.
+        unsafe { g_object_unref(raw.cast()) };
+        return;
+    };
+    if main_thread == thread::current().id() {
+        // SAFETY: already on the main-loop thread; caller owns one reference.
+        unsafe { g_object_unref(raw.cast()) };
+        return;
+    }
+
+    struct SendBackend(*mut ECalMetaBackend);
+    // SAFETY: `ECalMetaBackend` is a refcounted GObject transferred for unref.
+    unsafe impl Send for SendBackend {}
+
+    let backend = SendBackend(raw);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let unref = move || {
+        let backend = backend;
+        // SAFETY: caller transferred ownership of one reference.
+        unsafe { g_object_unref(backend.0.cast()) };
+        let _ = done_tx.send(());
+    };
+    // SAFETY: NULL is the default main context iterated by `run_main_loop`.
+    unsafe {
+        jmap_backend_core::invoke::queue_in(ptr::null_mut(), "drop_live_cal_backend", unref);
+    }
+    done_rx.recv().expect("main loop thread unreffed backend");
 }
 
 unsafe extern "C" fn tell_the_test(
@@ -617,12 +654,14 @@ impl LiveCalBackend {
 
 impl Drop for LiveCalBackend {
     fn drop(&mut self) {
-        unsafe {
-            g_object_unref(self.cache.cast());
-            g_object_unref(self.raw.cast());
-            if !self.raw_source.is_null() {
-                g_object_unref(self.raw_source.cast::<GObject>());
-            }
+        // SAFETY: this struct owns one reference to `cache`; `raw` is unreffed
+        // on the default `GMainContext` thread so `cal_backend_dispose` cannot
+        // race with `notify_changes_timeout_cb` dispatch.
+        unsafe { g_object_unref(self.cache.cast()) };
+        unref_on_main_loop(self.raw);
+        if !self.raw_source.is_null() {
+            // SAFETY: this struct owns one reference to `raw_source`.
+            unsafe { g_object_unref(self.raw_source.cast::<GObject>()) };
         }
     }
 }
