@@ -3,7 +3,7 @@
 
 //! Differential tests comparing `jmap-ical` handling of exotic input with EDS `libical`.
 //!
-//! Feeds ROADMAP item 168: verifies Unicode, bidi controls, zero-width characters,
+//! Verifies Unicode, bidi controls, zero-width characters,
 //! NUL, CR/LF, NFC/NFD, and line folding behavior across both parsers.
 
 use eds_sys::{
