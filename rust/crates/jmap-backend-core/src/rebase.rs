@@ -102,7 +102,7 @@ pub unsafe fn rebase_urls(source: *mut ESource) -> bool {
 }
 
 /// Writes the rebase opt-in onto `source`, adding `[JMAP Rebase]` if it is not
-/// there yet (ROADMAP item 179(c)): a collection child must carry its
+/// there yet: a collection child must carry its
 /// account's own opt-in, not just the account's own `ESource`, or its own
 /// later connect resolves the real host the tunnel hides.
 ///
