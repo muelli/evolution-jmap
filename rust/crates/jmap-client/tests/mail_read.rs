@@ -195,7 +195,7 @@ fn receive_email_raw_message_blob_includes_its_attachments() {
 
 /// A seeded email can carry an HTML body, not only plain text, so a
 /// scenario can seed a sender-controlled mail body for an adversarial test
-/// (item 178's forged load-button scenario needs exactly this).
+/// (forged load-button scenarios need exactly this).
 #[test]
 fn receive_email_html_body_is_served_as_text_html() {
     let server = MockServer::builder().start();

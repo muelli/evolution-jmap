@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! RFC 8887 JMAP over WebSocket transport (Batch 68).
+//! RFC 8887 JMAP over WebSocket transport.
 //!
 //! Provides [`WebSocketConnection`] built from a session's
 //! `urn:ietf:params:jmap:websocket` capability advertisement.

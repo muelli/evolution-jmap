@@ -9,7 +9,6 @@
 //! The transport removes `Authorization` on a cross-origin hop, but a public
 //! client sends its secrets in the body. Thus the transport must not send a
 //! POST body to an origin that the caller did not name.
-//! Cross-protocol audit (ROADMAP 169), Area 8, row X8-2.
 
 mod common;
 

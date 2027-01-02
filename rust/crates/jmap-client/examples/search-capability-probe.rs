@@ -90,7 +90,7 @@ fn main() {
         )
         .expect("Email/query body");
     check(
-        "body-search (item 46)",
+        "body-search",
         hits.ids.len() == 1,
         format!("body:kumquat -> {} hit(s), expected 1", hits.ids.len()),
     );
@@ -142,7 +142,7 @@ fn main() {
                 .is_some_and(|p| p.to_lowercase().contains("kumquat"))
         });
         check(
-            "snippet (item 46)",
+            "snippet",
             got,
             format!("{} snippet(s), highlight present: {got}", snips.len()),
         );
@@ -152,7 +152,7 @@ fn main() {
     // An account without configured limits returns zero quota objects.
     let quotas = c.quotas(&account).expect("Quota/get");
     check(
-        "quota Quota/get accepted (item 49)",
+        "quota Quota/get accepted",
         true,
         format!(
             "{} quota object(s) (0 is correct for an unquota'd account)",
