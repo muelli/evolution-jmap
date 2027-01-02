@@ -726,7 +726,7 @@ impl BookSync {
     /// [`SyncError::is_cannot_calculate_changes`] error. The caller then lists the full book.
     ///
     /// Refreshes the session first if a prior call already marked it stale
-    /// (RFC 8620 §2.0, ROADMAP item 166 row C1-26).
+    /// (RFC 8620 §2.0).
     pub fn get_changes(&self, since: &State) -> Result<Changes, SyncError> {
         if self.client.is_session_stale() {
             self.client.refresh_session()?;
