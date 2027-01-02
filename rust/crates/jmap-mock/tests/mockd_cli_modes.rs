@@ -258,7 +258,7 @@ fn seed_file_email_can_carry_an_attachment() {
 }
 
 /// `bodyIsHtml` in the `--seed` JSON format, so a scenario can seed a
-/// sender-controlled HTML mail body (item 178's forged load-button scenario
+/// sender-controlled HTML mail body (a forged load-button scenario
 /// needs exactly this: a plain `textBody` is escaped as text, never parsed
 /// as markup by the mail reader).
 #[test]

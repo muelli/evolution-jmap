@@ -10,8 +10,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Missed mutants in `jmap-mock`
 
-Batch 13 expects each missed mutant to have either a killing test or a one-line reason.
-This lane is comment-only in `rust/crates/jmap-mock`, so this file records reasons.
+Each missed mutant needs either a killing test or a one-line reason.
+This file records reasons for the remaining missed mutants in `rust/crates/jmap-mock`.
 
 - `crates/jmap-mock/src/time.rs:29:57: replace || with && in parse_utc`: not equivalent, because this weakens timestamp field validation and can accept malformed UTC times that should return `None`; the current parse-enabled suite does not fail on this path.
 - `crates/jmap-mock/src/time.rs:55:38: replace - with + in days_from_civil`: not equivalent, because this changes month-to-day conversion for January and February and can map valid dates to wrong Unix days outside the currently asserted cases.
