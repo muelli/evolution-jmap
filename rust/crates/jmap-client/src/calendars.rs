@@ -28,6 +28,7 @@ use crate::client::Client;
 use crate::contacts::demote_multi_element_parsed_blobs;
 use crate::error::Error;
 use crate::listing::Listing;
+use crate::participant_roles::{refuses_role_members, with_role_members};
 use crate::set::{expect_created, expect_destroyed, expect_updated};
 
 const CAPABILITY_CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
@@ -465,6 +466,10 @@ impl Client {
     /// server without scheduling refuses the argument with `invalidArguments`
     /// (RFC 8620 §3.9), retries the chunk once without `sendSchedulingMessages` and
     /// caches that refusal for subsequent quiet calls on this client.
+    ///
+    /// Each `roles` of a participant goes out with the `isOwner` and `role` that replace it
+    /// (jscalendarbis-25 §3.4.6). If the server refuses these, the call goes out again without
+    /// them, and later calls on this client leave them out.
     pub fn event_set_with_scheduling(
         &self,
         request: &SetRequest<CalendarEvent>,
@@ -484,8 +489,31 @@ impl Client {
 
     /// One `CalendarEvent/set` call, with `reads` after it in the same request.
     ///
-    /// See [`Self::event_set_with_scheduling`] for a server that refuses `sendSchedulingMessages`.
+    /// See [`Self::event_set_with_scheduling`] for what a server can refuse.
     fn event_set_call(
+        &self,
+        set: &SetRequest<CalendarEvent>,
+        send_scheduling_messages: Option<bool>,
+        created_ids: &BTreeMap<Id, Id>,
+        reads: &[Invocation],
+    ) -> Result<(Value, Vec<Invocation>), Error> {
+        let send = |set: &_| self.event_set_once(set, send_scheduling_messages, created_ids, reads);
+        if self.role_members_refused.load(Ordering::Relaxed) {
+            return send(set);
+        }
+        let Some(both_forms) = with_role_members(set) else {
+            return send(set);
+        };
+        let answer = send(&both_forms)?;
+        if !refuses_role_members(&answer.0) {
+            return Ok(answer);
+        }
+        tracing::debug!("server refused isOwner or role of a participant; retrying without them");
+        self.role_members_refused.store(true, Ordering::Relaxed);
+        send(set)
+    }
+
+    fn event_set_once(
         &self,
         set: &SetRequest<CalendarEvent>,
         send_scheduling_messages: Option<bool>,

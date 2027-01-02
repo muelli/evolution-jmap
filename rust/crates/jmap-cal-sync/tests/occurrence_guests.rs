@@ -279,3 +279,33 @@ fn a_new_guest_whose_save_got_no_answer_keeps_the_name_from_another_client() {
     assert_eq!(carol["participationStatus"], "accepted", "{own}");
     assert_eq!(carol["name"], "Carol", "{own}");
 }
+
+#[test]
+fn a_new_role_in_one_occurrence_replaces_the_old_role_member() {
+    // A server with `role` has the role of the last save in the occurrence.
+    let roles = |role: &str| json!({"attendee": true, role: true});
+    let meeting = Meeting::start(Some(json!({
+        "participants/bob/roles": roles("chair"),
+        "participants/bob/role": "chair",
+    })));
+    let save = |from: &str, to: &str| {
+        let shown = meeting
+            .fixture
+            .sync()
+            .load_component(meeting.id.as_str())
+            .unwrap()
+            .icalendar
+            .replace("\r\n ", "");
+        assert!(shown.contains(from), "{shown}");
+        let edited = shown.replace(from, to);
+        meeting.save(&shown, &edited, OnConflict::Fail).unwrap();
+        meeting.occurrence()
+    };
+
+    let optional = save("ROLE=CHAIR", "ROLE=OPT-PARTICIPANT");
+    assert_eq!(optional["participants/bob/role"], "optional");
+    assert_eq!(optional["participants/bob/roles"], roles("optional"));
+
+    let required = save("ROLE=OPT-PARTICIPANT", "ROLE=REQ-PARTICIPANT");
+    assert!(required["participants/bob/role"].is_null(), "{required}");
+}

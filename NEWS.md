@@ -543,6 +543,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - You imported one day of a repeating event, or accepted an invitation to it, and the
   calendar did not have the repeating event. The message gave a reason that only a
   developer understands. Now it tells you what is missing.
+- Your server runs Stalwart 1.4, and a meeting came from a different program or had been there
+  before the update. Evolution showed the organizer also as a guest, and an optional guest as
+  a required one. When you invited someone as optional, the invitation did not say so. Now
+  Evolution shows each role, and the invitation has it too.
 
 ## 0.8.3 (2027-01-01)
 

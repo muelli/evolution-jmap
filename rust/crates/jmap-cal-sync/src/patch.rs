@@ -92,8 +92,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jmap_ical::event::{
     AlarmLines, DESCRIBEDBY_REL, OWNER_ROLE, PARTICIPANT_ROLES, RuleOccurrences, UsableOverride,
     alarm_lines, calendar_address, drawn_alert, drawn_passthrough, draws_override_field, excluded,
-    geo_uri_position, known_privacy, maps_recurrence, normalize_keyword, safe_param_name,
-    usable_override, uses_default_alerts,
+    geo_uri_position, known_privacy, maps_recurrence, normalize_keyword, participant_roles,
+    safe_param_name, usable_override, uses_default_alerts,
 };
 use jmap_ical::{
     description_content_type, ends_after_on_the_wall_clock, maps_keyword, maps_locations,
@@ -2311,6 +2311,11 @@ impl OccurrenceEdit<'_> {
                 }
                 continue;
             }
+            if let Some(guest) = path.strip_suffix("/roles") {
+                for member in ROLE_MEMBERS {
+                    merged.remove(&format!("{guest}/{member}"));
+                }
+            }
             let below = format!("{path}/");
             // A path must not be a prefix of another one (RFC 8984 section 1.4.9).
             merged.retain(|key, _| !key.starts_with(&below));
@@ -2532,6 +2537,11 @@ fn apply_to_guests(guests: &mut BTreeMap<String, Value>, changes: Map<String, Va
 }
 
 fn set_member(guest: &mut Map<String, Value>, member: &str, value: Value) {
+    if member == "roles" {
+        for replaced in ROLE_MEMBERS {
+            guest.remove(replaced);
+        }
+    }
     match value {
         Value::Null => {
             guest.remove(member);
@@ -2708,6 +2718,10 @@ const KEYWORDS: &str = "keywords";
 /// The guests are such a field too, but an override can name them by paths.
 const ENTRY_LISTS: [&str; 2] = [KEYWORDS, ALERTS];
 pub(crate) const PARTICIPANTS: &str = "participants";
+
+/// The members that replace `roles` (jscalendarbis-25 §3.4.6). A save writes `roles`,
+/// and the client adds these, so an old value must not stay.
+const ROLE_MEMBERS: [&str; 2] = ["isOwner", "role"];
 const LOCATIONS: &str = "locations";
 
 /// Replaces the entries that remove each server entry of the map `property`
@@ -2948,13 +2962,10 @@ fn diff_participant(
     let path = |member: &str| format!("participants/{}/{member}", escaped(key));
     let (roles_before, roles_after) = (roles_of(before), roles_of(after));
     if roles_before != roles_after {
-        let mut roles: Map<String, Value> = held
-            .get("roles")
-            .and_then(Value::as_object)
+        let mut roles: Map<String, Value> = participant_roles(held)
             .into_iter()
-            .flatten()
-            .filter(|(role, _)| !spells(role) || hidden_owner(role, &roles_before))
-            .map(|(role, set)| (role.clone(), set.clone()))
+            .filter(|role| !spells(role) || hidden_owner(role, &roles_before))
+            .map(|role| (role, Value::Bool(true)))
             .collect();
         roles.extend(
             after
@@ -3116,14 +3127,7 @@ fn holds(held: &BTreeMap<String, Value>, address: &str) -> bool {
 /// Returns the roles of a participant in the form that both known servers store:
 /// no roles is `attendee`, and `attendee` next to `owner` is removed.
 fn roles_of(participant: &Value) -> BTreeSet<String> {
-    let mut roles: BTreeSet<String> = participant
-        .get("roles")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(_, set)| *set == &Value::Bool(true))
-        .map(|(role, _)| role.clone())
-        .collect();
+    let mut roles = participant_roles(participant);
     if roles.is_empty() {
         roles.insert("attendee".to_owned());
     }
@@ -3136,14 +3140,8 @@ fn roles_of(participant: &Value) -> BTreeSet<String> {
 /// Returns true if the component has an `ATTENDEE` line for the participant.
 /// An organizer that also attends has one, so its own answer is a member edit.
 fn on_guest_list(participant: &Value) -> bool {
-    let mut roles = participant
-        .get("roles")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(_, set)| *set == &Value::Bool(true))
-        .peekable();
-    roles.peek().is_none() || roles.any(|(role, _)| role != OWNER_ROLE)
+    let roles = participant_roles(participant);
+    roles.is_empty() || roles.iter().any(|role| role != OWNER_ROLE)
 }
 
 /// Returns true for the `owner` role of a guest that the component showed with no

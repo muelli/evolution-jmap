@@ -393,6 +393,7 @@ impl ClientBuilder {
             busy_pauses: std::sync::Mutex::default(),
             mailbox_share_with_refused: AtomicBool::new(false),
             send_scheduling_messages_refused: AtomicBool::new(false),
+            role_members_refused: AtomicBool::new(false),
             #[cfg(feature = "websocket")]
             websocket_disabled_by_config,
             #[cfg(feature = "websocket")]
@@ -451,6 +452,8 @@ pub struct Client {
     pub(crate) mailbox_share_with_refused: AtomicBool,
     /// True after the server refused `sendSchedulingMessages: false` in `CalendarEvent/set`.
     pub(crate) send_scheduling_messages_refused: AtomicBool,
+    /// True after the server refused the `isOwner` or `role` of a participant.
+    pub(crate) role_members_refused: AtomicBool,
     #[cfg(feature = "websocket")]
     websocket_disabled_by_config: bool,
     #[cfg(feature = "websocket")]

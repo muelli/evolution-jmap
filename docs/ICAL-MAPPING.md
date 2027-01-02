@@ -437,12 +437,18 @@ parameter (RFC 8607 §4.2). For `blobId` file attachments, `title` round-trips t
 | JSCalendar | iCalendar |
 | :--- | :--- |
 | `roles` (first match wins): `chair`, `informational`, `optional`, `required`, `attendee` | `ROLE`: `CHAIR`, `NON-PARTICIPANT`, `OPT-PARTICIPANT`, `REQ-PARTICIPANT`, `REQ-PARTICIPANT` |
+| `role` (jscalendarbis-25 §3.4.6): `chair`, `informational`, `optional`, other values | `ROLE`: `CHAIR`, `NON-PARTICIPANT`, `OPT-PARTICIPANT`, `REQ-PARTICIPANT` |
 | `kind`: `individual`, `group`, `resource`, `location` | `CUTYPE`: `INDIVIDUAL`, `GROUP`, `RESOURCE`, `ROOM` |
 | `participationStatus`: `needs-action`, `accepted`, `declined`, `tentative`, `delegated` | `PARTSTAT`: same words, upper case |
 | `expectReply: true` | `RSVP=TRUE` |
 | `name` (not empty) | `CN` (trailing backslashes trimmed so libical keeps the closing quote and delimiter; an unedited guest stays unchanged on save) |
 | `sentBy`: one email address | `SENT-BY="mailto:<address>"`, percent-encoded (RFC 6068 §2) |
 | `delegatedFrom`, `delegatedTo`, `memberOf`: URI sets (or RFC 8984 1.0 participant ids resolved via `participants`) | `DELEGATED-FROM`, `DELEGATED-TO`, `MEMBER`: quoted comma-separated URI lists on `ATTENDEE` in sorted order (RFC 5545 §3.2.4, §3.2.5, §3.2.11) |
+
+jscalendarbis-25 §3.4.6 replaces `roles` by `isOwner` and `role`.
+`participant_roles` reads both forms as one set of roles. If a participant has
+both, `isOwner` and `role` win. An owner with no `role` and no `roles` also gets
+an `ATTENDEE` line only if it has `participationStatus`, `expectReply` or `kind`.
 
 `SENT-BY` (RFC 5545 §3.2.18) names the calendar user that acts for the
 participant, for example a delegate who answers for a guest (RFC 5546 §3.2.3).
@@ -504,6 +510,8 @@ are both in `MAPPED_PROPERTIES`.
   changed roles whole. It keeps the roles that no `ROLE` can spell.
   It also keeps the `owner` role of a second owner. Only the first owner gets
   the `ORGANIZER` line, so a second owner shows as a plain `ATTENDEE`.
+- The mapping writes `roles`. The client adds `isOwner` and `role` to each
+  `CalendarEvent/set` (section 10).
 - An added guest gets a `pN` key that the server does not use. The save removes
   a removed guest by key. The save leaves alone an address that the server
   files under several keys.
@@ -516,7 +524,7 @@ Sending invitations is not part of the mapping. See `MEETING-SCHEDULING.md`.
 
 Tests: `the_guest_list_of_a_meeting_is_read_back_as_participants`,
 `each_role_reads_back_as_the_set_that_draws_it`, `jmap-ical/tests/sent_by.rs`,
-`jmap-ical/tests/delegation_and_import.rs`;
+`jmap-ical/tests/delegation_and_import.rs`, `jmap-ical/tests/participant_forms.rs`;
 `jmap-cal-sync/tests/participants.rs`.
 
 ### 3.9 Recurrence rule (`RRULE`)
@@ -1311,6 +1319,8 @@ The mapping drops this iCalendar data on read:
 | :--- | :--- | :--- |
 | Fastmail | Rejects a `CalendarEvent/set` create without `version`, and with `"1.0"` (`invalidProperties: ["version"]`) | `ical_to_event` sets `version: "2.0"` (section 9.1) |
 | Stalwart, Fastmail | Store a guest with no `roles` (meaning `attendee`) and an organizer with `owner` alone | `diff_participants` compares roles in that normal form, so a save does not patch them back |
+| Stalwart 1.4 | Uses only `isOwner` and `role` of a participant. It keeps `roles`, but does not give them to CalDAV or to the guests | The client sends both forms |
+| Cyrus 3.13 | Rejects `isOwner` and `role` (`invalidProperties`) | The client sends the call again without them, and leaves them out of later calls |
 | Some servers | A create response can carry only `id` (RFC 8620 §5.3 allows it) | The create path reloads the event before it renders it; `jmap-cal-sync/tests/terse_create.rs` |
 | libical | Drops `WKST=MO`; writes `RRULE` parts in its own order | Same omission and order on write (section 3.9) |
 | libical | Refuses a whole component because of one bad line | The mapping omits unwritable values (dates, durations, `RRULE` parts, `FMTTYPE`) |

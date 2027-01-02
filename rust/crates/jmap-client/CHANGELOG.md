@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `CalendarEvent/set` sends `isOwner` and `role` next to the `roles` of a participant.
+  Stalwart 1.4 uses only these, so an optional guest became a required one. If a
+  server refuses them, the call goes out again without them.
+
 ## [0.9.1] - 2026-12-29
 
 ### Added
