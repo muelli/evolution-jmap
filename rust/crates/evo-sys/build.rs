@@ -164,7 +164,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "e_shell_view_get_type",
     "e_shell_view_get_name",
     "e_shell_view_get_shell_content",
-    // Item 174: Ctrl+Z undoes a pending collection delete while its info
+    // Ctrl+Z undoes a pending collection delete while its info
     // bar shows. The handler needs the view's own window (it connects the
     // key press there) and must act only for the view the window shows now.
     "e_shell_view_get_shell_window",
@@ -400,7 +400,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // The Undo button of the info bar after a collection delete.
     "gtk_button_new_with_mnemonic",
     "gtk_button_get_type",
-    // Item 174: Ctrl+Z clicks the button the same way a pointer click does.
+    // Ctrl+Z clicks the button the same way a pointer click does.
     "gtk_button_clicked",
     // A dialog button's label, checked by HIG wording tests.
     "gtk_button_get_label",
@@ -461,7 +461,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_source_style_scheme_manager_get_default",
     "gtk_source_style_scheme_manager_get_search_path",
     "gtk_source_style_scheme_manager_append_search_path",
-    // Item 180(e): with no completion suggestion showing, Tab moves focus
+    // With no completion suggestion showing, Tab moves focus
     // out of the editor (`gtk_text_view_set_accepts_tab` above, FALSE), so
     // auto-indent takes over the indenting work Tab no longer does.
     "gtk_source_view_set_auto_indent",
@@ -534,7 +534,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // the dialog, and the entry that forwards Enter to it.
     "gtk_dialog_set_default_response",
     "gtk_entry_set_activates_default",
-    // Item 179(e): the Delegates Add dialog's OK response stays insensitive
+    // The Delegates Add dialog's OK response stays insensitive
     // while the principal is empty or both levels grant nothing. The test
     // reads the response's own button back by its response id.
     "gtk_dialog_set_response_sensitive",
