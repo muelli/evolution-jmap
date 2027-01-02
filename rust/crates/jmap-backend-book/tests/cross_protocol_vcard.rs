@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Cross-protocol audit (ROADMAP 169), area "JMAP strings into vCard text".
+//! Cross-protocol checks for JMAP strings serialized into vCard text.
 //!
 //! The book backend gives every server `ContactCard` to
 //! `jmap_vcard::card_to_vcard` and then to `e_contact_new_from_vcard()`.
