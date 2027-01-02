@@ -3,8 +3,8 @@
 
 //! Trace coverage for the per-resource fan-out decision in
 //! `resources::resources`: kept, hidden (`isSubscribed: false`) or dropped
-//! (no id). Debugging a hidden address book needed this decision in the log
-//! (see item 266(a)), and the function logged nothing.
+//! (no id). Debugging a hidden address book needed this decision in the log,
+//! and the function previously logged nothing.
 
 use jmap_client::{Client, Credentials};
 use jmap_collection_sync::{Fanout, Parts};
