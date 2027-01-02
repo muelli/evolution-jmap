@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `MailSync::folder_tree_with_shared` against a mock server, item 163's
-//! next slice after the pure merge in `tests/shared_tree.rs`.
+//! `MailSync::folder_tree_with_shared` against a mock server, covering live
+//! fetching after the pure merge in `tests/shared_tree.rs`.
 
 use jmap_client::{Client, Credentials};
 use jmap_mail_sync::{FolderUpdate, ListingUpdate, MailSync};
@@ -232,7 +232,7 @@ fn a_change_to_only_a_shared_account_s_own_mailboxes_still_causes_a_rebuild() {
     // account's own mailboxes never moved. `folder_tree_since` must still
     // notice, by asking for a fresh `folder_tree_with_shared` whenever the
     // account has any shared mail accounts, not only when the primary
-    // account's own state moved (ROADMAP item 163).
+    // account's own state moved.
     let archive = {
         let state = fixture.server.state();
         let mut state = state.lock().unwrap();

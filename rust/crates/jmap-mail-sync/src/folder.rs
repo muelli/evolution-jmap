@@ -21,9 +21,9 @@ const SHARED_ROOT_PATH: &str = "Shared";
 /// the "Shared" root, or an owner heading below it.
 ///
 /// Neither is a real mailbox. The id routes to no account and no server has
-/// ever heard of it (ROADMAP item 179(b), finding F2: a real Evolution sent
-/// one to a real JMAP server and got back `invalidArguments: invalid JMAP
-/// ID`). A caller that is about to ask the server about a mailbox id must
+/// ever heard of it (a real Evolution sent one to a real JMAP server and got
+/// back `invalidArguments: invalid JMAP ID`). A caller that is about to ask
+/// the server about a mailbox id must
 /// check this first and treat a match as an always-empty folder that never
 /// changes.
 pub fn is_synthetic_folder_id(id: &Id) -> bool {
@@ -146,9 +146,9 @@ pub struct FolderInfo {
     /// common case, and every folder [`FolderTree::from_mailboxes`] builds.
     /// [`FolderTree::merge_shared`] sets `Some` on each folder of a shared
     /// account's subtree, so [`FolderTree::owning_account`] can tell a
-    /// caller which account to address for that mailbox (ROADMAP item
-    /// 163's next slice: routing folder, message and flag operations to
-    /// the owning account, not only building the merged tree).
+    /// caller which account to address for that mailbox (routing folder,
+    /// message and flag operations to the owning account, not only building
+    /// the merged tree).
     ///
     /// `#[serde(default)]` lets an on-disk cache written before this field
     /// existed (`folder_tree_to_json`) still deserialise, as a tree with no
@@ -602,8 +602,8 @@ impl FolderTree {
     ///
     /// `None` both for an id this tree does not have and for an ordinary
     /// folder of the store's own account: a caller that routes a folder,
-    /// message or flag operation (ROADMAP item 163's next slice) treats
-    /// `None` as "use the account this `MailSync` already addresses", and
+    /// message or flag operation treats `None` as "use the account this
+    /// `MailSync` already addresses", and
     /// `Some` as "address this account instead, over the same client".
     pub fn owning_account(&self, id: &Id) -> Option<&Id> {
         self.by_id(id)?.account_id.as_ref()
@@ -637,7 +637,7 @@ impl FolderTree {
     /// junk, not the store's own, needs this instead: a caller that
     /// resolves a mailbox's owner with [`Self::owning_account`] and finds
     /// that it is shared uses this to find that same account's trash
-    /// (ROADMAP item 179(d), `trash_message`), rather than the store's own
+    /// (for `trash_message`), rather than the store's own
     /// trash or no trash at all.
     pub fn shared_role(&self, account: &Id, role: FolderRole) -> Option<&FolderInfo> {
         self.iter()
@@ -962,10 +962,9 @@ impl FolderTree {
 }
 
 /// A folder tree and the state it answers `Mailbox/changes` with, as bytes
-/// for a disk cache. See `jmap-mail::store::JmapStore::folders` (item 176(b)
-/// of the roadmap): a store with no connection reads this to answer "what
-/// folders are there" from the last successful listing of a previous
-/// process, instead of failing outright.
+/// for a disk cache. See `jmap-mail::store::JmapStore::folders`: a store
+/// with no connection reads this to answer "what folders are there" from the
+/// last successful listing of a previous process, instead of failing outright.
 ///
 /// Serialisation never fails: every field of [`FolderTree`] and [`State`] is
 /// a string, a number, a bool or a collection of those. Deserialisation can

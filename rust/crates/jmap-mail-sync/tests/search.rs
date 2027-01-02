@@ -67,9 +67,9 @@ fn a_search_finds_the_matches_in_its_own_mailbox_only() {
     );
 }
 
-/// ROADMAP item 179(d): `Email/query` is a method call under one
-/// `accountId`, so searching a shared mailbox must carry that account, not
-/// the sync's own one. `search_as` is the entry point a caller that
+/// `Email/query` is a method call under one `accountId`, so searching a
+/// shared mailbox must carry that account, not the sync's own one.
+/// `search_as` is the entry point a caller that
 /// resolved the owning account (`FolderTree::owning_account`) uses instead
 /// of `search`.
 #[test]

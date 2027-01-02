@@ -6,8 +6,8 @@
 //! and `import_message` (`append_message_sync`). Neither logged a TRACE line
 //! with its uid or mailbox id, or the size of the bytes it moved, so `trace`
 //! could not show which message an append or a fetch was for. Like the blob
-//! transfer logging of `jmap-client` (ROADMAP item 267(e)), this logs size
-//! and identifiers only, never the message bytes themselves.
+//! transfer logging of `jmap-client`, this logs size and identifiers only,
+//! never the message bytes themselves.
 
 use jmap_mail_sync::Keywords;
 use jmap_mock::EmailSeed;

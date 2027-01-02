@@ -126,9 +126,9 @@ fn a_mailbox_the_account_does_not_have_is_no_such_folder() {
     }
 }
 
-/// ROADMAP item 179(d): `Mailbox/set` is a method call under one `accountId`,
-/// so subscribing to a shared mailbox must carry that account, not the
-/// sync's own one. `set_subscribed_as` is the entry point a caller that
+/// `Mailbox/set` is a method call under one `accountId`, so subscribing to a
+/// shared mailbox must carry that account, not the sync's own one.
+/// `set_subscribed_as` is the entry point a caller that
 /// resolved the owning account (`FolderTree::owning_account`) uses instead
 /// of `set_subscribed`.
 #[test]

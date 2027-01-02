@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Merging shared accounts' folder trees into one, item 163's first slice.
+//! Merging shared accounts' folder trees into one.
 //!
 //! `folders.rs`'s own `get_folder_info_sync` wiring is a later claim; this
 //! only tests the pure merge in `jmap-mail-sync`.
@@ -174,8 +174,8 @@ fn two_shared_accounts_each_get_their_own_branch_in_the_given_order() {
     );
 }
 
-/// `owning_account` is the lookup `jmap-mail`'s store wiring (item 163's next
-/// slice) uses to pick which account to address for a given mailbox id.
+/// `owning_account` is the lookup `jmap-mail`'s store wiring uses to pick
+/// which account to address for a given mailbox id.
 #[test]
 fn owning_account_names_the_shared_account_for_its_own_and_its_childrens_folders() {
     let primary = tree(&[mailbox("M1", "Inbox")]);

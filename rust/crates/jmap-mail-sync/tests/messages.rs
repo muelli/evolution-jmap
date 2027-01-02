@@ -231,9 +231,9 @@ fn a_query_past_the_id_budget_is_refused() {
     assert_eq!(exact.unwrap().len(), 5);
 }
 
-/// ROADMAP item 179(d): `Email/query` and `Email/get` are method calls under
-/// one `accountId`, so listing a shared mailbox must carry that account, not
-/// the sync's own one. `messages_as` is the entry point a caller that
+/// `Email/query` and `Email/get` are method calls under one `accountId`, so
+/// listing a shared mailbox must carry that account, not the sync's own one.
+/// `messages_as` is the entry point a caller that
 /// resolved the owning account (`FolderTree::owning_account`) uses instead
 /// of `messages`.
 #[test]
@@ -269,7 +269,7 @@ fn messages_as_lists_the_named_account_not_the_syncs_own() {
     );
 }
 
-/// ROADMAP item 179(d), the delta half: `messages_since_as` is the entry
+/// The delta half of shared-account listing: `messages_since_as` is the entry
 /// point a caller that resolved the owning account uses instead of
 /// `messages_since`.
 #[test]

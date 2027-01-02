@@ -187,9 +187,9 @@ fn a_change_applied_to_a_set_it_was_not_taken_from_touches_only_what_it_names() 
     );
 }
 
-/// ROADMAP item 176: two clients changing the same message, one offline, one
-/// live. `$junk` and `$notjunk` say opposite things about one message, so a
-/// set must never hold both, however it was reached.
+/// Two clients changing the same message, one offline, one live. `$junk` and
+/// `$notjunk` say opposite things about one message, so a set must never hold
+/// both, however it was reached.
 #[test]
 fn patching_in_junk_clears_a_notjunk_the_listing_already_held() {
     let listed = Keywords::new(
@@ -467,8 +467,8 @@ fn a_custom_label_tag_colliding_with_a_built_in_labels_tag_is_one_keyword() {
     // custom label named to fold to `$labelimportant` still collides with the
     // built-in Important label at the JMAP layer. This is the same case-fold
     // collision `two_spellings_of_one_keyword_collected_together_are_one_
-    // keyword` already proves generically; this test ties it to the specific
-    // family item 177(c) C-6 names, so the mechanism, not just its existence,
+    // keyword` already proves generically; this test ties it to Evolution's
+    // built-in `$Label*` family, so the mechanism, not just its existence,
     // stays covered by name.
     let before = Keywords::new(&MessageFlags::default(), &["$Labelimportant".to_owned()]);
     let after = Keywords::new(&MessageFlags::default(), &["$labelimportant".to_owned()]);

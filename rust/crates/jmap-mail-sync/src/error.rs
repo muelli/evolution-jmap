@@ -144,9 +144,9 @@ mod tests {
         assert!(!SyncError::NoOutgoingFolder.is_unauthorized());
     }
 
-    // ROADMAP item 177(c), row C-5: a live Stalwart test server (2026-11-03)
-    // refuses `Email/set` keyword patches it will not accept, for two
-    // reasons RFC 8621 leaves to the server to decide. Camel shows the
+    // A live Stalwart test server (2026-11-03) refuses `Email/set` keyword
+    // patches it will not accept, for two reasons RFC 8621 leaves to the
+    // server to decide. Camel shows the
     // `SyncError::Client` text verbatim in a sync alert (`e-mail-folder-
     // utils.c`'s `sync_folder_exec` passes the `GError` straight through,
     // `mail-mt.c` renders `error->message`), so this is what the user reads.

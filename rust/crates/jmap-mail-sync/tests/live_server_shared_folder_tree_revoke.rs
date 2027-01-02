@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Live-server check for ROADMAP item 214: a revoked shared mailbox must
-//! drop out of `folder_tree_with_shared`'s merge instead of failing the
-//! whole listing.
+//! Live-server check: a revoked shared mailbox must drop out of
+//! `folder_tree_with_shared`'s merge instead of failing the whole listing.
 //!
 //! `shared_folder_tree.rs`'s
 //! `a_revoked_shared_account_drops_out_of_the_merge_instead_of_failing_the_listing`

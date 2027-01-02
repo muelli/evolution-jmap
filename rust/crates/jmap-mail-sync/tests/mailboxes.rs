@@ -250,9 +250,9 @@ fn a_message_may_not_be_left_in_no_mailbox_at_all() {
     );
 }
 
-/// ROADMAP item 179(d): `Email/set` is a method call under one `accountId`,
-/// so filing a message of a shared account must carry that account, not the
-/// sync's own one. `file_message_as` is the entry point a caller that
+/// `Email/set` is a method call under one `accountId`, so filing a message
+/// of a shared account must carry that account, not the sync's own one.
+/// `file_message_as` is the entry point a caller that
 /// resolved the owning account (`FolderTree::owning_account`) uses instead
 /// of `file_message`.
 #[test]

@@ -360,9 +360,9 @@ fn a_message_trashed_that_the_account_does_not_hold_is_no_such_message() {
     assert!(matches!(outcome, Err(SyncError::NoSuchMessage(_))));
 }
 
-/// ROADMAP item 179(d): `Email/get` and `Email/set` are method calls under
-/// one `accountId`, so expunging a message of a shared account must carry
-/// that account, not the sync's own one. `expunge_message_as` is the entry
+/// `Email/get` and `Email/set` are method calls under one `accountId`, so
+/// expunging a message of a shared account must carry that account, not the
+/// sync's own one. `expunge_message_as` is the entry
 /// point a caller that resolved the owning account
 /// (`FolderTree::owning_account`) uses instead of `expunge_message`.
 #[test]
@@ -399,9 +399,9 @@ fn expunge_message_as_destroys_in_the_named_account_not_the_syncs_own() {
     );
 }
 
-/// ROADMAP item 179(d): `Email/get` and `Email/set` are method calls under
-/// one `accountId`, so trashing a message of a shared account must carry
-/// that account, not the sync's own one. `trash_message_as` is the entry
+/// `Email/get` and `Email/set` are method calls under one `accountId`, so
+/// trashing a message of a shared account must carry that account, not the
+/// sync's own one. `trash_message_as` is the entry
 /// point a caller that resolved the owning account
 /// (`FolderTree::owning_account`) uses instead of `trash_message`.
 #[test]

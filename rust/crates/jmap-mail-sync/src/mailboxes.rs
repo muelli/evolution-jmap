@@ -116,7 +116,7 @@ pub struct Filing {
     /// A queued-filing rechain (`transfer::queue_filing`) opens the folder
     /// of `out_of`/`copy_source` by mailbox id alone unless it has this: a
     /// shared mailbox id that collides with one of the store's own account
-    /// then opens the wrong folder (item 192 row R4).
+    /// then opens the wrong folder.
     origin_owner: Option<Id>,
     /// The account of `into`, when `into` is not in the account of the
     /// message. `None` is the usual filing in one account.
@@ -160,8 +160,8 @@ impl Filing {
 
     /// Like [`Filing::copied_from`], but also names the account that owns
     /// `source`, `None` for the store's own account. A later queued-filing
-    /// rechain (item 192 row R4) needs this to open the right folder when a
-    /// shared mailbox id collides with one of the store's own.
+    /// rechain needs this to open the right folder when a shared mailbox id
+    /// collides with one of the store's own.
     pub fn copied_from_account(source: Id, owner: Option<Id>, into: Id) -> Self {
         Self {
             into,
@@ -189,8 +189,8 @@ impl Filing {
 
     /// Like [`Filing::moved`], but also names the account that owns
     /// `out_of`, `None` for the store's own account. A later queued-filing
-    /// rechain (item 192 row R4) needs this to open the right folder when a
-    /// shared mailbox id collides with one of the store's own.
+    /// rechain needs this to open the right folder when a shared mailbox id
+    /// collides with one of the store's own.
     pub fn moved_from_account(out_of: Id, owner: Option<Id>, into: Id) -> Self {
         Self {
             into,

@@ -392,13 +392,13 @@ impl MailSync {
     /// that error.
     ///
     /// `Mailbox/changes` above only ever asks about the primary account, so
-    /// it cannot see a change to a shared account's own mailboxes (ROADMAP
-    /// item 163). This function also checks for that: a shared account
-    /// added, dropped, or changed on its own, each far cheaper to ask about
-    /// than a fresh [`MailSync::folder_tree_with_shared`] call.
+    /// it cannot see a change to a shared account's own mailboxes. This
+    /// function also checks for that: a shared account added, dropped, or
+    /// changed on its own, each far cheaper to ask about than a fresh
+    /// [`MailSync::folder_tree_with_shared`] call.
     ///
     /// Refreshes the session first if a prior call already marked it stale
-    /// (RFC 8620 §2.0, ROADMAP item 166 row C1-26).
+    /// (RFC 8620 §2.0).
     pub fn folder_tree_since(&self, since: &State) -> Result<FolderUpdate, SyncError> {
         let known = SharedStates(
             self.shared_mailbox_states
@@ -484,8 +484,8 @@ impl MailSync {
     /// account's folder tree ([`crate::FolderTree::merge_shared`]). The
     /// caller resolves `account` from the held folder tree
     /// ([`crate::FolderTree::owning_account`]) and passes it here instead of
-    /// assuming `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::file_message_as`] already does.
+    /// assuming `self.account_id`, the same way [`Self::file_message_as`]
+    /// already does.
     pub fn messages_as(
         &self,
         account: &Id,
@@ -604,8 +604,8 @@ impl MailSync {
     /// merged into this account's folder tree
     /// ([`crate::FolderTree::merge_shared`]). The caller resolves `account`
     /// from the held folder tree ([`crate::FolderTree::owning_account`]) and
-    /// passes it here instead of assuming `self.account_id` (ROADMAP item
-    /// 179(d)), the same way [`Self::file_message_as`] already does.
+    /// passes it here instead of assuming `self.account_id`, the same way
+    /// [`Self::file_message_as`] already does.
     pub fn messages_since_as(
         &self,
         account: &Id,
@@ -1011,8 +1011,8 @@ impl MailSync {
     /// `Email/set` is a JMAP method call under one `accountId`, and both
     /// mailboxes a [`Filing`] names belong to the message's own account
     /// (RFC 8620 §5.3). A mailbox [`FolderTree::owning_account`] names as a
-    /// shared account's (ROADMAP item 179(d)) needs its filing write to
-    /// carry that account, not the account this `MailSync` addresses by
+    /// shared account's needs its filing write to carry that account, not the
+    /// account this `MailSync` addresses by
     /// default: the caller resolves `account` from the held folder tree and
     /// passes it here instead of assuming `self.account_id`.
     pub fn file_message_as(
@@ -1624,8 +1624,8 @@ impl MailSync {
     /// account's folder tree ([`crate::FolderTree::merge_shared`]). The
     /// caller resolves `account` from the held folder tree
     /// ([`crate::FolderTree::owning_account`]) and passes it here instead of
-    /// assuming `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::file_message_as`] already does.
+    /// assuming `self.account_id`, the same way [`Self::file_message_as`]
+    /// already does.
     pub fn expunge_message_as(
         &self,
         account: &Id,
@@ -1655,8 +1655,8 @@ impl MailSync {
     /// merged into this account's folder tree
     /// ([`crate::FolderTree::merge_shared`]). The caller resolves `account`
     /// from the held folder tree ([`crate::FolderTree::owning_account`]) and
-    /// passes it here instead of assuming `self.account_id` (ROADMAP item
-    /// 179(d)), the same way [`Self::expunge_message_as`] already does.
+    /// passes it here instead of assuming `self.account_id`, the same way
+    /// [`Self::expunge_message_as`] already does.
     pub fn trash_message_as(
         &self,
         account: &Id,
@@ -1921,8 +1921,8 @@ impl MailSync {
     /// `Email/import` is a JMAP method call under one `accountId`, and the
     /// blob it names must belong to that same account (RFC 8620 §6.1). A
     /// mailbox [`FolderTree::owning_account`] names as a shared account's
-    /// (ROADMAP item 179(d), the append-path slice) needs its write to carry
-    /// that account, not the account this `MailSync` addresses by default:
+    /// needs its write to carry that account, not the account this `MailSync`
+    /// addresses by default:
     /// the caller resolves `account` from the held folder tree and passes it
     /// here instead of assuming `self.account_id`.
     pub fn import_message_as(
@@ -2466,8 +2466,8 @@ impl MailSync {
     /// folder tree ([`crate::FolderTree::merge_shared`]). The caller resolves
     /// `account` from the held folder tree
     /// ([`crate::FolderTree::owning_account`]) and passes it here instead of
-    /// assuming `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::file_message_as`] already does.
+    /// assuming `self.account_id`, the same way [`Self::file_message_as`]
+    /// already does.
     pub fn set_subscribed_as(
         &self,
         account: &Id,
@@ -2550,8 +2550,8 @@ impl MailSync {
     /// be a folder of a shared account merged into this account's folder
     /// tree ([`crate::FolderTree::merge_shared`]). The caller resolves
     /// `account` from the parent's own [`FolderInfo::account_id`] instead of
-    /// assuming `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::set_subscribed_as`] already does.
+    /// assuming `self.account_id`, the same way [`Self::set_subscribed_as`]
+    /// already does.
     pub fn create_folder_as(
         &self,
         account: &Id,
@@ -2630,8 +2630,8 @@ impl MailSync {
     /// [`Self::delete_folder`], against `account` instead of this sync's own
     /// account. The caller resolves `account` from the held folder tree
     /// ([`crate::FolderTree::owning_account`]) instead of assuming
-    /// `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::set_subscribed_as`] already does.
+    /// `self.account_id`, the same way [`Self::set_subscribed_as`] already
+    /// does.
     pub fn delete_folder_as(&self, account: &Id, mailbox: &Id) -> Result<(), SyncError> {
         let account_id = account.to_string();
         let mailbox_id = mailbox.to_string();
@@ -2690,8 +2690,8 @@ impl MailSync {
     /// [`Self::rename_folder`], against `account` instead of this sync's own
     /// account. The caller resolves `account` from the renamed folder's own
     /// [`FolderInfo::account_id`] (held by the listing above this crate)
-    /// instead of assuming `self.account_id` (ROADMAP item 179(d)), the same
-    /// way [`Self::set_subscribed_as`] already does.
+    /// instead of assuming `self.account_id`, the same way
+    /// [`Self::set_subscribed_as`] already does.
     pub fn rename_folder_as(
         &self,
         account: &Id,
@@ -2834,8 +2834,8 @@ impl MailSync {
     /// folder tree ([`crate::FolderTree::merge_shared`]). The caller resolves
     /// `account` from the held folder tree
     /// ([`crate::FolderTree::owning_account`]) and passes it here instead of
-    /// assuming `self.account_id` (ROADMAP item 179(d)), the same way
-    /// [`Self::messages_as`] already does.
+    /// assuming `self.account_id`, the same way [`Self::messages_as`] already
+    /// does.
     pub fn search_as(
         &self,
         account: &Id,

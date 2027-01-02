@@ -207,9 +207,9 @@ fn a_name_a_sibling_already_has_is_refused() {
     assert_eq!(fixture.folder_count(), before);
 }
 
-/// ROADMAP item 179(d): `Mailbox/set` is a method call under one `accountId`,
-/// so a child of a shared mailbox must be created in that mailbox's own
-/// account, not the sync's own one. `create_folder_as` is the entry point a
+/// `Mailbox/set` is a method call under one `accountId`, so a child of a
+/// shared mailbox must be created in that mailbox's own account, not the
+/// sync's own one. `create_folder_as` is the entry point a
 /// caller that resolved the owning account uses instead of `create_folder`,
 /// the same way `set_subscribed_as` does in `subscriptions.rs`.
 #[test]
@@ -333,7 +333,7 @@ fn the_other_refusals_are_not_read_as_a_missing_folder() {
     assert_ne!(refusal(failure), NOT_FOUND);
 }
 
-/// ROADMAP item 179(d), the delete side of the create test above.
+/// The delete side of the shared-account create test above.
 /// `delete_folder_as` is the entry point a caller that resolved the owning
 /// account uses instead of `delete_folder`.
 #[test]
@@ -509,8 +509,8 @@ fn renaming_a_mailbox_the_account_does_not_have_is_no_such_folder() {
     }
 }
 
-/// ROADMAP item 179(d), the rename side of the create and delete tests
-/// above. `rename_folder_as` is the entry point a caller that resolved the
+/// The rename side of the shared-account create and delete tests above.
+/// `rename_folder_as` is the entry point a caller that resolved the
 /// owning account uses instead of `rename_folder`.
 #[test]
 fn rename_folder_as_renames_in_the_named_account_not_the_syncs_own() {

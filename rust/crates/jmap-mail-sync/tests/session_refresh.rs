@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A sync pass refreshes a session the server already marked stale
-//! (ROADMAP item 166, row C1-26).
+//! A sync pass refreshes a session the server already marked stale.
 
 use jmap_proto::mail::role;
 

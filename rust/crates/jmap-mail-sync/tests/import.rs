@@ -435,10 +435,10 @@ b2xkX2Z1bmMoKTsKKyBuZXdfZnVuYygpOwo=\r\n\
     assert_eq!(read_back, wire_bytes);
 }
 
-/// ROADMAP item 179(d), the append-path slice: `Email/import` is a method
-/// call under one `accountId`, so a write to a mailbox of a different,
-/// shared account must carry that account, not the sync's own one.
-/// `import_message_as` is the entry point a caller that resolved the owning
+/// `Email/import` is a method call under one `accountId`, so a write to a
+/// mailbox of a different, shared account must carry that account, not the
+/// sync's own one. `import_message_as` is the entry point a caller that
+/// resolved the owning
 /// account (`FolderTree::owning_account`) uses instead of `import_message`.
 #[test]
 fn import_message_as_writes_into_the_named_account_not_the_syncs_own() {
