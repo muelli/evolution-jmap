@@ -1,3 +1,632 @@
+evolution-jmap (0.8.4~rc1) unstable; urgency=medium
+
+  * First release candidate for 0.8.4.
+  * An event repeated each second or minute, had a very large number of
+    occurrences, or repeated each hour since a date that is very long ago.
+    Anyone can send you such an invitation. The calendar then stopped, also
+    after a restart. Now Evolution shows only the first occurrence of such
+    an event, and the rule stays as it is on the server.
+  * An event had two reminders on the screen, and you dismissed both. Only
+    the first dismissal reached the server, so your other devices still
+    showed the second reminder. The same occurred when the event changed
+    while its reminder was on the screen. Now each dismissal reaches the
+    server.
+  * Someone invited you to only one day of a repeating event, and you
+    answered from the mail. The server refused the answer, and a
+    cancellation of that day did nothing. Now the organizer gets your
+    answer, and a cancelled day leaves the calendar. A cancellation of a
+    different day shows no error any more.
+  * You declined an invitation to a repeating event. A day with a guest list
+    of its own could stay without your answer. Now the organizer gets your
+    answer for that day too. An answer that you gave only for one day stays.
+  * You accepted two invitations whose time zones have the same name but
+    different rules, for example "Customized Time Zone" from Exchange. The
+    second event got the time zone of the first one, so it was at a wrong
+    time, also on the server. The same occurred when you copied or moved
+    such events from other calendars. Now each event gets its own time zone.
+  * You moved a repeating event to another time of the day, for all
+    occurrences or for one and all later ones. A day that you had deleted
+    returned, a day that you had changed showed two times, and the last day
+    could disappear, also on the server. Now these days move with the event.
+  * You selected another time zone for a repeating event, or changed it to
+    or from "all day". A day that you had deleted returned, a day that you
+    had changed showed two times, and the last day could disappear, also on
+    the server. Now these days move with the event. This also applies to
+    "This and Future", with days after a change to or from summer time.
+  * You worked offline, moved a repeating event, and then changed it with
+    "This and Future". A day that you had deleted could return, and a day
+    that you had changed could show two times, also on the server. The same
+    occurred when you moved the new event again. Now these days move with
+    the event, also if the editor of such a day was open before the move.
+  * You worked offline, and two programs changed the same day of a repeating
+    event. The day could then show two times, the second change could be
+    lost, and a deleted day could stay. Now the day has one entry, and each
+    change stays.
+  * You ended a repeating event with "This and Future" or "Delete this and
+    all future", and then changed something else in it, for example its
+    title. The first day that you had removed returned, also on the server.
+    The same occurred with an end from another program. Now the last day
+    stays, unless you select another end.
+  * The editor of a repeating event with an end was open, and another device
+    moved the event or gave it a later end. You then saved the editor, for
+    example with a new title. The last day could disappear, or the later end
+    was lost, also on the server. A new end that you selected in this editor
+    could also be lost, or be one day too early. Now both changes stay.
+  * The editor of one day of a repeating event was open, and another device
+    or you moved the event to a different time, or to the time zone UTC.
+    When you then saved only that day, it could show two times, or lose a
+    change of the other device, also on the server. Now the day has the new
+    time of the event. This also applies to an event that you made and moved
+    offline, if the editor stayed open until you were online again.
+  * The editor of a repeating event was open, and another device or you
+    moved the event to a different time. When you then saved the editor, a
+    day that you had changed lost its change, or a day that you had deleted
+    returned, also on the server. Now these days stay.
+  * The editor of a repeating event was open, and another device changed the
+    event. You then selected another time zone. A day that you had changed
+    before could lose a new title, time or deletion of the other device. It
+    also kept a copy of the new values of the event, so later changes of the
+    event did not reach that day. Now both changes stay. If both sides
+    select a different time zone, deleted days also stay deleted.
+  * You selected another time zone for a repeating event while offline, and
+    another device added an extra day to it. That day moved by some hours,
+    also on the server. An extra day that the other device deleted returned.
+    Now both stay as the other device left them.
+  * The editor of an event was open, and another device changed the event.
+    You then changed the same property offline, and saved the older editor.
+    Your first offline change was lost with no message. Now it stays. The
+    same occurred for one day of a repeating event if the other device moved
+    the event to a different time.
+  * You moved an event that repeats each second week on several days to
+    other days or to the other week. A day that you had deleted returned,
+    and a changed day showed two times. Now they move too.
+  * You changed a repeating event two times offline, and the editor of the
+    second change was already open before the first one. The last day that
+    you had selected could be lost, or be one day too early. Now the event
+    ends on the day that you selected.
+  * You moved an event that repeats each week to a different day of the
+    week, for example from Monday to Tuesday. A day that you had deleted
+    returned, and a day that you had changed showed two times, also on the
+    server. Now these days go to the new day of the week. This also applies
+    to "This and Future", and to a move on another device.
+  * You moved an event that repeats each second week, or each second day, to
+    the weeks or days between. A day that you had deleted returned, and a
+    day that you had changed showed two times, also on the server. Now these
+    days move with the event.
+  * You moved an event that repeats each month or each year, or on several
+    days of the week, to other days. A day that you had deleted returned,
+    and a day that you had changed showed two times, also on the server. Now
+    these days go with the event.
+  * The editor of a repeating event with a changed day was open for a long
+    time, and another device changed the event many times. When you then
+    saved the editor, all these changes went away with no message. Now
+    Evolution tells you that it cannot save this old version.
+  * You worked offline and saved an editor from before many changes of
+    another device. Later, when you were online again, the server refused
+    this save, and your earlier offline changes of the event were lost too,
+    or the changes of the other device went away with no message. Now
+    Evolution tells you at once that it cannot save this old version, and
+    all changes stay.
+  * You worked offline and saved a contact from an editor that was older
+    than many changes of another device. When you were online again, your
+    earlier offline changes of the contact were lost. Now Evolution tells
+    you at once that it cannot save this old version.
+  * The editor of one day of a repeating event was open, and another device
+    or you moved the event. When you then saved with "This and Future", the
+    new event had the old time, that day could show two times, and a day
+    that you had deleted could return, also on the server. Now the new event
+    has the new time and its correct days.
+  * A repeating event ended exactly at the start of its last occurrence, and
+    you changed this last occurrence with "This and Future". In a time zone
+    east of UTC, the day then showed two times, also on the server. Now it
+    shows one time.
+  * A repeating event with a fixed number of occurrences started on a day
+    that its rule does not give, for example on a Monday with a rule for
+    each Tuesday. Evolution showed one day more than your other devices. If
+    you changed or deleted a later day and all future ones, the last day
+    before it also disappeared from the other devices. Now each device shows
+    the same days.
+  * You changed the first day of a repeating event and all future ones, and
+    that day was gone from the event, or the event had an additional date
+    before it. For example, you or another client had deleted or moved the
+    day while the editor was open. The old event then stayed beside the new
+    one, often with no end. Now it ends. The same occurred if the event
+    started on a day that its rule does not give, for example on a Monday
+    with a rule for each Tuesday, and you changed the first Tuesday.
+  * An all-day repeating event had an additional date before its start. A
+    change of its first regular day and all future ones removed the
+    occurrences that you had changed before, with no message. Now they stay.
+  * The editor of an event was open, and you changed the same event in the
+    calendar while offline. For example, you deleted one of its occurrences
+    or moved it to a different time. When you then saved the editor, that
+    change was lost, with no message. Now it stays, unless you changed the
+    same field in the editor.
+  * You changed one occurrence of a repeating event while its editor was
+    older than a change of another client to the whole event. The occurrence
+    could keep the old title, color, place and other values of the event,
+    also on the server, with no message. Now the server gets only your
+    change.
+  * The editor of one occurrence was open while another client set an
+    earlier end for the repeating event. In a time zone such as New Zealand,
+    your change could go to the day before, also on the server. Now it stays
+    on its own day.
+  * You changed only the reminders or the categories of one occurrence of a
+    repeating event. With a Stalwart server, this change was lost, with no
+    message, and you could not take back such a change. The same occurred
+    when you dismissed a reminder of one occurrence. Now the server gets
+    these changes.
+  * You added a reminder to an event, and another client did the same before
+    the calendar showed it. One of the two reminders was lost, with no
+    message. For one occurrence of a repeating event, the same occurred with
+    categories and with changed reminders. Now the changes of both sides
+    stay.
+  * Another client removed the last reminder or category of one occurrence
+    of a repeating event. With some servers, but not with Stalwart,
+    Evolution still showed it. If you then changed the reminders or the
+    categories of this occurrence, your change was lost, with no message.
+    Now the removed one goes, and your changes stay.
+  * You deleted one occurrence of a repeating event that you had changed
+    before, or another client did this or undid the change. The whole event
+    then disappeared from the calendar view until you opened the calendar
+    again, and you could get no reminder for it. The same occurred when you
+    moved such an occurrence to a day that the view did not show. The server
+    still had the event. Now the other occurrences stay in the view, with
+    their reminders.
+  * A repeating event had an additional date before its start, and you
+    deleted its first regular occurrence and all future ones. With Evolution
+    3.58 or later, the whole event was deleted from the server. Now the
+    additional date stays.
+  * You changed one occurrence of a repeating event, and its editor stayed
+    open after "Save". In each time zone but UTC, the editor then showed the
+    title and the date of the whole series. A second save wrote them over
+    your change, with no message. Now the editor shows the occurrence that
+    you saved.
+  * You changed an event or a contact offline, and the connection broke
+    during the upload. When you then changed the same text again, the second
+    change was lost with no message. Now it reaches the server. This is also
+    true if you move the event to another calendar offline.
+  * The same could happen to a file of an event: a file that you removed and
+    added again was lost, a file that you added and removed stayed on the
+    server, and a new file did not always reach the server. Now the server
+    has the files that you see.
+  * You copied a repeating event offline, and its editor stayed open during
+    the upload. A change of an occurrence and all future ones then failed
+    with "Object not found". Now it is saved. For a new event, such a change
+    from the first occurrence on undid what another client had changed since
+    then, with no message. Now that change stays.
+  * You had an occurrence of a repeating event open in the editor while
+    another client changed the event. When you then saved this occurrence
+    and all future ones, they got the old values back, for example an old
+    description or guest list, with no message. Now they keep the change of
+    the other client. This is also so if that client moved the event or
+    deleted this occurrence.
+  * You added a file to an event, and the event already had a different file
+    with the same name. The new file then replaced the older one on the
+    server, with no message. This also applied to a file of one occurrence
+    and a file of its series. Now both files stay.
+  * You gave one occurrence of a repeating event its own place, alarm or
+    tag, and then removed the place, the alarm or the tags of the series.
+    Some servers, for example Stalwart, refused each try to save this. Now
+    it is saved, and the occurrence keeps what it showed.
+  * You deleted an occurrence offline that you or the server had changed
+    before. The upload put it back, with no message. The same could happen
+    when you deleted an occurrence and all future ones. Now they stay
+    deleted.
+  * You deleted an occurrence and all future ones. One of them came back if
+    it had a value that Evolution does not show in full, for example the
+    answer of one guest. Now it stays deleted.
+  * You had a repeating event open in the editor while another client
+    deleted an occurrence that had a change of its own. When you then saved
+    the event, that occurrence came back with no message. Now it stays
+    deleted.
+  * You had a repeating event open in the editor while another client
+    deleted its first occurrence. When you then made it an event that does
+    not repeat, the calendar did not show it any more. Now it shows the
+    event.
+  * You changed an occurrence and all future ones, and a later occurrence
+    had a change of its own. The calendar then showed that day two times: in
+    the new series and in the old one. Now it shows the day one time, as in
+    the new series.
+  * You changed an occurrence and all future ones of an event in a time
+    zone. The new series was then in UTC, so after the change to or from
+    summer time it was one hour wrong. Now it keeps the time zone.
+  * An event in a time zone with an old name, for example `Asia/Calcutta` or
+    `US/Eastern`, showed at the wrong time if the system did not have the
+    package with these names. A new end date of such a repeating event was
+    also not saved. Now both are correct, also for the events that the
+    calendar already has.
+  * You deleted an occurrence and all future ones of an event in a time zone
+    west of UTC, for example New York. The occurrence that you selected then
+    stayed. Now it goes too.
+  * You deleted the first occurrence of a repeating event and all future
+    ones. If the event had a number of repetitions, it then repeated without
+    an end. Now the event is deleted. Only an additional occurrence before
+    the first one stays.
+  * You deleted an occurrence and all future ones of an event in a time zone
+    east of UTC, for example Berlin. An occurrence a few hours earlier then
+    lost its own title or time. Now it keeps them, and a file that you added
+    to it offline. In a time zone such as `Etc/GMT-5`, the event also ends
+    at the correct time.
+  * You changed or deleted one occurrence of an event in a time zone such as
+    `Etc/GMT-5`. The server then got this for a time some hours later, so
+    the occurrence stayed, or the calendar showed it two times. Now the
+    server gets the correct time.
+  * You changed only the title of an event in a time zone such as
+    `Etc/GMT-5`. The event then moved to the time zone `Etc/GMT`, so it was
+    some hours wrong for each other person. The deleted days of a repeating
+    event came back too. Now the event keeps its time zone, also if you
+    select a different calendar of the account in the same editor.
+  * Offline, you changed a repeating event and selected a different calendar
+    in the same editor. An occurrence that you had changed before then lost
+    its changes, or Evolution said that the server did not accept the event.
+    Now the event moves with all its occurrences.
+  * You were offline and changed one day of a repeating event that already
+    had a change of its own, for example from another client or from your
+    last save. In each time zone but UTC, your change could be lost with no
+    message. Now it goes to the server.
+  * Another client changed the time zone of a repeating event while you had
+    the editor of one day open. Your change then went to a different time,
+    so the day showed two times or kept its old values. Now it goes to the
+    day that you edited. The same is true if you changed that day and all
+    future ones.
+  * You were offline and moved an event to a different calendar and back. If
+    another client had changed the event, that change was lost with no
+    message. Now it stays, also if you save the event again in an editor
+    that is still open.
+  * You made an event a repeating one, clicked "Save", and then selected a
+    different calendar in the same editor. The event moved, but Evolution
+    said that it had changed on the server, and you could not save and close
+    the editor. Now you can.
+  * You changed or deleted an occurrence and all future ones, and another
+    client had just changed a later occurrence. That day then stayed in the
+    old series, so it showed two times, or it came back. Now it goes. If you
+    were offline, the change of the other client stays, so that it is not
+    lost.
+  * You changed an occurrence of a repeating event offline, and another
+    client deleted that occurrence. Your change was lost with no message.
+    The occurrence stays deleted, but now Evolution tells you.
+  * Another client removed a guest from a repeating event, and one
+    occurrence still had an answer of that guest. Evolution then showed
+    wrong answers of the other guests in that occurrence, and an answer that
+    you gave there offline was lost. Now the answers are correct, and yours
+    reaches the server.
+  * You had one occurrence of a repeating event open in the editor while
+    another client added or removed a guest of the whole event. When you
+    then changed the answer of a guest in that occurrence, it lost the new
+    guest and got the removed one back. Now the occurrence has the guests of
+    the event.
+  * Another client can leave a change of a place, a reminder or a file in
+    one occurrence after it removed that place, reminder or file from the
+    repeating event. When you then edited that occurrence, your change was
+    lost with no message. Now it reaches the server.
+  * An invitation can have a time zone of its own, for example "Customized
+    Time Zone" from Exchange. When you accepted or saved such an event, its
+    time could be wrong in other time zones, or the server refused the
+    event. Now the event gets a standard time zone with the same times.
+  * You moved a new event offline two times, and the connection broke during
+    an upload. The event could then stay in the calendar between the two
+    moves. Now it is only in the last one.
+  * You moved a meeting to another calendar offline, and the connection
+    broke during the upload. The meeting could then show two times. If you
+    deleted one of the two, the server could delete the meeting and make a
+    new one. Now it keeps the meeting.
+  * You changed one occurrence of a repeating event with a file offline, and
+    then you deleted that occurrence. The file of the whole series went away
+    on this computer, and no later change of the event reached the server.
+    Now the file stays, and the changes go to the server.
+  * You copied an event with a file offline, and then you deleted the
+    original. The copy lost its file and never reached the server, so the
+    event was only on this computer. After an offline move to another
+    calendar, no later change of the event reached the server. Now the event
+    and its file go to the server.
+  * You can attach a file to one occurrence of a repeating event, for
+    example the minutes of one meeting. Before, the file did not reach the
+    server, and it was gone after the save with no message. You also see the
+    files that another client attached to one occurrence.
+  * You changed one occurrence of a repeating event, and another client
+    changed something different in the same occurrence, for example you the
+    title and the other client the description. One of the two changes could
+    be lost with no message, for example after a move to another calendar.
+    Now both stay.
+  * You changed an occurrence of a repeating event offline for the first
+    time, and another client changed the same field of that occurrence, for
+    example the answer of the same guest. Your upload replaced the other
+    change with no message. Now the value of the server stays, as after each
+    other offline change.
+  * You changed a guest of one occurrence of a repeating meeting, and
+    another client changed a different guest of the same occurrence, for
+    example with an answer. One of the two changes was lost with no message.
+    Now both stay.
+  * When the local copy of a file of an event was gone, no save of the event
+    worked. If the event waited for its upload, the calendar did not upload
+    or show any other change either. Now the calendar writes the file again.
+    If nobody has the file, the event goes to the server without it, and a
+    message tells you so.
+  * The times in the `Send Later` menu were not in order: "Today, 09:00"
+    could stand after "Today, 21:00". Now the earliest time comes first.
+  * When a composer stayed open past a time in the `Send Later` menu, a
+    click on that time scheduled the message for the next day. Now Evolution
+    sends nothing, updates the menu and asks you to choose again.
+  * Before 08:00, `Snooze` > `Until Tomorrow Morning` hid a message only
+    until 08:00 of the same day. Now it is 08:00 of the next day.
+  * When you added a contact offline and its editor was still open after the
+    reconnect, each save failed with "Contact not found". Now the save
+    changes the contact.
+  * When you deleted or moved an event at the moment a refresh of the
+    calendar started, the calendars of Evolution could stop until a restart.
+    Now they go on.
+  * When the editor of an event stayed open while an offline change of the
+    event went to the server, a field that you then set back to its old
+    value was not saved. For a new event, the save could also undo what
+    another client had changed since. Now Evolution saves exactly what you
+    change in the editor.
+  * You copied an event offline, or you moved an event with a file, and its
+    editor was open when the change went to the server. The next save in
+    that editor failed, or your change stayed on this computer. Now it
+    reaches the server. This also applies to the editor of one occurrence of
+    a series. It no longer puts back what another client changed in the
+    series in the meantime.
+  * Two files of an event had the same name, and its editor was open when an
+    offline change went to the server. When you then removed one of the
+    files, it stayed on the server. Now it goes.
+  * The editor of one occurrence of a series was open while another client
+    changed the event. The save then put the old values back on the server,
+    with no message. Now it saves only what you change.
+  * The same loss occurred in the contact editor, also for the members of a
+    contact list. Now a field that you set back to its old value is saved.
+  * When you added or removed a member of a contact list offline, and
+    another program changed a different member before the reconnect, your
+    change was lost with no message. Now the list has both changes.
+  * When you deleted a new event at the moment its upload finished, the
+    deletion could fail with "Object not found". Now the event goes.
+  * When the connection broke while a new event went to the server,
+    Evolution could show the event two times. If you then went offline,
+    deleted one of the two and changed the other one, both were gone after
+    the reconnect. Now the event stays.
+  * When the connection broke while a new event went to the server, and you
+    then moved the event to another calendar, the move failed. If you were
+    offline, Evolution deleted the event on the server and made it again:
+    the guests got a cancellation, and a change from another program was
+    lost. Now the event moves.
+  * When you copied a series to another calendar offline, deleted the
+    original, and the connection broke during that deletion, a later offline
+    move of the copy to the first calendar lost the series on the server.
+    Now the series stays.
+  * When you saved a new event at the moment its upload finished, the save
+    could fail with "Object not found". Now the save works.
+  * When you copied a new event two times while offline, for example a paste
+    of a paste, the server could refuse one of the copies with "already
+    exists". Now all copies arrive. When you moved an event back to a
+    calendar that already had a copy of it, the server deleted the event and
+    made a new one, without the data that Evolution does not show. Now it
+    stays the same event.
+  * When you deleted a message in a folder and then moved or copied it back
+    there from another folder, it could leave the folder again. Now it
+    stays.
+  * When you deleted a message that you had saved offline and its upload
+    failed, the message was gone. Now it waits for the upload and then goes
+    to the trash.
+  * When you moved a message while offline and then deleted it in the new
+    folder, the message could come back after a crash. Now it stays deleted.
+  * When you set a star or read a message while offline, moved or copied it
+    to a folder, and took the mark back there, the mark came back after the
+    reconnect. Now the last click counts.
+  * When you moved an event to a second calendar offline and then copied it
+    back to the first one, there was no copy, and a change of it changed the
+    original. Now the copy is an event of its own.
+  * When another program moved an event to a second calendar and you moved
+    it back while the first calendar was offline, the event was deleted on
+    the server. Now the event moves.
+  * When you added an event or a contact, and another program deleted or
+    moved it before the next refresh, it stayed in Evolution for good. Now
+    it goes at the next refresh.
+  * When you imported or copied a contact or an event while Evolution loaded
+    the changes of the server, a different contact or event could disappear
+    from the list. It was still on the server. Now it stays in the list.
+  * You imported or copied a contact while offline, and the connection
+    failed during its upload. When you then changed the contact, it was
+    there two times. When you deleted it, it came back. Now neither happens.
+  * You imported or copied a contact that was already there, while offline,
+    and the connection failed during its upload. When you then deleted the
+    older one of the two, both were lost. Now the new one stays.
+  * When another program moved a contact to a different address book, and
+    you moved it back before Evolution showed the change, Evolution said
+    that the contact already exists. With "Cancel" at that question, the
+    contact was lost. Now the contact moves back, without the question.
+  * When you moved an event to another calendar, the move undid a change
+    that another program made after the last refresh. Now the move keeps
+    that change.
+  * When you copied two messages without a `Message-ID` into a folder while
+    you were offline, the second one could get lost. This needed the same
+    size and the same time of arrival. Now the text must also be the same
+    before Evolution takes a message as already copied.
+  * When you deleted a contact offline and then imported a contact list, the
+    list could name the deleted contact in place of another person, and that
+    person was missing. Now the list keeps the address of each person.
+  * When you moved an event to a second calendar offline and another program
+    then moved it back, the event was deleted on the server. Now it stays.
+  * When you copied a message to a folder while offline and then closed
+    Evolution, the copy could be lost: a message that you saved offline, or
+    that you had read or flagged offline before. Now it stays, also after a
+    crash.
+  * When you moved a message to the trash while offline, copied it from
+    there to another folder, and then emptied the trash after the reconnect,
+    the message could be gone from both folders. Now the copy stays.
+  * When you moved a message to another folder while offline, copied it from
+    there to a third folder, and put that copy back into the first folder,
+    the message could leave the first folder again. Now it stays.
+  * When somebody renamed a mail folder with another program while Evolution
+    did not run, the changes that you had made in it offline were lost, for
+    example drafts and stars. Now they go to the server. A new folder with
+    the old name no longer shows the messages of the renamed one. This also
+    works when Evolution had the folder open during the rename, and you
+    opened it under its new name too.
+  * When another program exchanged the names of two mail folders while
+    Evolution had them open, a click on one name could show the messages of
+    the other folder until a restart, and a message that you moved there
+    went to the wrong folder. One of the two could also go from the folder
+    list. Now each name shows its own folder.
+  * When somebody deleted a mail folder with another program, a message that
+    you had saved in it offline was lost with no message. Now it goes to the
+    Inbox, and Evolution tells you so.
+  * You set a star, marked a message as junk or deleted it, and the
+    connection failed at that moment. If Evolution then crashed, the change
+    was lost. Now it is on disk, and goes to the server later.
+  * When another person stopped sharing a calendar or an address book with
+    you, Evolution removed it together with your changes that were not on
+    the server yet. Now it stays and a message tells why, and you can delete
+    it from this computer without a request to the server.
+  * Offline, you copied a message into a folder, and then moved the original
+    into the same folder, or copied it there again. Or you moved a message
+    into a folder that had it already. When you then moved the message out
+    of that folder, it could come back there after the reconnect. Now it
+    does not.
+  * The connection broke while a waiting move or copy was sent. If you then
+    moved the message on, or back, while offline, it could stay in the
+    folder in the middle, or not come back to its first folder. Now your
+    last step counts.
+  * Offline, you moved or copied a message into a folder that had it
+    already. If you then deleted it there, emptied the trash, marked it as
+    junk, or moved it on after the reconnect, it could come back to that
+    folder. Now it does not.
+  * You read or starred a message, deleted it and used "Expunge" at once, or
+    the network failed for a moment. The message was in the trash without
+    the star or the read mark. Now it keeps them.
+  * Offline, you put a copy of a message into a folder, moved that copy on
+    and then back. The copy could vanish from the folder, and if you deleted
+    the original too, the message was lost. Now the copy stays.
+  * You copied or moved a message into a folder, and went offline before
+    that folder showed it. If you then filed the message there again and
+    moved it on, it stayed in that folder too. Now it leaves the folder,
+    also after a restart of Evolution.
+  * When Evolution crashed soon after a waiting move or copy reached the
+    server, the next start sent it again, and that could undo what you did
+    with the message since then. Now it is sent one time.
+  * Offline, you copied a message into a folder, deleted the original, and
+    then copied the message back. It was still deleted after the reconnect.
+    Now it stays.
+  * When Evolution ended without a normal close after it had sent a star or
+    another mark, and you then removed that mark, it could stay on the
+    server. Now it goes.
+  * When you set a star or a label, or marked a message as read, at the
+    moment when Evolution refreshed the folder, the change could vanish. Now
+    it stays.
+  * When the connection broke while a message moved to another folder, and
+    you then copied it back while offline and moved or copied it once more,
+    it could be missing in its first folder. A message that you deleted
+    offline could also stay in a folder. Now each step counts.
+  * You set a star, a label or the read mark, and the network failed for a
+    moment. If you then removed it again, it could come back. Now it stays
+    removed.
+  * In an account with no trash folder, you copied a message into another
+    folder while offline, deleted the original and used Expunge. After the
+    reconnect the original stayed in its folder, marked as deleted. Now it
+    goes when the copy is made. If the server refuses the copy, the message
+    shows again.
+  * In an account with no trash folder, a message was in the inbox and in
+    Junk. Offline, you copied and deleted it in one of the two folders, used
+    Expunge, and then marked it as junk or not junk in the other one. The
+    message did not show there. Now it does.
+  * When you copied a contact into another address book while offline and
+    then put the copy into a new list there, the contact could show two
+    times after the reconnect, with a message that the server did not accept
+    it. Now it shows one time.
+  * When you copied a contact while offline, changed the original, and the
+    connection failed at the reconnect, your change could go with no
+    message. Now it stays.
+  * When the connection failed while a copied contact went to the server,
+    and you then deleted or moved the copy, it came back. Now it stays away.
+  * While offline, you copied a message out of the Junk folder and then
+    moved it to the same folder. After the reconnect it went back to Junk.
+    Now it stays where you put it.
+  * In an account with no trash folder, a message was in two folders. You
+    moved it from one to the other, and the connection failed before the
+    answer. If you then deleted it in the second folder and used Expunge,
+    the message was gone, although the first folder still showed it. Now it
+    stays in the first folder.
+  * You used Expunge or Empty Trash, and the connection failed before the
+    answer. If you then undeleted the message, and emptied the trash or
+    expunged the message in another folder, the message was gone, although
+    the first folder still showed it. Now it stays in the first folder.
+  * You used Expunge, and the connection failed before the answer. If you
+    then undeleted the message, it could go from the folder again at the
+    next refresh. Now it stays.
+  * You marked a message as junk or as not junk, and the connection failed
+    before the answer. If you showed the deleted messages and took the mark
+    back there, the message could still move to the other folder. Now it
+    stays where you see it.
+  * While offline, you copied a message to Junk, and the connection failed
+    at the reconnect. If you then copied it there again and moved it out of
+    Junk, it came back to Junk later. Now it stays out.
+  * You marked a copied message as junk, and the connection failed before
+    the answer. If you then moved or copied it to the folder of that copy,
+    the older mark took it out of there again. Now it stays.
+  * You marked a message as junk, the connection failed before the answer,
+    and offline you marked it as not junk again. If you then copied it to
+    Junk, it was gone from the inbox after the reconnect. Now it is in both
+    folders.
+  * A message was in the inbox and in Junk. While offline, you copied it to
+    another folder, marked that copy as junk, and then moved the message out
+    of Junk. After the reconnect it was in Junk and no longer in the inbox.
+    Now it goes where you moved it.
+  * In an account with no trash, you expunged a message offline that was
+    also in another folder. If the message had changed on the server, also
+    by an earlier copy or move of your own, it came back with no message.
+    Now it leaves the folder. If no other folder has the message, it still
+    comes back, so that nothing is lost.
+  * While offline, you copied or moved an event to another calendar, and its
+    original was gone from the server at the reconnect. If the connection
+    then failed before the answer, the event showed two times, the change of
+    another program was lost, or an event that you deleted came back. Now
+    the next try finds the event that the server has.
+  * The connection failed while an event that you had moved or copied went
+    to the server, and you then moved it back. The server deleted the event
+    and made it again, so guests got a cancellation and the change of
+    another program was lost. Now the event moves.
+  * In an account with no trash, a message was in two folders. When you
+    expunged it offline in both, it stayed in the second one. Now it leaves
+    both folders.
+  * The connection failed while a new contact went to the server, and you or
+    another program then changed that contact. The next try put the old
+    content back, with no message. Now the change stays.
+  * A message was in Junk and in one more folder. While offline, you moved
+    or copied it more than one time, and marked it as junk or as not junk.
+    After the reconnect it could be in a wrong folder. Now it is where you
+    last saw it.
+  * You saved an event with a time zone from an invitation that the system
+    does not know, while the calendar refreshed. A save in any other
+    calendar then had to wait for that refresh, and a new connection at that
+    moment could stop the calendar for good. Now the save blocks nothing.
+  * You accepted an invitation to a repeating event, in the calendar or from
+    the mail. The days that have a change of their own, for example another
+    title, stayed without an answer. Now they get your answer too. A day for
+    which you gave a different answer keeps it.
+  * You declined an invitation with "Send RSVP" in the calendar. The event
+    disappeared, but the organizer got no answer. Now the organizer gets it.
+  * You gave a tentative answer to one day of a repeating event and accepted
+    that day later. The second answer was lost without a message. Now the
+    server and the organizer get it.
+  * You selected another time zone for a repeating event that has an
+    additional date. That date could move by some hours, or show two times,
+    also on the server. The same occurred for a new event that you moved
+    offline, if the date has another time zone than the event. Now the
+    additional date stays at its time.
+  * You selected another time zone for a repeating event that has an
+    additional date. A changed or deleted date of the event could then lose
+    that change, if it got the same date and time as the additional one had
+    before. Now the change stays.
+  * The connection to the server failed, for example during a short loss of
+    the network, and the server was then available again. Sometimes a
+    calendar or an address book did not connect again. Your offline changes
+    waited, and changes from other devices did not show, without a message.
+    Now it connects again.
+  * You imported one day of a repeating event, or accepted an invitation to
+    it, and the calendar did not have the repeating event. The message gave
+    a reason that only a developer understands. Now it tells you what is
+    missing.
+
+ -- Tobias Mueller <muelli@cryptobitch.de>  Fri, 01 Jan 2027 18:40:11 +0000
+
 evolution-jmap (0.8.3) unstable; urgency=medium
 
   * Release 0.8.3. No changes since 0.8.3~rc1.

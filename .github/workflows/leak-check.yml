@@ -24,6 +24,8 @@ env:
 jobs:
   leak-check:
     runs-on: ubuntu-26.04
+    outputs:
+      drop-camel-rekey: ${{ steps.camel-rekey.outputs.drop }}
     steps:
       - uses: actions/checkout@v4
       - run: ci/install-deps.sh
@@ -32,3 +34,29 @@ jobs:
           shared-key: leak-check
           workspaces: rust -> ../build/leak-check-target
       - run: ci/leak-check.sh
+      # Camel has the fix when this clean run did not use the suppression.
+      - id: camel-rekey
+        if: hashFiles('ci/drop-camel-rekey-suppression.py') != ''
+        run: |
+          if python3 ci/drop-camel-rekey-suppression.py unused build/leak-check.log; then
+            echo drop=true >> "$GITHUB_OUTPUT"
+          fi
+
+  # A separate job, so that only this one may write to the repository.
+  drop-camel-rekey:
+    needs: leak-check
+    if: needs.leak-check.outputs.drop-camel-rekey == 'true' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit the removal of the suppression
+        run: |
+          python3 ci/drop-camel-rekey-suppression.py drop
+          git add -u
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'ci: remove the suppression for the Camel rekey leak' \
+              -m 'A clean leak check did not use it, so Camel now frees the old key.'
+          git push

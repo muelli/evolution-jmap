@@ -4,6 +4,8 @@
 //! Another client renames, moves, replaces or deletes a folder. Camel stores the rows of
 //! a folder under its path, but JMAP names a mailbox by its id.
 
+#[path = "common/camel_rekey_leak.rs"]
+mod camel_rekey_leak;
 mod common;
 
 use std::collections::BTreeSet;

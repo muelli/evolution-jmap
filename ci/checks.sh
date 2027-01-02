@@ -35,7 +35,7 @@ echo "== sanitizer suppression lines =="
 # Each entry of the suppression files names the library and the version of
 # its fix. The leak and thread checks compare these with the installed
 # libraries. This step only checks that each entry has the line.
-python3 ci/suppression_check.py format ci/lsan.supp ci/tsan.supp
+python3 ci/suppression_check.py format ci/lsan*.supp ci/tsan.supp
 
 cd rust
 
