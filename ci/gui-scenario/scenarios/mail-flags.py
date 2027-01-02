@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: star/unstar, read/unread and labels on one mail message
-(ROADMAP item 177(a)).
+"""Scenario: star/unstar, read/unread and labels on one mail message.
 
 Message/Mark As/Important and Unimportant toggle the server's `$flagged`
 keyword (Evolution's "star"); Message/Mark As/Read and Unread toggle

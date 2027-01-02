@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of scenario.py's source_selector_cells(): item 263(d).
+"""Tests of scenario.py's source_selector_cells().
 
 An AT-SPI name query of an ETable cell while its view fills can crash
 Evolution (gnome/evolution#3170). source_selector_cells() must read only

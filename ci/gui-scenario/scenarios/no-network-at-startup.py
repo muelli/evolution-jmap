@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: Evolution started with no network reachable (ROADMAP item
-176(a), the "Evolution started with no network" row of the offline matrix).
+"""Scenario: Evolution started with no network reachable.
 
 work-offline.py toggles File > Work Offline on an already-running,
 already-connected shell: the store never loses its live connection object,

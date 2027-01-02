@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: a long share error does not clip in the account editor (item 268(a)).
+"""Scenario: a long share error does not clip in the account editor.
 
 The server has no Principal/query method, so typing a raw address into the
 Add dialog (not Find) fails with a long error. The Sharing page's status bar

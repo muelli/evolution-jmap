@@ -11,7 +11,7 @@ project's own vCard mapping (which drops LOGO on the way out), so a sender
 could attach one with only LOGO set. This scenario is
 `mail-vcard-photo-fetch.py` with LOGO in place of PHOTO and no PHOTO line at
 all, to measure whether Evolution's own, stock default-policy blocking
-(item 178) covers this case too.
+covers this case too.
 """
 
 import json

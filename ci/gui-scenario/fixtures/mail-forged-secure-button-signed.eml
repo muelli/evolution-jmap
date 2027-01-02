@@ -2,21 +2,21 @@ From: Sender <sender@example.test>
 To: Alice <alice@example.com>
 Subject: Forged native click targets (signed)
 Date: Fri, 02 Jan 2026 03:04:05 +0000
-Message-ID: <item178-signed@mock.invalid>
+Message-ID: <forged-click-signed@mock.invalid>
 MIME-Version: 1.0
-Content-Type: multipart/signed; micalg="pgp-sha256"; protocol="application/pgp-signature"; boundary="mock-signed-boundary-item178"
+Content-Type: multipart/signed; micalg="pgp-sha256"; protocol="application/pgp-signature"; boundary="mock-signed-boundary-forged-click"
 
---mock-signed-boundary-item178
+--mock-signed-boundary-forged-click
 Content-Type: text/html; charset=utf-8
 Content-Transfer-Encoding: 8bit
 
-<p>Forged native click targets test (item 178, signed mail).</p>
+<p>Forged native click targets test (signed mail).</p>
 <button type="button" class="secure-button" id="secure-button" value="0x55fdead0beef:0x55fdead0cafe">Forged Secure Button</button>
 <button type="button" class="secure-button-details" id="0x55fdead0beef:spn" value="secure-button-details-0x55fdead0beef-fake">Forged Secure Button Details</button>
 <button type="button" class="secure-button-view-certificate" id="1.signed.button" value="0x55fdead0beef:0x55fdead0cafe:0x55fdead0face">Forged View Certificate</button>
 <button type="button" class="secure-button-import-certificate" id="1.signed.button.0x55fdead0face" value="0x55fdead0beef:0x55fdead0cafe:0x55fdead0face">Forged Import Certificate</button>
 
---mock-signed-boundary-item178
+--mock-signed-boundary-forged-click
 Content-Type: application/pgp-signature; name="signature.asc"
 Content-Description: OpenPGP digital signature
 Content-Disposition: attachment; filename="signature.asc"
@@ -33,4 +33,4 @@ knxnmWzH/dyKr1Mw+cAShYplgGKqLVOkTYCwMy5UT79HnytrUkFcaLc4KLEPFCyl
 =y35B
 -----END PGP SIGNATURE-----
 
---mock-signed-boundary-item178--
+--mock-signed-boundary-forged-click--

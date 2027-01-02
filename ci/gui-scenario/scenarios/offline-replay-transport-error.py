@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a queued offline filing survives a transport failure on
-reconnect, not only a plain disconnect (ROADMAP item 181(b), 182(b)'s
-"offline-replay-transport-error" row).
+reconnect, not only a plain disconnect.
 
 The manual test of master `f3a62f4f` (F7) found that after a failed
 reconnect and a restart, a queued move or copy could land or could be lost

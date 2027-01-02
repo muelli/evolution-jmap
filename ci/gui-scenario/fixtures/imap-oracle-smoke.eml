@@ -7,4 +7,4 @@ Content-Type: text/plain; charset=utf-8
 
 A message delivered straight into the Dovecot oracle's Maildir, for
 ci/gui-scenario/scenarios/mail-imap-oracle-smoke.py to find over real
-IMAP (ROADMAP item 175's own comparison leg).
+IMAP (the plain IMAP comparison leg).

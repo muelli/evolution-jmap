@@ -17,10 +17,10 @@
    marks its row and disables the buttons that would change it.
 6. A very long server refusal from Check still leaves every script list
    button inside the dialog, not scrolled off to the side.
-7. Typing a word opens the completion popup (item 180(e)); a real Right
-   arrow key press accepts the selected candidate (item 171c). AT-SPI
-   cannot see the popup itself, so this drives it with real key events and
-   asserts on the completion trace lines (item 182(c)) and the final text.
+7. Typing a word opens the completion popup; a real Right arrow key press
+   accepts the selected candidate. AT-SPI cannot see the popup itself, so
+   this drives it with real key events and asserts on the completion trace
+   lines and the final text.
 """
 
 import json
@@ -89,8 +89,8 @@ INVALID_TEXT = 'fileinto "Nonexistent";'
 SCRIPT_VALID = "The script is valid."
 CHECKING = "Checking the script…"
 
-# A line the local Sieve parser (item 171b) rejects on its own, with no
-# server round trip: an unterminated block. Deliberately NOT `INVALID_TEXT`
+# A line the local Sieve parser rejects on its own, with no server round
+# trip: an unterminated block. Deliberately NOT `INVALID_TEXT`
 # above, which is syntactically valid Sieve the server alone refuses.
 LOCAL_SYNTAX_ERROR_TEXT = "if true {"
 
@@ -272,7 +272,7 @@ def select_script(editor, name):
 
 
 def has_error_underline(source_view, offset=0):
-    """True if the error tag (item 171b) covers `offset` of `source_view`.
+    """True if the error tag covers `offset` of `source_view`.
 
     GTK reports a `GtkTextTag`'s `PANGO_UNDERLINE_ERROR` as the AT-SPI text
     attribute `underline:error`, distinct from GtkSourceView's own syntax
@@ -285,8 +285,8 @@ def has_error_underline(source_view, offset=0):
 def selected_item_name(combo):
     """Return the name of `combo`'s selected item.
 
-    Item 174(d) gave several combo boxes in this dialog a fixed accessible
-    name of their own (e.g. "Destination folder"), for a screen reader to
+    Several combo boxes in this dialog carry a fixed accessible name of their
+    own (e.g. "Destination folder"), for a screen reader to
     announce what the field is for. A plain `GtkComboBoxText`'s accessible
     `name` used to mirror its selected item's text instead, which this
     scenario relied on; read the selected child's own name now.
@@ -470,7 +470,7 @@ def run():
     say("server: the invalid edit never reached the server")
 
     # 4a. A local syntax error underlines the line and sets a tooltip with no
-    # Check click at all (item 171b): the local parser alone, on a debounce.
+    # Check click at all: the local parser alone, on a debounce.
     editor = open_page()
     loaded(editor)
     select_script(editor, LEGACY_NAME)
@@ -559,9 +559,9 @@ def run():
     close_with_cancel(editor)
 
     # 7. Typing opens the completion popup, and a real Right arrow key press
-    # accepts it (items 171c, 180(e)). The popup itself is not in the AT-SPI
-    # tree, so this drives it with real key events and checks the trace
-    # lines item 182(c) added for exactly this gap, plus the final text.
+    # accepts it. The popup itself is not in the AT-SPI tree, so this drives
+    # it with real key events and checks the completion trace lines plus the
+    # final text.
     editor = open_page()
     loaded(editor)
     select_script(editor, LEGACY_NAME)
@@ -581,8 +581,7 @@ def run():
     close_with_cancel(editor)
 
     # 8. The "Edit in External Editor" button stays on screen without
-    # scrolling, at every screen size this project supports (item 198).
-    # Item 174's check above only ever ran at 800x600.
+    # scrolling, at every supported screen size, not only 800x600.
     editor = open_page()
     loaded(editor)
     select_script(editor, MANAGED_NAME)

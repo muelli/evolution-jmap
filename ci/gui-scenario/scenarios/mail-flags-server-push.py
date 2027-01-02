@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a server-side keyword change reflected in the message list
-through live push, with no action in Evolution (ROADMAP item 177(a), the
-reverse direction `mail-flags.py` leaves open).
+through live push, with no action in Evolution (the reverse direction
+`mail-flags.py` leaves open).
 
 `mail-flags.py` drives the five JMAP keyword changes from the Evolution UI
 and asserts the server's `keywords`. This scenario drives the opposite

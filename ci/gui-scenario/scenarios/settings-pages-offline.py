@@ -1,9 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the Vacation Responder, Server Filters and Delegates pages of
-the account editor while offline (ROADMAP item 176(a), the "Server
-Filters/Vacation offline" row of the offline matrix, and item 174's
-read-only offline states).
+the account editor while offline (including read-only offline states).
 
 Before this scenario's fix, opening either page while the shell is offline
 (File > Work Offline, e_shell_get_online()) made the page try to connect
@@ -18,14 +16,14 @@ The short `wait_for` timeout below is deliberate: it is well under the
 its old "wait, then fail" behaviour) makes this scenario time out and fail,
 not pass late.
 
-Item 174's audit of each page's read-only offline state runs here too: a
-page's offline note and its now-insensitive controls still need an
+The accessibility audit of each page's read-only offline state runs here
+too: a page's offline note and its now-insensitive controls still need an
 accessible name each, and still need unique mnemonics, the same rule the
 page's online state already meets. Added to this scenario, not a new one,
 because it needs the same "already offline, page open" setup.
 
-Item 174(d)'s live Tab-reachability check (`audit_tab_reachability`) runs
-here too, started from the editor's own Cancel button: a page's read-only
+The live Tab-reachability check (`audit_tab_reachability`) runs here too,
+started from the editor's own Cancel button: a page's read-only
 state leaves its own controls insensitive, so the walk must stay inside
 the editor's chrome (sidebar, OK/Cancel/Help) and never trap focus on, or
 skip into, one of the page's now-disabled widgets.
@@ -99,8 +97,7 @@ def open_page(page_name):
 def audit_offline_a11y(editor, page_name):
     """Raise if the account editor, with `page_name` open and read-only
     offline, has an unnamed focusable widget, a duplicate mnemonic, or a
-    Tab walk that traps or skips a widget (item 174's read-only offline
-    state checks).
+    Tab walk that traps or skips a widget.
 
     Checks the whole editor, not just the page: the editor's own sidebar
     and OK/Cancel/Help row stay sensitive and in scope, the same way the

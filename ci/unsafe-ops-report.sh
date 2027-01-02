@@ -34,7 +34,7 @@ rsync -a --exclude target rust/ "$scratch/rust/"
 # block with only its one documented operation, the project's own style:
 # the lint lists them only when a block holds more than one. Plant one
 # harmless, known operation into every block first, on the scratch copy
-# only, then subtract it in the count. The method of item 238(d).
+# only, then subtract it in the count.
 python3 ci/plant_dummy_unsafe_ops.py "$scratch/rust"
 
 # `-A warnings` would also silence the two lints below it, even named

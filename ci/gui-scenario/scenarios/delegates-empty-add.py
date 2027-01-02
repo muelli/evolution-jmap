@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: the Delegates page's Add dialog refuses an empty or
-no-access delegate (ROADMAP item 179(e), 182(b)'s "delegates-empty-add"
-row).
+no-access delegate.
 
 Before this fix, OK closed the Add Delegate dialog on an empty principal
 or on a principal with both levels left at "No access", granting

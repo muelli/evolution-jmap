@@ -10,7 +10,7 @@
 # operation, the project's own style, stays silent. This script inserts one
 # harmless, known operation as the first statement of every `unsafe { ... }`
 # block, so every block reports its real operations plus this one. The
-# report step then subtracts it. This is the method of item 238(d).
+# report step then subtracts it.
 #
 # A plain scan, not a parser: it tracks comments and string and byte-string
 # literals only so that the text "unsafe {" inside one of those does not

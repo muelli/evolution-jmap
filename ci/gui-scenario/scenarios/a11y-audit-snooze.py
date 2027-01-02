@@ -3,7 +3,7 @@
 """Scenario: the context menu's Snooze submenu has no unnamed focusable
 menu item.
 
-Item 174(d)'s automated audit (see a11y-audit.py), applied to the one
+Automated accessibility audit (see a11y-audit.py), applied to the one
 surface a context menu holds. `snooze.py` already opens this submenu and
 waits for it to go sensitive, but its module-level `main(...)` call runs
 on import (no `if __name__ == "__main__"` guard), so this scenario does
@@ -22,7 +22,7 @@ No `audit_mnemonics` call here: a GTK popup menu lets several items share
 one underlined letter and cycles through them on repeat presses, not the
 "one of the two widgets becomes unreachable" failure `audit_mnemonics`
 is for, and the context menu holding this submenu is stock Evolution's
-own, not a surface item 174 asks us to check. Confirmed empirically: the
+own, not a surface this project owns. Confirmed empirically: the
 stock context menu already repeats several letters across its own
 top-level items (`i` three times, `a` four times), none of it ours to
 fix. The submenu's own three presets ("For One Hour", "Until Tomorrow

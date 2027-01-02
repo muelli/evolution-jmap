@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: a shared mail account's mailboxes show in the folder tree
-(ROADMAP items 163 and 179(a), 182(b)'s "shared-folders-tree" row).
+"""Scenario: a shared mail account's mailboxes show in the folder tree.
 
 jmap-mock's `--share` mode seeds a second, non-personal account
 ("owner@example.test") that shares two mailboxes with the login

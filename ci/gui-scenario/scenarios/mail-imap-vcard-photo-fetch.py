@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: the vCard-photo comparison leg of item 175, a plain IMAP account.
+"""Scenario: the vCard-photo comparison leg against a plain IMAP account.
 
 `mail-vcard-photo-fetch.py` confirms that Evolution never auto-fetches an
-http(s) vCard PHOTO attached to a JMAP mail. Item 175 asks for the same
+http(s) vCard PHOTO attached to a JMAP mail. This scenario runs the same
 check against a plain IMAP account, so the finding is known to be
 Evolution's own mail-reader behaviour, not something specific to this
 project's JMAP backend. This scenario is the IMAP twin: same vCard, same

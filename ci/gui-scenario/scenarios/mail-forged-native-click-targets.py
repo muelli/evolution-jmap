@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a mail body forges Evolution's own native mail click targets.
 
-Item 178's design note points out why jmap-ui's own click mechanism keys a
-button's `value` to an unguessable per-render token: Evolution's native mail
-click handlers (`e_web_view_register_element_clicked`) match a click by
+`jmap-ui`'s own click mechanism keys a button's `value` to an unguessable
+per-render token because Evolution's native mail click handlers
+(`e_web_view_register_element_clicked`) match a click by
 class name across every frame of the view, with no check that the element
 came from the part it claims to belong to. A sender's HTML body can put an
 element of any registered class anywhere on the page. This scenario builds
@@ -118,7 +118,7 @@ FAKE_POINTER = "0x55fdead0beef"
 # (`mail/e-mail-display.c`'s own `content_loaded`), so a plain HTML body is
 # enough to reach every one of them.
 HTML_BODY = (
-    "<p>Forged native click targets test (item 178).</p>"
+    "<p>Forged native click targets test.</p>"
     f'<button type="button" class="attachment-expander" '
     f'value="{FAKE_POINTER}">{EXPANDER_TEXT}</button>'
     f'<button type="button" class="attachment-menu" '
@@ -165,7 +165,7 @@ ITIP_BUTTON_TEXT = "Forged Itip Button"
 VCARD_SUBJECT = "Forged native click targets (vcard)"
 VCARD_BUTTON_TEXT = "Forged Vcard Save Button"
 VCARD_HTML_BODY = (
-    "<p>Forged native click targets test (item 178), vcard half.</p>"
+    "<p>Forged native click targets test, vcard half.</p>"
     f'<button type="button" class="org-gnome-vcard-save-button" value="">'
     f"{VCARD_BUTTON_TEXT}</button>"
 )

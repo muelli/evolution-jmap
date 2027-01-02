@@ -3,7 +3,7 @@
 """Scenario: Ctrl+Z undoes a pending collection delete while its info bar
 shows, and does not move the keyboard focus.
 
-Item 174: reuses `shared_delete.py`'s setup and its first delete step (as
+Reuses `shared_delete.py`'s setup and its first delete step (as
 `a11y-audit-undo-delete.py` does), then sends Ctrl+Z through `xtest.py`
 instead of clicking the Undo button. `xtest.py`'s own docstring has why this
 scenario does not use AT-SPI's `generateKeyboardEvent` for the chord.

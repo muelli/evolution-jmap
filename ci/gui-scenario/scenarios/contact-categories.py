@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: contact categories set, renamed and cleared in the contact editor.
 
-ROADMAP item 177(a). The contact editor's "Categories" row is a plain,
+The contact editor's "Categories" row is a plain,
 directly editable `GtkEntry` (`contact-editor.ui`'s `entry-categories`); its
 own accessible name stays empty, named only through a labelled-by relation to
 the "Categories..." button beside it, the same shape `mail-flags.py` already
@@ -68,7 +68,7 @@ def categories_field(editor):
     On Evolution 3.52.3 it has no accessible name of its own; it is named
     only through a labelled-by relation to the "Categories..." button
     beside it (3.60.2 ships that button's label with one real ellipsis
-    character, "Categories…", the same HIG tightening item 174(c) already
+    character, "Categories…", the same HIG tightening already
     applied to this project's own buttons, so both forms are checked). On
     3.60.2 that relation was not found live, so this also falls back to the
     entry nested in the filler right before the button, the same

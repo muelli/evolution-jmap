@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: going offline while the Server Filters page is open (ROADMAP
-item 180(c), 182(b)'s "server-filters-offline-while-open" row).
+"""Scenario: going offline while the Server Filters page is open.
 
 Before this fix, going offline while the page was open left every control
 sensitive and still reaching for the server; a write then failed late with
@@ -15,10 +14,10 @@ This scenario edits the seeded script's text, then toggles File > Work
 Offline with the page still open, the case `settings-pages-offline.py`
 does not cover (that scenario opens the page already offline).
 
-The edit is a line the local Sieve parser rejects on its own (item 171b),
-the same `LOCAL_SYNTAX_ERROR_TEXT` shape `server-filters.py` step 4a uses.
-A valid edit's own debounce (item 180(a)) can save it to the server in
-well under a second, before this scenario gets to toggle offline; an
+The edit is a line the local Sieve parser rejects on its own, the same
+`LOCAL_SYNTAX_ERROR_TEXT` shape `server-filters.py` step 4a uses. A valid
+edit's own debounce can save it to the server in well under a second,
+before this scenario gets to toggle offline; an
 edit the local parser never accepts is never written, online or offline,
 so the "still unsaved" premise holds regardless of that race.
 """
@@ -54,8 +53,8 @@ EDITOR = "Account Editor"
 PAGE = "Server Filters"
 LEGACY_NAME = "legacy"
 LEGACY_TEXT = "keep;\n"
-# A line the local Sieve parser rejects on its own (item 171b): an
-# unterminated block. Never written, online or offline, with no Check
+# A line the local Sieve parser rejects on its own: an unterminated block.
+# Never written, online or offline, with no Check
 # click and no debounce race (see the module docstring).
 EDITED_TEXT = "if true {"
 OFFLINE_NOTE = "You are offline. Filters cannot be read or changed until you reconnect."
@@ -165,7 +164,7 @@ def close_with_cancel(editor):
 
 
 def has_error_underline(source_view, offset=0):
-    """True if the local-parse error tag (item 171b) covers `offset`."""
+    """True if the local-parse error tag covers `offset`."""
     attributes, _start, _end = source_view.queryText().getAttributes(offset)
     return "underline:error" in attributes.split(";")
 

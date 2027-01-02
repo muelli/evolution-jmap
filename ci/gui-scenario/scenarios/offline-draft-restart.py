@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: a composer's draft save while offline survives File/Quit and a
-restart that starts offline too (ROADMAP item 181, the "draft save, quit
-and restart offline" row).
+restart that starts offline too.
 
 `offline-queue-visible.py` already checks a move, a copy and a delete
 queued while offline, replayed on reconnect, in one still-running process.
@@ -20,14 +19,13 @@ a process that starts already offline, the same as the shell's own "Work
 Offline" state, with no reconnect attempt at all until a later File > Work
 Online.
 
-With `--live` (item 181's live verification), the account is the seeded
-live user's own instead of this scenario's own mock account; the message
-is new, not a seeded fixture, so no extra seeding is needed either way.
+With `--live`, the account is the seeded live user's own instead of this
+scenario's own mock account; the message is new, not a seeded fixture, so
+no extra seeding is needed either way.
 
-With `--live`, this scenario also breaks the connection at replay time
-(item 181's "connection broken at replay time" check, the same shape
-`offline-queue-visible.py` already covers for a move, a copy and a
-delete). The account goes through its own `live_proxy.py`, on a port
+With `--live`, this scenario also breaks the connection at replay time (the
+same shape `offline-queue-visible.py` already covers for a move, a copy and
+a delete). The account goes through its own `live_proxy.py`, on a port
 apart from `run.sh --live`'s own proxy. After the restart above, this
 scenario stops that proxy right before clicking Work Online, a full
 outage, not one failed request: `jmap_mail::service` retries its own
@@ -169,8 +167,7 @@ def _run():
 
     # Open Drafts once online, so Evolution already has a local summary for
     # it before going offline: the "no downsync for a folder never opened
-    # before" gap (item 176) is a separate question from the one this
-    # scenario checks.
+    # before" gap is a separate question from the one this scenario checks.
     select_folder(ACCOUNT, "Drafts")
     select_folder(ACCOUNT, "Inbox")
     screenshot("01-online")

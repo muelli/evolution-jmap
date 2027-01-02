@@ -4,8 +4,8 @@
 #
 # Manage a local, stock Dovecot IMAP test server in rootless podman.
 #
-# This is the fixture ROADMAP item 175 names: a plain IMAP account for
-# ci/gui-scenario's planned comparison against a JMAP account, so a scenario
+# A plain IMAP account fixture for ci/gui-scenario's comparison against a
+# JMAP account, so a scenario
 # can check that a behaviour (for example, not auto-fetching a vCard photo)
 # is Evolution's own, not specific to this provider. Image:
 # ci/dovecot-oracle/Containerfile, no TLS, PLAIN auth, Maildir storage, one

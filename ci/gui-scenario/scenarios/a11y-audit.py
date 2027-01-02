@@ -3,7 +3,7 @@
 """Scenario: every focusable widget of an account editor page has an
 accessible name, either its own or through a labelled-by relation.
 
-This is item 174(d)'s automated audit: walk a page's widget tree over
+Automated accessibility audit: walk a page's widget tree over
 AT-SPI (not pixels) and fail on the first interactive widget (button,
 check box, text entry or view, combo box, tree view) whose accessible
 name is empty and has no labelled-by relation to a named widget. The
@@ -19,10 +19,9 @@ Each of these surfaces is also checked for a duplicate Alt+letter
 mnemonic with `audit_mnemonics` (`scenario.py`): two widgets in the same
 window sharing one mnemonic leaves one of them unreachable by it. The
 page check passes the whole account editor, not the page's own page-tab
-container, because item 174(d) counts "Evolution's own widgets in the
-same window" too (the Account Editor's sidebar and its OK/Cancel/Help
-row), the same scope the item's text names for the keyboard-clash check
-this audit automates.
+container, because the audit counts Evolution's own widgets in the
+same window too (the Account Editor's sidebar and its OK/Cancel/Help
+row), checking for keyboard clashes across the whole window.
 
 Live Tab-key reachability is checked too, with `audit_tab_reachability`
 (`scenario.py`): it presses the real Tab key over AT-SPI and asserts
@@ -32,9 +31,9 @@ observe directly (see TAB_OBSERVABLE_ROLES's doc comment); Tab still has
 to pass through it to reach the field after it, so a trap there would
 still surface as that next field going unreached. Run on all three pages
 now: the Vacation Responder page's message body used to trap Tab as an
-inserted character, fixed in item 174(b) with `gtk_text_view_set_accepts_
-tab`; PAGES' "tab_check" flag gates the walk per page. The Delegates page
-(item 174's "surfaces added since the sweep" row) joined the walk here.
+inserted character, fixed with `gtk_text_view_set_accepts_tab`;
+PAGES' "tab_check" flag gates the walk per page. The Delegates page
+joined the walk here.
 Its Add dialog and the Find dialog it opens (both their own nested
 `gtk_dialog_run` loop, `page.rs::ask_for_grant`/`ask_for_principal`) are
 audited by `audit_delegates_dialogs`, the same way the Server Filters
@@ -84,8 +83,8 @@ MENU_KEY = 0xFF67
 #
 # "tab_check" gates the live Tab-reachability walk (`audit_tab_
 # reachability`, scenario.py). Both pages run it: the Vacation Responder
-# page's message body no longer traps Tab since item 174(b)'s `accepts-
-# tab` fix, so a plain Tab walk can now reach every field after it.
+# page's message body no longer traps Tab since the `accepts-tab`
+# fix, so a plain Tab walk can now reach every field after it.
 PAGES = (
     {
         "name": "Server Filters",
@@ -257,7 +256,7 @@ def audit_name_and_rule_dialogs(editor):
 
 def audit_delegates_dialogs(editor):
     """Open the Delegates page's Add dialog and the Find dialog it opens,
-    auditing both for item 174's (b)/(c)/(d) checks.
+    auditing both for keyboard, HIG, and accessibility checks.
 
     Both run their own nested `gtk_dialog_run` loop (`page.rs::ask_for_
     grant` for Add, `ask_for_principal` for Find), so both are opened with

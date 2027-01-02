@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: the --locale, --scale and --geometry harness itself (item 174),
-not a layout or wording check of any page.
+"""Scenario: the --locale, --scale and --geometry harness itself, not a
+layout or wording check of any page.
 
-Item 174's open row needs a scenario at 800x600, German and 200% text; no
-harness ran a scenario under another locale, text scale or screen size at
-all before this one. This scenario is the proof that ci/gui-scenario/run.sh
---locale, --scale and --geometry reach the session Evolution starts in: run
-it plain for the C locale, 100% and 1280x1024 default, or with `--locale
-de_DE.UTF-8 --scale 200 --geometry 800x600` for the combination item 174
-needs.
+Checking narrow screens, non-English text, and large fonts needs a scenario
+at 800x600, German and 200% text; no harness ran a scenario under another
+locale, text scale or screen size at all before this one. This scenario is
+the proof that ci/gui-scenario/run.sh --locale, --scale and --geometry
+reach the session Evolution starts in: run it plain for the C locale, 100%
+and 1280x1024 default, or with `--locale de_DE.UTF-8 --scale 200 --geometry
+800x600`.
 
 It does not check a folder or message name: under a real locale, Evolution
 translates its own widget names too (the folder tree becomes

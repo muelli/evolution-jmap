@@ -3,9 +3,9 @@
 """Scenario: what the mail reader does with an http(s) vCard photo attached to a mail.
 
 A mail from someone else carries a vCard attachment whose PHOTO is an http
-URL. Item 178 measured (operator, evo-test, stock 3.52.3): Evolution's own
-mail reader already treats this photo like any other remote image in a
-message. At the default `image-loading-policy` ("never") it stays blocked;
+URL. Evolution's own mail reader already treats this photo like any other
+remote image in a message. At the default `image-loading-policy` ("never")
+it stays blocked;
 `mail-vcard-photo-fetch-remote-content.py` checks the other half, with the
 policy "always", where it loads with the rest of the message's remote
 content and needs no click.
@@ -15,8 +15,8 @@ jmap-ui's own mail-view placeholder (`external_photo::mail_display_ext`,
 forge its "Load image" button from their own HTML body and make it fetch
 an attacker URL as a click tracker (`e_web_view_register_element_clicked`
 matches a click by class name across every frame of the view, not only
-the vCard's own iframe). Item 178 deleted that placeholder; this scenario
-now only confirms Evolution's own, unmodified behaviour.
+the vCard's own iframe). That placeholder was removed; this scenario now
+only confirms Evolution's own, unmodified behaviour.
 
 The attachment's `Content-Disposition` is `attachment` (this seed's own
 choice, matching how most senders attach a vCard), so

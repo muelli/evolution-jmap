@@ -3,8 +3,8 @@
 """Scenario: the address book preview's Load image placeholder has no
 unnamed focusable widget and no duplicate Alt+letter mnemonic.
 
-Item 174(d)'s automated audit (see a11y-audit.py), applied to the
-click-to-load placeholder item 151/175 added for an http(s) contact photo
+Automated accessibility audit (see a11y-audit.py), applied to the
+click-to-load placeholder for an http(s) contact photo
 (`external_photo::display_ext`). Scoped to the placeholder's own
 container, the button's immediate parent, not the whole preview:
 `contact_photo.py`'s own `preview_texts` doc comment records that the

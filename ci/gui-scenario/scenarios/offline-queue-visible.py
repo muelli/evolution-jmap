@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: a queued move, copy or delete shows at once, offline (ROADMAP
-item 181(a), 182(b)'s "offline-queue-visible" row).
+"""Scenario: a queued move, copy or delete shows at once, offline.
 
 The manual test of master `f3a62f4f` (F6) found that moving or copying a
 message while offline left no visible mark: the row stayed in the source
@@ -13,8 +12,8 @@ scenario drives the same change through the real Evolution UI: File >
 Work Offline, then Message > Move to Folder.../Copy to Folder... on two
 messages, checking the message list of each folder before reconnecting.
 
-With `--live` (item 181's live verification), the account is the seeded
-live user's own, and the messages and the `Projects`/`Receipts` mailboxes
+With `--live`, the account is the seeded live user's own, and the messages
+and the `Projects`/`Receipts` mailboxes
 are `harness/stalwart/seed-manual-test.py`'s own fixtures, seeded there
 for this exact check, instead of this scenario's own setup step creating
 them against the mock. The live run also deletes a third seeded message
@@ -24,8 +23,8 @@ server write happens only after reconnect), and this checks the same path
 through the real UI and a real server's trash mailbox.
 
 With `--live`, this scenario also breaks the connection at replay time, for
-the move, copy and delete rows (item 181's "connection broken at replay
-time" check). The account goes through its own `live_proxy.py`, on a port
+the move, copy and delete paths. The account goes through its own
+`live_proxy.py`, on a port
 apart from `run.sh --live`'s own proxy. This scenario stops that proxy
 right before clicking Work Online, a full outage, not one failed request:
 `jmap_mail::service` retries its own reconnect and fails to authenticate,
@@ -200,8 +199,8 @@ def _run():
 
     # Open every folder once online, so Evolution already has a local
     # summary for the two new ones before going offline: the "no downsync
-    # for a folder never opened before" gap (item 176) is a separate
-    # question from the one this scenario checks.
+    # for a folder never opened before" gap is a separate question from the
+    # one this scenario checks.
     select_folder(ACCOUNT, "Inbox")
     select_folder(ACCOUNT, PROJECTS)
     select_folder(ACCOUNT, RECEIPTS)

@@ -5,9 +5,9 @@
 # Counts unsafe operations, not unsafe blocks, per crate. Reads clippy's
 # JSON output for `multiple_unsafe_ops_per_block` and
 # `undocumented_unsafe_blocks`. `ci/unsafe-ops-report.sh` produces that
-# input and prints this script's table as a report-only step. The method
-# matches item 238(d): a block merging two operations does not lower the
-# count, so a refactor that only merges blocks shows no saving here.
+# input and prints this script's table as a report-only step. A block
+# merging two operations does not lower the count, so a refactor that only
+# merges blocks shows no saving here.
 #
 # `--planted`: the input is from a scratch copy with one dummy operation
 # planted into every block (`ci/plant_dummy_unsafe_ops.py`), so that a

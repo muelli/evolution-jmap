@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: the --live target itself (item 182(a)), not a server-specific fix.
+"""Scenario: the --live target itself, not a server-specific fix.
 
 Every other scenario here runs only against jmap-mockd. This one is the
 proof that ci/gui-scenario/run.sh --live, its loopback live_proxy.py relay
@@ -11,9 +11,9 @@ dialog with the seeded password, and find the seeded Inbox message.
 Needs run.sh --live and a domain harness/stalwart/seed-manual-test.py has
 already seeded: GUI_SCENARIO_USER/_PASSWORD name that account,
 GUI_SCENARIO_STATE_FILE names the --state file seed-manual-test.py wrote.
-Not one of item 182(b)'s named scenarios: those convert an existing
-mock-only scenario so it runs both ways; this one exists only to prove the
-groundwork (a) builds, with no mock equivalent of its own.
+Unlike the dual-mode scenarios that convert an existing mock-only scenario
+so it runs both ways, this one exists only to prove the `--live`
+groundwork builds, with no mock equivalent of its own.
 """
 
 from scenario import (

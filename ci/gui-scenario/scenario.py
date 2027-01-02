@@ -849,7 +849,7 @@ def is_showing(node):
         return False
 
 
-# Focusable-widget accessibility audit (item 174(d)).
+# Focusable-widget accessibility audit.
 
 # Roles a screen reader can land keyboard focus on. Labels, static text and
 # plain containers are excluded: they are not focusable themselves. A
@@ -1027,7 +1027,7 @@ def tab_reachable(root, max_presses=120):
     keyboard event generator takes a modifier only as a keysym *string* on
     a KEY_PRESS/KEY_RELEASE pair, which left Control unobserved as held by
     the following Tab in every form tried). The Vacation Responder page's
-    message body set `accepts-tab` FALSE (item 174(b)) and no longer needs
+    message body sets `accepts-tab` FALSE and no longer needs
     this exclusion; callers with such a surface skip this check; see
     a11y-audit.py's docstring.
     """

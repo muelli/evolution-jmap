@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: a stock IMAP account against ci/dovecot-oracle.sh, item 175's
-comparison leg, first slice.
+"""Scenario: a stock IMAP account against ci/dovecot-oracle.sh, the plain
+IMAP comparison leg, first slice.
 
-Item 175 needs a plain IMAP account open in the same harness as a JMAP one,
-so a later scenario can check that a behaviour (not auto-fetching a vCard
+Comparing against a plain IMAP account open in the same harness as a JMAP
+one lets a later scenario check that a behaviour (not auto-fetching a vCard
 photo) is Evolution's own, not specific to this provider. This slice only
 proves the wiring: a stock `imapx` account reaches the oracle
 (`ci/dovecot-oracle.sh`) over the podman network `ci/gui-scenario/run.sh`

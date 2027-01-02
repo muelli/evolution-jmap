@@ -54,7 +54,7 @@
 # GUI_SCENARIO_CALDAV_URL (_2 for the second instance) gives that instance a
 # stock CalDAV calendar at that collection URL as well.
 #
-# A scenario that compares against plain IMAP (item 175) needs
+# A scenario that compares against plain IMAP needs
 # ci/dovecot-oracle.sh running first: `./ci/dovecot-oracle.sh start`. This
 # script always joins the same podman network the oracle does
 # (DOVECOT_ORACLE_NETWORK, created here if the oracle has not made it yet),

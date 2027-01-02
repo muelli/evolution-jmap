@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Scenario: event categories set, renamed and cleared in the event editor.
 
-ROADMAP item 177(a). The event editor hides its Categories row by default
+The event editor hides its Categories row by default
 (`org.gnome.evolution.calendar:editor-show-categories`, default false);
 `ci/gui-scenario/run.sh` turns it on for the "calendar" component so this
 scenario can reach it.

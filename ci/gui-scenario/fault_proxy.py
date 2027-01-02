@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A small HTTP proxy that resets one connection to simulate a transport
-failure (ROADMAP item 182(b), "offline-replay-transport-error").
+failure (used by "offline-replay-transport-error").
 
 A killed jmap-mockd cannot reproduce `jmap-mail::transfer`'s `Err(other)`
 arm through the real GUI: a dead mock fails the reconnect itself, so the

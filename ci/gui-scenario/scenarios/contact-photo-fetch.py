@@ -22,7 +22,7 @@ Third, that clicking the "Load image" button is the one thing that makes a
 request happen, and that it makes exactly one, not zero and not a retry
 storm.
 
-Fourth, item 178's own check: Evolution's contact formatter pastes a vCard's
+Fourth, forged-button check: Evolution's contact formatter pastes a vCard's
 PHOTO URI into the page without escaping it, so a crafted URI can break out
 of the `src="..."` attribute and inject arbitrary markup, including a forged
 button of the placeholder's own class and an attacker-chosen value. Before
@@ -54,7 +54,7 @@ PLACEHOLDER = "Externally hosted image"
 # The text of the button that fetches the photo, as jmap-ui writes it.
 LOAD_BUTTON = "Load image"
 
-# Item 178: a contact whose PHOTO URI breaks out of the formatter's
+# A contact whose PHOTO URI breaks out of the formatter's
 # unescaped `src="..."` attribute and injects a forged button of the
 # placeholder's own class, pointing at a different, "evil" URL.
 FORGED_NAME = "Forged Load Button Test"

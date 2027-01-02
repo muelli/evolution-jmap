@@ -1,30 +1,30 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: the Delegates page of the account editor (ROADMAP item 164).
+"""Scenario: the Delegates page of the account editor.
 
 1. The page loads with no delegate: the status bar says so.
 2. Alice clicks Add, fills the principal id and the three level combos, and
    confirms. The server's calendar, address book and Inbox all carry the
    chosen rights for that principal, and the page lists the new row.
-3. Alice selects the row and clicks Change (item 193(a)). The dialog opens
-   prefilled with the row's principal (fixed, not editable) and its current
+3. Alice selects the row and clicks Change. The dialog opens prefilled with
+   the row's principal (fixed, not editable) and its current
    levels. She changes all three levels and confirms; the server's shares
    and the page's row both show the new levels.
 4. Alice selects the row and clicks Revoke. The server no longer shares
    the calendar, the address book or the Inbox with that principal, and the
    page shows the empty status bar again.
 
-Step 2 and 3 also cover the Mail row (item 193(b)): the mail level combo
-grants and changes a share of the account's Inbox, the subtree
+Step 2 and 3 also cover the Mail row: the mail level combo grants and
+changes a share of the account's Inbox, the subtree
 `commit_mail_delegation` writes to.
 
-The Add dialog's field takes a principal id or an address (ROADMAP item
-185(b)): the mock seeds "bob@example.com" as a real principal so this
-scenario's typed address resolves the same way a real server's does.
+The Add dialog's field takes a principal id or an address: the mock seeds
+"bob@example.com" as a real principal so this scenario's typed address
+resolves the same way a real server's does.
 
-With `--live` (item 182(b)), the principal is `harness/stalwart/
-seed-manual-test.py`'s own seeded "bob" account id, read from the --state
-file, since a real server refuses an address that is not also a valid id.
+With `--live`, the principal is `harness/stalwart/seed-manual-test.py`'s
+own seeded "bob" account id, read from the --state file, since a real
+server refuses an address that is not also a valid id.
 """
 
 from scenario import (
@@ -71,7 +71,7 @@ MAIL_LEVEL_ROW = 3  # MailDelegationLevel::Editor
 CALENDAR_LEVEL_NAME = "Author"
 BOOK_LEVEL_NAME = "Reviewer"
 MAIL_LEVEL_NAME = "Editor"
-# Item 193(a): the Change dialog changes every level further.
+# The Change dialog changes every level further.
 NEW_CALENDAR_LEVEL_ROW = 4  # CalendarDelegationLevel::Editor
 NEW_BOOK_LEVEL_ROW = 2  # AddressBookDelegationLevel::Author
 NEW_MAIL_LEVEL_ROW = 1  # MailDelegationLevel::Reviewer
@@ -96,8 +96,8 @@ def setup():
     book_id = server.create("AddressBook", {"name": "Contacts"})
     if LIVE_USER:
         # `harness/stalwart/seed-manual-test.py seed` shares alice's default
-        # calendar and address book with carol (item 164's manual-test
-        # fixture), so the page would start with an existing delegate
+        # calendar and address book with carol (the manual-test fixture), so
+        # the page would start with an existing delegate
         # instead of "No delegates yet." Clear every share so this
         # scenario's own Add/Revoke is the only delegate change in view.
         for existing_id in server.names("Calendar"):
@@ -242,7 +242,7 @@ def run():
         raise ScenarioFailure(f"the mail share is not Editor: {mail_rights}")
     say("server: the calendar, the address book and the Inbox share at the chosen levels")
 
-    # 3. Change changes every level (item 193(a)).
+    # 3. Change updates every level.
     row = wait_for(lambda: find(editor, "table cell", principal_display), f"{principal_display!r} listed")
     row.queryComponent().grabFocus()
     change = wait_for(

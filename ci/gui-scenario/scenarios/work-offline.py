@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scenario: File > Work Offline (ROADMAP item 176(a), the "File > Work
-Offline" row of the offline matrix).
+"""Scenario: File > Work Offline.
 
 Evolution's "work-offline"/"work-online" File menu actions call
 e_shell_set_online() directly (e-shell-window-actions.c:
@@ -24,8 +23,8 @@ jmap-functional's `going_back_online_flushes_a_flag_changed_while_offline`
 proves the same shape at the Camel layer without a GUI).
 
 The mock seeds the message with no keywords; the inbox starts unstarred.
-With `--live` (item 182(b)), the account is the seeded live user's own, and
-the checked message is one of `harness/stalwart/seed-manual-test.py`'s own
+With `--live`, the account is the seeded live user's own, and the checked
+message is one of `harness/stalwart/seed-manual-test.py`'s own
 seeded, unflagged Inbox messages instead.
 """
 

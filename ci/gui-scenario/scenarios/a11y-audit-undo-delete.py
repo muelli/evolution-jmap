@@ -3,7 +3,7 @@
 """Scenario: the undo-delete info bar has no unnamed focusable widget and
 no duplicate Alt+letter mnemonic.
 
-Item 174(d)'s automated audit (see a11y-audit.py) applied to the one
+Automated accessibility audit (see a11y-audit.py) applied to the one
 surface that needs a calendar component instead of a mail one: the info
 bar `undo_delete/shell_ext.rs` submits after a collection delete. Reuses
 `shared_delete.py`'s setup and the first delete step of its scenario
@@ -11,7 +11,7 @@ bar `undo_delete/shell_ext.rs` submits after a collection delete. Reuses
 of that scenario's undo/wait/destroy steps are shared_delete.py's own
 job, not this audit's.
 
-Not run here: `audit_tab_reachability` (item 174(d)'s live Tab-key
+Not run here: `audit_tab_reachability` (the live Tab-key
 check, see a11y-audit.py). Cause pinned down, different from Send
 Later's: the alert is a stock `EAlertBar`/`GtkInfoBar`, which never
 grabs focus when shown (upstream `e-alert-bar.c` has no `grab_focus`
