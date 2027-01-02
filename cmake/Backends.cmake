@@ -129,7 +129,7 @@ add_cargo_cdylib(jmap_config_module
 	VERIFY_DESTINATION_FROM evolution-shell-3.0 moduledir
 )
 
-# The Server Filters page's syntax-highlighting language (item 171a step 3).
+# The Server Filters page's syntax-highlighting language.
 # GtkSourceView finds a language definition under this fixed per-version
 # convention, not a pkg-config variable (gtksourceview-4.pc exposes none):
 # confirmed by reading the installed package's own layout. No ".0" suffix,
