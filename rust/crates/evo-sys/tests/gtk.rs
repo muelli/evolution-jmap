@@ -267,15 +267,15 @@ fn the_widget_handles_carry_no_layout() {
         ("GtkTreeSelection", size_of::<GtkTreeSelection>()),
         ("GtkTreePath", size_of::<GtkTreePath>()),
         ("GtkTreeIter", size_of::<GtkTreeIter>()),
-        // Item 171b's error tag and its table. Unlike `GtkTextIter`
+        // Error underline tag and its table. Unlike `GtkTextIter`
         // (tests/text_iter.rs), this crate never allocates either: it only
         // holds the pointers `gtk_text_tag_new` and
         // `gtk_text_buffer_get_tag_table` return.
         ("GtkTextTag", size_of::<GtkTextTag>()),
         ("GtkTextTagTable", size_of::<GtkTextTagTable>()),
-        // Item 171c's completion popup. This crate never reads a field of
-        // `GtkTextMark`, only hands the pointer `gtk_text_buffer_get_
-        // insert` returns straight to `gtk_text_buffer_get_iter_at_mark`.
+        // Completion popup: this crate never reads a field of `GtkTextMark`,
+        // only hands the pointer `gtk_text_buffer_get_insert` returns
+        // straight to `gtk_text_buffer_get_iter_at_mark`.
         // `GdkWindow`, `GdkEvent` and `GdkEventKey` are not in this list:
         // `Gdk.*` is not blocked, so bindgen already gives them real,
         // header-derived layouts (confirmed below for `GdkRectangle`, the
@@ -286,8 +286,8 @@ fn the_widget_handles_carry_no_layout() {
     }
 }
 
-/// `GdkRectangle` (item 171c) is not in `BLOCKED_GTK_TYPES` (only `Gtk.*`
-/// is), so bindgen generates it from the installed `gdk/gdktypes.h`
+/// `GdkRectangle` is not in `BLOCKED_GTK_TYPES` (only `Gtk.*` is), so bindgen
+/// generates it from the installed `gdk/gdktypes.h`
 /// directly, unlike the hand-written `GtkTextIter`. This test only
 /// confirms this crate reads the four fields `gtk_text_view_get_iter_
 /// location` writes under the names this crate's own callers use. This
@@ -532,7 +532,7 @@ fn every_widget_entry_point_this_crate_offers_resolves() {
         ),
         ("gtk_container_remove", gtk_container_remove as *const ()),
         ("gtk_widget_get_parent", gtk_widget_get_parent as *const ()),
-        // Item 171c's completion popup.
+        // Completion popup.
         (
             "gtk_text_buffer_get_insert",
             gtk_text_buffer_get_insert as *const (),

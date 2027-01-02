@@ -305,13 +305,13 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_label_get_text",
     "gtk_widget_set_visible",
     // A status label's accessible role, so a screen reader announces a
-    // later `gtk_label_set_text` instead of staying silent (item 174d).
+    // later `gtk_label_set_text` instead of staying silent.
     // `_get` lets a test confirm the role without a display.
     "gtk_widget_get_accessible",
     "atk_object_set_role",
     "atk_object_get_role",
     // A focusable widget's accessible name, for one with no label of its
-    // own to supply it through a `labelled-by` relation (item 174d).
+    // own to supply it through a `labelled-by` relation.
     // `_get` lets a test confirm the name without a display.
     "atk_object_set_name",
     "atk_object_get_name",
@@ -334,7 +334,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     // The rule dialog's condition and action rows have no limit on their
     // count, unlike the plain boxes above. A `GtkScrolledWindow` of their
     // own, built rather than subclassed this time, keeps that growth from
-    // widening or heightening the dialog past the window (item 174a).
+    // widening or heightening the dialog past the window.
     "gtk_scrolled_window_new",
     // A control for an absent or not-yet-known server feature is
     // desensitized, not hidden. Its tooltip says why.
@@ -446,8 +446,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_text_view_set_accepts_tab",
     // A test reads the property back to confirm a setter reached it.
     "gtk_text_view_get_accepts_tab",
-    // The Server Filters page's text mode (item 171a). GtkSourceView is a
-    // GtkTextView subclass, so the calls above keep working against the
+    // The Server Filters page's text mode. GtkSourceView is a GtkTextView
+    // subclass, so the calls above keep working against the
     // same pointer; only the constructor and the language lookup are new.
     "gtk_source_view_new",
     "gtk_source_language_manager_get_default",
@@ -474,8 +474,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_source_buffer_get_style_scheme",
     "gtk_source_buffer_ensure_highlight",
     "gtk_source_buffer_iter_has_context_class",
-    // Item 171b: a red underline on the line a local Sieve parse rejects.
-    // One anonymous tag, created once and kept, applied to and removed from
+    // A red underline on the line a local Sieve parse rejects. One anonymous
+    // tag, created once and kept, applied to and removed from
     // a line range as the user types. `GtkTextIter` is the one struct this
     // crate gives a real layout, not a zero-sized handle: see the comment
     // on its `raw_line` definition.
@@ -496,8 +496,8 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_text_buffer_new",
     "gtk_text_iter_get_line",
     "gtk_text_iter_get_offset",
-    // Item 171c: the completion popup. Finding the word under the cursor
-    // reads the current line up to the cursor's own mark, then moves a
+    // Completion popup: finding the word under the cursor reads the current
+    // line up to the cursor's own mark, then moves a
     // copy of that iter back by the word's own character count to find
     // where to delete from before inserting the chosen candidate.
     "gtk_text_buffer_get_insert",
@@ -507,7 +507,7 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gtk_text_buffer_delete",
     "gtk_text_buffer_insert",
     "gtk_text_buffer_place_cursor",
-    // Item 171c: positioning the popup under the cursor's own line, in
+    // Positioning the completion popup under the cursor's own line, in
     // screen coordinates. `GdkRectangle` is the one other struct (besides
     // `GtkTextIter`) this crate gives a real layout: see its `raw_line`
     // definition below.
@@ -517,14 +517,14 @@ const ALLOWED_GTK_FUNCTIONS: &[&str] = &[
     "gdk_window_get_origin",
     // A view on a hidden tab has no window to place the popup under.
     "gtk_widget_get_mapped",
-    // Item 171c: a plain `GTK_WINDOW_POPUP`, moved under the cursor and
+    // A plain `GTK_WINDOW_POPUP` for completion, moved under the cursor and
     // shown or hidden as the user asks for completion. Never focused, so
     // every key still reaches the source view's own handler below.
     "gtk_window_new",
     "gtk_window_move",
     "gtk_window_set_accept_focus",
     "gtk_widget_hide",
-    // Item 171c: reads the key and modifier state of the source view's own
+    // Reads the key and modifier state of the source view's own
     // `key-press-event`, rather than the event struct's fields.
     "gdk_event_get_keyval",
     "gdk_event_get_state",
@@ -906,8 +906,8 @@ const GTK_HANDLES: &[&str] = &[
     // itself exist.
     "GtkAdjustment",
     "GtkScrolledWindow",
-    // The Server Filters page's text mode (item 171a). `GtkSource.*` already
-    // matches `BLOCKED_GTK_TYPES`'s `Gtk.*` blocklist entry, so these need
+    // The Server Filters page's text mode. `GtkSource.*` already matches
+    // `BLOCKED_GTK_TYPES`'s `Gtk.*` blocklist entry, so these need
     // no separate blocklisting; this crate still subclasses none of them,
     // only constructs a view and looks up a language, so they stay opaque
     // handles like every other GTK class here.
@@ -917,8 +917,8 @@ const GTK_HANDLES: &[&str] = &[
     "GtkSourceLanguage",
     "GtkSourceStyleScheme",
     "GtkSourceStyleSchemeManager",
-    // Item 171b's error tag and its table. This crate never reads a field
-    // of either, only creates the tag once, adds it to the table
+    // Error underline tag and its table. This crate never reads a field of
+    // either, only creates the tag once, adds it to the table
     // `gtk_text_buffer_get_tag_table` returns, and later hands the same
     // tag pointer back to `gtk_text_buffer_apply_tag`/`remove_tag`.
     "GtkTextTag",
@@ -930,8 +930,8 @@ const GTK_HANDLES: &[&str] = &[
     // reader treats a later text change as an announcement; an unlabelled
     // widget gets a name (`atk_object_set_name`) the same way.
     "AtkObject",
-    // Item 171c's completion popup. The text-mode editor's own insert
-    // mark, found back from the buffer and handed straight to
+    // Completion popup: the text-mode editor's own insert mark, found back
+    // from the buffer and handed straight to
     // `gtk_text_buffer_get_iter_at_mark`; this crate never reads a field
     // of it. `GdkWindow`, `GdkEvent`, `GdkEventKey` and `GdkRectangle`
     // need no such entry here: `Gdk.*` is not in `BLOCKED_GTK_TYPES`
@@ -1080,8 +1080,8 @@ fn main() {
         // always has one selected.
         .raw_line("pub type GtkSelectionMode = ::std::os::raw::c_uint;")
         .raw_line("pub const GTK_SELECTION_BROWSE: GtkSelectionMode = 2;")
-        // Item 171c's completion popup: `gtk_window_new`'s argument.
-        // Copied from `/usr/include/gtk-3.0/gtk/gtkwindow.h`'s own
+        // Completion popup: `gtk_window_new`'s argument. Copied from
+        // `/usr/include/gtk-3.0/gtk/gtkwindow.h`'s own
         // `GtkWindowType` (`GTK_WINDOW_TOPLEVEL` is 0, unused here).
         .raw_line("pub type GtkWindowType = ::std::os::raw::c_uint;")
         .raw_line("pub const GTK_WINDOW_POPUP: GtkWindowType = 1;")
@@ -1139,8 +1139,8 @@ fn main() {
              ) -> gboolean,\n\
              >;",
         )
-        // `GtkTextIter` (item 171b). Unlike every other `Gtk.*` type, this
-        // one is not reached only as a pointer: `gtk_text_buffer_get_start_
+        // `GtkTextIter` for the local Sieve parse underline. Unlike every
+        // other `Gtk.*` type, this one is not reached only as a pointer: `gtk_text_buffer_get_start_
         // iter` and its siblings fill a struct the caller allocates, so this
         // crate must give it GTK's real layout, not the zero-sized handle
         // `GTK_HANDLES` gives every class. `gtk/gtktextiter.h`'s own struct
@@ -1176,8 +1176,8 @@ fn main() {
              }\n\
              }",
         );
-    // `GdkRectangle` (item 171c, `gtk_text_view_get_iter_location`'s
-    // out-parameter) needs no `raw_line` either: `Gdk.*` is not blocked,
+    // `GdkRectangle` (`gtk_text_view_get_iter_location`'s out-parameter)
+    // needs no `raw_line` either: `Gdk.*` is not blocked,
     // so bindgen generates it from `gdk/gdktypes.h` directly, aliased to
     // `cairo_rectangle_int_t` with its real `x`/`y`/`width`/`height`
     // fields, the same type the installed header itself aliases it to.

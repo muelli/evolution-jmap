@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The GtkSourceView surface item 171a's text mode needs, checked the same
-// way tests/gtk.rs checks the plain GTK one: the entry points resolve, and
-// the handles stay opaque. `gtk_source_language_manager_get_language` also
-// gets a behavioural check, since a language manager that cannot find a
+// The GtkSourceView surface the Server Filters text mode needs, checked the
+// same way tests/gtk.rs checks the plain GTK one: the entry points resolve,
+// and the handles stay opaque. `gtk_source_language_manager_get_language`
+// also gets a behavioural check, since a language manager that cannot find a
 // language it ships itself would mean the binding's string handling, not
-// just its link step, is wrong. "sieve" is not that check: no `sieve.lang`
-// exists yet (item 171a step 3), so this file asks for a language
-// GtkSourceView ships built in instead.
+// just its link step, is wrong. This file asks for a language GtkSourceView
+// ships built in rather than depending on an installed `sieve.lang`.
 
 use evo_sys::*;
 use std::ffi::CString;

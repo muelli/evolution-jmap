@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Item 171b's error underline needs a real `GtkTextIter`, the one struct
-// this crate gives a real layout instead of a zero-sized handle (see
+// The error underline needs a real `GtkTextIter`, the one struct this crate
+// gives a real layout instead of a zero-sized handle (see
 // build.rs). A wrong field count or a wrong field type here would not fail
 // to compile: GTK would write past the end of a Rust-allocated struct that
 // is smaller than the real one, corrupting whatever the stack holds next.
