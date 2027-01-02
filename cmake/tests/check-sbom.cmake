@@ -205,7 +205,7 @@ endif()
 # actions/attest's CycloneDX detector (actions/attest@v4.2.2, src/sbom.ts)
 # requires bomFormat, specVersion AND serialNumber all present and truthy; a
 # document missing serialNumber fails release.yml's SBOM attestation with
-# "Unsupported SBOM format" (ROADMAP item 158).
+# "Unsupported SBOM format".
 jq_raw("${_sbom}" ".serialNumber" _serial)
 # CMake's regex has no {n} repetition, so each hex group is spelled out.
 set(_hex "[0-9a-f]")

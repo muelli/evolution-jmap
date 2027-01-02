@@ -502,8 +502,8 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	)
 
 	# The `functional-book-offline-edit` twin for a create and a delete,
-	# instead of an edit: list, write (or remove) offline, replay. ROADMAP
-	# item 176(a). See `tests/book-offline-create-delete.rs`.
+	# instead of an edit: list, write (or remove) offline, replay.
+	# See `tests/book-offline-create-delete.rs`.
 	add_test(
 		NAME functional-book-offline-create-delete
 		COMMAND ${CARGO_EXECUTABLE} test --locked -p jmap-functional
@@ -517,7 +517,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_BOOK_CLIENT=$<TARGET_FILE:functional-book-client>;JMAP_FUNCTIONAL_BOOK_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_book_module.so"
 	)
 
-	# ROADMAP item 176(a): a restart with nothing listening on the mock's
+	# A restart with nothing listening on the mock's
 	# port still lists a contact a prior connect cached, because EDS's own
 	# `ebmb_open_sync` skips reconnecting once `ever-connected` is set. See
 	# `tests/book-restart-offline.rs`.
@@ -758,7 +758,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 	)
 
 	# The calendar twin of `functional-book-offline-create-delete`: list,
-	# create (or remove) offline, replay. ROADMAP item 176(a). See
+	# create (or remove) offline, replay. See
 	# `tests/calendar-offline-create-delete.rs`.
 	add_test(
 		NAME functional-cal-offline-create-delete
@@ -773,7 +773,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_CAL_CHANGES_CLIENT=$<TARGET_FILE:functional-cal-changes-client>;JMAP_FUNCTIONAL_CAL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_backend_cal_module.so"
 	)
 
-	# ROADMAP item 176(a): the calendar twin of
+	# The calendar twin of
 	# `functional-book-restart-offline`. See
 	# `tests/calendar-restart-offline.rs`.
 	add_test(
@@ -1076,7 +1076,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
-	# ROADMAP item 176(b): the offline-journal fix for `expunge_sync`, a
+	# The offline-journal fix for `expunge_sync`, a
 	# separate registration (and a separate `cargo test` binary) from
 	# functional-mail, deliberately not a ninth test in that one: see
 	# rust/crates/jmap-functional/tests/mail-offline-expunge.rs for why.
@@ -1093,7 +1093,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
-	# ROADMAP item 176(b): restart survival for a queued offline append, a
+	# Restart survival for a queued offline append, a
 	# separate registration (and a separate `cargo test` binary) for the
 	# same reason as functional-mail-offline-expunge above: see
 	# rust/crates/jmap-functional/tests/mail-offline-append-restart.rs.
@@ -1110,7 +1110,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_CLIENT=$<TARGET_FILE:functional-mail-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
-	# ROADMAP item 181(a) section 4: whether a reconnect flushes a queued
+	# Whether a reconnect flushes a queued
 	# move whose folder this process has not reopened, a separate
 	# registration for the same reason as functional-mail-offline-expunge
 	# above: see
@@ -1149,7 +1149,7 @@ if(ENABLE_FUNCTIONAL_TESTS)
 			"CARGO_INCREMENTAL=0;JMAP_FUNCTIONAL_MAIL_LIVE_CLIENT=$<TARGET_FILE:functional-mail-live-client>;JMAP_FUNCTIONAL_TRANSPORT_LIVE_CLIENT=$<TARGET_FILE:functional-transport-live-client>;JMAP_FUNCTIONAL_MAIL_MODULE=${CARGO_OUTPUT_DIR}/libjmap_mail.so;JMAP_FUNCTIONAL_MAIL_URLS=${CMAKE_SOURCE_DIR}/rust/crates/jmap-mail/libcameljmap.urls"
 	)
 
-	# ROADMAP item 181's live verification: does a move queued while offline
+	# Live verification: does a move queued while offline
 	# survive a restart and land on a real server. Its own registration,
 	# separate from functional-mail-live-stalwart, because it runs the
 	# `offline-move-restart-prime`/`-second` pair of functional-mail-live-client
