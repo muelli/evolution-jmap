@@ -80,16 +80,18 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{CStr, CString};
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use common::Account;
+use common::Account as CommonAccount;
 use common::array::StringArray;
 use common::signals::{Context, Emission, close, emissions, watch};
 use eds_sys::compat::{folder_dup_uids, folder_free_uids};
@@ -107,10 +109,12 @@ use eds_sys::{
 };
 use eds_sys::{CamelDataWrapper, camel_data_wrapper_construct_from_data_sync};
 use glib_sys::{
-    GError, GFALSE, GPtrArray, GTRUE, g_clear_error, g_free, g_ptr_array_free, gboolean, gchar,
-    gssize,
+    GError, GFALSE, GMainContext, GPtrArray, GTRUE, g_clear_error, g_free,
+    g_main_context_get_thread_default, g_main_context_iteration, g_main_context_ref,
+    g_main_context_unref, g_ptr_array_free, gboolean, gchar, gssize,
 };
 use gobject_sys::{g_object_unref, g_type_class_ref, g_type_class_unref};
+use jmap_backend_core::object_data::ObjectData;
 use jmap_client::{Client, Credentials};
 use jmap_mail::folder::folder_type;
 use jmap_mail::message_info::pending_filing;
@@ -142,12 +146,199 @@ const MESSAGES: [(&str, &str, &str, &str, &str); 2] = [
     ),
 ];
 
+/// Lives as long as the store that carries it, so [`Account::release`] can
+/// wait for Camel's queued idle callbacks and any push worker to drop their
+/// last references to the store.
+static ACCOUNT_STORE: ObjectData<Arc<()>> = ObjectData::new(c"transfer-account-store");
+
+/// Pumps every ready source queued on `context` without blocking.
+fn pump_context(context: *mut GMainContext) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `context` is a live `GMainContext` owned by this thread. Passing
+    // `GFALSE` drains ready sources without blocking.
+    unsafe { while g_main_context_iteration(context, GFALSE) != GFALSE {} }
+}
+
+/// Ensures this test thread has a private thread-default `GMainContext` so
+/// `CamelSession` captures it instead of the global default context.
+///
+/// Returns the owned [`Context`] when this call pushed one, and a referenced
+/// pointer to the active thread-default context to pump during teardown.
+fn capture_thread_context() -> (Option<Context>, *mut GMainContext) {
+    // SAFETY: `g_main_context_get_thread_default` returns NULL or a borrowed
+    // pointer to the current thread-default context.
+    let current = unsafe { g_main_context_get_thread_default() };
+    let owned = current.is_null().then(Context::push);
+    // SAFETY: a thread-default context is now pushed, and `g_main_context_ref`
+    // takes a reference balanced by `g_main_context_unref` in `Account::drop`.
+    let active = unsafe {
+        let context = g_main_context_get_thread_default();
+        assert!(!context.is_null(), "thread-default main context is missing");
+        g_main_context_ref(context)
+    };
+    (owned, active)
+}
+
+/// Tracks open accounts sharing one cache directory so a restarted account
+/// that drops before the original fixture does not delete `folders.db` while
+/// the original store is still open or finalizing.
+struct DirectoryLease {
+    open: usize,
+    cleanup: bool,
+}
+
+fn open_directories() -> &'static Mutex<HashMap<PathBuf, DirectoryLease>> {
+    static DIRS: OnceLock<Mutex<HashMap<PathBuf, DirectoryLease>>> = OnceLock::new();
+    DIRS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn acquire_directory(directory: &Path) {
+    let mut dirs = open_directories()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lease = dirs
+        .entry(directory.to_path_buf())
+        .or_insert(DirectoryLease {
+            open: 0,
+            cleanup: false,
+        });
+    lease.open += 1;
+}
+
+fn release_directory(directory: &Path, cleanup: bool) {
+    let remove = {
+        let mut dirs = open_directories()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(lease) = dirs.get_mut(directory) else {
+            return;
+        };
+        lease.cleanup |= cleanup;
+        lease.open -= 1;
+        if lease.open == 0 {
+            dirs.remove(directory).is_some_and(|lease| lease.cleanup)
+        } else {
+            false
+        }
+    };
+    if remove {
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+/// A mail account for transfer tests that disconnects its store and drains
+/// Camel's queued idle callbacks on drop so the `CamelStore` finalizes and
+/// stops its background threads before the next test starts.
+struct Account {
+    inner: Option<CommonAccount>,
+    cleanup: bool,
+    session_context: *mut GMainContext,
+    /// Dropped after `inner` releases its store, popping the thread-default
+    /// context only when this account pushed it.
+    _context: Option<Context>,
+}
+
+impl Account {
+    fn open() -> Self {
+        let (owned, session_context) = capture_thread_context();
+        // Always disable `CommonAccount`'s own `remove_dir_all`: `release`
+        // deletes the directory only after the store has finalized and no
+        // other open account in the test shares the directory.
+        let inner = CommonAccount::open().keep_directory();
+        acquire_directory(&inner.directory());
+        Self {
+            inner: Some(inner),
+            cleanup: true,
+            session_context,
+            _context: owned,
+        }
+    }
+
+    fn open_at(directory: PathBuf) -> Self {
+        let (owned, session_context) = capture_thread_context();
+        let inner = CommonAccount::open_at(directory).keep_directory();
+        acquire_directory(&inner.directory());
+        Self {
+            inner: Some(inner),
+            cleanup: true,
+            session_context,
+            _context: owned,
+        }
+    }
+
+    fn keep_directory(mut self) -> Self {
+        self.cleanup = false;
+        self
+    }
+
+    /// Stops the connection, drains queued folder idle callbacks, and drops
+    /// the underlying store until GObject finalizes it.
+    fn release(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        let directory = inner.directory();
+        let cleanup = self.cleanup;
+        inner.jmap().drop_connection();
+        pump_context(self.session_context);
+
+        let alive = Arc::new(());
+        // SAFETY: `inner.store` is a live `CamelStore` GObject; GObject drops
+        // the clone when the store finalizes.
+        unsafe { ACCOUNT_STORE.set(inner.store.cast(), Arc::clone(&alive)) };
+        drop(inner);
+
+        // An in-flight push refresh pass can briefly hold a strong reference
+        // to the store or queue one last idle callback before exiting.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&alive) > 1 && Instant::now() < deadline {
+            pump_context(self.session_context);
+            thread::sleep(Duration::from_millis(1));
+        }
+        release_directory(&directory, cleanup);
+        assert!(
+            std::thread::panicking() || Arc::strong_count(&alive) == 1,
+            "the mail store stayed alive after account release"
+        );
+    }
+
+    /// Releases the current store and opens a fresh one at `directory`,
+    /// keeping the directory on disk and reusing the active main context.
+    fn reopen_at(&mut self, directory: PathBuf) {
+        self.release();
+        let inner = CommonAccount::open_at(directory).keep_directory();
+        acquire_directory(&inner.directory());
+        self.cleanup = false;
+        self.inner = Some(inner);
+    }
+}
+
+impl Deref for Account {
+    type Target = CommonAccount;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref().expect("account is open")
+    }
+}
+
+impl Drop for Account {
+    fn drop(&mut self) {
+        self.release();
+        // SAFETY: balances the `g_main_context_ref` in `capture_thread_context`.
+        unsafe { g_main_context_unref(self.session_context) };
+    }
+}
+
 /// One connected account with two folders open: an inbox holding the seeded
 /// messages, and an archive holding none. Every transfer test starts from
 /// this state.
 struct Fixture {
-    server: MockServer,
+    /// Declared before `server` so the store disconnects and finalizes while
+    /// the mock server is still reachable for any in-flight refresh pass.
     account: Account,
+    server: MockServer,
     inbox: *mut CamelFolder,
     archive: *mut CamelFolder,
     inbox_id: Id,
@@ -260,14 +451,14 @@ impl Fixture {
         let directory = self.account.directory();
         // With no network, only a folder that was open before opens again.
         let projects = open(&self.account, "Projects");
+        self.account.jmap().drop_connection();
         // SAFETY: the reference above, and those that `seeded_on` or this function took.
         unsafe {
             for folder in [projects, self.inbox, self.archive] {
                 g_object_unref(folder.cast());
             }
         }
-        drop(std::mem::replace(&mut self.account, Account::open()));
-        self.account = Account::open_at(directory).keep_directory();
+        self.account.reopen_at(directory);
         self.account.set_online(false);
         self.inbox = open(&self.account, "Inbox");
         self.archive = open(&self.account, "Archive");
@@ -641,6 +832,9 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // Stop push and drop the connection before unreffing folders so no
+        // push refresh can re-reference a folder or the store during teardown.
+        self.account.jmap().drop_connection();
         // SAFETY: the two references this fixture took from
         // `get_folder_sync`, released before the store they belong to.
         unsafe {
@@ -5432,4 +5626,77 @@ fn a_message_comes_back_offline_after_an_online_move_with_no_answer() {
             "landed {landed}: {mailboxes:?}"
         );
     }
+}
+
+/// Lives as long as the store that carries it, so a test can tell whether a
+/// fixture released its `CamelStore` instead of leaking it and its threads.
+static LIVE_STORE: ObjectData<Arc<()>> = ObjectData::new(c"transfer-test-live-store");
+
+fn track_store(account: &Account) -> Arc<()> {
+    let alive = Arc::new(());
+    // SAFETY: `account.store` is a live `CamelStore` GObject; GObject drops
+    // the clone when it finalizes the store.
+    unsafe { LIVE_STORE.set(account.store.cast(), Arc::clone(&alive)) };
+    alive
+}
+
+/// Dropping a fixture must finalize its `CamelStore` and stop its connection,
+/// so the store's threads do not accumulate across tests.
+#[test]
+fn dropping_a_fixture_releases_its_store() {
+    let fixture = Fixture::start();
+    let store_alive = track_store(&fixture.account);
+    fixture.transfer(&[fixture.uid()], true).expect_ok();
+    drop(fixture);
+    assert_eq!(
+        Arc::strong_count(&store_alive),
+        1,
+        "the mail store stayed alive after the fixture dropped"
+    );
+
+    let context = Context::push();
+    let fixture = Fixture::start().watched(&context, |fixture| fixture.inbox);
+    let watched_store_alive = track_store(&fixture.account);
+    fixture.transfer(&[fixture.uid()], true).expect_ok();
+    drop(fixture);
+    assert_eq!(
+        Arc::strong_count(&watched_store_alive),
+        1,
+        "the watched fixture's mail store stayed alive after drop"
+    );
+    drop(context);
+
+    let mut fixture = Fixture::restartable();
+    let first_store = track_store(&fixture.account);
+    let projects = fixture.restart_offline();
+    assert_eq!(
+        Arc::strong_count(&first_store),
+        1,
+        "restart_offline left the previous mail store alive"
+    );
+    let second_store = track_store(&fixture.account);
+    // SAFETY: the reference that `restart_offline` returned.
+    unsafe { g_object_unref(projects.cast()) };
+
+    let restarted = Account::open_at(fixture.account.directory());
+    let restarted_store = track_store(&restarted);
+    let client = Client::connect(fixture.server.origin(), Credentials::none()).expect("connected");
+    restarted.connect(MailSync::new(client, fixture.server.account_id()));
+    let inbox = open(&restarted, "Inbox");
+    fixture.refresh(inbox);
+    // SAFETY: the reference that `open` gave this test.
+    unsafe { g_object_unref(inbox.cast()) };
+    drop(restarted);
+    assert_eq!(
+        Arc::strong_count(&restarted_store),
+        1,
+        "the restarted account's mail store stayed alive after drop"
+    );
+
+    drop(fixture);
+    assert_eq!(
+        Arc::strong_count(&second_store),
+        1,
+        "the restarted mail store stayed alive after the fixture dropped"
+    );
 }
