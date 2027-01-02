@@ -5895,8 +5895,13 @@ fn a_file_of_the_editor_stays_after_a_failed_save() {
     let calendars = Calendars::with_event(json!({}));
     let from = &calendars.from;
     let text = with_file_of_the_editor(from, &retitled(from, "Team", "Board"), "first");
-    let wrong = "ATTACH;FILENAME=two.txt:file:///no/two.txt\r\nEND:VEVENT";
-    let wrong = text.replace("END:VEVENT", wrong);
+    // A missing file in the folder of the calendar. Newer EDS does not read a file from elsewhere.
+    let missing = local_folder(from).join("no/two.txt");
+    let wrong = format!(
+        "ATTACH;FILENAME=two.txt:file://{}\r\nEND:VEVENT",
+        missing.display()
+    );
+    let wrong = text.replace("END:VEVENT", &wrong);
     from.modify_all(&wrong).unwrap_err();
     assert!(has_file_of_the_editor(from));
 
