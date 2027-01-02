@@ -1015,8 +1015,8 @@ fn a_listing_takes_a_keyword_off_a_queued_row_when_the_server_did() {
     }
 }
 
-/// ROADMAP item 176: two clients changing the same message, one offline, one
-/// live. `$junk` and `$notjunk` are two independent keywords
+/// Two clients changing the same message, one offline, one live. `$junk` and
+/// `$notjunk` are two independent keywords
 /// (`MessageFlags::junk`/`not_junk`), but they mean opposite things about the
 /// same message, so a row must never carry both at once. If the user marks a
 /// message Junk locally while a listing meets the queued row reporting that

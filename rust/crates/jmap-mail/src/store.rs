@@ -922,9 +922,8 @@ impl JmapStore {
 
     /// Fills the folder-listing slot from the on-disk cache
     /// ([`Self::persist_folders_to_disk`]'s file) if the slot is still empty.
-    /// [`Self::folders`] calls this only when it has no live connection:
-    /// item 176(b) of the roadmap, a restart with no network. A process that
-    /// does connect always lists or relists over that connection instead,
+    /// [`Self::folders`] calls this only when it has no live connection, such
+    /// as a restart with no network. A process that does connect always lists or relists over that connection instead,
     /// because a reconnect can mean a different server; a stale disk answer
     /// must never stand in for that.
     ///
@@ -1046,7 +1045,7 @@ impl JmapStore {
     /// `owner` names the mailbox's own account, the way
     /// [`Self::messages`]'s caller does, so a shared mailbox id that
     /// collides with one of this store's own does not answer with the wrong
-    /// account's rights (item 192 row R4).
+    /// account's rights.
     pub fn may_add_items(&self, mailbox: &Id, owner: Option<&Id>) -> Option<bool> {
         let tree = self.folders(0).ok()?;
         tree.by_id_in_account(mailbox, owner)?.may_add_items
@@ -1100,8 +1099,8 @@ impl JmapStore {
     /// listing without the mailbox.
     ///
     /// `owner` names the mailbox's own account, the same as
-    /// [`Self::may_add_items`] (item 192 row R4): `crate::transfer`'s
-    /// queued-filing rechain carries it on [`Filing::origin_owner`], set
+    /// [`Self::may_add_items`]: `crate::transfer`'s queued-filing rechain
+    /// carries it on [`Filing::origin_owner`], set
     /// when the chain's first filing was made.
     pub fn folder_path(&self, mailbox: &Id, owner: Option<&Id>) -> Option<String> {
         let tree = self.folders(0).ok()?;
@@ -1179,8 +1178,8 @@ impl JmapStore {
     /// account's folder tree ([`FolderTree::merge_shared`]). `Email/query`
     /// and `Email/get` are method calls under one `accountId`, so this lists
     /// under `owner`, the account that owns the mailbox, instead of this
-    /// store's own (ROADMAP item 179(d)). `None` names this store's own
-    /// account, which is the usual case.
+    /// store's own. `None` names this store's own account, which is the usual
+    /// case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id.
     /// A mailbox id is unique in one account only, so two accounts can use
@@ -1250,8 +1249,8 @@ impl JmapStore {
     /// account's folder tree ([`FolderTree::merge_shared`]). `Email/changes`
     /// and `Email/get` are method calls under one `accountId`, so this asks
     /// `owner`, the account that owns the mailbox, instead of this store's
-    /// own (ROADMAP item 179(d)). The caller gives the owner, for the reason
-    /// [`Self::messages`] gives.
+    /// own. The caller gives the owner, for the reason [`Self::messages`]
+    /// gives.
     pub fn messages_since(
         &self,
         mailbox: &Id,
@@ -1345,9 +1344,8 @@ impl JmapStore {
     ///
     /// `owner` is the folder's kept owner ([`crate::folder::JmapFolder::owner`]),
     /// `None` for an ordinary folder of this store's own account. The caller
-    /// passes it the same way it does for [`JmapStore::messages`] (ROADMAP
-    /// item 179(d)): a message id, like a mailbox id, collides across
-    /// accounts, so a shared mailbox's message must be fetched from its own
+    /// passes it the same way it does for [`JmapStore::messages`]: a message
+    /// id, like a mailbox id, collides across accounts, so a shared mailbox's message must be fetched from its own
     /// account, not this store's.
     ///
     /// `listed` is the blob in the row of the message, which saves a request
@@ -1456,8 +1454,8 @@ impl JmapStore {
     /// into this account's folder tree ([`FolderTree::merge_shared`]).
     /// `Email/set` is a method call under one `accountId`, so this files the
     /// message under `owner`, the account that owns the source mailbox,
-    /// instead of this store's own (ROADMAP item 179(d)). `None` names this
-    /// store's own account, which is the usual case.
+    /// instead of this store's own. `None` names this store's own account,
+    /// which is the usual case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::search`] gives: a mailbox id is unique in one
@@ -1608,9 +1606,8 @@ impl JmapStore {
     /// `mailbox` can be a mailbox of a shared account merged into this
     /// account's folder tree ([`FolderTree::merge_shared`]). `Email/query` is
     /// a method call under one `accountId`, so this asks `owner`, the
-    /// account that owns the mailbox, instead of this store's own (ROADMAP
-    /// item 179(d)). `None` names this store's own account, which is the
-    /// usual case.
+    /// account that owns the mailbox, instead of this store's own. `None`
+    /// names this store's own account, which is the usual case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::messages`] gives: a mailbox id is unique in
@@ -1651,8 +1648,8 @@ impl JmapStore {
     /// merged into this account's folder tree ([`FolderTree::merge_shared`]).
     /// `Email/get` and `Email/set` are method calls under one `accountId`,
     /// so this trashes under `owner`, the account that owns `mailbox`,
-    /// instead of this store's own (ROADMAP item 179(d)). `None` names this
-    /// store's own account, which is the usual case. The caller is
+    /// instead of this store's own. `None` names this store's own account,
+    /// which is the usual case. The caller is
     /// responsible for `trash` naming a mailbox of that same owner.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
@@ -1691,8 +1688,8 @@ impl JmapStore {
     /// account's folder tree ([`FolderTree::merge_shared`]). `Email/get` and
     /// `Email/set` are method calls under one `accountId`, so this expunges
     /// under `owner`, the account that owns `mailbox`, instead of this
-    /// store's own (ROADMAP item 179(d)). `None` names this store's own
-    /// account, which is the usual case.
+    /// store's own. `None` names this store's own account, which is the usual
+    /// case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::search`] gives: a mailbox id is unique in one
@@ -1769,8 +1766,8 @@ impl JmapStore {
     /// account's folder tree ([`FolderTree::merge_shared`]). `Email/import`
     /// is a method call under one `accountId`, so this uploads and imports
     /// under `owner`, the account that owns the mailbox, instead of this
-    /// store's own (ROADMAP item 179(d), the append-path slice). `None`
-    /// names this store's own account, which is the usual case.
+    /// store's own. `None` names this store's own account, which is the usual
+    /// case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::search`] gives: a mailbox id is unique in one
@@ -1929,8 +1926,7 @@ impl JmapStore {
     /// account's folder tree ([`FolderTree::merge_shared`]). `Mailbox/set` is
     /// a method call under one `accountId`, so this subscribes under
     /// `owner`, the account that owns the mailbox, instead of this store's
-    /// own (ROADMAP item 179(d)). `None` names this store's own account,
-    /// which is the usual case.
+    /// own. `None` names this store's own account, which is the usual case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::search`] gives: a mailbox id is unique in one
@@ -2001,8 +1997,7 @@ impl JmapStore {
     /// store's folder tree ([`FolderTree::merge_shared`]). `Mailbox/set` is
     /// a method call under one `accountId`, so a new child of a shared
     /// folder must be created in the parent's own account, not this
-    /// store's (ROADMAP item 179(d)). `parent`'s own
-    /// [`FolderInfo::account_id`] already names that account; no
+    /// store's. `parent`'s own [`FolderInfo::account_id`] already names that account; no
     /// [`FolderTree::owning_account`] lookup is needed, unlike
     /// [`Self::set_subscribed`], which only has a mailbox id to resolve.
     pub fn create_folder(
@@ -2059,9 +2054,8 @@ impl JmapStore {
     /// `mailbox` can be a mailbox of a shared account merged into this
     /// store's folder tree ([`FolderTree::merge_shared`]). `Mailbox/set` is
     /// a method call under one `accountId`, so this deletes under `owner`,
-    /// the account that owns the mailbox, instead of this store's own
-    /// (ROADMAP item 179(d)). `None` names this store's own account, which
-    /// is the usual case.
+    /// the account that owns the mailbox, instead of this store's own.
+    /// `None` names this store's own account, which is the usual case.
     ///
     /// The caller gives the owner; this does not look it up by mailbox id,
     /// for the reason [`Self::search`] gives: a mailbox id is unique in one
@@ -2127,8 +2121,8 @@ impl JmapStore {
     /// `folder` can be a mailbox of a shared account merged into this
     /// store's folder tree ([`FolderTree::merge_shared`]); its own
     /// [`FolderInfo::account_id`] names that account, so the rename goes
-    /// there instead of this store's own (ROADMAP item 179(d)), the same
-    /// way [`Self::create_folder`] uses `parent`'s.
+    /// there instead of this store's own, the same way [`Self::create_folder`]
+    /// uses `parent`'s.
     pub fn rename_folder(
         &self,
         folder: &FolderInfo,

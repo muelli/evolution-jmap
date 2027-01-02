@@ -657,7 +657,7 @@ mod tests {
         assert!(!StoreError::Disconnected.refuses_retry());
         assert!(
             !StoreError::Client(Error::Transport("no route to host".into())).refuses_retry(),
-            "a transport failure is the one item 181(b) keeps on the work list"
+            "a transport failure must stay on the retry work list"
         );
         assert!(
             !StoreError::Client(Error::Http {

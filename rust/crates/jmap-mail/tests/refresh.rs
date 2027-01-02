@@ -364,9 +364,9 @@ fn a_folder_whose_store_has_no_connection_reports_it() {
     }
 }
 
-/// ROADMAP item 179(b), finding F2: a real Evolution refreshed the synthetic
-/// "Shared" root or an owner heading below it, and the mailbox id this store
-/// invented for the node ("shared-root", "shared-owner:<id>") reached a real
+/// A real Evolution refreshed the synthetic "Shared" root or an owner heading
+/// below it, and the mailbox id this store invented for the node
+/// ("shared-root", "shared-owner:<id>") reached a real
 /// JMAP server as if it named a mailbox there ("invalidArguments: invalid
 /// JMAP ID"). Neither node is a mailbox any server has ever heard of, so a
 /// refresh of either must never touch the connection.
@@ -738,8 +738,8 @@ fn a_delta_smaller_than_the_folder_is_still_followed() {
     }
 }
 
-/// ROADMAP item 214: the server can change `sessionState` for a reason this
-/// account subscribes to no push for. A `Send/Receive` run only refreshes
+/// The server can change `sessionState` for a reason this account subscribes
+/// to no push for. A `Send/Receive` run only refreshes
 /// already open folders, so this vfunc is the only chance to notice until the
 /// account reconnects. It must flag the folder list itself, the same signal a
 /// pushed `Mailbox` or `ShareNotification` change already causes.

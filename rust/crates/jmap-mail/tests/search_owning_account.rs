@@ -22,8 +22,7 @@ use jmap_proto::methods::Filter;
 /// `subscriptions.rs`'s `CACHED`.
 const CACHED: eds_sys::CamelStoreGetFolderInfoFlags = 0;
 
-/// ROADMAP item 179(d): `Email/query` is a method call under one
-/// `accountId`, so searching a
+/// `Email/query` is a method call under one `accountId`, so searching a
 /// [`jmap_mail_sync::FolderTree::merge_shared`] mailbox must reach that
 /// mailbox's own account, not the account this store otherwise addresses.
 /// As in `tests/messages.rs`, this lists first (`store.folders(CACHED)`):

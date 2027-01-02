@@ -159,8 +159,7 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             };
 
             // A synthetic "Shared" root or owner heading names no mailbox a
-            // server has ever heard of (ROADMAP item 179(b), finding F2). It
-            // never has messages and never changes, so the right refresh is
+            // server has ever heard of. It never has messages and never changes, so the right refresh is
             // to do nothing: asking the server would send it a mailbox id it
             // cannot resolve.
             if jmap_mail_sync::is_synthetic_folder_id(&mailbox) {
@@ -313,9 +312,8 @@ pub(crate) unsafe extern "C" fn refresh_info_sync(
             if !changes.is_empty() {
                 camel_folder_changed(folder, changes.as_ptr());
             }
-            // A changed `sessionState` can mean the folder list changed too
-            // (ROADMAP item 214), and a `Send/Receive` run only refreshes
-            // open folders, never the folder list on its own. Flag the
+            // A changed `sessionState` can mean the folder list changed too,
+            // and a `Send/Receive` run only refreshes open folders, never the folder list on its own. Flag the
             // folder list here so a stale session surfaces through this path
             // as well as through a pushed `ShareNotification` or `Mailbox`.
             if store.session_is_stale() {

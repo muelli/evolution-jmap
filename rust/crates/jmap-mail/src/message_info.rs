@@ -3130,9 +3130,8 @@ mod pending_filing_tests {
         }
     }
 
-    /// A move's origin owner (item 192 row R4: the account a shared mailbox
-    /// id might collide with one of this store's own) survives the same
-    /// trip, so a queued-filing rechain after a restart still opens the
+    /// A move's origin owner (the account whose shared mailbox id might
+    /// collide with one of this store's own) survives the same trip, so a queued-filing rechain after a restart still opens the
     /// right folder, not the first match of a colliding id.
     #[test]
     fn a_pending_moves_origin_owner_survives_a_trip_through_the_summary_database() {

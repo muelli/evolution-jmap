@@ -715,7 +715,7 @@ fn a_store_with_no_connection_cannot_rename_a_folder() {
 }
 
 // ---------------------------------------------------------------------------
-// ROADMAP item 179(d): owning-account routing for a shared mailbox
+// Owning-account routing for a shared mailbox
 
 /// A new child of a shared parent must be created in the parent's own
 /// account, not this store's: `Mailbox/set` is a method call under one

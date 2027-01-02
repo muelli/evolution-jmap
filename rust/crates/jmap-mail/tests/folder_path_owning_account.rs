@@ -6,8 +6,7 @@
 //!
 //! `tests/file_message_owning_account.rs` covers the same id-collision case
 //! for `JmapStore::file_message`; this file reaches the id-collision case no
-//! FFI test needs a live folder for, the same way that file does (item 192
-//! row R4).
+//! FFI test needs a live folder for, the same way that file does.
 
 mod common;
 

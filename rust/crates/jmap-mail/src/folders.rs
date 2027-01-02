@@ -824,8 +824,8 @@ unsafe fn open_by_role(
 /// folder tree if one exists and fails with `Disconnected` otherwise, the
 /// same as the already-offline branch below. A down server must degrade
 /// exactly like an explicit Work Offline toggle, not surface as a harder,
-/// uncached error (ROADMAP item 176(a): a process that starts online but
-/// cannot reach the server must still open a folder from its cache).
+/// uncached error (a process that starts online but cannot reach the server
+/// must still open a folder from its cache).
 ///
 /// Evolution disconnects the store after each save in the account editor, but
 /// the session stays online. Camel connects again before a folder listing and

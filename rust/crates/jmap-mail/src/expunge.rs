@@ -360,8 +360,8 @@ unsafe fn walk_rows(
     // trash would have prevented loses mail. `mailbox` can be a mailbox of
     // a shared account merged into this account's folder tree
     // (`FolderTree::merge_shared`); the trash that matters is then that
-    // account's own, not this store's (ROADMAP item 179(d)). `owner` comes
-    // from the folder Camel opened, not a fresh lookup by mailbox id: a
+    // account's own, not this store's. `owner` comes from the folder Camel
+    // opened, not a fresh lookup by mailbox id: a
     // mailbox id is unique in one account only, and a lookup by id alone
     // (`FolderTree::owning_account`) can find the wrong account.
     let tree = store.folders(0)?;

@@ -405,8 +405,7 @@ fn the_listing_is_the_connected_accounts() {
 
 /// `get_folder_info_sync`'s first listing (no cached tree yet, so no
 /// `Mailbox/changes` delta to apply) must merge shared mail accounts in the
-/// same way `MailSync::folder_tree_with_shared` does on its own (ROADMAP item
-/// 163's `JmapStore`/Camel wiring slice).
+/// same way `MailSync::folder_tree_with_shared` does on its own.
 #[test]
 fn the_first_listing_merges_shared_mail_accounts() {
     let server = MockServer::builder().start();
@@ -435,9 +434,9 @@ fn the_first_listing_merges_shared_mail_accounts() {
     assert_eq!(shared.id, projects);
 }
 
-/// ROADMAP item 179(a), finding F3: a real Evolution showed bob's shared
-/// folders in `folder-tree.json` with the right `account_id`, but no children
-/// under "Shared/bob@...". This is the vfunc call the folder tree makes when
+/// A real Evolution showed bob's shared folders in `folder-tree.json` with
+/// the right `account_id`, but no children under "Shared/bob@...". This is
+/// the vfunc call the folder tree makes when
 /// the user expands that node: `top` is the owner's own path, not the whole
 /// account. `the_first_listing_merges_shared_mail_accounts` above only checks
 /// [`FolderTree::find`], which walks the whole tree regardless of depth
@@ -2243,8 +2242,8 @@ fn opening_a_folder_with_messages_answers_non_empty_summary_on_first_open() {
     }
 }
 
-/// Item 176(b) of the roadmap: a restart with no network. Camel asks a store
-/// for its folder tree long before it decides an account is offline, so a
+/// Restart with no network: Camel asks a store for its folder tree long
+/// before it decides an account is offline, so a
 /// store that answers `Disconnected` here shows the user an empty account,
 /// even though a previous, connected process already knew its folders.
 ///

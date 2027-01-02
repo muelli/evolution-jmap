@@ -1150,8 +1150,8 @@ fn a_transfer_of_no_messages_needs_no_server() {
         .expect_ok();
 }
 
-/// ROADMAP item 176(b): a move or copy made with no connection must not fail
-/// outright. `file_message` queues the filing on the row and reports success,
+/// A move or copy made with no connection must not fail outright.
+/// `file_message` queues the filing on the row and reports success,
 /// the same way an offline flag change or an offline Expunge already
 /// succeeds locally, and the row stays in this folder until
 /// `synchronize_sync`'s reconnect walk actually lands it (see
@@ -1298,9 +1298,9 @@ fn a_refused_rechain_leaves_the_origin_rows_filing_untouched() {
     unsafe { g_object_unref(projects.cast()) };
 }
 
-/// ROADMAP item 181(a): the user already dragged the message away, so the
-/// source row must not still look present while the move waits to land.
-/// `queue_filing` hides it the way a queued delete already hides its own
+/// The user already dragged the message away, so the source row must not
+/// still look present while the move waits to land. `queue_filing` hides it
+/// the way a queued delete already hides its own
 /// row, by setting the same `CAMEL_MESSAGE_DELETED` mark.
 #[test]
 fn a_queued_move_hides_its_source_row() {
@@ -1336,8 +1336,8 @@ fn a_queued_copy_does_not_hide_its_source_row() {
     );
 }
 
-/// ROADMAP item 181(a): the hide mark above is `CAMEL_MESSAGE_DELETED`, the
-/// same mark a real deletion uses. "Expunge" must not read it as one: the
+/// The hide mark above is `CAMEL_MESSAGE_DELETED`, the same mark a real
+/// deletion uses. "Expunge" must not read it as one: the
 /// message is only mid-move, and destroying it would lose the user's data.
 #[test]
 fn expunge_does_not_destroy_a_row_that_only_hides_a_queued_move() {
@@ -1428,9 +1428,9 @@ fn is_marked(folder: *mut CamelFolder, uid: &Id) -> bool {
     }
 }
 
-/// ROADMAP item 181(b): a transport failure (a DNS failure, a refused
-/// connection, a TLS failure) is `StoreError::Client`, not
-/// `StoreError::Disconnected`. `push_row`, run just before `replay_filing` in
+/// A transport failure (a DNS failure, a refused connection, a TLS failure)
+/// is `StoreError::Client`, not `StoreError::Disconnected`. `push_row`, run
+/// just before `replay_filing` in
 /// the same walk, already cleared the row's `CAMEL_MESSAGE_FOLDER_FLAGGED`
 /// mark (this filing changes no keyword, so `push_row` sends no request of
 /// its own and settles the row on `Ok(())`). Unlike a `Disconnected` answer,
@@ -1487,9 +1487,9 @@ fn a_transport_failure_restores_the_filing_mark() {
 }
 
 /// `replay_filing` traces a transport failure too, the same way it traces a
-/// landed, dropped or rolled-back filing (item 182(b): a scenario this ROADMAP
-/// item asks for reads this line while the real server is down, since it
-/// cannot otherwise observe a queued filing through JMAP at that point).
+/// landed, dropped or rolled-back filing (a GUI scenario reads this line
+/// while the real server is down, since it cannot otherwise observe a queued
+/// filing through JMAP at that point).
 #[test]
 fn a_transport_failure_traces_the_kept_filing() {
     let mut fixture = Fixture::start();
@@ -1549,8 +1549,8 @@ fn a_queued_copy_lands_once_the_store_reconnects() {
     );
 }
 
-/// ROADMAP item 181(a): a queued move or copy must show in the destination
-/// at once, the way the offline journal of IMAPX shows one. Until the
+/// A queued move or copy must show in the destination at once, the way the
+/// offline journal of IMAPX shows one. Until the
 /// filing lands, the server knows nothing about it, so only a local row
 /// can show it. The row is a clone of the source row, so it has the
 /// subject, sender and date, not only a uid.
@@ -2215,8 +2215,8 @@ fn two_offline_copies_of_a_message_on_the_server_both_land() {
     unsafe { g_object_unref(projects.cast()) };
 }
 
-/// ROADMAP item 181(a): a refusal that no retry can fix must roll the
-/// queued filing back, and show the reason the server gave.
+/// A refusal that no retry can fix must roll the queued filing back, and show
+/// the reason the server gave.
 ///
 /// The destination row is a promise this provider made on its own, before
 /// the server saw the move. A server that then refuses the filing breaks
@@ -2302,9 +2302,9 @@ fn a_refused_move_keeps_the_row_it_came_from_and_stops_retrying() {
     );
 }
 
-/// ROADMAP item 181(a): a refusal rolls back the hide from
-/// [`a_queued_move_hides_its_source_row`] as well as the filing. Leaving the
-/// mark would strand the row looking deleted forever, with no retry left to
+/// A refusal rolls back the hide from [`a_queued_move_hides_its_source_row`]
+/// as well as the filing. Leaving the mark would strand the row looking
+/// deleted forever, with no retry left to
 /// clear it.
 #[test]
 fn a_refused_move_un_hides_its_source_row() {
@@ -2328,8 +2328,8 @@ fn a_refused_move_un_hides_its_source_row() {
     );
 }
 
-/// ROADMAP item 181(a): the destination row of a queued move must not
-/// inherit the hide mark of the source row.
+/// The destination row of a queued move must not inherit the hide mark of the
+/// source row.
 ///
 /// `queue_filing` marks the source row `CAMEL_MESSAGE_DELETED` to hide it,
 /// and the destination row is a clone of that row, taken afterwards. A
@@ -2351,9 +2351,9 @@ fn a_queued_move_does_not_hide_its_destination_row() {
     );
 }
 
-/// ROADMAP item 181(a): the user can move a message twice before the first
-/// move reaches the server, because the first move already shows it in its
-/// new folder. The two moves must land as one.
+/// The user can move a message twice before the first move reaches the
+/// server, because the first move already shows it in its new folder. The two
+/// moves must land as one.
 ///
 /// A request that files the message into the folder it only passed through
 /// must not stay queued. Nothing orders the walks of two folders, so such a
@@ -4719,9 +4719,8 @@ fn a_copy_back_out_of_a_queued_move_keeps_the_message_in_both_folders() {
     }
 }
 
-/// ROADMAP item 182(c): the offline mail queue traces its own uid so a GUI
-/// scenario can assert "queued", "replayed" and "dropped" without reading
-/// server state.
+/// The offline mail queue traces its own uid so a GUI scenario can assert
+/// "queued", "replayed" and "dropped" without reading server state.
 #[test]
 fn queuing_a_filing_offline_traces_the_uid() {
     let fixture = Fixture::start();
@@ -5150,10 +5149,10 @@ fn the_rows_a_selection_left_behind_are_announced_together() {
     );
 }
 
-/// ROADMAP item 179(d): a mailbox
-/// [`jmap_mail_sync::FolderTree::merge_shared`] merges in from a shared
-/// account is a mailbox of a *different* JMAP account, and `Email/set` is a
-/// method call under one `accountId`. A transfer between two such mailboxes
+/// A mailbox [`jmap_mail_sync::FolderTree::merge_shared`] merges in from a
+/// shared account is a mailbox of a *different* JMAP account, and `Email/set`
+/// is a method call under one `accountId`. A transfer between two such
+/// mailboxes
 /// of the same shared account must reach that account, not the account this
 /// store otherwise addresses.
 #[test]

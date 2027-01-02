@@ -179,9 +179,9 @@ fn a_store_that_cannot_connect_opens_no_folder_and_says_why() {
     assert!(!account.jmap().is_connected());
 }
 
-/// ROADMAP item 176(a): a process that starts online (no Work Offline, no
-/// GNetworkMonitor change) but whose server does not answer must still open
-/// a folder from the last listing it cached, the same as a store that never
+/// A process that starts online (no Work Offline, no GNetworkMonitor change)
+/// but whose server does not answer must still open a folder from the last
+/// listing it cached, the same as a store that never
 /// tries to reconnect at all. A GUI scenario
 /// (`ci/gui-scenario/scenarios/no-network-at-startup.py`) found this the
 /// hard way: a fresh Evolution process against a dead server hung in an
@@ -268,9 +268,9 @@ fn a_store_that_cannot_reconnect_serves_its_cached_folder_tree() {
     );
 }
 
-/// Security audit item 167(a), row S7-3: the 176(b) folder-tree cache file
-/// and its directory must not be world- or group-readable, matching
-/// Camel's own `camel_data_cache` directories (0700) and files (0600).
+/// The offline folder-tree cache file and its directory must not be world- or
+/// group-readable, matching Camel's own `camel_data_cache` directories (0700)
+/// and files (0600).
 ///
 /// On a real account, `CamelStore`'s own `GInitable::init` already makes the
 /// directory at 0700 (`store_initable_init`, `S_IRWXU`) before this test's
@@ -346,8 +346,8 @@ fn a_folder_tree_write_leaves_the_temporary_file_of_another_write() {
     );
 }
 
-/// ROADMAP item 176(b): a `GNetworkMonitor` change (cable back) must
-/// reconnect the store and restart push, with no process restart. Evolution
+/// A `GNetworkMonitor` change (cable back) must reconnect the store and
+/// restart push, with no process restart. Evolution
 /// drives this at the Camel level with `camel_offline_store_set_online_sync`:
 /// a network-changed handler takes every service offline when the network
 /// goes away, and online again when it returns, through the same calls this

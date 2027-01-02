@@ -1004,8 +1004,8 @@ fn a_refresh_leaves_a_refused_empty_trash_to_the_synchronisation() {
 
 #[test]
 fn expunging_a_folder_of_a_store_that_is_not_connected_succeeds_locally() {
-    // ROADMAP item 176(b): an offline Expunge or Empty Trash must not fail
-    // outright, the same as a keyword change left for a later synchronise.
+    // An offline Expunge or Empty Trash must not fail outright, the same as a
+    // keyword change left for a later synchronise.
     // The row stays marked deleted and in the folder; only the server write
     // is deferred, so nothing here claims a removal that did not happen.
     let server = MockServer::builder().start();
@@ -2048,9 +2048,9 @@ fn a_synchronisation_with_nothing_deleted_makes_no_request() {
     assert_eq!(fixture.server.api_requests(), before);
 }
 
-/// ROADMAP item 179(d): `Email/get` and `Email/set` are method calls under
-/// one `accountId`, so expunging a message of a
-/// [`jmap_mail_sync::FolderTree::merge_shared`] mailbox must reach that
+/// `Email/get` and `Email/set` are method calls under one `accountId`, so
+/// expunging a message of a [`jmap_mail_sync::FolderTree::merge_shared`]
+/// mailbox must reach that
 /// mailbox's own account, not the account this store otherwise addresses.
 ///
 /// This goes through [`JmapStore::expunge_message`] directly, not the
@@ -2100,9 +2100,9 @@ fn expunge_message_destroys_in_the_shared_mailboxs_owning_account() {
     );
 }
 
-/// ROADMAP item 179(d): trashing a message of a
-/// [`jmap_mail_sync::FolderTree::merge_shared`] mailbox must write into that
-/// mailbox's own account, not the account this store otherwise addresses,
+/// Trashing a message of a [`jmap_mail_sync::FolderTree::merge_shared`]
+/// mailbox must write into that mailbox's own account, not the account this
+/// store otherwise addresses,
 /// the same reason [`expunge_message_destroys_in_the_shared_mailboxs_owning_account`]
 /// gives for the expunge write. This goes through [`JmapStore::trash_message`]
 /// directly, for the same reason that test does.

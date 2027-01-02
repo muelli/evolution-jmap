@@ -54,8 +54,8 @@
 //! ## Offline
 //!
 //! [`appending_to_a_folder_of_a_disconnected_account_is_queued_and_shown_locally`]
-//! covers ROADMAP item 176(b)'s pending append: with no connection, the
-//! append does not fail, and unlike the connected case above, a row for the
+//! covers offline pending appends: with no connection, the append does not
+//! fail, and unlike the connected case above, a row for the
 //! message appears in the folder right away, because there is no listing to
 //! wait for.
 //!
@@ -842,8 +842,8 @@ fn an_appended_message_does_not_appear_in_the_folder_until_it_is_listed() {
     );
 }
 
-/// ROADMAP item 176(b): an append made with no connection must not fail
-/// outright. `append_message_sync` queues the message on a local row and
+/// An append made with no connection must not fail outright.
+/// `append_message_sync` queues the message on a local row and
 /// reports success, the same way an offline move or an offline Expunge
 /// already succeeds locally ([`crate::transfer`], [`crate::expunge`]). Unlike
 /// a connected append, the row appears at once: there is no listing to wait
@@ -942,8 +942,8 @@ fn an_offline_append_whose_local_queue_cannot_be_written_fails_cleanly() {
     );
 }
 
-/// ROADMAP item 176(b)'s reconnect walk: synchronising a folder that still
-/// holds an unsent append must not fail. Before the walk learned to skip a
+/// Reconnect walk: synchronising a folder that still holds an unsent append
+/// must not fail. Before the walk learned to skip a
 /// pending-append row, `push_row` read the row's own flags and labels as a
 /// keyword change against its synthetic uid and tried to send it, which
 /// only `Email/set` on a real uid can ever answer.
@@ -1183,9 +1183,9 @@ fn appending_to_a_mailbox_without_add_rights_is_refused_locally() {
     );
 }
 
-/// ROADMAP item 179(d), the append-path slice: a mailbox
-/// [`jmap_mail_sync::FolderTree::merge_shared`] merges in from a shared
-/// account is a mailbox of a *different* JMAP account, and `Email/import` is
+/// A mailbox [`jmap_mail_sync::FolderTree::merge_shared`] merges in from a
+/// shared account is a mailbox of a *different* JMAP account, and
+/// `Email/import` is
 /// a method call under one `accountId`. Appending to it must reach the
 /// mailbox's own account, not the account this store otherwise addresses.
 #[test]
@@ -1242,8 +1242,8 @@ fn appending_to_a_shared_mailbox_lands_in_its_owning_account() {
     unsafe { g_object_unref(shared.cast()) };
 }
 
-/// Item 192 row R4: mailbox ids are unique inside one account only, so a
-/// shared account numbers its mailboxes from the same first id as this
+/// Mailbox ids are unique inside one account only, so a shared account
+/// numbers its mailboxes from the same first id as this
 /// store's own account does. `tests/messages.rs`'s
 /// `a_shared_mailbox_lists_its_own_account_when_the_mailbox_ids_collide`
 /// reproduces the read side of the same collision. A rights check that

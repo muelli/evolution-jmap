@@ -26,10 +26,9 @@ use jmap_proto::Id;
 /// `subscriptions.rs`'s `CACHED`.
 const CACHED: eds_sys::CamelStoreGetFolderInfoFlags = 0;
 
-/// ROADMAP item 179(d): `Email/query` and `Email/get` are method calls under
-/// one `accountId`, so listing a
-/// [`jmap_mail_sync::FolderTree::merge_shared`] mailbox must reach that
-/// mailbox's own account, not the account this store otherwise addresses.
+/// `Email/query` and `Email/get` are method calls under one `accountId`, so
+/// listing a [`jmap_mail_sync::FolderTree::merge_shared`] mailbox must reach
+/// that mailbox's own account, not the account this store otherwise addresses.
 /// The caller names the owner, as the folder Camel opened does. The test
 /// below of the id collision takes the same route through a real folder.
 #[test]
@@ -68,8 +67,8 @@ fn messages_lists_the_shared_mailboxs_owning_account() {
     );
 }
 
-/// ROADMAP item 179(d), the delta half: `Email/changes` and `Email/get` are
-/// also method calls under one `accountId`, so [`JmapStore::messages_since`]
+/// Delta sync for a shared mailbox: `Email/changes` and `Email/get` are also
+/// method calls under one `accountId`, so [`JmapStore::messages_since`]
 /// needs the same routing as [`JmapStore::messages`], from the same caller.
 #[test]
 fn messages_since_reads_the_shared_mailboxs_owning_account() {

@@ -43,9 +43,9 @@ use jmap_mock::MockServer;
 use jmap_proto::Id;
 use jmap_proto::mail::role;
 
-/// ROADMAP item 179(d): `Mailbox/set` is a method call under one `accountId`,
-/// so subscribing to a shared mailbox must reach that mailbox's own account,
-/// not the account this store otherwise addresses. The owner comes from the
+/// `Mailbox/set` is a method call under one `accountId`, so subscribing to a
+/// shared mailbox must reach that mailbox's own account, not the account this
+/// store otherwise addresses. The owner comes from the
 /// caller (the free function `set_subscribed` passes the found folder's own
 /// `account_id`, read from the held listing), the same way `search` and
 /// `messages` take it, not from a fresh lookup by mailbox id.

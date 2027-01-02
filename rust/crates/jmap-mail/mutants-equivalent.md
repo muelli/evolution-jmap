@@ -574,8 +574,8 @@ luck, which makes a passing run prove nothing and a failing run flaky
 either way. Closing this needs a test-only pause point in `folders` itself
 (the kind `tests/common/race.rs`'s `Gate` already drives for a network
 delay, not a bare lock read), which is a small production-code change, not
-a test. Left for a future claim; flagging for the race audit (item 239(a)
-of the roadmap) rather than guessing at a fix here.
+a test. Left for a future concurrency audit rather than guessing at a fix
+here.
 
 Three timeout, not missed: `cargo-mutants` killed the run rather than
 seeing it pass, the same `TIMEOUT`-is-not-`MISSED` case
