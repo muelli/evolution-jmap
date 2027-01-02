@@ -5,8 +5,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Missed mutants in `po-compile`
 
-Batch 13 expects each missed mutant to have either a killing test or a one-line reason.
-This lane is comment-only in `rust/crates/po-compile`, so this file records reasons.
+Each missed mutant needs either a killing test or a one-line reason.
+This file records reasons for the remaining missed mutants in `rust/crates/po-compile`.
 
 - `crates/po-compile/src/lib.rs:37:9: replace <impl fmt::Display for Error>::fmt -> fmt::Result with Ok(Default::default())`: not equivalent, because this drops all user-facing error text; tests currently assert the error variant but not the `Display` message.
 - `crates/po-compile/src/lib.rs:43:43: replace match guard declared.is_empty() with true in <impl fmt::Display for Error>::fmt`: not equivalent, because this forces the empty-charset wording for non-empty charset values.
