@@ -732,16 +732,21 @@ fn main() {
     });
 }
 
-/// Returns the id of the principal of the default account with `email`.
+/// Returns the id of the principal with `email`, checking the default account first.
 fn principal_with_email(server: &MockServer, email: &str) -> Option<Id> {
     let state = server.state();
     let state = state.lock().expect("state lock");
-    let account = state.account(&server.account_id())?;
-    account
-        .principals
-        .iter()
-        .find(|(_, principal)| principal.email.as_deref() == Some(email))
-        .map(|(id, _)| id.clone())
+    let find_in = |account: &jmap_mock::AccountState| {
+        account
+            .principals
+            .iter()
+            .find(|(_, principal)| principal.email.as_deref() == Some(email))
+            .map(|(id, _)| id.clone())
+    };
+    state
+        .account(&server.account_id())
+        .and_then(find_in)
+        .or_else(|| state.accounts.values().find_map(find_in))
 }
 
 /// Holds each `/jmap` request that calls `method` for `delay`, starting with `first`.

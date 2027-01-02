@@ -397,9 +397,9 @@ fn handle_method(
         "Email/parse" => crate::mail::email_parse(state, arguments),
         "AddressBook/get" => crate::contacts::address_book_get(state, arguments, caller),
         "AddressBook/set" => crate::contacts::address_book_set(state, arguments, caller),
-        "ContactCard/get" => crate::contacts::contact_card_get(state, arguments),
-        "ContactCard/set" => crate::contacts::contact_card_set(state, arguments),
-        "ContactCard/query" => crate::contacts::contact_card_query(state, arguments),
+        "ContactCard/get" => crate::contacts::contact_card_get(state, arguments, caller),
+        "ContactCard/set" => crate::contacts::contact_card_set(state, arguments, caller),
+        "ContactCard/query" => crate::contacts::contact_card_query(state, arguments, caller),
         "ContactCard/parse" => crate::contacts::contact_card_parse(state, arguments),
         "TaskList/get" => crate::tasks::task_list_get(state, arguments),
         "TaskList/set" => crate::tasks::task_list_set(state, arguments),
@@ -424,6 +424,9 @@ fn handle_method(
                 && *refused_account == request.account_id
             {
                 return Err(MethodError::new(error_type.clone()));
+            }
+            if matches!(name, "ContactCard/changes" | "CalendarEvent/changes") {
+                crate::collection::ItemAccess::for_account(state, &request.account_id, caller)?;
             }
             let page_size = state.changes_page_size;
             let never_terminates = state.changes_never_terminates;

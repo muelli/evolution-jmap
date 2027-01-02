@@ -139,8 +139,8 @@ impl SharedCollection for AddressBook {
             .with_may_delete(true)
             .with_may_share(false)
     }
-    fn may_read(_rights: &AddressBookRights) -> bool {
-        true
+    fn may_read(rights: &AddressBookRights) -> bool {
+        rights.may_read != Some(false)
     }
     fn may_write(rights: &AddressBookRights) -> bool {
         rights.is_writable()
@@ -359,5 +359,82 @@ pub(crate) fn collection_set<T: SharedCollection>(
 fn merge<K: Ord, V>(target: &mut Option<BTreeMap<K, V>>, extra: BTreeMap<K, V>) {
     if !extra.is_empty() {
         target.get_or_insert_default().extend(extra);
+    }
+}
+
+/// How a caller accesses items (`ContactCard`, `CalendarEvent`) in an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ItemAccess {
+    /// Account owner, or an anonymous caller on an account that is always listed.
+    Owner,
+    /// A specific non-owner principal (bearer identity, or the personal account's
+    /// principal when an anonymous caller reaches a `listed_only_when_shared` account).
+    Foreign(Id),
+    /// An anonymous caller on a `listed_only_when_shared` account when no personal
+    /// account names a `current_user_principal_id`.
+    AnyGrantee,
+}
+
+impl ItemAccess {
+    /// Resolves item-level access for `caller` on `account_id`.
+    ///
+    /// Returns `accountNotFound` when `account_id` is a `listed_only_when_shared`
+    /// account that currently shares no collection and the caller is not its owner,
+    /// matching the session document (which omits that account) and real servers.
+    pub(crate) fn for_account(
+        state: &ServerState,
+        account_id: &Id,
+        caller: Option<&Id>,
+    ) -> Result<Self, MethodError> {
+        let account = state
+            .account(account_id)
+            .ok_or_else(|| MethodError::new(error::method::ACCOUNT_NOT_FOUND))?;
+        let access = match caller {
+            Some(principal) if account.current_user_principal_id.as_ref() == Some(principal) => {
+                Self::Owner
+            }
+            Some(principal) => Self::Foreign(principal.clone()),
+            None if !account.listed_only_when_shared => Self::Owner,
+            None => state
+                .accounts
+                .values()
+                .find_map(|other| {
+                    other
+                        .is_personal
+                        .then_some(other.current_user_principal_id.as_ref())
+                        .flatten()
+                })
+                .filter(|principal| account.current_user_principal_id.as_ref() != Some(*principal))
+                .cloned()
+                .map_or(Self::AnyGrantee, Self::Foreign),
+        };
+        if access != Self::Owner
+            && account.listed_only_when_shared
+            && !account.shares_a_collection()
+        {
+            return Err(MethodError::new(error::method::ACCOUNT_NOT_FOUND));
+        }
+        Ok(access)
+    }
+
+    pub(crate) fn is_owner(&self) -> bool {
+        matches!(self, Self::Owner)
+    }
+
+    /// Whether `collection` grants a right matching `predicate` to this caller.
+    pub(crate) fn collection_allows<T: SharedCollection>(
+        &self,
+        collection: &T,
+        predicate: impl Fn(&T::Rights) -> bool,
+    ) -> bool {
+        match self {
+            Self::Owner => true,
+            Self::Foreign(principal) => collection
+                .rights_for(principal)
+                .is_some_and(|r| predicate(&r)),
+            Self::AnyGrantee => collection
+                .share_with()
+                .is_some_and(|grants| grants.values().any(predicate)),
+        }
     }
 }

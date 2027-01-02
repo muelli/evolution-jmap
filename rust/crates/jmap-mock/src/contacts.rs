@@ -4,7 +4,7 @@
 //! Implement contact methods (`AddressBook/get`, `ContactCard/get|set|query`,
 //! RFC 9610) and contact seed helpers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use jmap_proto::Id;
@@ -18,7 +18,7 @@ use jmap_proto::methods::{
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
-use crate::collection::{collection_get, collection_set};
+use crate::collection::{ItemAccess, SharedCollection, collection_get, collection_set};
 use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::setops::simple_set_with_validation;
 use crate::state::{AccountState, ServerState};
@@ -117,7 +117,11 @@ fn remove_cards_from_books(account: &mut AccountState, destroyed: &[Id]) {
     }
 }
 
-pub fn contact_card_get(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
+pub fn contact_card_get(
+    state: &mut ServerState,
+    arguments: Value,
+    caller: Option<&Id>,
+) -> Result<Value, MethodError> {
     let request: GetRequest = parse_arguments(arguments)?;
 
     // Enforce `maxObjectsInGet`, as other `/get` handlers do.
@@ -133,6 +137,7 @@ pub fn contact_card_get(state: &mut ServerState, arguments: Value) -> Result<Val
 
     let contact_photo_uses_file_uri = state.contact_photo_uses_file_uri;
     let contact_photo_data_uri_as_blob_id = state.contact_photo_data_uri_as_blob_id;
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
 
     if contact_photo_data_uri_as_blob_id {
@@ -150,12 +155,23 @@ pub fn contact_card_get(state: &mut ServerState, arguments: Value) -> Result<Val
     let mut list = Vec::new();
     let mut not_found = Vec::new();
     match &request.ids {
-        None => list.extend(account.contact_cards.iter().map(|(_, card)| card.clone())),
+        None => {
+            for (_, card) in account.contact_cards.iter() {
+                if !access.is_owner() && !readable_contact_card(account, card, &access) {
+                    continue;
+                }
+                list.push(card.clone());
+            }
+        }
         Some(ids) => {
             for id in ids {
                 match account.contact_cards.get(id) {
-                    Some(card) => list.push(card.clone()),
-                    None => not_found.push(id.clone()),
+                    Some(card)
+                        if access.is_owner() || readable_contact_card(account, card, &access) =>
+                    {
+                        list.push(card.clone());
+                    }
+                    _ => not_found.push(id.clone()),
                 }
             }
         }
@@ -171,6 +187,37 @@ pub fn contact_card_get(state: &mut ServerState, arguments: Value) -> Result<Val
         &GetResponse::new(request.account_id, account.contact_cards.state(), list)
             .with_not_found(not_found),
     )
+}
+
+fn readable_contact_card(account: &AccountState, card: &ContactCard, access: &ItemAccess) -> bool {
+    card.address_book_ids
+        .iter()
+        .flatten()
+        .filter_map(|(book_id, included)| (*included).then_some(book_id))
+        .any(|book_id| {
+            account
+                .address_books
+                .get(book_id)
+                .is_some_and(|book| access.collection_allows(book, AddressBook::may_read))
+        })
+}
+
+fn writable_address_books(
+    address_books: &crate::state::Store<AddressBook>,
+    book_ids: Option<&BTreeMap<Id, bool>>,
+    access: &ItemAccess,
+) -> bool {
+    let active: Vec<&Id> = book_ids
+        .into_iter()
+        .flatten()
+        .filter_map(|(book_id, included)| (*included).then_some(book_id))
+        .collect();
+    !active.is_empty()
+        && active.into_iter().all(|book_id| {
+            address_books
+                .get(book_id)
+                .is_some_and(|book| access.collection_allows(book, AddressBook::may_write))
+        })
 }
 
 fn rewrite_photo_uri_to_file_scheme(card: &mut ContactCard) {
@@ -193,14 +240,83 @@ fn is_photo_media(entry: &Media) -> bool {
         .is_some_and(|kind| kind.eq_ignore_ascii_case("photo"))
 }
 
-pub fn contact_card_set(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
-    let request: SetRequest<ContactCard> = parse_arguments(arguments)?;
+pub fn contact_card_set(
+    state: &mut ServerState,
+    arguments: Value,
+    caller: Option<&Id>,
+) -> Result<Value, MethodError> {
+    let mut request: SetRequest<ContactCard> = parse_arguments(arguments)?;
     let contact_photo_data_uri_as_blob_id = state.contact_photo_data_uri_as_blob_id;
     let contact_create_omits_uid = state.contact_create_omits_uid;
     let contact_members_any_uid = state.contact_members_any_uid;
     let max_contact_size = state.max_contact_size;
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
     let known_uids = known_contact_uids(account);
+
+    let no_write = || {
+        SetError::new(error::set::FORBIDDEN)
+            .with_description("you do not have write access to this address book")
+    };
+    let mut forbidden_created: BTreeMap<String, SetError> = BTreeMap::new();
+    let mut forbidden_updated: BTreeMap<Id, SetError> = BTreeMap::new();
+    let mut forbidden_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
+
+    if !access.is_owner() {
+        if let Some(create) = request.create.take() {
+            let mut allowed = BTreeMap::new();
+            for (cid, card) in create {
+                if writable_address_books(
+                    &account.address_books,
+                    card.address_book_ids.as_ref(),
+                    &access,
+                ) {
+                    allowed.insert(cid, card);
+                } else {
+                    forbidden_created.insert(cid, no_write());
+                }
+            }
+            request.create = (!allowed.is_empty()).then_some(allowed);
+        }
+
+        if let Some(update) = request.update.take() {
+            let mut allowed = BTreeMap::new();
+            for (id, patch) in update {
+                let has_write = account.contact_cards.get(&id).is_some_and(|card| {
+                    writable_address_books(
+                        &account.address_books,
+                        card.address_book_ids.as_ref(),
+                        &access,
+                    )
+                });
+                if has_write {
+                    allowed.insert(id, patch);
+                } else {
+                    forbidden_updated.insert(id, no_write());
+                }
+            }
+            request.update = (!allowed.is_empty()).then_some(allowed);
+        }
+
+        if let Some(destroy) = request.destroy.take() {
+            let mut allowed = Vec::new();
+            for id in destroy {
+                let has_write = account.contact_cards.get(&id).is_some_and(|card| {
+                    writable_address_books(
+                        &account.address_books,
+                        card.address_book_ids.as_ref(),
+                        &access,
+                    )
+                });
+                if has_write {
+                    allowed.push(id);
+                } else {
+                    forbidden_destroyed.insert(id, no_write());
+                }
+            }
+            request.destroy = (!allowed.is_empty()).then_some(allowed);
+        }
+    }
 
     let address_books = &account.address_books;
     let mut response =
@@ -263,9 +379,39 @@ pub fn contact_card_set(state: &mut ServerState, arguments: Value) -> Result<Val
                 }
                 validate_members_keys(card, &known_uids, contact_members_any_uid)
             },
-            |_, _, patched| validate_members_keys(patched, &known_uids, contact_members_any_uid),
+            |_, _, patched| {
+                if !access.is_owner()
+                    && !writable_address_books(
+                        address_books,
+                        patched.address_book_ids.as_ref(),
+                        &access,
+                    )
+                {
+                    return Err(no_write());
+                }
+                validate_members_keys(patched, &known_uids, contact_members_any_uid)
+            },
             |_, _| Ok(()),
         )?;
+
+    if !forbidden_created.is_empty() {
+        response
+            .not_created
+            .get_or_insert_with(BTreeMap::new)
+            .extend(forbidden_created);
+    }
+    if !forbidden_updated.is_empty() {
+        response
+            .not_updated
+            .get_or_insert_with(BTreeMap::new)
+            .extend(forbidden_updated);
+    }
+    if !forbidden_destroyed.is_empty() {
+        response
+            .not_destroyed
+            .get_or_insert_with(BTreeMap::new)
+            .extend(forbidden_destroyed);
+    }
 
     if contact_photo_data_uri_as_blob_id {
         promote_photo_data_uris_in_set_response(account, &mut response);
@@ -529,16 +675,24 @@ fn unfold_vcard_lines(text: &str) -> Vec<String> {
     unfolded
 }
 
-pub fn contact_card_query(state: &mut ServerState, arguments: Value) -> Result<Value, MethodError> {
+pub fn contact_card_query(
+    state: &mut ServerState,
+    arguments: Value,
+    caller: Option<&Id>,
+) -> Result<Value, MethodError> {
     let request: QueryRequest<ContactCardQueryFilter> = parse_arguments(arguments)?;
     let paging = state.query_paging();
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
 
     let filter = request.filter.unwrap_or_default();
     let mut matching: Vec<(&Id, &ContactCard)> = account
         .contact_cards
         .iter()
-        .filter(|(_, card)| card_matches(card, &filter))
+        .filter(|(_, card)| {
+            (access.is_owner() || readable_contact_card(account, card, &access))
+                && card_matches(card, &filter)
+        })
         .collect();
 
     if let Some(sort) = &request.sort {

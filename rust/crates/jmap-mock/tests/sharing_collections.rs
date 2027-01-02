@@ -9,8 +9,8 @@ use std::net::TcpStream;
 
 use jmap_mock::MockServer;
 use jmap_proto::Id;
-use jmap_proto::calendars::CalendarRights;
-use jmap_proto::contacts::AddressBookRights;
+use jmap_proto::calendars::{CalendarEvent, CalendarRights};
+use jmap_proto::contacts::{AddressBookRights, ContactCard};
 use jmap_proto::mail::MailboxRights;
 use serde_json::{Value, json};
 
@@ -308,4 +308,311 @@ fn a_collection_without_the_delete_right_is_not_destroyed() {
         let destroyed = set(json!({"destroy": [id]}));
         assert_eq!(destroyed["destroyed"], json!([id]), "{method}");
     }
+}
+
+#[test]
+fn grantee_contact_card_access_follows_address_book_rights() {
+    let owner_principal = Id::from("P-owner");
+    let grantee_principal = Id::from("P-grantee");
+    let server = MockServer::builder()
+        .bearer_token_as("grantee-token", grantee_principal.clone())
+        .bearer_token_as("owner-token", owner_principal.clone())
+        .start();
+
+    let (rw_book, ro_book, private_book, rw_card, ro_card, private_card) = {
+        let state = server.state();
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = state.add_account("A2", "owner@example.test");
+        shared.is_personal = false;
+        shared.current_user_principal_id = Some(owner_principal);
+
+        let rw_book = shared.seed_address_book("Shared RW", false);
+        let ro_book = shared.seed_address_book("Shared RO", false);
+        let private_book = shared.seed_address_book("Private", false);
+
+        shared.address_books.get_mut(&rw_book).unwrap().share_with = Some(BTreeMap::from([(
+            grantee_principal.clone(),
+            AddressBookRights::read_only().with_may_write(true),
+        )]));
+        shared.address_books.get_mut(&ro_book).unwrap().share_with = Some(BTreeMap::from([(
+            grantee_principal,
+            AddressBookRights::read_only(),
+        )]));
+
+        let mut seed_card = |book: &Id, full_name: &str| {
+            let id = shared.contact_cards.alloc_id();
+            let mut card = ContactCard::default();
+            card.id = Some(id.clone());
+            card.card_type = Some("Card".to_owned());
+            card.version = Some("1.0".to_owned());
+            card.address_book_ids = Some(BTreeMap::from([(book.clone(), true)]));
+            let mut name = jmap_proto::contacts::Name::default();
+            name.full = Some(full_name.to_owned());
+            card.name = Some(name);
+            shared.contact_cards.seed_with_id(id.clone(), card);
+            id
+        };
+        let rw_card = seed_card(&rw_book, "RW Card");
+        let ro_card = seed_card(&ro_book, "RO Card");
+        let private_card = seed_card(&private_book, "Private Card");
+
+        (
+            rw_book,
+            ro_book,
+            private_book,
+            rw_card,
+            ro_card,
+            private_card,
+        )
+    };
+
+    // Grantee reads only cards in shared books.
+    let read = api(
+        &server,
+        Some("Bearer grantee-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [
+                ["ContactCard/query", {"accountId": "A2"}, "q1"],
+                ["ContactCard/get", {"accountId": "A2", "ids": [rw_card.as_str(), ro_card.as_str(), private_card.as_str()]}, "g1"]
+            ]
+        }),
+    );
+    let query_ids = read["methodResponses"][0][1]["ids"].as_array().unwrap();
+    assert!(query_ids.contains(&json!(rw_card.as_str())), "{read}");
+    assert!(query_ids.contains(&json!(ro_card.as_str())), "{read}");
+    assert!(
+        !query_ids.contains(&json!(private_card.as_str())),
+        "private card leaked in query: {read}"
+    );
+    assert_eq!(
+        read["methodResponses"][1][1]["notFound"],
+        json!([private_card.as_str()]),
+        "private card leaked in get: {read}"
+    );
+
+    // Grantee cannot write to read-only or private books, nor move into them.
+    let refused = api(
+        &server,
+        Some("Bearer grantee-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [[
+                "ContactCard/set",
+                {
+                    "accountId": "A2",
+                    "create": {
+                        "in_ro": {
+                            "addressBookIds": {ro_book.as_str(): true},
+                            "name": {"full": "No RO Create"}
+                        },
+                        "in_priv": {
+                            "addressBookIds": {private_book.as_str(): true},
+                            "name": {"full": "No Private Create"}
+                        }
+                    },
+                    "update": {
+                        ro_card.as_str(): {"name/full": "No RO Update"},
+                        private_card.as_str(): {"name/full": "No Private Update"},
+                        rw_card.as_str(): {"addressBookIds": {ro_book.as_str(): true}}
+                    },
+                    "destroy": [ro_card.as_str(), private_card.as_str()]
+                },
+                "s1"
+            ]]
+        }),
+    );
+    let res = &refused["methodResponses"][0][1];
+    assert_eq!(
+        res["notCreated"]["in_ro"]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notCreated"]["in_priv"]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notUpdated"][ro_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notUpdated"][private_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notUpdated"][rw_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notDestroyed"][ro_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notDestroyed"][private_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+
+    // Grantee can create, update, and destroy in the writable shared book.
+    let allowed = api(
+        &server,
+        Some("Bearer grantee-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [[
+                "ContactCard/set",
+                {
+                    "accountId": "A2",
+                    "create": {
+                        "in_rw": {
+                            "addressBookIds": {rw_book.as_str(): true},
+                            "name": {"full": "Created By Grantee"}
+                        }
+                    },
+                    "update": {
+                        rw_card.as_str(): {"name/full": "Updated By Grantee"}
+                    }
+                },
+                "s2"
+            ]]
+        }),
+    );
+    let created_id = allowed["methodResponses"][0][1]["created"]["in_rw"]["id"]
+        .as_str()
+        .expect("grantee created card in writable book")
+        .to_owned();
+    assert!(
+        allowed["methodResponses"][0][1]["updated"]
+            .get(rw_card.as_str())
+            .is_some(),
+        "{allowed}"
+    );
+
+    // Owner ends the share; grantee can no longer update or destroy either card.
+    api(
+        &server,
+        Some("Bearer owner-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [[
+                "AddressBook/set",
+                {"accountId": "A2", "update": {rw_book.as_str(): {"shareWith": null}}},
+                "unshare"
+            ]]
+        }),
+    );
+    let after_end = api(
+        &server,
+        Some("Bearer grantee-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [[
+                "ContactCard/set",
+                {
+                    "accountId": "A2",
+                    "update": {rw_card.as_str(): {"name/full": "After Unshare"}},
+                    "destroy": [created_id.as_str()]
+                },
+                "s3"
+            ]]
+        }),
+    );
+    let res = &after_end["methodResponses"][0][1];
+    assert_eq!(
+        res["notUpdated"][rw_card.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+    assert_eq!(
+        res["notDestroyed"][created_id.as_str()]["type"],
+        json!("forbidden"),
+        "{res}"
+    );
+
+    // Owner keeps full write access after ending the share.
+    let owner_write = api(
+        &server,
+        Some("Bearer owner-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"],
+            "methodCalls": [[
+                "ContactCard/set",
+                {"accountId": "A2", "destroy": [created_id.as_str()]},
+                "s4"
+            ]]
+        }),
+    );
+    assert_eq!(
+        owner_write["methodResponses"][0][1]["destroyed"],
+        json!([created_id]),
+        "{owner_write}"
+    );
+}
+
+#[test]
+fn grantee_cannot_move_calendar_event_into_unshared_calendar() {
+    let owner_principal = Id::from("P-owner");
+    let grantee_principal = Id::from("P-grantee");
+    let server = MockServer::builder()
+        .bearer_token_as("grantee-token", grantee_principal.clone())
+        .start();
+
+    let (rw_cal, private_cal, event_id) = {
+        let state = server.state();
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = state.add_account("A2", "owner@example.test");
+        shared.is_personal = false;
+        shared.current_user_principal_id = Some(owner_principal);
+
+        let rw_cal = shared.seed_calendar("Shared RW", false);
+        let private_cal = shared.seed_calendar("Private", false);
+        shared.calendars.get_mut(&rw_cal).unwrap().share_with = Some(BTreeMap::from([(
+            grantee_principal,
+            CalendarRights::read_only().with_may_write_all(true),
+        )]));
+
+        let mut event = CalendarEvent::default();
+        event.title = Some("Move Target".to_owned());
+        event.start = Some("2026-08-01T10:00:00".to_owned());
+        event.version = Some("2.0".to_owned());
+        event.calendar_ids = Some(BTreeMap::from([(rw_cal.clone(), true)]));
+        let event_id = shared.seed_calendar_event(event);
+
+        (rw_cal, private_cal, event_id)
+    };
+
+    let response = api(
+        &server,
+        Some("Bearer grantee-token"),
+        json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:calendars"],
+            "methodCalls": [[
+                "CalendarEvent/set",
+                {
+                    "accountId": "A2",
+                    "update": {
+                        event_id.as_str(): {
+                            "calendarIds": {private_cal.as_str(): true}
+                        }
+                    }
+                },
+                "u1"
+            ]]
+        }),
+    );
+    assert_eq!(
+        response["methodResponses"][0][1]["notUpdated"][event_id.as_str()]["type"],
+        json!("forbidden"),
+        "moving event from {rw_cal} into unshared {private_cal} must be forbidden: {response}"
+    );
 }

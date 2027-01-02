@@ -37,7 +37,8 @@ from scenario import (
     write_collection_account,
 )
 
-MOCK_ARGS = ("--share-later",)
+OWNER_TOKEN = "owner-token"
+MOCK_ARGS = ("--share-later", "--bearer-identity", f"{OWNER_TOKEN}:owner@example.test")
 SHARED_ACCOUNT = "A2"
 SHARED_BOOK = "Shared"
 # The principal of the user in `--share` mode.
@@ -114,12 +115,12 @@ def setup():
     write_collection_account()
     own = Jmap()
     add_contact(own, book_id_of(own, "Personal"), "before-share", "Before Share")
-    shared = Jmap(account_id=SHARED_ACCOUNT)
+    shared = Jmap(account_id=SHARED_ACCOUNT, bearer=OWNER_TOKEN)
     add_contact(shared, book_id_of(shared, SHARED_BOOK), "of-owner", CONTACT)
 
 
 def run():
-    shared = Jmap(account_id=SHARED_ACCOUNT)
+    shared = Jmap(account_id=SHARED_ACCOUNT, bearer=OWNER_TOKEN)
     # The backend of an open address book sees the change of the session.
     wait_for(own_book_cell, "the address book of the account").queryComponent().grabFocus()
     wait_find("label", "Before Share", showing=True)

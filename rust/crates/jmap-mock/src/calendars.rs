@@ -18,7 +18,7 @@ use jmap_proto::methods::{GetRequest, GetResponse, QueryRequest, QueryResponse, 
 use jmap_proto::state::UtcDate;
 use serde_json::Value;
 
-use crate::collection::{SharedCollection, collection_get, collection_set};
+use crate::collection::{ItemAccess, SharedCollection, collection_get, collection_set};
 use crate::dispatch::{account_mut, parse_arguments, project_properties, to_result};
 use crate::patch::missing_parent;
 use crate::scheduling::EventChange;
@@ -84,9 +84,9 @@ pub fn calendar_event_get(
     let hide_event_ical = state.event_ical_only_when_named && request.properties.is_none();
     let omits_foreign_ids = state.event_get_omits_foreign_ids;
     let finds_uids = state.event_get_finds_uids;
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
+    let is_owner = access.is_owner();
     let own_addresses = crate::scheduling::own_addresses(account);
 
     let mut list = Vec::new();
@@ -94,13 +94,11 @@ pub fn calendar_event_get(
     match &request.ids {
         None => {
             for (_, event) in account.calendar_events.iter() {
-                if !is_owner {
-                    let caller_id = caller.expect("caller is Some for non-owner");
-                    if !readable_calendar_event(account, event, caller_id)
-                        || matches!(event.privacy.as_deref(), Some("secret"))
-                    {
-                        continue;
-                    }
+                if !is_owner
+                    && (!readable_calendar_event(account, event, &access)
+                        || matches!(event.privacy.as_deref(), Some("secret")))
+                {
+                    continue;
                 }
                 let mut event = event.clone();
                 if !is_owner && matches!(event.privacy.as_deref(), Some("private")) {
@@ -118,14 +116,12 @@ pub fn calendar_event_get(
                 });
                 match found {
                     Some(event) => {
-                        if !is_owner {
-                            let caller_id = caller.expect("caller is Some for non-owner");
-                            if !readable_calendar_event(account, event, caller_id)
-                                || matches!(event.privacy.as_deref(), Some("secret"))
-                            {
-                                not_found.push(id.clone());
-                                continue;
-                            }
+                        if !is_owner
+                            && (!readable_calendar_event(account, event, &access)
+                                || matches!(event.privacy.as_deref(), Some("secret")))
+                        {
+                            not_found.push(id.clone());
+                            continue;
                         }
                         let mut event = event.clone();
                         if !is_owner && matches!(event.privacy.as_deref(), Some("private")) {
@@ -185,18 +181,42 @@ fn is_event_id(id: &Id) -> bool {
         .is_some_and(|number| number.parse::<u64>().is_ok())
 }
 
-fn readable_calendar_event(account: &AccountState, event: &CalendarEvent, caller: &Id) -> bool {
-    let Some(calendar_ids) = &event.calendar_ids else {
-        return false;
-    };
-    calendar_ids.keys().any(|cal_id| {
-        account
-            .calendars
-            .get(cal_id)
-            .and_then(|cal| cal.rights_for(caller))
-            .and_then(|r| r.may_read_items)
-            .unwrap_or(false)
-    })
+fn readable_calendar_event(
+    account: &AccountState,
+    event: &CalendarEvent,
+    access: &ItemAccess,
+) -> bool {
+    event
+        .calendar_ids
+        .iter()
+        .flatten()
+        .filter_map(|(cal_id, included)| (*included).then_some(cal_id))
+        .any(|cal_id| {
+            account
+                .calendars
+                .get(cal_id)
+                .is_some_and(|cal| access.collection_allows(cal, Calendar::may_read))
+        })
+}
+
+fn writable_calendars(
+    calendars: &crate::state::Store<Calendar>,
+    calendar_ids: Option<&BTreeMap<Id, bool>>,
+    access: &ItemAccess,
+) -> bool {
+    let active: Vec<&Id> = calendar_ids
+        .into_iter()
+        .flatten()
+        .filter_map(|(cal_id, included)| (*included).then_some(cal_id))
+        .collect();
+    !active.is_empty()
+        && active.into_iter().all(|cal_id| {
+            calendars.get(cal_id).is_some_and(|cal| {
+                access.collection_allows(cal, |r| {
+                    r.may_write_all == Some(true) || r.may_write_own == Some(true)
+                })
+            })
+        })
 }
 
 fn rewrite_event_link_href_to_file_scheme(event: &mut CalendarEvent) {
@@ -498,6 +518,7 @@ pub fn calendar_event_set(
     let max_participants = state.calendar_max_participants_per_event;
     let itip_writer = state.mappers.itip.clone();
     let mut request = request.set;
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
 
     // Keep pre-change events for notification recipients and scheduling deltas.
@@ -525,8 +546,7 @@ pub fn calendar_event_set(
         .filter_map(|(_, event)| event.uid.clone())
         .collect();
 
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
+    let is_owner = access.is_owner();
     let mut forbidden_created: BTreeMap<String, SetError> = BTreeMap::new();
     let mut forbidden_updated: BTreeMap<Id, SetError> = BTreeMap::new();
     let mut forbidden_destroyed: BTreeMap<Id, SetError> = BTreeMap::new();
@@ -553,28 +573,10 @@ pub fn calendar_event_set(
     }
 
     if !is_owner {
-        let caller_id = caller.expect("caller is Some for non-owner");
         if let Some(create) = request.create.take() {
             let mut allowed = BTreeMap::new();
             for (cid, event) in create {
-                let has_write = event
-                    .calendar_ids
-                    .as_ref()
-                    .map(|cids| {
-                        !cids.is_empty()
-                            && cids.keys().all(|cal_id| {
-                                account
-                                    .calendars
-                                    .get(cal_id)
-                                    .and_then(|cal| cal.rights_for(caller_id))
-                                    .is_some_and(|r| {
-                                        r.may_write_all == Some(true)
-                                            || r.may_write_own == Some(true)
-                                    })
-                            })
-                    })
-                    .unwrap_or(false);
-                if has_write {
+                if writable_calendars(&account.calendars, event.calendar_ids.as_ref(), &access) {
                     allowed.insert(cid, event);
                 } else {
                     forbidden_created.insert(
@@ -590,24 +592,9 @@ pub fn calendar_event_set(
         if let Some(update) = request.update.take() {
             let mut allowed = BTreeMap::new();
             for (id, patch) in update {
-                let has_write = account
-                    .calendar_events
-                    .get(&id)
-                    .and_then(|event| event.calendar_ids.as_ref())
-                    .map(|cids| {
-                        !cids.is_empty()
-                            && cids.keys().all(|cal_id| {
-                                account
-                                    .calendars
-                                    .get(cal_id)
-                                    .and_then(|cal| cal.rights_for(caller_id))
-                                    .is_some_and(|r| {
-                                        r.may_write_all == Some(true)
-                                            || r.may_write_own == Some(true)
-                                    })
-                            })
-                    })
-                    .unwrap_or(false);
+                let has_write = account.calendar_events.get(&id).is_some_and(|event| {
+                    writable_calendars(&account.calendars, event.calendar_ids.as_ref(), &access)
+                });
                 if has_write {
                     allowed.insert(id, patch);
                 } else {
@@ -624,24 +611,9 @@ pub fn calendar_event_set(
         if let Some(destroy) = request.destroy.take() {
             let mut allowed = Vec::new();
             for id in destroy {
-                let has_write = account
-                    .calendar_events
-                    .get(&id)
-                    .and_then(|event| event.calendar_ids.as_ref())
-                    .map(|cids| {
-                        !cids.is_empty()
-                            && cids.keys().all(|cal_id| {
-                                account
-                                    .calendars
-                                    .get(cal_id)
-                                    .and_then(|cal| cal.rights_for(caller_id))
-                                    .is_some_and(|r| {
-                                        r.may_write_all == Some(true)
-                                            || r.may_write_own == Some(true)
-                                    })
-                            })
-                    })
-                    .unwrap_or(false);
+                let has_write = account.calendar_events.get(&id).is_some_and(|event| {
+                    writable_calendars(&account.calendars, event.calendar_ids.as_ref(), &access)
+                });
                 if has_write {
                     allowed.push(id);
                 } else {
@@ -692,6 +664,10 @@ pub fn calendar_event_set(
         |_id, _before, patched| {
             // RFC 8984 has an event in at least one calendar at all times.
             in_known_calendars(patched, calendars)?;
+            if !is_owner && !writable_calendars(calendars, patched.calendar_ids.as_ref(), &access) {
+                return Err(SetError::new(error::set::FORBIDDEN)
+                    .with_description("you do not have write access to this calendar"));
+            }
             version_is_2_0(patched)?;
             validate_participant_limit(patched, max_participants)?;
             if patch_needs_parents {
@@ -889,22 +865,20 @@ pub fn calendar_event_query(
 ) -> Result<Value, MethodError> {
     let request: QueryRequest<CalendarEventQueryFilter> = parse_arguments(arguments)?;
     let paging = state.query_paging();
+    let access = ItemAccess::for_account(state, &request.account_id, caller)?;
     let account = account_mut(state, &request.account_id)?;
-    let is_owner =
-        caller.is_none_or(|caller| account.current_user_principal_id.as_ref() == Some(caller));
+    let is_owner = access.is_owner();
 
     let filter = request.filter.unwrap_or_default();
     let mut matches: Vec<(&Id, &CalendarEvent)> = account
         .calendar_events
         .iter()
         .filter(|(_, event)| {
-            if !is_owner {
-                let caller_id = caller.expect("caller is Some for non-owner");
-                if !readable_calendar_event(account, event, caller_id)
-                    || matches!(event.privacy.as_deref(), Some("secret"))
-                {
-                    return false;
-                }
+            if !is_owner
+                && (!readable_calendar_event(account, event, &access)
+                    || matches!(event.privacy.as_deref(), Some("secret")))
+            {
+                return false;
             }
             event_matches(event, &filter)
         })

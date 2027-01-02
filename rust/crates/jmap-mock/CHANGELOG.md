@@ -12,6 +12,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- `ContactCard/get`, `ContactCard/query`, and `ContactCard/set` now enforce
+  shared address book read and write rights for foreign callers, and
+  `CalendarEvent/set` updates now also check write rights on target calendars.
+- On `listed_only_when_shared` accounts (`jmap-mockd --share-later`), item
+  reads and writes from non-owner callers follow the shared collection rights
+  and return `accountNotFound` once no collection is shared.
+- `jmap-mockd --bearer-identity` now looks up principals across all seeded
+  accounts, not only the default account.
+
 ## [0.9.1] - 2026-12-31
 
 ### Added
