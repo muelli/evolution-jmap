@@ -56,11 +56,11 @@ use eds_sys::{
     E_CONTACT_PHONE_RADIO, E_CONTACT_PHONE_TELEX, E_CONTACT_PHONE_TTYTDD, E_CONTACT_PHOTO,
     E_CONTACT_ROLE, E_CONTACT_SPOUSE, E_CONTACT_TEL, E_CONTACT_TITLE, E_CONTACT_UID,
     E_CONTACT_VIDEO_URL, E_OFFLINE_STATE_LOCALLY_DELETED, E_OFFLINE_STATE_LOCALLY_MODIFIED,
-    EBackend, EBookBackend, EBookBackendSync, EBookCache, EBookMetaBackend, EBookMetaBackendClass,
-    ECache, EConflictResolution, EContact, EContactField, ENamedParameters,
-    ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online, e_backend_get_source,
-    e_book_backend_get_registry, e_book_backend_notify_complete, e_book_backend_notify_error,
-    e_book_backend_notify_remove, e_book_backend_notify_update,
+    E_SOURCE_AUTHENTICATION_UNKNOWN, EBackend, EBookBackend, EBookBackendSync, EBookCache,
+    EBookMetaBackend, EBookMetaBackendClass, ECache, EConflictResolution, EContact, EContactField,
+    ENamedParameters, ESourceAuthenticationResult, GTlsCertificateFlags, e_backend_get_online,
+    e_backend_get_source, e_book_backend_get_registry, e_book_backend_notify_complete,
+    e_book_backend_notify_error, e_book_backend_notify_remove, e_book_backend_notify_update,
     e_book_backend_schedule_custom_operation, e_book_backend_set_writable,
     e_book_cache_get_contact, e_book_cache_get_contact_extra, e_book_cache_put_contact,
     e_book_cache_remove_contact, e_book_cache_set_contact_extra, e_book_meta_backend_dup_sync_tag,
@@ -386,6 +386,21 @@ unsafe extern "C" fn connect_sync(
                 return fail_offline(error);
             };
 
+            let source = e_backend_get_source(meta_backend.cast());
+            if !source.is_null() && jmap_config::ended_share::read(source).is_some() {
+                tracing::debug!("the share ended; keeping the address book offline");
+                backend.stop_push();
+                backend.drop_connection();
+                write_auth_result(out_auth_result, E_SOURCE_AUTHENTICATION_UNKNOWN);
+                jmap_backend_core::error::set_gerror(
+                    error,
+                    &jmap_client::Error::Unreachable(
+                        "this address book is no longer shared with you".to_owned(),
+                    ),
+                );
+                return GFALSE;
+            }
+
             // EDS calls this whenever it suspects the connection is gone,
             // including when it is not. Re-opening a live one would drop a
             // socket other threads are mid-request on.
@@ -395,7 +410,6 @@ unsafe extern "C" fn connect_sync(
                 return GTRUE;
             }
 
-            let source = e_backend_get_source(meta_backend.cast());
             let Some(open) =
                 connect::connect(source, credentials, cancellable, out_auth_result, error)
             else {

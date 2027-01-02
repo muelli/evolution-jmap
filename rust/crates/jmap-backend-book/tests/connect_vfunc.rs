@@ -14,7 +14,7 @@ use eds_sys::{
     E_CLIENT_ERROR_AUTHENTICATION_FAILED, E_CLIENT_ERROR_AUTHENTICATION_REQUIRED,
     E_CLIENT_ERROR_INVALID_ARG, E_SOURCE_AUTHENTICATION_ACCEPTED, E_SOURCE_AUTHENTICATION_ERROR,
     E_SOURCE_AUTHENTICATION_REJECTED, E_SOURCE_AUTHENTICATION_REQUIRED,
-    E_SOURCE_CREDENTIAL_PASSWORD, E_SOURCE_EXTENSION_ADDRESS_BOOK,
+    E_SOURCE_AUTHENTICATION_UNKNOWN, E_SOURCE_CREDENTIAL_PASSWORD, E_SOURCE_EXTENSION_ADDRESS_BOOK,
     E_SOURCE_EXTENSION_AUTHENTICATION, E_SOURCE_EXTENSION_RESOURCE, E_SOURCE_EXTENSION_SECURITY,
     EBookBackend, EBookMetaBackend, ESourceAuthenticationResult, e_book_backend_get_writable,
     e_book_meta_backend_info_free, e_client_error_quark, e_named_parameters_free,
@@ -418,4 +418,33 @@ fn connect_sync_on_null_instance_reports_offline() {
         assert_eq!(ok, GFALSE);
         assert_offline(&mut error);
     }
+}
+
+#[test]
+fn connect_sync_stays_offline_for_an_ended_share() {
+    let fixture = Fixture::start();
+    let backend = RealBookBackend::for_origin(fixture.server.origin(), None, None);
+
+    // SAFETY: live `ESource` owned by `backend`.
+    unsafe { jmap_config::ended_share::write(backend._source.as_ptr(), Some(1)) };
+    let (ok, auth_result, error) = backend.connect(None, ptr::null_mut());
+    assert_eq!(ok, GFALSE, "ended share must not connect");
+    assert_eq!(auth_result, E_SOURCE_AUTHENTICATION_UNKNOWN);
+    // SAFETY: `connect` failed and returned an owned `GError`.
+    unsafe { assert_gerror(error, g_io_error_quark(), G_IO_ERROR_HOST_NOT_FOUND) };
+    assert!(!backend.is_connected());
+    assert_eq!(
+        fixture.server.api_requests(),
+        0,
+        "ended share must send no request to the server"
+    );
+
+    // Clearing the mark lets a returning share connect again.
+    // SAFETY: live `ESource` owned by `backend`.
+    unsafe { jmap_config::ended_share::write(backend._source.as_ptr(), None) };
+    let (ok, auth_result, error) = backend.connect(None, ptr::null_mut());
+    assert_eq!(ok, GTRUE, "returning share must connect again");
+    assert_eq!(auth_result, E_SOURCE_AUTHENTICATION_ACCEPTED);
+    assert!(error.is_null());
+    assert!(backend.is_connected());
 }

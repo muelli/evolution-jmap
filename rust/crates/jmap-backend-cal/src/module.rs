@@ -27,6 +27,7 @@ pub unsafe extern "C" fn load(type_module: *mut GTypeModule) {
             jmap_config::oauth2_service::register(type_module);
         }
         jmap_config::server_color::ensure_registered();
+        jmap_config::ended_share::ensure_registered();
     });
 }
 

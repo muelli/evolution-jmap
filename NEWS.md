@@ -9,6 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 `0.8.4-rc1` (2027-01-01) is the first release candidate for 0.8.4.
 
+- A shared address book or calendar whose share ended while you still had unsent local
+  changes tried to reconnect after a restart, showing a server error over the notice that
+  the share had ended. Now it stays offline until you delete it locally or the share
+  returns.
 - An event whose formatted (HTML) description started with `;` lost that leading
   semicolon on import or after a save outside the editor. Now the leading semicolon
   stays.
