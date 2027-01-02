@@ -12,8 +12,8 @@
 # removing the RUNPATH.
 evolution-jmap: custom-library-search-path RUNPATH /usr/lib/evolution [usr/lib/evolution/modules/module-jmap-configuration.so]
 
-# Same justification as above, for the three modules item 80 stage 1 gave
-# the identical RUNPATH to (they dlopen libevolution-mail.so transitively
+# Same justification as above, for the three modules that share the
+# identical RUNPATH (they dlopen libevolution-mail.so transitively
 # through jmap-config's own need for evo-sys). Their install directories
 # come from pkg-config (libedata-book-1.2/libedata-cal-2.0/libebackend-1.2's
 # own backenddir/moduledir) rather than this package's own layout, so the

@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # RPM notes
 
-This note records the Batch 10 RPM checks that are specific to Fedora-style
+This note records the RPM checks that are specific to Fedora-style
 packaging.
 
 ## RUNPATH policy
