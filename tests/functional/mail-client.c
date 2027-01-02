@@ -224,9 +224,9 @@ main (int argc,
 				"user-cache-dir", cache_dir,
 				NULL);
 
-	/* `restart-second` mode: item 176's question whether the message
+	/* `restart-second` mode: checks whether the message
 	 * list of a folder opened before survives a restart with no network
-	 * reachable, the way the folder tree already does (176(b)). This
+	 * reachable, the way the folder tree already does. This
 	 * mode simulates a process that starts with the session already
 	 * offline, the same as the shell's "Work Offline" state at startup:
 	 * no connection is ever attempted, so a dead or unreachable mock
@@ -288,8 +288,8 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-append-restart-second` mode: the second half of item
-	 * 176(b)'s restart-survival pair for a queued offline append
+	/* `offline-append-restart-second` mode: the second half of the
+	 * restart-survival pair for a queued offline append
 	 * (`offline-append-restart-prime` below primes the pending draft).
 	 * Starts offline the same way `restart_second` does above, with no
 	 * `camel_service_connect_sync` call at all, and reads Drafts from
@@ -361,8 +361,8 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-move-restart-second` mode: the second half of item 181(a)
-	 * section 4's verification pair (`offline-move-restart-prime` above
+	/* `offline-move-restart-second` mode: the second half of the
+	 * offline-move restart verification pair (`offline-move-restart-prime` above
 	 * primes the pending move). Starts offline like `restart_second`
 	 * above, with neither Inbox nor Trash opened in this process, and
 	 * goes straight online: Camel's own reconnect flush
@@ -507,8 +507,8 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-append-restart-prime` mode: the first half of item
-	 * 176(b)'s restart-survival pair for a queued offline append.
+	/* `offline-append-restart-prime` mode: the first half of the
+	 * restart-survival pair for a queued offline append.
 	 * Connects normally, reads Drafts once (so its folder tree and
 	 * starting summary reach disk, the same `restart-prime` reason
 	 * above), goes offline, appends a draft message, and exits while
@@ -591,15 +591,15 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-move-restart-prime` mode: the first half of item 181(a)
-	 * section 4's verification pair (`offline-move-restart-second` below
+	/* `offline-move-restart-prime` mode: the first half of the
+	 * offline-move restart verification pair (`offline-move-restart-second` below
 	 * reads the result with neither folder reopened). Connects normally,
 	 * reads Inbox and Trash once so their folder tree and starting
 	 * summary reach disk (the `restart-prime` reason above), goes
 	 * offline, then moves the first inbox message into Trash:
 	 * `transfer_messages_to_sync` queues the filing on the inbox row
 	 * instead of failing (`jmap-mail/src/transfer.rs`), and leaves the
-	 * row in Inbox until the filing lands (176(b)'s existing rule).
+	 * row in Inbox until the filing lands.
 	 * Exits while still offline, dropping both folder objects, so the
 	 * second process starts with neither one open. */
 	if (offline_move_restart_prime) {
@@ -693,7 +693,7 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-roundtrip` mode: item 176's question whether the generic
+	/* `offline-roundtrip` mode: checks whether the generic
 	 * `CamelOfflineStore` protocol, not a per-provider write, flushes a
 	 * flag changed while offline once the application calls
 	 * `camel_offline_store_set_online_sync (TRUE)` again, the same call
@@ -707,7 +707,7 @@ main (int argc,
 	 * seeds no other mailbox.
 	 *
 	 * It also opens the message body once while online, then again while
-	 * offline, to answer a second item 176 question: does a message read
+	 * offline, to check a second offline case: does a message read
 	 * before going offline stay readable offline? `jmap-mail`'s
 	 * `get_message_sync` reads its cache before it checks the connection
 	 * (`message.rs`), so this is expected to work with no extra wiring;
@@ -799,7 +799,7 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-save-draft` mode: item 176(a)'s "save a draft" row. Does
+	/* `offline-save-draft` mode: saving a draft while offline. Does
 	 * `append_message_sync` queue a message for later upload when the
 	 * store is offline, the way `synchronize_sync` leaves a flag change
 	 * queued (see `going_back_online_flushes_a_flag_changed_while_
@@ -890,7 +890,7 @@ main (int argc,
 		return 0;
 	}
 
-	/* `offline-expunge-roundtrip` mode: item 176(b)'s offline-journal fix
+	/* `offline-expunge-roundtrip` mode: the offline-journal fix
 	 * for `expunge_sync`. `CAMEL_MESSAGE_DELETED` is already a durable
 	 * local mark (see `expunge.rs`'s module doc): a row stays marked until
 	 * a server write actually removes it, and every walk of the summary,

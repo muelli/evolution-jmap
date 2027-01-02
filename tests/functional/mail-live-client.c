@@ -35,7 +35,7 @@
  *     message, as the message list does next. It appends nothing, so the
  *     count comes only from the server. See `run_scale_phase`.
  *   - `offline-move-restart-prime`/`offline-move-restart-second` are
- *     ROADMAP item 181's live verification, a pair like `mail-client.c`'s
+ *     the live verification pair, matching `mail-client.c`'s
  *     mock equivalent of the same name: the first run connects, appends a
  *     message, goes offline and queues a move of it into Trash; a second,
  *     fresh process starts offline from the start, with neither folder
@@ -615,7 +615,7 @@ run_password_prompt_phase (const gchar *data_dir,
 	return 0;
 }
 
-/* ROADMAP item 181's live verification: the second half of the
+/* Live verification: the second half of the
  * `offline-move-restart-prime`/`-second` pair (the prime phase queues a
  * move into Trash while offline, below the main dispatch in main()).
  *
@@ -1524,7 +1524,7 @@ main (int argc,
 		g_print ("final-inbox-count=%u\n", uids->len);
 		folder_free_uids (inbox, uids);
 	} else {
-		/* `offline-move-restart-prime` mode: ROADMAP item 181's live
+		/* `offline-move-restart-prime` mode: live offline-move
 		 * verification. Reads Trash once, so its folder tree reaches
 		 * disk the same way the preamble's inbox refresh already did,
 		 * goes offline, then moves the preamble's appended message into
