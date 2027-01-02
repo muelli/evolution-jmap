@@ -314,7 +314,7 @@ pub fn create_on_server(
 ///    that looks correct but connects to no server.
 /// 2. The account's own rebase opt-in (`jmap_backend_core::rebase::write`),
 ///    so a later connect of this child resolves the same host a tunnelled
-///    account resolves, not the real one (ROADMAP item 179(c)).
+///    account resolves, not the real one.
 /// 3. `parent`, so the source is a child of this account and not a top-level
 ///    source. Also, `child_added` then fires for it when it is published.
 /// 4. `write_directory`, so EDS writes the `.source` file into the cache
@@ -358,7 +358,7 @@ pub unsafe fn adopt_created(
     unsafe { apply(scratch, &child.settings(connection)) }?;
 
     // Not one of `child.settings()`: the opt-in is the local account's own
-    // preference, never the server's (ROADMAP item 179(c)). Without it, this
+    // preference, never the server's. Without it, this
     // child's own later connect resolves the real host a tunnel hides.
     // SAFETY: as above.
     unsafe { jmap_backend_core::rebase::write(scratch, rebase_urls) };

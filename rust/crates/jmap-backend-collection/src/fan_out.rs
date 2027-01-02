@@ -465,7 +465,7 @@ pub unsafe fn adopt<C: Collection + ?Sized>(
     match written {
         Ok(()) => {
             // Not one of `settings`: the opt-in is the local account's own
-            // preference, never the server's (ROADMAP item 179(c)). Without
+            // preference, never the server's. Without
             // it, this child's own later connect resolves the real host a
             // tunnel hides.
             // SAFETY: `source` is alive, as the call above already used it.

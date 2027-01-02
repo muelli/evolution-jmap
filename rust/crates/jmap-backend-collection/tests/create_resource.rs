@@ -316,7 +316,7 @@ fn a_created_calendar_leaves_a_source_this_backend_reads_back_as_its_child() {
 fn a_created_child_carries_the_accounts_rebase_opt_in() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     with_timeout(|| {
-        // ROADMAP item 179(c): without this, the child's own later connect
+        // Without this, the child's own later connect
         // resolves the real host a tunnelled account's `[JMAP Rebase]` opt-in
         // exists to hide, and the account's own calendar or address book
         // fails with "Name or service not known".

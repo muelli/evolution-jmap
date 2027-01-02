@@ -922,7 +922,7 @@ fn each_child_is_written_with_the_server_the_account_names() {
 fn a_child_carries_the_accounts_rebase_opt_in_and_keeps_it_in_step() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     with_timeout(|| {
-        // ROADMAP item 179(c): without this, the child's own later connect
+        // Without this, the child's own later connect
         // resolves the real host a tunnelled account's `[JMAP Rebase]`
         // opt-in exists to hide.
         let resource_id = ChildKind::AddressBook.resource_id(&Id::new("AB1"));

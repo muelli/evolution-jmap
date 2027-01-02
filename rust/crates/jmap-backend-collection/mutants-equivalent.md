@@ -12,8 +12,8 @@ and `Collection` trait impls are, by the module's own doc comment, "the part
 of both that cannot be tested on a machine with no `evolution-source-registry`":
 every method is a single call into an EDS C function on a real
 `ECollectionBackend`, which needs a running registry on the session bus that
-neither this VM nor CI has. Per item 106's own rule, this FFI glue is in scope
-only where `jmap-functional` can kill the mutant; `jmap-functional`'s own
+neither this VM nor CI has. By the mutation-testing scope rule, this FFI glue
+is in scope only where `jmap-functional` can kill the mutant; `jmap-functional`'s own
 tests need the `cmake`/`ctest` harness (`JMAP_FUNCTIONAL_COLLECTION_CLIENT`),
 not a plain `cargo mutants` run, so these are out of scope for this crate's
 mutation-testing session:
