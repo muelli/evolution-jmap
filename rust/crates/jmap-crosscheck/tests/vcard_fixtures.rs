@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Feeds every checked-in vCard fixture through our mapping and through
-//! `vcard-rs`, the independent oracle. Item 211(b): the harness, not the
+//! `vcard-rs`, the independent oracle. This test runs the harness, not the
 //! triage; a fixture both sides can decode is a pass here even when the two
 //! JSContact outputs differ, because telling an allowed difference from a
-//! bug needs the RFC-backed row item 211(c) writes.
+//! bug requires separate RFC-backed triage.
 
 use std::{fs, path::PathBuf};
 
