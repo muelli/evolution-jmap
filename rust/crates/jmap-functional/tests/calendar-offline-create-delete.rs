@@ -4,9 +4,8 @@
 //! Calendar: an event created or deleted while offline reaches the server
 //! once a real `evolution-calendar-factory` reconnects.
 //! `calendar-offline-edit.rs` does the same check for an edit of an existing
-//! event; this file covers the two remaining write shapes ROADMAP item
-//! 176(a) asks about. `book-offline-create-delete.rs` does the same for the
-//! address book.
+//! event; this file covers the two remaining offline write shapes.
+//! `book-offline-create-delete.rs` does the same for the address book.
 //!
 //! Both tests run the client three times on the on-disk cache of one
 //! [`Session`]: once online (so EDS caches the calendar and, for the delete

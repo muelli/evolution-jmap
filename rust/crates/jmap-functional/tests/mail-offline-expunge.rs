@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! ROADMAP item 176(b): the offline-journal fix for `expunge_sync`.
+//! Offline-journal test for `expunge_sync`.
 //!
 //! A separate file, and so a separate `cargo test` binary and a separate
 //! `cmake/Functional.cmake` registration, deliberately not a ninth test in

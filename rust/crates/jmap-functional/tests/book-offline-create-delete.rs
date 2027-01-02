@@ -4,8 +4,7 @@
 //! Address book: a contact created or deleted while offline reaches the
 //! server once a real `evolution-addressbook-factory` reconnects.
 //! `book-offline-edit.rs` does the same check for an edit of an existing
-//! contact; this file covers the two remaining write shapes ROADMAP item
-//! 176(a) asks about.
+//! contact; this file covers the two remaining offline write shapes.
 //!
 //! Both tests run the client three times on the on-disk cache of one
 //! [`Session`]: once online (so EDS caches the book and, for the delete

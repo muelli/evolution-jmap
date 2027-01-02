@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! ROADMAP item 176(b): restart survival for a queued offline append
-//! (`notes/OFFLINE-JOURNAL-DESIGN-2026-11-05.md` section 4's last open row).
+//! Restart survival for a queued offline append.
 //!
 //! A separate file, and so a separate `cargo test` binary and a separate
 //! `cmake/Functional.cmake` registration, the same reason

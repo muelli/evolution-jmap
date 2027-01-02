@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! ROADMAP item 176(a): an address book re-walk of the offline matrix.
-//! `jmap-mail` needed its own on-disk folder-tree cache (176(b),
-//! `jmap-mail/src/folder.rs`) for a restart with no network reachable,
+//! Address book restart-offline check.
+//! `jmap-mail` needed its own on-disk folder-tree cache
+//! (`jmap-mail/src/folder.rs`) for a restart with no network reachable,
 //! because a plain `CamelStore` has no such concept on its own.
 //! `jmap-backend-book` is instead a plain `EBookMetaBackend` subclass, and
 //! EDS's own `ebmb_open_sync` (`e-book-meta-backend.c`) skips

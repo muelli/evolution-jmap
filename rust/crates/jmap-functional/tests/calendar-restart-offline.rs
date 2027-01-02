@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! ROADMAP item 176(a): the calendar equivalent of `book-restart-offline.rs`.
+//! Calendar restart-offline check, the calendar equivalent of `book-restart-offline.rs`.
 //! `jmap-backend-cal` is a plain `ECalMetaBackend` subclass, and EDS's own
 //! `ecmb_open_sync` (`e-cal-meta-backend.c`) skips `ensure_connected_sync`
 //! entirely once `e_cal_meta_backend_get_ever_connected` is true, the same

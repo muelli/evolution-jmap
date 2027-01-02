@@ -636,7 +636,7 @@ fn a_query_that_never_stops_paging_fails_the_inbox_with_an_error() {
     );
 }
 
-/// ROADMAP item 176: does the generic `CamelOfflineStore` protocol flush a
+/// Checks whether the generic `CamelOfflineStore` protocol flushes a
 /// flag changed while offline once the application reports the network back,
 /// with no write of ours involved?
 ///
@@ -728,7 +728,7 @@ fn going_back_online_flushes_a_flag_changed_while_offline() {
     );
 }
 
-/// ROADMAP item 176: a message read once while online stays readable
+/// A message read once while online stays readable
 /// offline, with no extra wiring from this crate.
 ///
 /// `jmap-mail`'s `get_message_sync` reads the message cache before it checks
@@ -803,7 +803,7 @@ fn a_message_opened_while_online_stays_readable_offline() {
     );
 }
 
-/// ROADMAP item 176(b): "save a draft" while offline. `append_message_sync`
+/// Saving a draft while offline: `append_message_sync`
 /// (`jmap-mail/src/append.rs`) queues a message appended while the store
 /// reports itself offline, under a synthetic local uid, instead of failing
 /// outright. This test confirms the fix end to end: a draft appended while
@@ -895,9 +895,9 @@ fn a_draft_appended_while_offline_is_queued_and_lands_on_reconnect() {
     );
 }
 
-/// ROADMAP item 176: the message list of a folder opened before a restart
+/// The message list of a folder opened before a restart
 /// stays available with no network reachable, the way the folder tree
-/// already does (176(b)) and a single already-opened message body does
+/// already does and a single already-opened message body does
 /// (the test above).
 ///
 /// Runs the client twice against the same session directory, the same way
