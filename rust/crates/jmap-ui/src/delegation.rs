@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Delegation levels for the planned Delegates page (ROADMAP item 164).
+//! Delegation levels for the Delegates page.
 //!
-//! `notes/SHARED-MAILBOXES-2026-10-30.md` section 5 recommends building
-//! delegation as "sharing with a nicer picker": the evo-ews vocabulary
+//! Delegation is built as "sharing with a nicer picker": the evo-ews vocabulary
 //! (None, Reviewer, Author, Editor, plus a free/busy-only tier for
 //! calendars) mapped onto the `shareWith` rights `Calendar` and
 //! `AddressBook` already model. This module holds that mapping, the
@@ -463,9 +462,9 @@ pub fn account_delegates(client: &Client, account_id: &Id) -> Result<Vec<Delegat
     Ok(list_delegates(&calendars, &address_books, &mailboxes))
 }
 
-/// A display label for a principal, built from its `name` and `email`
-/// (item 179(f): the Delegates list must not show only a raw principal id).
-/// `"Name <email>"` when both are present, the one present alone when only
+/// A display label for a principal, built from its `name` and `email` so the
+/// Delegates list does not show only a raw principal id. `"Name <email>"`
+/// when both are present, the one present alone when only
 /// one is, `None` when neither, so the caller falls back to the raw id.
 ///
 /// A person can choose their own name (RFC 9670 §6.1), so a name that looks
@@ -528,9 +527,9 @@ pub enum PrincipalSearch {
 ///
 /// When the server refuses the query with `forbidden` or does not implement
 /// it at all, this returns `QueryRefused` rather than an error, so the page
-/// can offer manual principal-id entry instead (the item 164 design note's
-/// documented fallback for `stalwart-runner`, which disables directory
-/// queries). Any other error still propagates.
+/// can offer manual principal-id entry instead (the fallback for
+/// `stalwart-runner`, which disables directory queries). Any other error
+/// still propagates.
 pub fn search_principals(
     client: &Client,
     account_id: &Id,
@@ -658,8 +657,8 @@ pub fn every_address(client: &Client, account_id: &Id) -> Result<Option<Vec<Prin
     Ok(complete.then_some(principals))
 }
 
-/// Describes a write that failed to share or delegate with `principal_id`
-/// (item 246(c)): live Stalwart answers an unknown or not-found id with
+/// Describes a write that failed to share or delegate with `principal_id`:
+/// live Stalwart answers an unknown or not-found id with
 /// "Invalid account id." or "Account id z99 is invalid.", neither of which
 /// names a next step. Names the id and suggests one, keeping the server's
 /// own words so no detail is lost. Falls back to [`crate::link::describe`]
@@ -719,8 +718,8 @@ mod tests {
 
     use super::*;
 
-    /// Item 246(c): a live Stalwart share with an id it has never seen
-    /// answers `invalidProperties` with "Invalid account id.", naming no id
+    /// A live Stalwart share with an id it has never seen answers
+    /// `invalidProperties` with "Invalid account id.", naming no id
     /// and giving no next step. A share with an id shaped like a real one,
     /// but not found, answers "Account id z99 is invalid.": it names the id,
     /// but still gives no next step. Both need the same fix.

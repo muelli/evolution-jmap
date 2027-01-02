@@ -79,7 +79,7 @@ use crate::widget;
 const NAME: &CStr = c"JmapDelegatesPage";
 const STATE: ObjectData<RefCell<UiState>> = ObjectData::new(c"jmap-delegates-page-state");
 /// The Add dialog's own principal entry and level combos, read back by
-/// [`on_add_field_changed`] on each of their `changed` signals (item 179(e)).
+/// [`on_add_field_changed`] on each of their `changed` signals.
 const ADD_FIELDS: ObjectData<(
     *mut GtkWidget,
     *mut GtkWidget,
@@ -121,9 +121,9 @@ const ADD_LABEL: &CStr = N_(c"_Add…");
 // button that opens this dialog.
 const ADD_CONFIRM_LABEL: &CStr = N_(c"_Add");
 const ADD_DIALOG_TITLE: &CStr = N_(c"Add Delegate");
-// Item 193(a): the page button that opens the same dialog prefilled with
-// the selected row's principal and levels, to change them. Mnemonic "h",
-// distinct from Add's "a" and Revoke's "v".
+// The page button that opens the same dialog prefilled with the selected
+// row's principal and levels, to change them. Mnemonic "h", distinct from
+// Add's "a" and Revoke's "v".
 const CHANGE_LABEL: &CStr = N_(c"C_hange…");
 // As `ADD_CONFIRM_LABEL`: the dialog's own OK button needs no ellipsis.
 const CHANGE_CONFIRM_LABEL: &CStr = N_(c"_Change");
@@ -249,8 +249,8 @@ pub(crate) struct UiState {
     store: *mut GtkListStore,
     revoke: *mut GtkWidget,
     add: *mut GtkWidget,
-    /// Item 193(a): a "Change…" button, next to Add and Revoke. Sensitive
-    /// under the same condition as Revoke ([`update_sensitivity`]).
+    /// A "Change…" button, next to Add and Revoke. Sensitive under the same
+    /// condition as Revoke ([`update_sensitivity`]).
     change: *mut GtkWidget,
     /// Parallel to the store's rows: row `i`'s delegate. The selected row's
     /// principal and levels come from here, not from reading the store
@@ -262,14 +262,14 @@ pub(crate) struct UiState {
     /// when the user keeps the shown level, because the row shows the highest
     /// level of a kind, and a part of its collections can have a different one.
     unfinished: BTreeMap<Id, [bool; 3]>,
-    /// The best-effort name/email labels [`fill_list`] drew the rows from
-    /// (item 179(f)), kept so [`act_change`] can show the same text in the
-    /// Change dialog's read-only principal field instead of the raw id.
+    /// The best-effort name/email labels [`fill_list`] drew the rows from,
+    /// kept so [`act_change`] can show the same text in the Change dialog's
+    /// read-only principal field instead of the raw id.
     labels: BTreeMap<Id, String>,
-    /// Item 180(c)'s "went offline while the page was open" half: true once
-    /// [`page_load::apply_offline_change`] has made this page read-only. A
-    /// page whose initial load never finished (`link` is still `None`) never
-    /// sets this: it already shows its own offline message.
+    /// True once [`page_load::apply_offline_change`] has made this page
+    /// read-only after going offline while open. A page whose initial load
+    /// never finished (`link` is still `None`) never sets this: it already
+    /// shows its own offline message.
     offline: bool,
     /// True from the start of a write until its answer arrives. The page is
     /// read-only meanwhile, so that a second write cannot start.
@@ -564,8 +564,8 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
             None,
             0,
         );
-        // Item 193(a): a double-click or Enter on a row opens the same
-        // Change dialog as the button, the usual GTK list-editing shape.
+        // A double-click or Enter on a row opens the same Change dialog as
+        // the button, the usual GTK list-editing shape.
         g_signal_connect_data(
             view.cast(),
             c"row-activated".as_ptr(),
@@ -698,8 +698,8 @@ unsafe extern "C" fn on_revoke(_button: *mut GObject, page: gpointer) {
 }
 
 /// Builds the Add/Change dialog, unshown and not yet run, from `draft`
-/// (item 193(a): [`GrantDraft::new_delegate`] for Add,
-/// [`GrantDraft::existing`] for Change). Returns the dialog, the principal
+/// ([`GrantDraft::new_delegate`] for Add, [`GrantDraft::existing`] for
+/// Change). Returns the dialog, the principal
 /// entry, the calendar and address book level combo boxes, and the Find
 /// button that opens the principal picker.
 /// Split out from [`ask_for_grant`] so a test can check the dialog's
@@ -1078,8 +1078,8 @@ unsafe fn act_add(page: *mut GObject) {
 /// reason) on the status label otherwise, with the list after the part that
 /// the server took. Either way the write is over, and
 /// [`update_sensitivity`] decides what is usable again. `action` is `"grant"`,
-/// `"revoke"` or `"change"`, for the item 182(c) trace line only; it never
-/// carries the principal id or the server's reason text.
+/// `"revoke"` or `"change"`, for the trace line only; it never carries the
+/// principal id or the server's reason text.
 ///
 /// # Safety
 ///
@@ -1130,7 +1130,7 @@ unsafe fn apply_write_outcome(
 }
 
 /// The `clicked` handler of the Change button: opens the Add dialog
-/// prefilled with the selected row (item 193(a)).
+/// prefilled with the selected row.
 ///
 /// # Safety
 ///
@@ -1148,7 +1148,7 @@ unsafe extern "C" fn on_change(_button: *mut GObject, page: gpointer) {
 }
 
 /// The `row-activated` handler of the delegate list: a double-click or
-/// Enter on a row does the same as the Change button (item 193(a)).
+/// Enter on a row does the same as the Change button.
 ///
 /// # Safety
 ///
@@ -1436,8 +1436,8 @@ mod tests {
         );
     }
 
-    /// Item 193(a): the Change dialog starts each combo at the delegate's
-    /// current level, [`combo_index_of`]'s job. Every level must round-trip
+    /// The Change dialog starts each combo at the delegate's current level,
+    /// [`combo_index_of`]'s job. Every level must round-trip
     /// through it and back through [`level_at`], or a future variant added
     /// to one enum with no matching combo entry would silently prefill the
     /// wrong level.
@@ -1512,8 +1512,8 @@ mod tests {
         assert_eq!(unique.len(), labels.len(), "every level needs its own text");
     }
 
-    /// Layout (item 174 (a)): a long principal name or email must not force
-    /// the page to scroll sideways. Without a fixed sizing mode, a tree view
+    /// Layout: a long principal name or email must not force the page to
+    /// scroll sideways. Without a fixed sizing mode, a tree view
     /// column's width request grows with its longest cell, and the page
     /// cannot scroll horizontally (`hscrollbar-policy` is `NEVER`), so the
     /// Delegate column would otherwise widen the whole page past the
@@ -1567,8 +1567,8 @@ mod tests {
         });
     }
 
-    /// GNOME HIG (item 174 (c)): a text column fixed to [`TEXT_COLUMN_WIDTH`]
-    /// clips a longer name or email with no visual cue that it was cut off.
+    /// GNOME HIG: a text column fixed to [`TEXT_COLUMN_WIDTH`] clips a longer
+    /// name or email with no visual cue that it was cut off.
     /// The renderer needs `ellipsize` set to mark the cut with "…". Needs a
     /// display; skips without one.
     #[test]
@@ -1990,10 +1990,10 @@ mod tests {
         });
     }
 
-    /// Item 180(c)'s "went offline while the page was open" half: going
-    /// offline leaves the list, Add, Change and Revoke insensitive, with the
-    /// offline note, and does not drop the loaded rows or the selection;
-    /// coming back online restores all four. Needs a display; skips
+    /// Going offline while the page is open leaves the list, Add, Change and
+    /// Revoke insensitive, with the offline note, and does not drop the
+    /// loaded rows or the selection; coming back online restores all four.
+    /// Needs a display; skips
     /// without one.
     #[test]
     fn going_offline_locks_the_page_without_losing_the_loaded_rows() {
@@ -2128,10 +2128,9 @@ mod tests {
         });
     }
 
-    /// Item 182(c): going offline while the page is open is invisible to
-    /// AT-SPI beyond the status label text, which a screen reader already
-    /// announces; the trace line is for a log-based check. Needs a
-    /// display; skips without one.
+    /// Going offline while the page is open is invisible to AT-SPI beyond the
+    /// status label text, which a screen reader already announces; the trace
+    /// line is for a log-based check. Needs a display; skips without one.
     #[test]
     fn apply_offline_change_traces_the_new_state() {
         use jmap_client::{Client, Credentials};
@@ -2177,9 +2176,9 @@ mod tests {
         });
     }
 
-    /// Item 182(c): the AT-SPI driver cannot see a Revoke round trip start
-    /// or land; both now trace, the same convention `filters::page` uses
-    /// for its own worker round trips. Needs a display; skips without one.
+    /// The AT-SPI driver cannot see a Revoke round trip start or land; both
+    /// trace, the same convention `filters::page` uses for its own worker
+    /// round trips. Needs a display; skips without one.
     #[test]
     fn revoking_a_delegate_traces_the_action_started_and_written() {
         use jmap_client::{Client, Credentials};
@@ -2374,8 +2373,8 @@ mod tests {
         });
     }
 
-    /// Item 182(c): a failed Grant or Revoke also traces, so the driver can
-    /// tell a refused write from one that never reached the server. Checked
+    /// A failed Grant or Revoke also traces, so the driver can tell a refused
+    /// write from one that never reached the server. Checked
     /// directly against [`apply_write_outcome`]: no display needed, since
     /// the write never shows a dialog of its own.
     #[test]
@@ -2725,10 +2724,10 @@ mod tests {
         });
     }
 
-    /// Item 193(a): the Change dialog shows the delegate's current
-    /// principal and levels, with the principal field and Find fixed (not
-    /// this feature: changing a row's principal is Revoke then Add), and
-    /// reads "Change Delegate"/"_Change" rather than Add's own wording.
+    /// The Change dialog shows the delegate's current principal and levels,
+    /// with the principal field and Find fixed (changing a row's principal is
+    /// Revoke then Add), and reads "Change Delegate"/"_Change" rather than
+    /// Add's own wording.
     /// Needs a display; skips without one.
     #[test]
     fn the_change_dialog_prefills_the_selected_delegate_and_fixes_its_principal() {
@@ -2806,7 +2805,7 @@ mod tests {
     /// Two buttons in the same row cannot share a mnemonic letter, or
     /// Alt+<letter> opens only one of them and the other needs a mouse
     /// (the same rule `crate::filters::page` tests for its own rows).
-    /// Item 193(a) added Change between Add and Revoke.
+    /// Add, Change and Revoke sit in the same row.
     #[test]
     fn add_change_and_revoke_keep_different_mnemonics() {
         fn mnemonic(label: &CStr) -> char {

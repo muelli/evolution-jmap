@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A local, offline syntax check of a Sieve script (item 171 step (b)).
+//! A local, offline syntax check of a Sieve script.
 //!
 //! `SieveScript/validate` (RFC 9661 Section 2.6) asks the server, which
 //! uploads the whole script as a blob and counts against the server's own

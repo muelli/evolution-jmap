@@ -51,11 +51,10 @@ jmap-config = { workspace = true }
 jmap-mail = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Splits the External Editor command line into an argv (filters::
-# external_editor, item 180 step (d)).
+# Splits the External Editor command line into an argv (filters::external_editor).
 shlex = { workspace = true }
 sieve-rules = { workspace = true }
-# The local, offline syntax check in filters::validate (item 171 step (b)).
+# The local, offline syntax check in filters::validate.
 sieve = { version = "0.7.3", package = "sieve-rs", default-features = false }
 tracing = { workspace = true }
 

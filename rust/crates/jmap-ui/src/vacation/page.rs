@@ -121,10 +121,10 @@ pub(crate) struct UiState {
     buffer: *mut GtkTextBuffer,
     status: StatusBar,
     grid: *mut GtkWidget,
-    /// Item 180(c)'s "went offline while the page was open" half: true once
-    /// [`page_load::apply_offline_change`] has made this page read-only. A
-    /// page whose initial load never finished (`link` is still `None`) never
-    /// sets this: it already shows its own offline message.
+    /// True once [`page_load::apply_offline_change`] has made this page
+    /// read-only after going offline while open. A page whose initial load
+    /// never finished (`link` is still `None`) never sets this: it already
+    /// shows its own offline message.
     offline: bool,
 }
 
@@ -322,8 +322,8 @@ unsafe fn build_widgets_with(page: *mut GObject, shell: *mut GObject) {
         attach_row(grid, 2, N_(c"_Subject:"), subject);
         let body = gtk_text_view_new();
         gtk_widget_set_vexpand(body, GTRUE);
-        // Keyboard (item 174(b)): a plain Tab must move focus to the next
-        // field, not insert a tab character into the message.
+        // Keyboard: a plain Tab must move focus to the next field, not insert
+        // a tab character into the message.
         gtk_text_view_set_accepts_tab(body.cast(), GFALSE);
         widget::set_enum_named(body.cast(), c"wrap-mode", GTK_WRAP_WORD_CHAR);
         attach_row(grid, 3, N_(c"_Message:"), body);
@@ -886,8 +886,8 @@ mod tests {
         fn gtk_widget_get_sensitive(widget: *mut GtkWidget) -> glib_sys::gboolean;
     }
 
-    /// Layout (item 174 (a)): the message body must not force the page to
-    /// scroll sideways. `GTK_WRAP_NONE` (the GtkTextView default) never
+    /// Layout: the message body must not force the page to scroll sideways.
+    /// `GTK_WRAP_NONE` (the GtkTextView default) never
     /// wraps, so an unbroken long line in the auto-reply message would
     /// otherwise widen the page past the window. Needs a display; skips
     /// without one.
@@ -938,8 +938,8 @@ mod tests {
         });
     }
 
-    /// Keyboard (item 174 (b)): a plain Tab in the message body must move
-    /// focus to the next field, not insert a tab character. GTK's own
+    /// Keyboard: a plain Tab in the message body must move focus to the next
+    /// field, not insert a tab character. GTK's own
     /// `GtkTextView` default (`accepts-tab: TRUE`) traps keyboard-only
     /// users, who would need the undiscoverable Ctrl+Tab to escape. Needs
     /// a display; skips without one.
@@ -975,8 +975,8 @@ mod tests {
         });
     }
 
-    /// Accessibility (item 174 (d)): the "First day" and "Last day" labels'
-    /// mnemonic relation must target each `EDateEdit` field's internal
+    /// Accessibility: the "First day" and "Last day" labels' mnemonic
+    /// relation must target each `EDateEdit` field's internal
     /// `GtkEntry`, the widget AT-SPI actually reports as focusable, not the
     /// `EDateEdit` container. The container is not itself a screen reader's
     /// landing point, so a relation aimed at it leaves the entry unnamed.
@@ -1012,8 +1012,8 @@ mod tests {
         });
     }
 
-    /// Accessibility (item 174, read-only offline state): the date field's
-    /// own accessible name must not depend only on the mnemonic relation.
+    /// Accessibility (read-only offline state): the date field's own
+    /// accessible name must not depend only on the mnemonic relation.
     /// A live AT-SPI walk of the page before its first load (the state it
     /// stays in while offline) found the relation does not resolve to a
     /// name there, even though `gtk_label_get_mnemonic_widget` already
@@ -1048,8 +1048,8 @@ mod tests {
         });
     }
 
-    /// Layout (item 174, read-only offline state): the date fields must
-    /// stay date-only, as the module comment on their construction already
+    /// Layout (read-only offline state): the date fields must stay date-only,
+    /// as the module comment on their construction already
     /// promises. A live AT-SPI walk of the offline page, then a screenshot,
     /// found a "Time" combo visibly showing next to each date, even though
     /// `new_date_field` already turns `show-time` off: `build_widgets`'s own
@@ -1100,8 +1100,8 @@ mod tests {
         });
     }
 
-    /// Offline (item 176): the page must say so at once instead of showing
-    /// the generic transport-error sentence a timed-out connection attempt
+    /// Offline: the page must say so at once instead of showing the generic
+    /// transport-error sentence a timed-out connection attempt
     /// would otherwise produce. Needs a display; skips without one.
     #[test]
     fn offline_shows_an_offline_message_not_a_generic_load_failure() {
@@ -1198,10 +1198,10 @@ mod tests {
         sensitive == GTRUE
     }
 
-    /// Item 180(c)'s "went offline while the page was open" half: going
-    /// offline leaves the check button and the grid insensitive, with the
-    /// offline note, and does not touch the message buffer; coming back
-    /// online restores both. Needs a display; skips without one.
+    /// Going offline while the page is open leaves the check button and the
+    /// grid insensitive, with the offline note, and does not touch the
+    /// message buffer; coming back online restores both. Needs a display;
+    /// skips without one.
     #[test]
     fn going_offline_locks_the_page_without_touching_the_buffer() {
         crate::gtk_test_main::run(|| {

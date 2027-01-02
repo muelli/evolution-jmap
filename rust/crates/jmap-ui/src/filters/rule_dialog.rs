@@ -363,7 +363,7 @@ const GTK_POLICY_NEVER: c_int = 2;
 const GTK_POLICY_AUTOMATIC: c_int = 1;
 /// The rows area's own fixed height. Nothing bounds how many conditions or
 /// actions a rule can have, so without this the dialog would grow taller
-/// than the screen instead of scrolling (item 174a).
+/// than the screen instead of scrolling.
 const ROWS_HEIGHT: c_int = 220;
 const STOP_LABEL: &CStr = N_(c"_Stop processing more rules");
 const HEADER_NAME_HINT: &CStr = N_(c"Header name");
@@ -485,8 +485,8 @@ unsafe fn build_rule_dialog(
         // Neither list below has a limit on how many rows it can hold. A
         // plain box here would let the dialog grow taller than the screen
         // with nothing to scroll it, cutting off the stop checkbox, the
-        // status label and the OK/Cancel buttons: exactly what item 174(a)
-        // forbids. A scroller of its own, fixed to one height, keeps the
+        // status label and the OK/Cancel buttons, which breaks narrow or
+        // short windows. A scroller of its own, fixed to one height, keeps the
         // dialog's own height bounded and scrolls just this section.
         let rows_scroller = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
         widget::set_enum_named(rows_scroller.cast(), c"hscrollbar-policy", GTK_POLICY_NEVER);
@@ -1414,8 +1414,8 @@ mod tests {
         });
     }
 
-    /// Layout (item 174 (a)): a long status reason (longer still in German)
-    /// wraps instead of widening the dialog past the window. Needs a
+    /// Layout: a long status reason (longer still in German) wraps instead of
+    /// widening the dialog past the window. Needs a
     /// display; skips without one.
     #[test]
     fn the_rule_dialog_status_label_wraps() {
@@ -1504,8 +1504,8 @@ mod tests {
         });
     }
 
-    /// Layout (item 174 (a)): nothing bounds how many conditions or actions
-    /// a rule can have. Without a scroller of its own, the dialog would
+    /// Layout: nothing bounds how many conditions or actions a rule can have.
+    /// Without a scroller of its own, the dialog would
     /// grow taller than the screen instead of scrolling, cutting off the
     /// stop checkbox, the status label and the OK/Cancel buttons below.
     /// Needs a display; skips without one.
@@ -1633,8 +1633,8 @@ mod tests {
         });
     }
 
-    /// Accessibility (item 174 (d)): each condition and action row has no
-    /// preceding label, so a screen reader landing on one of its widgets
+    /// Accessibility: each condition and action row has no preceding label, so
+    /// a screen reader landing on one of its widgets
     /// needs an accessible name of its own. Needs a display; skips without
     /// one.
     #[test]

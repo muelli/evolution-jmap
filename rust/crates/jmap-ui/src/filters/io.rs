@@ -427,8 +427,8 @@ pub enum ActivateOutcome {
 }
 
 /// Writes `plan` and reloads, for the Activate and Deactivate buttons'
-/// instant apply (item 180(a)): the account editor's OK no longer is the
-/// only place a change reaches the server. A refusal of the write itself is
+/// instant apply: the account editor's OK no longer is the only place a
+/// change reaches the server. A refusal of the write itself is
 /// still an `Err`, so the caller can undo the local activation change it
 /// staged before calling this.
 pub fn activate_now(link: &AccountLink, plan: &SavePlan) -> Result<ActivateOutcome, String> {

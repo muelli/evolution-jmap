@@ -130,8 +130,8 @@ unsafe fn constructed(extension: *mut EExtension) {
             );
         }
 
-        // Item 174: Ctrl+Z undoes the delete while the bar shows. The key
-        // reaches the window before the widget the user's focus is on, so
+        // Ctrl+Z undoes the delete while the bar shows. The key reaches the
+        // window before the widget the user's focus is on, so
         // the connection is here, not on the bar itself (a stock
         // `EAlertBar` never takes focus). `view` is the data object, so
         // GLib disconnects this handler too when the view is finalized.
@@ -389,8 +389,8 @@ unsafe fn show(view: *mut EShellView, source: *mut ESource, notice: &Notice) {
 
         let button = gtk_button_new_with_mnemonic(translate_static(N_(c"_Undo")));
         gtk_widget_show(button);
-        // Item 174: Ctrl+Z clicks this button. A later delete on the same
-        // view replaces it; closing this one (Undo or the timeout) finalizes
+        // Ctrl+Z clicks this button. A later delete on the same view replaces
+        // it; closing this one (Undo or the timeout) finalizes
         // the button, so `on_window_key_press` then finds no live button to
         // click, with no reset of its own needed.
         if let Some(active) = ACTIVE.get(view.cast()) {
@@ -596,7 +596,7 @@ mod tests {
         unsafe { g_object_unref(object) };
     }
 
-    /// Item 174: Ctrl+Z is the shortcut for Undo.
+    /// Ctrl+Z is the shortcut for Undo.
     #[test]
     fn ctrl_z_is_the_undo_shortcut() {
         assert!(is_undo_shortcut(GDK_KEY_z, GDK_CONTROL_MASK));

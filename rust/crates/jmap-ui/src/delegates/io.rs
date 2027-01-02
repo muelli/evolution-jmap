@@ -3,8 +3,8 @@
 
 //! The round trip of the Delegates page, over the [`crate::link`]
 //! connection. [`load`] reads the list; [`revoke`] and [`grant`] are the
-//! page's writes (ROADMAP item 164's Revoke and Add buttons): each sets
-//! both delegation levels for one principal, then lists again. [`revoke`]
+//! page's writes (the Revoke and Add buttons): each sets both delegation
+//! levels for one principal, then lists again. [`revoke`]
 //! is [`grant`] with both levels at `None`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,8 +28,8 @@ use crate::unicode::composed;
 
 /// What the load found: the delegates, whether the account's session offers
 /// either capability `shareWith` delegation needs, and a best-effort
-/// principal id to display label map (item 179(f)). A session with neither
-/// capability is not an error; the page shows a status instead of a list. A
+/// principal id to display label map. A session with neither capability is
+/// not an error; the page shows a status instead of a list. A
 /// principal id missing from `labels` (no principals capability, or the
 /// server could not resolve it) falls back to showing the raw id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,11 +314,11 @@ fn search_address(
     })
 }
 
-/// Resolves what the Add dialog's principal field holds to a principal id
-/// (item 185(b)). The field used to take only a principal id; typing an
-/// address into it failed the write with the server's "Invalid account id".
-/// Anything with no `@` is already an id, the manual-entry fallback item 164
-/// shipped with; anything with one is looked up by [`search`] and resolved to
+/// Resolves what the Add dialog's principal field holds to a principal id.
+/// The field used to take only a principal id; typing an address into it
+/// failed the write with the server's "Invalid account id". Anything with no
+/// `@` is already an id, the manual-entry fallback; anything with one is
+/// looked up by [`search`] and resolved to
 /// the one principal with that address (see `same_address`). It refuses rather
 /// than guesses.
 pub fn resolve_principal(link: &AccountLink, text: &str) -> Result<Id, String> {

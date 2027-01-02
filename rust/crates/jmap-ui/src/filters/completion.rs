@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Completion candidates for the text-mode editor (item 171 step (c)).
+//! Completion candidates for the text-mode editor.
 //!
 //! Pure data and string logic only: no GTK here. A later step reads
 //! [`candidates`] from a `GtkSourceCompletion` popup or a custom one.

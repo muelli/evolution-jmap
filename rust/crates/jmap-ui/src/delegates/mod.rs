@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The Delegates page in the Evolution account editor (ROADMAP item 164).
+//! The Delegates page in the Evolution account editor.
 //!
 //! [`crate::delegation`] holds the pure logic: delegation levels, the
 //! `shareWith` patches and client calls they drive, and the `Principal/query`

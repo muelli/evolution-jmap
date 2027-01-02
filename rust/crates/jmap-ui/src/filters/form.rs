@@ -192,8 +192,8 @@ impl FiltersForm {
         }
     }
 
-    /// Builds a read-only view from item 180(c)'s cold-start cache. Every
-    /// field a submit would need (`id`, `key`, the server's capability and
+    /// Builds a read-only view from the offline cold-start cache. Every field a
+    /// submit would need (`id`, `key`, the server's capability and
     /// size limits) stays unset: the page's own offline state already
     /// disables every control that could act on it, so nothing reads them
     /// while this form is in use.
@@ -402,17 +402,17 @@ impl FiltersForm {
     }
 
     /// Sets row `index`'s name back to `name`, with no other check. For the
-    /// Rename button's instant apply (item 180(a)): undoes a staged
-    /// [`FiltersForm::rename`] the server refused to write.
+    /// Rename button's instant apply: undoes a staged [`FiltersForm::rename`]
+    /// the server refused to write.
     pub fn restore_name(&mut self, index: usize, name: String) {
         if let Some(entry) = self.entries.get_mut(index) {
             entry.name = name;
         }
     }
 
-    /// Removes row `index`, with no other check. For the Add button's
-    /// instant apply (item 180(a)): undoes a staged [`FiltersForm::add`] the
-    /// server refused to write. The row never carries a server id (a script
+    /// Removes row `index`, with no other check. For the Add button's instant
+    /// apply: undoes a staged [`FiltersForm::add`] the server refused to write.
+    /// The row never carries a server id (a script
     /// this session added), so nothing joins the destroy list.
     pub fn restore_added(&mut self, index: usize) {
         if index >= self.entries.len() {
@@ -423,8 +423,8 @@ impl FiltersForm {
     }
 
     /// Puts `entry` back at row `index`, with no other check. For the Remove
-    /// button's instant apply (item 180(a)): undoes a staged
-    /// [`FiltersForm::remove`] the server refused to write.
+    /// button's instant apply: undoes a staged [`FiltersForm::remove`] the
+    /// server refused to write.
     pub fn restore_removed(&mut self, index: usize, entry: ScriptEntry) {
         if entry.id.is_some() {
             self.destroys.pop();

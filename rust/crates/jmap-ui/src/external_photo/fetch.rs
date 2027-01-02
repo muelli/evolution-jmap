@@ -4,8 +4,8 @@
 //! Fetches an http(s) contact photo the user asked for, by clicking the
 //! placeholder's button.
 //!
-//! The same rules as item 148 (c)'s `blobId` photo download: no cookies, no
-//! credentials, a size cap, and a check that the server calls the body an
+//! The same rules as the `blobId` photo download: no cookies, no credentials,
+//! a size cap, and a check that the server calls the body an
 //! image before this project believes it. [`UreqTransport`](jmap_client::transport::UreqTransport) already gives
 //! the first two for free (it carries no cookie jar, and this module never
 //! sets an `Authorization` header), and already streams the response under
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use jmap_client::transport::{HttpMethod, HttpRequest, Transport};
 
-/// Same cap as item 148 (c)'s inline photo download
+/// Same cap as the inline photo download
 /// (`jmap-book-sync::MAX_INLINE_PHOTO_BYTES`): large enough for an ordinary
 /// avatar, small enough that a server cannot use this button to make the
 /// process allocate without bound.

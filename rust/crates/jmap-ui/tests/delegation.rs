@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `apply_calendar_delegation`/`apply_address_book_delegation` against the
-//! mock server (ROADMAP item 164): a level grants the mapped rights, and
-//! `None` revokes them again, the same shape `jmap-client/tests/calendars.rs`
+//! mock server: a level grants the mapped rights, and `None` revokes them
+//! again, the same shape `jmap-client/tests/calendars.rs`
 //! and `contacts.rs` already use for raw `shareWith` patches.
 
 use jmap_client::{Client, Credentials, Error};

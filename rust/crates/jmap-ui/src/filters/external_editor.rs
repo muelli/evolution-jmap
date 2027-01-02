@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Which command opens the script text in an external editor (item 180
-//! step (d)).
+//! Which command opens the script text in an external editor.
 //!
 //! Precedence, argv, temp-file and spawn logic, plus the GSettings read
 //! [`gsettings_command`] feeds into [`choose_command`]. [`read_if_changed`]

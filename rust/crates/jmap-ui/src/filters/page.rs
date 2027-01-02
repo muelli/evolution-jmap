@@ -9,9 +9,9 @@
 //!
 //! This page shows the account's Sieve scripts as a list, and the source of
 //! the selected one in a text view. Every change stages in a [`FiltersForm`]
-//! first; item 180(a)'s apply-at-once sweep (one action per commit) then
-//! writes most of them at once instead of waiting for the account editor's
-//! save: "Check" asks the server and writes nothing; "Activate",
+//! first; script actions then write most of them at once instead of waiting
+//! for the account editor's save: "Check" asks the server and writes nothing;
+//! "Activate",
 //! "Deactivate", "Rename", "Add" and "Remove" write the account's current
 //! plan and reload the list from the server; a script's text saves the same
 //! way once it parses, after the debounce that also drives [`validate`] and
@@ -26,8 +26,8 @@
 //! `gtk_list_store_insert_with_valuesv`, which accepts NULL for its
 //! iterator, and the selection comes back as `GtkTreePath`s.
 //!
-//! The text-mode editor's error underline (item 171b) is the one exception:
-//! it allocates a `GtkTextIter` to find and tag the line a local Sieve parse
+//! The text-mode editor's error underline is the one exception: it allocates
+//! a `GtkTextIter` to find and tag the line a local Sieve parse
 //! rejects. `evo-sys` gives that one struct a real layout instead of a
 //! zero-sized handle; see the comment on its `build.rs` definition.
 
@@ -136,16 +136,16 @@ const GTK_WRAP_WORD_CHAR: c_int = 3;
 /// instead (`gtkscrolledwindow.h`: ALWAYS = 0, AUTOMATIC = 1, NEVER = 2).
 const GTK_POLICY_NEVER: c_int = 2;
 /// How long the text view waits after the last keystroke before running the
-/// local Sieve parse (item 171b). `SieveScript/validate` is a server round
+/// local Sieve parse. `SieveScript/validate` is a server round
 /// trip and is out of scope here; this only bounds how often the parser
 /// this crate runs locally reparses the whole script.
 const VALIDATE_DEBOUNCE_MS: c_uint = 300;
-/// How many matches the completion popup (item 171c) shows at once. A
-/// short, fixed list rather than a scrollable one: this slice's own later
-/// follow-up, not this one.
+/// How many matches the completion popup shows at once. A
+/// short, fixed list rather than a scrollable one: a scrollable popup is a
+/// later follow-up.
 const MAX_COMPLETION_ROWS: usize = 15;
-/// How often item 180(d)'s poll loop re-reads the external editor's temp
-/// file while a session is open. A timer, not a file-system watch: GLib's
+/// How often the poll loop re-reads the external editor's temp file while a
+/// session is open. A timer, not a file-system watch: GLib's
 /// own `GFileMonitor` needs a `GMainContext` callback with the same shape
 /// this already uses for the debounce above, and polling needs no new
 /// signal connection for [`Drop`] to disconnect.
@@ -212,12 +212,12 @@ const SAVE_TEXT_FAILED: &CStr = N_(c"The script could not be saved: %1$s");
 // took effect; only the list on this page could not be refreshed.
 const SAVE_TEXT_RELOAD_FAILED: &CStr = N_(c"Saved. The list could not be refreshed: %1$s");
 // Neither list has a visible label of its own to name it for a screen
-// reader through a `labelled-by` relation (item 174d), unlike the text
+// reader through a `labelled-by` relation, unlike the text
 // view below, which has "_Script:".
 const SCRIPT_LIST_NAME: &CStr = N_(c"Filter scripts");
 const RULE_LIST_NAME: &CStr = N_(c"Rules of the selected script");
-// Item 174(d): the completion popup is its own top-level window, a
-// sibling of the account editor, not a child of it. A screen reader
+// The completion popup is its own top-level window, a sibling of the account
+// editor, not a child of it. A screen reader
 // needs a name and a list role to announce it; GTK gives a plain
 // `GTK_WINDOW_POPUP` neither.
 const COMPLETION_LIST_NAME: &CStr = N_(c"Sieve completion suggestions");
@@ -306,11 +306,11 @@ pub(crate) struct UiState {
     rule_down: *mut GtkWidget,
     rule_enable: *mut GtkWidget,
     rule_disable: *mut GtkWidget,
-    /// The generation of the last status-changing action: a Check click or
-    /// an instant-apply text save (item 180(a)). A reply tagged with any
-    /// other generation is stale and must not overwrite the status label.
+    /// The generation of the last status-changing action: a Check click or an
+    /// instant-apply text save. A reply tagged with any other generation is
+    /// stale and must not overwrite the status label.
     check_generation: u64,
-    /// The tag item 171b applies to the line a local Sieve parse rejects.
+    /// The tag applied to the line a local Sieve parse rejects.
     /// Created once, in [`build_widgets`], and kept for the page's whole
     /// life.
     error_tag: *mut GtkTextTag,
@@ -318,8 +318,8 @@ pub(crate) struct UiState {
     /// pending. [`Drop`] cancels it, so a page closed mid-debounce never runs
     /// the callback against a freed page.
     validate_timeout: c_uint,
-    /// True while the script text's own debounce save (item 180(a)) is in
-    /// flight. The debounce reschedules itself instead of starting a second
+    /// True while the script text's own debounce save is in flight. The
+    /// debounce reschedules itself instead of starting a second
     /// write while this is set, the same way the Activate/Deactivate/Rename
     /// instant-apply writes rely on insensitive controls to block a second
     /// click.
@@ -337,8 +337,8 @@ pub(crate) struct UiState {
     /// True while a nested dialog of the page runs. The debounce waits, so
     /// that no write starts and no answer changes the form under the dialog.
     in_dialog: bool,
-    /// Item 171c's completion popup: a standalone `GTK_WINDOW_POPUP`, never
-    /// a child of this page's own widget tree, so [`Drop`] destroys it
+    /// The completion popup: a standalone `GTK_WINDOW_POPUP`, never a child of
+    /// this page's own widget tree, so [`Drop`] destroys it
     /// explicitly. Created once, in [`build_widgets`], and kept for the
     /// page's whole life, like `error_tag`.
     completion_window: *mut GtkWidget,
@@ -355,13 +355,13 @@ pub(crate) struct UiState {
     /// Set by [`accept_completion`], right after it replaces the word under
     /// the cursor. That replacement is itself a buffer edit, so it arms the
     /// same debounce typing does; without this flag the debounce's own
-    /// auto-complete step (item 180(e)) would see the word it just
-    /// completed and reopen the popup on it. [`run_pending_validation`]
-    /// clears the flag and skips that one reopen instead.
+    /// auto-complete step would see the word it just completed and reopen the
+    /// popup on it. [`run_pending_validation`] clears the flag and skips that
+    /// one reopen instead.
     suppress_next_auto_complete: bool,
     /// True once this page is read-only: set either by
-    /// [`page_load::apply_offline_change`], item 180(c)'s "went offline
-    /// while the page was open" half, or by [`page_load::apply_outcome`]
+    /// [`page_load::apply_offline_change`] when going offline while the page
+    /// is open, or by [`page_load::apply_outcome`]
     /// finding a cold-start cache hit for a page whose initial load never ran at all (`link` stays
     /// `None` in that second case). A page whose initial load never ran and
     /// found no cache leaves this `false`: it shows its own offline message
@@ -379,14 +379,14 @@ pub(crate) struct UiState {
     /// The `notify::network-available` handler id on `shell`, or 0 if never
     /// connected.
     shell_network_handler: c_ulong,
-    /// Item 180(d)'s open external editor session, if any. At most one at a
-    /// time: [`start_external_edit`] refuses to start a second one, and the
-    /// button that starts it is insensitive while this is `Some`.
+    /// The open external editor session, if any. At most one at a time:
+    /// [`start_external_edit`] refuses to start a second one, and the button
+    /// that starts it is insensitive while this is `Some`.
     external_editor_session: Option<ExternalEditorSession>,
 }
 
-/// Item 180(d): one open "Edit in External Editor" session. [`write_temp_file`]'s
-/// path and the child process [`spawn`] started, plus the poll timeout that
+/// One open "Edit in External Editor" session. [`write_temp_file`]'s path and
+/// the child process [`spawn`] started, plus the poll timeout that
 /// watches the file for a change and the child for an exit.
 ///
 /// [`write_temp_file`]: crate::filters::external_editor::write_temp_file
@@ -519,7 +519,7 @@ impl Outside {
     /// it is a standalone toplevel window, not a child this page's own
     /// container destroys for it. Without the third, the shell (which
     /// outlives this page) would call back into freed memory the next time
-    /// it goes online or offline (item 180(c)).
+    /// it goes online or offline.
     ///
     /// # Safety
     ///
@@ -550,8 +550,8 @@ impl Outside {
                 }
             }
         }
-        // Item 180(d): a page closed mid-edit cancels the poll loop (the
-        // same reason as `validate_timeout` above) and best-effort removes
+        // A page closed mid-edit cancels the poll loop (the same reason as
+        // `validate_timeout` above) and best-effort removes
         // the temp file; the editor process itself, if still running, is
         // left alone rather than killed out from under the user, but still
         // needs reaping (see `reap_in_background`'s own doc).
@@ -758,8 +758,8 @@ unsafe fn build_widgets(page: *mut GObject) {
         let remove = add_button(page, buttons, N_(c"Re_move"), on_remove);
         let activate = add_button(page, buttons, ACTIVATE_LABEL, on_activate);
         let deactivate = add_button(page, buttons, DEACTIVATE_LABEL, on_deactivate);
-        // Item 198: Check and Edit in External Editor sit in this column,
-        // not after the rules list, so a short window still shows them
+        // Check and Edit in External Editor sit in this column, not after the
+        // rules list, so a short window still shows them
         // without scrolling (GNOME HIG: keep primary actions visible).
         let check = add_button(page, buttons, CHECK_LABEL, on_check);
         let external_edit = add_button(page, buttons, EXTERNAL_EDITOR_LABEL, on_external_edit);
@@ -769,16 +769,16 @@ unsafe fn build_widgets(page: *mut GObject) {
         let edit_as_text = gtk_check_button_new_with_mnemonic(translate_static(EDIT_AS_TEXT_LABEL));
         gtk_box_pack_start(content.cast(), edit_as_text, GFALSE, GFALSE, 0);
 
-        // The text-mode editor (item 171a): a GtkSourceView, a GtkTextView
-        // subclass, so every call below keeps working against the same
+        // The text-mode editor: a GtkSourceView, a GtkTextView subclass, so
+        // every call below keeps working against the same
         // pointer. `highlight` tags its buffer for highlighting.
         let highlight_dir = highlight::own_data_dir();
         // Before the view: its buffer takes a style scheme when it is made.
         highlight::add_style_schemes(&highlight_dir);
         let source_view = gtk_source_view_new();
         gtk_text_view_set_monospace(source_view.cast(), GTRUE);
-        // Item 180(e): with no completion suggestion showing, Tab moves
-        // focus to the next field instead of inserting a tab character;
+        // With no completion suggestion showing, Tab moves focus to the next
+        // field instead of inserting a tab character;
         // auto-indent takes over the indenting work Tab no longer does.
         gtk_text_view_set_accepts_tab(source_view.cast(), GFALSE);
         gtk_source_view_set_auto_indent(source_view.cast(), GTRUE);
@@ -792,8 +792,8 @@ unsafe fn build_widgets(page: *mut GObject) {
         let buffer = gtk_text_view_get_buffer(source_view.cast());
         highlight::set_sieve_language(buffer.cast(), &highlight_dir);
 
-        // Item 171b: a themed error underline for the line a local Sieve
-        // parse rejects. One anonymous tag, created once and kept for the
+        // A themed error underline for the line a local Sieve parse rejects.
+        // One anonymous tag, created once and kept for the
         // page's whole life; `on_script_changed` applies and removes it.
         let error_tag = gtk_text_tag_new(ptr::null());
         widget::set_enum_named(
@@ -813,8 +813,8 @@ unsafe fn build_widgets(page: *mut GObject) {
             0,
         );
 
-        // Item 171c: the completion popup. A plain `GTK_WINDOW_POPUP`,
-        // built once and kept hidden until Ctrl+Space. It never accepts
+        // The completion popup: a plain `GTK_WINDOW_POPUP`, built once and
+        // kept hidden until Ctrl+Space. It never accepts
         // the window manager's own input focus, so every key still
         // reaches `on_source_key_press` below, the one place that reads
         // and writes the popup's own state.
@@ -917,8 +917,8 @@ unsafe fn build_widgets(page: *mut GObject) {
             0,
         );
 
-        // Item 180(c): watch the shell's online state, so a page already
-        // open and loaded notices the user going offline at once instead
+        // Watch the shell's online state, so a page already open and loaded
+        // notices the user going offline at once instead
         // of only on the next write. No shell instance (a headless test,
         // or none started yet) leaves both ids at 0: nothing to watch,
         // nothing for `Drop` to disconnect later.
@@ -1275,8 +1275,8 @@ struct ShowPlan {
     rule_rows: Vec<(String, String)>,
     rule_selected: Option<usize>,
     rule_buttons: rule_form::RuleButtons,
-    /// Item 180(c): true while the shell is offline. Every sensitivity flag
-    /// below is cleared when this is set, so a selection change made while
+    /// True while the shell is offline. Every sensitivity flag below is
+    /// cleared when this is set, so a selection change made while
     /// offline (which runs this same plan) cannot re-enable a control
     /// [`page_load::apply_offline_change`] just disabled.
     offline: bool,
@@ -1286,14 +1286,14 @@ struct ShowPlan {
     /// True while the debounce save of the script text is in flight. The
     /// six script buttons are insensitive; the editor stays usable.
     saving_text: bool,
-    /// Item 180(d): true while an external editor session is open on any
-    /// row. The external editor button is insensitive while this is set, so
-    /// only one session can ever be open at a time.
+    /// True while an external editor session is open on any row. The external
+    /// editor button is insensitive while this is set, so only one session
+    /// can ever be open at a time.
     external_editor_open: bool,
 }
 
-/// Item 180(b): true when the external-edit banner ([`EXTERNAL_EDIT`]) should
-/// show. Only the first time the selection lands on a managed script that
+/// True when the external-edit banner ([`EXTERNAL_EDIT`]) should show. Only
+/// the first time the selection lands on a managed script that
 /// does not parse as rules; a text edit made in this page clears it for
 /// good, since that edit is not one from outside Evolution.
 fn show_external_edit_note(
@@ -1527,8 +1527,8 @@ fn editor_text(text: &str) -> String {
 }
 
 /// Copies the text view back into the script it belongs to. Every action
-/// calls this first, because the page's own buffer signal (item 171b) only
-/// debounces a local syntax check, not staging into the form. A no-op while
+/// calls this first, because the page's own buffer signal only debounces a
+/// local syntax check, not staging into the form. A no-op while
 /// rules mode shows the managed script: its text is not the buffer's, and
 /// the buffer holds nothing to lose.
 ///
@@ -1557,8 +1557,8 @@ unsafe fn flush(cell: &RefCell<UiState>) {
     let _ = cell.borrow_mut().form.set_text(row, &text);
 }
 
-/// The `changed` handler of the text-mode editor's buffer (item 171b). Every
-/// edit restarts a debounce timeout; only the last edit in a burst runs the
+/// The `changed` handler of the text-mode editor's buffer. Every edit
+/// restarts a debounce timeout; only the last edit in a burst runs the
 /// local Sieve parse.
 ///
 /// # Safety
@@ -1601,9 +1601,8 @@ unsafe fn restart_validate_timeout(cell: &RefCell<UiState>, page: gpointer) {
 /// The debounce timeout `on_script_changed` schedules. Runs the local Sieve
 /// parse over the whole script and marks the line of its first problem, if
 /// any, with a themed error underline and a tooltip of the message, drives
-/// completion while typing (item 180(e)), and, on a script that parses,
-/// saves its text (item 180(a), [`maybe_save_text`]). Fires at most once per
-/// burst of edits.
+/// completion while typing, and, on a script that parses, saves its text
+/// ([`maybe_save_text`]). Fires at most once per burst of edits.
 ///
 /// # Safety
 ///
@@ -1633,9 +1632,9 @@ enum AutoComplete {
     Skip,
 }
 
-/// The local Sieve parse and, on a clean script, instant-apply save (item
-/// 180(a)) that a fired debounce timeout runs. `on_check` (item 192 R7)
-/// shares this: a Check click cancels the pending debounce timer, but runs
+/// The local Sieve parse and, on a clean script, instant-apply save that a
+/// fired debounce timeout runs. `on_check` shares this: a Check click cancels
+/// the pending debounce timer, but runs
 /// this at once instead of only dropping it, so the edit is not lost until
 /// the next keystroke re-arms the debounce. With [`AutoComplete::Skip`], the
 /// popup does not open, because a click is not typing.
@@ -1677,8 +1676,8 @@ unsafe fn run_pending_validation(
         }
         problem.is_some() && shown_text_is_edited(cell, &text)
     };
-    // Item 180(e): the same debounce also drives completion while typing,
-    // with no Ctrl+Space needed. `show_completion_for_word` refreshes the
+    // The same debounce also drives completion while typing, with no
+    // Ctrl+Space needed. `show_completion_for_word` refreshes the
     // popup for the word now under the cursor; if that word is too short or
     // matches nothing, close whatever the last edit left open rather than
     // show a stale list. `accept_completion`'s own replacement is a buffer
@@ -1694,8 +1693,8 @@ unsafe fn run_pending_validation(
             }
         }
     }
-    // Item 180(a)'s last open row: a script that parses locally also gets
-    // its text saved now, instead of only on the account editor's OK. The
+    // A script that parses locally also gets its text saved now, instead of
+    // only on the account editor's OK. The
     // debounce is the chosen trigger over "leaving the script": it needs no
     // new signal connection and already fires on every pause in typing, so
     // a script left open and untouched still saves.
@@ -1715,8 +1714,8 @@ fn shown_text_is_edited(cell: &RefCell<UiState>, text: &str) -> bool {
         .is_none_or(|entry| editor_text(entry.original_text()) != text)
 }
 
-/// Saves the script text at the earliest safe point (item 180(a)) instead of
-/// waiting for the account editor's OK: [`on_validate_timeout`] calls this
+/// Saves the script text at the earliest safe point instead of waiting for
+/// the account editor's OK: [`on_validate_timeout`] calls this
 /// once the local Sieve parse finds no problem. The server's own validation
 /// inside [`io::save`] (through [`io::activate_now`]) still decides whether
 /// anything is written, so a script invalid only server-side (RFC 9661
@@ -1784,8 +1783,8 @@ unsafe fn maybe_save_text(cell: &RefCell<UiState>, page: *mut GObject) {
         .get(row)
         .map(|entry| entry.name.clone())
         .unwrap_or_default();
-    // Item 182(c): the script text passed its local parse and is about to
-    // write (vs. staying only staged in the buffer, the earlier returns
+    // Trace that the script text passed its local parse and is about to write
+    // (vs. staying only staged in the buffer, the earlier returns
     // above). The script's own body never appears in a trace line, only
     // its name.
     tracing::trace!(script = name, "filters: script text write started");
@@ -1931,8 +1930,8 @@ fn take_reload(
     }
 }
 
-/// Item 171c's completion popup. The text before `iter` on `iter`'s own
-/// line, the slice [`completion::word_under_cursor`] wants.
+/// Completion popup helper: the text before `iter` on `iter`'s own line, the
+/// slice [`completion::word_under_cursor`] wants.
 ///
 /// # Safety
 ///
@@ -1949,8 +1948,8 @@ unsafe fn line_prefix(buffer: *mut GtkTextBuffer, iter: &GtkTextIter) -> String 
 }
 
 /// Replaces the identifier word ending at `cursor` with `replacement`,
-/// placing the cursor mark right after it (item 171c). The core of
-/// [`accept_completion`], factored out so a test can drive it against a
+/// placing the cursor mark right after it. The core of [`accept_completion`],
+/// factored out so a test can drive it against a
 /// bare `GtkTextBuffer` with no display.
 ///
 /// # Safety
@@ -1977,11 +1976,11 @@ unsafe fn replace_word_at(buffer: *mut GtkTextBuffer, cursor: &GtkTextIter, repl
 }
 
 /// Rebuilds the popup's label list from `UiState`'s own candidate list and
-/// selection (item 171c). Destroys the previous labels first: GTK has no
-/// "replace all children" call, and the list is short enough (at most
+/// selection. Destroys the previous labels first: GTK has no "replace all
+/// children" call, and the list is short enough (at most
 /// [`MAX_COMPLETION_ROWS`]) that a full rebuild on every Up/Down keeps this
-/// simple. The selected row is marked with a leading arrow, not a colour,
-/// so the dark and High Contrast themes keep working (item 174c).
+/// simple. The selected row is marked with a leading arrow, not a colour, so
+/// the dark and High Contrast themes keep working.
 ///
 /// # Safety
 ///
@@ -2019,7 +2018,7 @@ unsafe fn fill_completion_list(cell: &RefCell<UiState>) {
 }
 
 /// Moves the popup to just below the line `cursor` is on, in screen
-/// coordinates (item 171c).
+/// coordinates.
 ///
 /// # Safety
 ///
@@ -2059,17 +2058,17 @@ unsafe fn position_completion_window(
 }
 
 /// The word under the cursor must be at least this many characters before
-/// typing on its own opens the completion popup (item 180(e)). Below this,
-/// the popup only ever opens from the explicit Ctrl+Space trigger
+/// typing on its own opens the completion popup. Below this, the popup only
+/// ever opens from the explicit Ctrl+Space trigger
 /// ([`open_completion`], which passes 0 here instead).
 const AUTO_COMPLETE_MIN_CHARS: usize = 2;
 
 /// Shows the completion popup for the word under the cursor, if it has at
 /// least `min_chars` characters and at least one candidate matches it.
 /// Returns whether the popup now shows. Shared by [`open_completion`]
-/// (item 171c, Ctrl+Space, `min_chars` 0: any word, even empty, that
-/// matches something) and [`on_validate_timeout`] (item 180(e), typing,
-/// [`AUTO_COMPLETE_MIN_CHARS`]: never steal keys while the word being typed
+/// (Ctrl+Space, `min_chars` 0: any word, even empty, that matches something)
+/// and [`on_validate_timeout`] (typing, [`AUTO_COMPLETE_MIN_CHARS`]: never
+/// steal keys while the word being typed
 /// is still too short to narrow the list usefully).
 ///
 /// # Safety
@@ -2121,8 +2120,8 @@ unsafe fn show_completion_for_word(cell: &RefCell<UiState>, min_chars: usize) ->
     }
 }
 
-/// Opens the completion popup near the cursor (item 171c, Ctrl+Space).
-/// Does nothing if no candidate matches the word being typed: an empty
+/// Opens the completion popup near the cursor (Ctrl+Space). Does nothing if
+/// no candidate matches the word being typed: an empty
 /// popup would only be a key away from closing again anyway.
 ///
 /// # Safety
@@ -2133,8 +2132,8 @@ unsafe fn open_completion(cell: &RefCell<UiState>) {
     unsafe { show_completion_for_word(cell, 0) };
 }
 
-/// Hides the popup and clears its candidate list (item 171c). Safe to call
-/// when it is already hidden.
+/// Hides the popup and clears its candidate list. Safe to call when it is
+/// already hidden.
 ///
 /// # Safety
 ///
@@ -2155,7 +2154,7 @@ unsafe fn close_completion(cell: &RefCell<UiState>) {
 }
 
 /// Moves the popup's own selection by `delta` rows, wrapping at either end
-/// (item 171c, Up/Down). Does nothing if the popup is closed.
+/// (Up/Down). Does nothing if the popup is closed.
 ///
 /// # Safety
 ///
@@ -2174,8 +2173,8 @@ unsafe fn move_completion_selection(cell: &RefCell<UiState>, delta: i32) {
     unsafe { fill_completion_list(cell) };
 }
 
-/// Replaces the word under the cursor with the selected candidate and
-/// closes the popup (item 171c, Tab/Enter).
+/// Replaces the word under the cursor with the selected candidate and closes
+/// the popup (Tab/Enter/Right arrow).
 ///
 /// # Safety
 ///
@@ -2203,9 +2202,9 @@ unsafe fn accept_completion(cell: &RefCell<UiState>) {
     unsafe { close_completion(cell) };
 }
 
-/// What one key press asks the completion popup to do (item 171c, the
-/// Right arrow row added by item 180(e)). Pure dispatch on the keyval and
-/// modifiers alone, factored out of [`on_source_key_press`] so a test can
+/// What one key press asks the completion popup to do. Pure dispatch on the
+/// keyval and modifiers alone, factored out of [`on_source_key_press`] so a
+/// test can
 /// drive it with no live `GdkEventKey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompletionKey {
@@ -2243,9 +2242,9 @@ fn completion_key_action(keyval: c_uint, mod_state: c_uint, showing: bool) -> Co
     }
 }
 
-/// The text-mode editor's own `key-press-event` handler (item 171c). While
-/// the completion popup is open, Up/Down move its selection, Tab/Enter/
-/// Right arrow accepts the selected candidate (item 180(e)), Escape closes
+/// The text-mode editor's own `key-press-event` handler. While the completion
+/// popup is open, Up/Down move its selection, Tab/Enter/Right arrow accepts
+/// the selected candidate, Escape closes
 /// it, and any other key closes it without consuming the event, so the
 /// keystroke still reaches the buffer normally. While it is closed,
 /// Ctrl+Space opens it, and every other key reaches the buffer as usual,
@@ -2516,8 +2515,8 @@ unsafe extern "C" fn on_activate(_button: *mut GObject, page: gpointer) {
 }
 
 /// Activates the selected script at once instead of staging it for the
-/// account editor's OK (item 180(a)): stages the activation, writes the
-/// account's current plan on a worker thread, and reloads the list from the
+/// account editor's OK: stages the activation, writes the account's current
+/// plan on a worker thread, and reloads the list from the
 /// server, the same worker round trip the Delegates page's Add and Revoke
 /// use. The whole page stays insensitive meanwhile. A write the
 /// server refuses restores the previous activation; nothing else staged is
@@ -2551,8 +2550,8 @@ unsafe fn activate_now(page: gpointer) {
 
 /// Sets every script-list control's sensitivity, overriding whatever the
 /// form's own [`crate::filters::form::Buttons`] last computed. Used while an
-/// instant-apply write (item 180(a)) is in flight; the next [`refresh`]
-/// restores the real sensitivity once it answers.
+/// instant-apply write is in flight; the next [`refresh`] restores the real
+/// sensitivity once it answers.
 ///
 /// # Safety
 ///
@@ -2625,8 +2624,8 @@ unsafe extern "C" fn on_deactivate(_button: *mut GObject, page: gpointer) {
 }
 
 /// Deactivates the selected script at once instead of staging it for the
-/// account editor's OK (item 180(a)): mirrors [`activate_now`] exactly,
-/// down to the worker round trip and the control-disable while it runs. A
+/// account editor's OK: mirrors [`activate_now`] exactly, down to the worker
+/// round trip and the control-disable while it runs. A
 /// write the server refuses restores the previous activation; nothing else
 /// staged is touched either way.
 ///
@@ -2657,8 +2656,8 @@ unsafe fn deactivate_now(page: gpointer) {
 }
 
 /// Renames the selected script at once instead of staging it for the
-/// account editor's OK (item 180(a)): asks for the new name in the same
-/// modal dialog the staged rename used, then writes the account's current
+/// account editor's OK: asks for the new name in the same modal dialog the
+/// staged rename used, then writes the account's current
 /// plan on a worker thread and reloads the list from the server, the same
 /// round trip [`activate_now`] uses. The script list and buttons stay
 /// insensitive meanwhile. A write the server refuses restores the previous
@@ -2723,8 +2722,8 @@ unsafe fn rename_now(page: gpointer) {
 }
 
 /// Adds a new script at once instead of staging it for the account
-/// editor's OK (item 180(a)): asks for the name in the same modal dialog
-/// the staged add used, then writes the account's current plan on a
+/// editor's OK: asks for the name in the same modal dialog the staged add
+/// used, then writes the account's current plan on a
 /// worker thread and reloads the list from the server, the same round
 /// trip [`rename_now`] uses. The script list and buttons stay insensitive
 /// meanwhile. A write the server refuses removes the added script again;
@@ -2781,8 +2780,8 @@ unsafe fn add_now(page: gpointer) {
 }
 
 /// Removes the selected script at once instead of staging it for the
-/// account editor's OK (item 180(a)): writes the account's current plan
-/// on a worker thread and reloads the list from the server, the same
+/// account editor's OK: writes the account's current plan on a worker thread
+/// and reloads the list from the server, the same
 /// round trip [`rename_now`] uses. The script list and buttons stay
 /// insensitive meanwhile. A write the server refuses puts the script back;
 /// nothing else staged is touched either way.
@@ -2889,8 +2888,8 @@ fn script_at(cell: &RefCell<UiState>, row: usize) -> Option<(Option<jmap_proto::
         .map(|e| (e.id.clone(), e.name.clone()))
 }
 
-/// Writes the change that a script button staged in the form at once
-/// (item 180(a)): writes the plan on a worker thread and reloads the list.
+/// Writes the change that a script button staged in the form at once: writes
+/// the plan on a worker thread and reloads the list.
 /// The page stays locked meanwhile. `undo` puts the form back when there is
 /// no plan or the server refuses the write.
 ///
@@ -3383,8 +3382,8 @@ unsafe extern "C" fn on_check(_button: *mut GObject, page: gpointer) {
             // SAFETY: a source id this page added, not yet fired (it would
             // have cleared the field itself).
             unsafe { g_source_remove(pending) };
-            // Item 192 R7: cancelling the timer must not drop the edit it
-            // would have saved. Running the debounce's own logic now, before
+            // Cancelling the timer must not drop the edit it would have saved.
+            // Running the debounce's own logic now, before
             // `begin_check` below takes the newer generation, so any save it
             // starts is older than this Check and its own reply cannot win
             // the status label over Check's answer.
@@ -3442,8 +3441,8 @@ unsafe extern "C" fn on_external_edit(_button: *mut GObject, page: gpointer) {
     });
 }
 
-/// Starts item 180(d)'s external editor session on the selected script:
-/// writes its text to a private temp file (mode 600), picks and starts the
+/// Starts an external editor session on the selected script: writes its text
+/// to a private temp file (mode 600), picks and starts the
 /// editor command, and begins the poll loop [`on_external_editor_poll`]
 /// runs. Does nothing if a session is already open: the button is
 /// insensitive then, so this only guards a stale event.
@@ -3581,9 +3580,9 @@ unsafe fn start_external_edit_with_command(
     unsafe { gtk_widget_set_sensitive(external_edit, GFALSE) };
 }
 
-/// Item 180(d)'s poll loop: re-reads the open session's temp file, applies a
-/// change to the buffer when the session's row is still the one shown (so
-/// the local check and item 180(a)'s save apply, as a keystroke would
+/// External editor poll loop: re-reads the open session's temp file, applies
+/// a change to the buffer when the session's row is still the one shown (so
+/// the local check and debounce save apply, as a keystroke would
 /// trigger them) or straight to the form when the user has since selected
 /// another row, and ends the session once the editor process exits. A
 /// change for a script that is gone is dropped.
@@ -4030,35 +4029,34 @@ mod tests {
         assert_ne!(mnemonic(RULE_EDIT_LABEL), mnemonic(EDIT_AS_TEXT_LABEL));
     }
 
-    /// Item 180(b): the banner shows the first time the selection lands on a
+    /// The external-edit banner shows the first time the selection lands on a
     /// managed script that does not parse as rules.
     #[test]
     fn external_edit_note_shows_for_a_freshly_selected_unparseable_managed_script() {
         assert!(show_external_edit_note(true, true, false, false));
     }
 
-    /// Item 180(b): a later redraw of the same script (no new selection)
-    /// leaves the status label alone, so the banner is not forced again.
+    /// A later redraw of the same script (no new selection) leaves the status
+    /// label alone, so the banner is not forced again.
     #[test]
     fn external_edit_note_does_not_show_on_a_later_redraw_of_the_same_script() {
         assert!(!show_external_edit_note(false, true, false, false));
     }
 
-    /// Item 180(b): a script that parses as rules is not "changed outside
-    /// Evolution".
+    /// A script that parses as rules is not "changed outside Evolution".
     #[test]
     fn external_edit_note_does_not_show_for_a_parseable_script() {
         assert!(!show_external_edit_note(true, true, true, false));
     }
 
-    /// Item 180(b): the note is for the managed script only.
+    /// The external-edit note is for the managed script only.
     #[test]
     fn external_edit_note_does_not_show_for_an_unmanaged_script() {
         assert!(!show_external_edit_note(true, false, false, false));
     }
 
-    /// Item 180(b): a text edit made in this page is not an edit from
-    /// outside Evolution, so it clears the note for good.
+    /// A text edit made in this page is not an edit from outside Evolution,
+    /// so it clears the note for good.
     #[test]
     fn external_edit_note_does_not_show_once_the_user_edited_this_script_as_text() {
         assert!(!show_external_edit_note(true, true, false, true));
@@ -4089,8 +4087,8 @@ mod tests {
         assert_ne!(mnemonic(ACTIVATE_LABEL), 'c');
     }
 
-    /// Item 180(d): "Edit in External Editor" and "Check" are always shown
-    /// together in the script section, and "Edit as text" whenever the
+    /// "Edit in External Editor" and "Check" are always shown together in the
+    /// script section, and "Edit as text" whenever the
     /// managed script is selected; none of the three may share a mnemonic.
     #[test]
     fn external_editor_keeps_its_own_mnemonic() {
@@ -4200,8 +4198,8 @@ mod tests {
         });
     }
 
-    /// Item 171a: the text-mode editor is a GtkSourceView, and its buffer
-    /// carries the "sieve" language once `sieve.lang` is installed where
+    /// The text-mode editor is a GtkSourceView, and its buffer carries the
+    /// "sieve" language once `sieve.lang` is installed where
     /// GtkSourceView looks for it (`cmake/Backends.cmake`'s install rule).
     /// Needs a display; skips without one.
     #[test]
@@ -4229,8 +4227,8 @@ mod tests {
         });
     }
 
-    /// Item 180(e): with no completion suggestion showing, Tab must move
-    /// focus to the next field, not insert a tab character; auto-indent
+    /// With no completion suggestion showing, Tab must move focus to the next
+    /// field, not insert a tab character; auto-indent
     /// takes over the indenting work Tab no longer does. Needs a display;
     /// skips without one.
     #[test]
@@ -4280,8 +4278,8 @@ mod tests {
         }
     }
 
-    /// Item 171c's own core: replacing the word the cursor sits at the end
-    /// of with the chosen candidate, leaving everything before it alone.
+    /// Completion core: replacing the word the cursor sits at the end of with
+    /// the chosen candidate, leaving everything before it alone.
     /// Needs a display; skips without one.
     #[test]
     fn replace_word_at_swaps_only_the_trailing_word() {
@@ -4336,8 +4334,8 @@ mod tests {
         });
     }
 
-    /// Item 171c: Ctrl+Space opens a matching list, Up/Down moves the
-    /// selection, and accepting a candidate replaces the word under the
+    /// Ctrl+Space opens a matching list, Up/Down moves the selection, and
+    /// accepting a candidate replaces the word under the
     /// cursor and closes the popup again. Builds a live page, unlike the
     /// two tests above, because the popup's own widgets live on the
     /// page's `UiState`, not on a bare buffer. "e" matches three base
@@ -4414,8 +4412,8 @@ mod tests {
         });
     }
 
-    /// Item 192 R12: `accept_completion`'s own replacement of the word under
-    /// the cursor is a buffer edit, which arms the same debounce typing
+    /// `accept_completion`'s own replacement of the word under the cursor is
+    /// a buffer edit, which arms the same debounce typing
     /// does. Before this fix, the debounce's own auto-complete step saw the
     /// word it had just completed, matched it again, and reopened the
     /// popup; this drives that debounce firing directly, instead of waiting
@@ -4470,8 +4468,8 @@ mod tests {
         });
     }
 
-    /// Accessibility (item 174 (d)): the completion popup is its own
-    /// top-level AT-SPI window, a sibling of the account editor rather
+    /// Accessibility: the completion popup is its own top-level AT-SPI
+    /// window, a sibling of the account editor rather
     /// than a child of it (confirmed live, 2026-11-16: a dump of the
     /// `evolution` application's own AT-SPI tree showed it next to the
     /// "Mail" frame and the "Account Editor" dialog). A screen reader
@@ -4535,8 +4533,8 @@ mod tests {
         });
     }
 
-    /// Item 180(e): while the popup is open, Right arrow accepts the
-    /// selected candidate the same way Tab and Enter do. No display
+    /// While the popup is open, Right arrow accepts the selected candidate
+    /// the same way Tab and Enter do. No display
     /// needed: `completion_key_action` is a pure function.
     #[test]
     fn right_arrow_accepts_like_tab_and_enter_while_the_popup_is_open() {
@@ -4618,8 +4616,8 @@ mod tests {
         assert_eq!(shown_name("wo\u{202e}kr\nx"), "wokr x");
     }
 
-    /// Item 180(e): with the popup closed, Right arrow is not a completion
-    /// key, so the buffer moves the cursor as usual.
+    /// With the popup closed, Right arrow is not a completion key, so the
+    /// buffer moves the cursor as usual.
     #[test]
     fn right_arrow_with_no_popup_is_left_to_the_buffer() {
         assert_eq!(
@@ -4645,8 +4643,8 @@ mod tests {
         }
     }
 
-    /// Item 180(e): typing two or more characters of a matching word opens
-    /// the completion popup on its own, once the existing validate debounce
+    /// Typing two or more characters of a matching word opens the completion
+    /// popup on its own, once the existing validate debounce
     /// fires, with no Ctrl+Space needed. Needs a display; skips without one.
     #[test]
     fn typing_two_characters_of_a_match_opens_completion_after_the_debounce() {
@@ -4743,8 +4741,8 @@ mod tests {
         });
     }
 
-    /// Item 180(e): typing a single character never auto-opens the popup
-    /// (the "2+ characters" gate), even once the debounce fires. Needs a
+    /// Typing a single character never auto-opens the popup (the "2+
+    /// characters" gate), even once the debounce fires. Needs a
     /// display; skips without one.
     #[test]
     fn typing_one_character_does_not_auto_open_completion() {
@@ -4840,8 +4838,8 @@ mod tests {
         });
     }
 
-    /// Item 182(c): the completion popup's open/close/accept states are
-    /// invisible to AT-SPI, so they trace instead. Needs a display; skips
+    /// The completion popup's open/close/accept states are invisible to
+    /// AT-SPI, so they trace instead. Needs a display; skips
     /// without one.
     #[test]
     fn completion_open_close_and_accept_trace_their_state() {
@@ -5047,8 +5045,8 @@ mod tests {
         });
     }
 
-    /// Layout (item 174 (a)): a long script or rule name must not force the
-    /// page to scroll sideways. Without a fixed sizing mode, a tree view
+    /// Layout: a long script or rule name must not force the page to scroll
+    /// sideways. Without a fixed sizing mode, a tree view
     /// column's width request grows with its longest cell, and the page
     /// cannot scroll horizontally (`hscrollbar-policy` is `NEVER`), so the
     /// name column would otherwise widen the whole page past the window.
@@ -5102,8 +5100,8 @@ mod tests {
         });
     }
 
-    /// GNOME HIG (item 174 (c)): a name column fixed to [`NAME_COLUMN_WIDTH`]
-    /// clips a longer name with no visual cue that it was cut off. The
+    /// GNOME HIG: a name column fixed to [`NAME_COLUMN_WIDTH`] clips a longer
+    /// name with no visual cue that it was cut off. The
     /// renderer needs `ellipsize` set to mark the cut with "…". Needs a
     /// display; skips without one.
     #[test]
@@ -5155,8 +5153,8 @@ mod tests {
         });
     }
 
-    /// Accessibility (item 174 (d)): the script list and the rules list have
-    /// no preceding label to name them for a screen reader through a
+    /// Accessibility: the script list and the rules list have no preceding
+    /// label to name them for a screen reader through a
     /// `labelled-by` relation, unlike every other field on this page, so
     /// each needs its own accessible name. Needs a display; skips without
     /// one.
@@ -5202,8 +5200,8 @@ mod tests {
         });
     }
 
-    /// Offline (item 176): the page must say so at once instead of showing
-    /// the generic transport-error sentence a timed-out connection attempt
+    /// Offline: the page must say so at once instead of showing the generic
+    /// transport-error sentence a timed-out connection attempt
     /// would otherwise produce. Needs a display; skips without one.
     #[test]
     fn offline_shows_an_offline_message_not_a_generic_load_failure() {
@@ -5260,8 +5258,8 @@ mod tests {
         }
     }
 
-    /// Item 180(c)'s cold-start half: a page built already offline, with a
-    /// cache hit for its account, shows the cached script read-only instead
+    /// Offline cold start: a page built already offline, with a cache hit for
+    /// its account, shows the cached script read-only instead
     /// of the plain offline message. Needs a display; skips without one.
     #[test]
     fn a_cold_start_cache_hit_shows_the_cached_script_read_only() {
@@ -5319,8 +5317,8 @@ mod tests {
         });
     }
 
-    /// Item 180(c)'s cold-start half: a successful online load saves what it
-    /// found, so a later cold start while offline can show it. Needs a
+    /// Offline cold start: a successful online load saves what it found, so a
+    /// later cold start while offline can show it. Needs a
     /// display; skips without one.
     #[test]
     fn a_successful_load_saves_the_scripts_to_the_cache() {
@@ -5484,7 +5482,7 @@ mod tests {
         sensitive == GTRUE
     }
 
-    /// A `GtkTextView`'s own `editable` property, for item 180(c)'s tests.
+    /// A `GtkTextView`'s own `editable` property, for the offline tests.
     ///
     /// # Safety
     ///
@@ -5503,7 +5501,7 @@ mod tests {
         editable == GTRUE
     }
 
-    /// Item 180(a)'s Deactivate mirrors Activate exactly: clicking it writes
+    /// Instant-apply Deactivate mirrors Activate exactly: clicking it writes
     /// at once instead of waiting for the account editor's OK, and every
     /// script-list control stays insensitive, with a progress status, while
     /// that write is in flight. Needs a display; skips without one.
@@ -5601,8 +5599,8 @@ mod tests {
         });
     }
 
-    /// Item 182(c): Activate and Deactivate trace the script name and the
-    /// outcome of their write, since nothing on screen tells an AT-SPI
+    /// Activate and Deactivate trace the script name and the outcome of their
+    /// write, since nothing on screen tells an AT-SPI
     /// client the write started or succeeded until the status label clears.
     /// Needs a display; skips without one.
     #[test]
@@ -5726,8 +5724,8 @@ mod tests {
         });
     }
 
-    /// Item 180(a)'s Rename mirrors Activate/Deactivate once the name
-    /// dialog answers: it writes at once instead of waiting for the account
+    /// Instant-apply Rename mirrors Activate/Deactivate once the name dialog
+    /// answers: it writes at once instead of waiting for the account
     /// editor's OK, with every script-list control insensitive and a
     /// progress status while that write is in flight. Needs a display;
     /// skips without one.
@@ -5824,9 +5822,8 @@ mod tests {
         });
     }
 
-    /// Item 180(a)'s last open row: editing a script's text saves it at
-    /// once, once the local Sieve parse accepts it and the same debounce
-    /// that drives that parse (item 171b) and completion (item 180(e))
+    /// Editing a script's text saves it at once, once the local Sieve parse
+    /// accepts it and the same debounce that drives that parse and completion
     /// fires, instead of waiting for the account editor's OK. Verifies
     /// through a second, independent connection that the server actually
     /// holds the new text, not only that the page's own copy of it changed.
@@ -5850,7 +5847,7 @@ mod tests {
 
             // Seeds one inactive script under a name other than
             // `MANAGED_SCRIPT_NAME`, so the page stays in text mode: rules mode
-            // (item 171a) replaces the text view the debounce save needs.
+            // replaces the text view the debounce save needs.
             let loaded = match io::activate_now(
                 &link,
                 &SavePlan {
@@ -5904,8 +5901,8 @@ mod tests {
                     pump_until(|| cell.borrow().saving_text, Duration::from_secs(5));
                     pump_until(|| !cell.borrow().saving_text, Duration::from_secs(5));
                 });
-                // Item 182(c): the debounce save is invisible outside a trace
-                // line, since nothing on screen distinguishes "staged" from
+                // The debounce save is invisible outside a trace line, since
+                // nothing on screen distinguishes "staged" from
                 // "written" at the moment it happens.
                 assert!(
                     has(&captured, Level::TRACE, "script", "custom"),
@@ -7040,7 +7037,7 @@ mod tests {
     }
 
     /// A Check click can race the instant-apply debounce save of the same
-    /// text (item 180(a)): both validate the same script text with the
+    /// text: both validate the same script text with the
     /// server. Before this fix, `maybe_save_text`'s finish handler had no
     /// generation guard, so a save reply landing after a newer Check's own
     /// reply overwrote the status label with its own, stale, answer. The
@@ -7262,8 +7259,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// A Check click inside the debounce window (item 192 R7) must not lose
-    /// the edit it preempts. `on_check` cancels the pending debounce timer
+    /// A Check click inside the debounce window must not lose the edit it
+    /// preempts. `on_check` cancels the pending debounce timer
     /// before it fires; this verifies the save it would have made still
     /// happens, through a second, independent connection, and that Check's
     /// own answer still reaches the status label. Needs a display; skips
@@ -7481,7 +7478,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(d): clicking the button with no script selected refuses
+    /// Clicking "Edit in External Editor" with no script selected refuses
     /// instead of writing a temp file, the same guard [`on_check`] uses for
     /// [`NO_SCRIPT_SELECTED`]. Needs a display; skips without one.
     #[test]
@@ -7517,7 +7514,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(d): with no editor command configured anywhere, the button
+    /// With no editor command configured anywhere, "Edit in External Editor"
     /// shows a status note instead of guessing at the desktop's default
     /// handler for text, which [`start_external_edit_with_command`]'s own
     /// doc comment explains is a separate follow-up (that path starts no
@@ -7534,7 +7531,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
             let gtype = register_static::<FiltersPage>();
             // SAFETY: the type is registered; `instance_init` runs
             // `build_widgets`. No network call happens: the form is filled
-            // directly, the same way a cold-start cache hit (item 180(c)) does.
+            // directly, the same way a cold-start cache hit does.
             unsafe {
                 let page = g_object_new_with_properties(gtype, 0, ptr::null_mut(), ptr::null());
                 let cell = state(page).expect("a freshly built page has state");
@@ -7565,8 +7562,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(d): clicking "Edit in External Editor" writes the selected
-    /// script to a private temp file and starts the chosen command; once
+    /// Clicking "Edit in External Editor" writes the selected script to a
+    /// private temp file and starts the chosen command; once
     /// that command changes the file and exits, the poll loop loads the new
     /// text into the buffer (so the existing debounce save applies to it,
     /// as a keystroke would) and removes the temp file. The command is a
@@ -7918,7 +7915,7 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(a)'s Add mirrors Rename once the name dialog answers: it
+    /// Instant-apply Add mirrors Rename once the name dialog answers: it
     /// writes at once instead of waiting for the account editor's OK, with
     /// every script-list control insensitive and a progress status while
     /// that write is in flight. Needs a display; skips without one.
@@ -8006,8 +8003,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(a)'s Remove mirrors Deactivate exactly: clicking it writes
-    /// at once instead of waiting for the account editor's OK, and every
+    /// Instant-apply Remove mirrors Deactivate exactly: clicking it writes at
+    /// once instead of waiting for the account editor's OK, and every
     /// script-list control stays insensitive, with a progress status, while
     /// that write is in flight. Needs a display; skips without one.
     #[test]
@@ -8100,8 +8097,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 182(c): Add, Rename and Remove each trace the script name and
-    /// the outcome of their write, the same gap Activate and Deactivate had.
+    /// Add, Rename and Remove each trace the script name and the outcome of
+    /// their write, the same way Activate and Deactivate do.
     /// Needs a display; skips without one.
     #[test]
     fn add_now_rename_now_and_remove_now_trace_the_script_name() {
@@ -8469,9 +8466,9 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
         });
     }
 
-    /// Item 180(c)'s "went offline while the page was open" half: going
-    /// offline leaves every control insensitive and the buffer unchanged
-    /// and non-editable, with the offline note; coming back online restores
+    /// Going offline while the page is open leaves every control insensitive
+    /// and the buffer unchanged and non-editable, with the offline note;
+    /// coming back online restores
     /// both the buffer's editability and the status label. Needs a
     /// display; skips without one.
     #[test]
@@ -8563,8 +8560,8 @@ time window. Wait for the window to reset, or ask an administrator to raise the 
                 let text_before = get_text(buffer.cast());
 
                 let (_, captured) = capture(|| apply_offline_change(page, true));
-                // Item 182(c): going offline while the page is open is invisible
-                // to AT-SPI beyond the status label text, which a screen reader
+                // Going offline while the page is open is invisible to AT-SPI
+                // beyond the status label text, which a screen reader
                 // already announces; the trace line is for a log-based check.
                 assert!(
                     has(&captured, Level::TRACE, "offline", "true"),

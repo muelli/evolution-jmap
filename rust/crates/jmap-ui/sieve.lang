@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Tobias Mueller <muelli@cryptobitch.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 A GtkSourceView language definition for RFC 5228 Sieve mail filtering
-scripts, used by the Server Filters page's text mode (item 171a). Covers
+scripts, used by the Server Filters page's text mode. Covers
 the control structures, the common action and test commands RFC 5228
 defines, tagged arguments, comments, and both string forms (quoted and the
 "text:" multi-line literal). It does not cover extension commands or tests
