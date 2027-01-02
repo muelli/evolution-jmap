@@ -582,7 +582,7 @@ fn a_corrected_address_is_derived_from_again() {
 
 #[test]
 fn an_existing_standalone_account_keeps_its_server_on_a_no_op_save() {
-    // Item 144: the editor's backend for a standalone account (no collection in
+    // The editor's backend for a standalone account (no collection in
     // the registry) always gets a fresh `collection` from `new_collection`, with
     // no server. Only `source`, the scratch copy of the real mail account, has
     // the real `[Authentication]`/`[Security]`. `check_complete`'s narrow must
