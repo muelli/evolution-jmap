@@ -5,33 +5,46 @@
 //!
 //! A client gets the removal of one row as the removal of the whole series. EDS sends it when
 //! the row goes away, and when its new time or text does not match the view. Thus this module
-//! names the rows that stay, after EDS told the views about the change.
+//! names the rows that stay, after EDS told the views about the change. It does so only for
+//! these two cases, because Evolution uses more memory for each notice.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ffi::{CStr, CString};
 use std::ptr;
 
 use eds_sys::{
     E_CACHE_EXCLUDE_DELETED, E_CACHE_LOCK_READ, E_CACHE_UNLOCK_NONE, ECalCache, ECalMetaBackend,
-    e_cache_contains, e_cache_lock, e_cache_unlock, e_cal_backend_notify_component_modified,
-    e_cal_meta_backend_ref_cache,
+    e_cache_contains, e_cache_get, e_cache_lock, e_cache_unlock, e_cal_backend_list_views,
+    e_cal_backend_notify_component_modified, e_cal_meta_backend_ref_cache,
+    e_data_cal_view_object_matches,
 };
 use gio_sys::GCancellable;
-use glib_sys::{GFALSE, GTRUE, gboolean, gchar, gpointer};
-use gobject_sys::{G_CONNECT_DEFAULT, GParamSpec, g_signal_connect_data, g_signal_connect_object};
+use glib_sys::{GFALSE, GTRUE, g_list_free, gboolean, gchar, gpointer};
+use gobject_sys::{
+    G_CONNECT_DEFAULT, GParamSpec, g_object_unref, g_signal_connect_data, g_signal_connect_object,
+};
 use jmap_backend_core::callback::gcallback;
 use jmap_backend_core::error::cstring_lossy;
-use jmap_backend_core::marshal::read_string;
+use jmap_backend_core::marshal::{read_string, take_string};
 use jmap_backend_core::owned::Owned;
 use jmap_backend_core::trampoline::guard;
 
 use crate::backend::cache_row;
 use crate::missing_files::Rows;
 
+/// An occurrence that this thread changed or removed.
+struct Touched {
+    /// The address of the backend.
+    backend: usize,
+    series: String,
+    /// The old and the new text of a changed row. `None` for a removed row.
+    texts: Option<(CString, CString)>,
+}
+
 thread_local! {
-    /// The series with an occurrence that this thread changed or removed, with the address of
-    /// their backend. EDS writes a row and tells the views in one thread.
-    static TOUCHED: RefCell<BTreeSet<(usize, String)>> = const { RefCell::new(BTreeSet::new()) };
+    /// EDS writes a row and tells the views in one thread.
+    static TOUCHED: RefCell<Vec<Touched>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Notes each occurrence that changes in the cache of `backend` or leaves it.
@@ -107,17 +120,17 @@ unsafe extern "C" fn before_remove(
     backend: *mut ECalMetaBackend,
 ) -> gboolean {
     // SAFETY: EDS gives a NUL-terminated string.
-    guard("before_remove", (), || unsafe { note(backend, row) });
+    guard("before_remove", (), || unsafe { note(backend, row, None) });
     GTRUE
 }
 
 /// Runs while EDS holds the lock of the cache. `FALSE` would stop the write.
 #[allow(clippy::too_many_arguments)] // Matches the signal of EDS.
 unsafe extern "C" fn before_put(
-    _cache: *mut ECalCache,
+    cache: *mut ECalCache,
     row: *const gchar,
     _revision: *const gchar,
-    _text: *const gchar,
+    text: *const gchar,
     _columns: gpointer,
     is_replace: gboolean,
     _cancellable: *mut GCancellable,
@@ -125,9 +138,24 @@ unsafe extern "C" fn before_put(
     backend: *mut ECalMetaBackend,
 ) -> gboolean {
     // A new row was in no view.
-    if is_replace != GFALSE {
-        // SAFETY: EDS gives a NUL-terminated string.
-        guard("before_put", (), || unsafe { note(backend, row) });
+    if is_replace != GFALSE && !text.is_null() {
+        // SAFETY: EDS gives NUL-terminated strings, and the cache still has the old row.
+        guard("before_put", (), || unsafe {
+            let old = e_cache_get(
+                cache.cast(),
+                row,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            let old = take_string(old).map(|old| cstring_lossy(&old));
+            note(
+                backend,
+                row,
+                old.map(|old| (old, CStr::from_ptr(text).to_owned())),
+            );
+        });
     }
     GTRUE
 }
@@ -137,11 +165,21 @@ unsafe extern "C" fn before_put(
 /// # Safety
 ///
 /// `row` must be a NUL-terminated string or NULL.
-unsafe fn note(backend: *mut ECalMetaBackend, row: *const gchar) {
+unsafe fn note(
+    backend: *mut ECalMetaBackend,
+    row: *const gchar,
+    texts: Option<(CString, CString)>,
+) {
     // SAFETY: the contract of this function.
     let row = unsafe { read_string(row) }.unwrap_or_default();
     if let Some((series, _)) = row.split_once('\n') {
-        TOUCHED.with_borrow_mut(|touched| touched.insert((backend as usize, series.to_owned())));
+        TOUCHED.with_borrow_mut(|touched| {
+            touched.push(Touched {
+                backend: backend as usize,
+                series: series.to_owned(),
+                texts,
+            });
+        });
     }
 }
 
@@ -155,7 +193,7 @@ unsafe fn note(backend: *mut ECalMetaBackend, row: *const gchar) {
 unsafe fn tell(backend: *mut ECalMetaBackend) {
     let touched: Vec<_> = TOUCHED.with_borrow_mut(|touched| {
         touched
-            .extract_if(.., |(address, _)| *address == backend as usize)
+            .extract_if(.., |touched| touched.backend == backend as usize)
             .collect()
     });
     if touched.is_empty() {
@@ -169,7 +207,13 @@ unsafe fn tell(backend: *mut ECalMetaBackend) {
         // Without the lock, a deletion in another thread could come before an old row.
         e_cache_lock(cache.as_ptr().cast(), E_CACHE_LOCK_READ);
         guard("tell_rows", (), || {
-            for (_, series) in touched {
+            let mut gone = BTreeSet::new();
+            for Touched { series, texts, .. } in touched {
+                if texts.is_none_or(|(old, new)| leaves_a_view(backend, &old, &new)) {
+                    gone.insert(series);
+                }
+            }
+            for series in gone {
                 for row in Rows::of(cache.as_ptr(), &cstring_lossy(&series)).components() {
                     // `Rows` also has the rows that wait for their deletion.
                     let stays = cache_row(row).is_some_and(|name| {
@@ -184,6 +228,29 @@ unsafe fn tell(backend: *mut ECalMetaBackend) {
             }
         });
         e_cache_unlock(cache.as_ptr().cast(), E_CACHE_UNLOCK_NONE);
+    }
+}
+
+/// Tells if an open view matches `old` and not `new`. EDS then sends a removal to that view.
+///
+/// # Safety
+///
+/// `backend` must be a live `ECalMetaBackend`.
+unsafe fn leaves_a_view(backend: *mut ECalMetaBackend, old: &CStr, new: &CStr) -> bool {
+    // SAFETY: the contract of this function. The list owns one reference to each view.
+    unsafe {
+        let views = e_cal_backend_list_views(backend.cast());
+        let mut link = views;
+        let mut leaves = false;
+        while !link.is_null() {
+            let view = (*link).data.cast();
+            leaves |= e_data_cal_view_object_matches(view, old.as_ptr()) != GFALSE
+                && e_data_cal_view_object_matches(view, new.as_ptr()) == GFALSE;
+            g_object_unref((*link).data.cast());
+            link = (*link).next;
+        }
+        g_list_free(views);
+        leaves
     }
 }
 

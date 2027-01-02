@@ -68,6 +68,8 @@ const LATER_ID: &str = "20270105T100000";
 /// The backend whose next notice of a row with no change waits. EDS itself gives two components.
 static HOLD: AtomicUsize = AtomicUsize::new(0);
 static HELD: AtomicBool = AtomicBool::new(false);
+/// The backend of each notice of a row with no change.
+static NAMED_AGAIN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// Takes the place of the EDS function for the calls of the backend, and then calls it.
 #[unsafe(no_mangle)]
@@ -78,6 +80,9 @@ unsafe extern "C" fn e_cal_backend_notify_component_modified(
 ) {
     type Notify = unsafe extern "C" fn(*mut ECalBackend, *mut ECalComponent, *mut ECalComponent);
     let hold = || HOLD.compare_exchange(backend as usize, 0, Ordering::SeqCst, Ordering::SeqCst);
+    if old == new {
+        NAMED_AGAIN.lock().unwrap().push(backend as usize);
+    }
     if old == new && hold().is_ok() {
         HELD.store(true, Ordering::SeqCst);
         thread::sleep(Duration::from_secs(1));
@@ -424,4 +429,29 @@ fn a_series_that_goes_while_the_views_learn_about_its_rows_does_not_come_back() 
         fixture.remove(id.as_str());
     });
     assert_shows(&shown, &[]);
+}
+
+/// The notices of a row with no change, for the backend of `fixture`.
+fn named_again(fixture: &Fixture) -> usize {
+    let backend = fixture.backend.raw as usize;
+    let named = NAMED_AGAIN.lock().unwrap();
+    named.iter().filter(|&&other| other == backend).count()
+}
+
+/// Evolution builds each occurrence again for each notice, and does not free all of the memory.
+#[test]
+fn a_change_of_a_series_tells_the_view_once() {
+    let (fixture, id, shown) = series_in_a_view();
+    change_on_the_server(&fixture, &id, json!({"title": "Renamed"}));
+    assert_shows(&shown, &[("", "Renamed"), (DAY_ID, "Own")]);
+    assert_eq!(named_again(&fixture), 0);
+}
+
+#[test]
+fn a_change_of_an_occurrence_that_stays_in_the_view_tells_the_view_once() {
+    let (fixture, id, shown) = series_in(THREE_DAYS);
+    let own = json!({"title": "Changed"});
+    change_on_the_server(&fixture, &id, json!({"recurrenceOverrides": {DAY: own}}));
+    assert_shows(&shown, &[("", "Daily"), (DAY_ID, "Changed")]);
+    assert_eq!(named_again(&fixture), 0);
 }

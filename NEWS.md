@@ -13,6 +13,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   changes tried to reconnect after a restart, showing a server error over the notice that
   the share had ended. Now it stays offline until you delete it locally or the share
   returns.
+- With `0.8.4-rc1`, Evolution used much more memory while a calendar with repeated
+  events changed, for example on a busy server. Now each change reaches the calendar
+  view once.
 - An event whose formatted (HTML) description started with `;` lost that leading
   semicolon on import or after a save outside the editor. Now the leading semicolon
   stays.
