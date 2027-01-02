@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A sync pass refreshes a session the server already marked stale
-//! (ROADMAP item 166, row C1-26).
+//! (RFC 8620 §2.0).
 
 mod common;
 use common::Fixture;

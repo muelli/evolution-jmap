@@ -3003,7 +3003,7 @@ pub(crate) fn keep_given_answers(patch: &mut Map<String, Value>) {
 
 /// States who actually answered for a guest, when this save changes a guest's
 /// `participationStatus` and the guest's address is not one of `own` (a save on a
-/// shared or delegated account, item 261(a)). `acting` is the address of the
+/// shared or delegated account). `acting` is the address of the
 /// identity that made the save; the patch names it as the guest's `sentBy`
 /// (RFC 8984 §4.4.5), unless the save already states one. Evolution gives
 /// delegated answers no `SENT-BY` of their own, so the organizer could not

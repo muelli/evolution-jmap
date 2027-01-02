@@ -4244,7 +4244,7 @@ fn moving_a_reminder_is_refused_when_the_server_does_not_give_its_text() {
 
 #[test]
 fn a_comment_and_an_x_property_from_the_server_are_shown_in_evolution() {
-    // Item 257(g): COMMENT and an unmodeled X- property are kept in the Event's own
+    // COMMENT and an unmodeled X- property are kept in the Event's own
     // iCalendar member, which another client (or a CalDAV import on the server) can
     // set directly.
     let fixture = Fixture::start();
@@ -5548,7 +5548,7 @@ fn editing_priority_preserves_unmodeled_participants_and_geo_coordinates() {
 
 #[test]
 fn a_delegated_save_states_who_actually_answered_for_the_guest() {
-    // Item 261(a): bob holds carol's calendar by delegation. When his save changes
+    // Bob holds carol's calendar by delegation. When his save changes
     // carol's own participationStatus, the patch names him as sentBy, so the
     // organizer can tell that bob, not carol, answered (RFC 5545 3.2.18).
     let fixture = Fixture::start();
